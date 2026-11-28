@@ -30,6 +30,7 @@ from socialhome.domain.post import Comment, CommentType, FileMeta, Post, PostTyp
 from socialhome.domain.space import JoinMode, SpaceType
 from socialhome.domain.space_item import CHANNEL_SENT_FIELD
 from socialhome.infrastructure.event_bus import EventBus
+from socialhome.services import space_post_outbound as space_post_outbound_mod
 from socialhome.services.media_file_hasher import MediaFileHasher
 from socialhome.services.moderation_release import release_scope
 from socialhome.services.space_post_outbound import SpacePostOutbound
@@ -1384,16 +1385,37 @@ async def test_f6_the_owner_republishes_a_followers_own_delete_on_the_channel():
         # Not a follower's off-channel delete (a channel item, a member's
         # legacy event or twin): every seat has it already.
         ("inst-self", True, False),
-        # A delegated admin answers nothing that merely reached it.
+        # Not acting as the host here (another household owns it and we
+        # are no delegated admin): not ours to answer.
         ("other-owner", True, True),
         # A mesh space: the follower reached every member itself.
         ("inst-self", False, True),
     ],
 )
-async def test_f6_only_the_owner_of_a_gfs_space_republishes(owner, channel, follower):
+async def test_f6_only_an_acting_host_of_a_gfs_space_republishes(
+    owner, channel, follower
+):
     bus, federation, deleted = _owner_setup(owner=owner, channel=channel)
     await bus.publish(deleted(follower=follower))
     federation.broadcast_to_space_members.assert_not_awaited()
+
+
+async def test_f6_a_delegated_admin_acting_as_host_republishes_too(monkeypatch):
+    """ "Host" means acts_as_host (CLAUDE.md): a delegated admin household
+    serving as host re-publishes like the owner. The follower sends to every
+    acting host (1-2), so at most that many items; a second is a no-op on
+    every seat (the comment is already deleted there)."""
+    calls: list[str] = []
+
+    async def serves(space_repo, space, *, own_instance_id):
+        calls.append(own_instance_id)
+        return True
+
+    monkeypatch.setattr(space_post_outbound_mod, "serves_as_host", serves)
+    bus, federation, deleted = _owner_setup(owner="other-owner")
+    await bus.publish(deleted(follower=True))
+    assert calls == ["inst-self"]
+    federation.broadcast_to_space_members.assert_awaited_once()
 
 
 async def test_own_post_edits_and_deletes_are_scheduled():

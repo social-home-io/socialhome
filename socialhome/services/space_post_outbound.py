@@ -56,6 +56,7 @@ from ..domain.space_item import (
     ITEM_TYPE_REACTION_REMOVE,
 )
 from ..domain.space_media_fields import item_media_urls
+from ..federation.host_equivalence import serves_as_host
 from ..infrastructure.event_bus import EventBus
 from .file_hashes_sender import FileHashesMixin
 from .moderation_release import current_release, with_release
@@ -195,24 +196,24 @@ class SpacePostOutbound(SpaceMediaRefsMixin, FileHashesMixin):
         through the durable queue, whoever the author is. Never raises."""
         return await self._gfs_space(space_id)
 
-    async def _owns_gfs_space(self, space_id: str) -> bool:
-        """Owner 2026-11-28 (F6): whether we own *space_id* and it is a GFS
-        space — then a follower's own delete that reached us off the
-        channel goes on it as one item. A delegated admin answers nothing
-        that merely reached it (``space_public_outbound._relay_removal``).
-        Never raises."""
+    async def _hosts_gfs_space(self, space_id: str) -> bool:
+        """Owner 2026-11-28 (F6): whether we act as *space_id*'s host
+        (``serves_as_host``: its owner or a delegated admin serving as host)
+        and it is a GFS space — then a follower's own delete that reached us
+        off the channel goes on it as one item. The follower sends it to
+        every acting host (1-2), so at most that many items; a second is a
+        no-op on every seat. Only an authenticated, seated follower
+        household triggers it, never the GFS. Never raises."""
         if not await self._gfs_space(space_id):
             return False
         try:
             space = await self._spaces.get(space_id)
+            return await serves_as_host(
+                self._spaces, space, own_instance_id=self._own_instance_id
+            )
         except Exception:
-            log.exception("space lookup failed for space=%s", space_id)
+            log.exception("host check failed for space=%s", space_id)
             return False
-        return (
-            space is not None
-            and bool(self._own_instance_id)
-            and space.owner_instance_id == self._own_instance_id
-        )
 
     async def _gfs_space(self, space_id: str | None) -> bool:
         """Whether *space_id* is a GFS space here (v_97): its posts and
@@ -898,7 +899,7 @@ class SpacePostOutbound(SpaceMediaRefsMixin, FileHashesMixin):
         if not event.space_id:
             return
         if event.origin_instance_id is not None and not (
-            event.follower_off_channel and await self._owns_gfs_space(event.space_id)
+            event.follower_off_channel and await self._hosts_gfs_space(event.space_id)
         ):
             return
         payload = {

@@ -163,7 +163,7 @@ class CommentDeleted(DomainEvent):
     author_user_id: str = ""
     #: Owner 2026-11-28 (F6): a follower-only household's own delete that
     #: reached us on the per-household path, not as a channel item — it holds
-    #: no channel cert with its switches off. The space's owner puts it on
+    #: no channel cert with its switches off. Each acting host puts it on
     #: its GFS space's channel.
     follower_off_channel: bool = False
 
