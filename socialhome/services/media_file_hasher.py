@@ -44,7 +44,9 @@ class MediaFileHasher:
 
     def __init__(self, media_dir: pathlib.Path) -> None:
         self._media_dir = media_dir
-        self._cache: OrderedDict[tuple[str, int, int], FileHash] = OrderedDict()
+        self._cache: OrderedDict[tuple[str, int, int, int, int], FileHash] = (
+            OrderedDict()
+        )
 
     async def hash_name(self, name: str) -> FileHash | None:
         """The hash of the stored file *name*, or ``None`` (unsafe name,
@@ -56,7 +58,9 @@ class MediaFileHasher:
             st = await aiofiles.os.stat(path)
         except OSError:
             return None
-        key = (name, st.st_size, st.st_mtime_ns)
+        # Inode and ctime too: the hash now backs a naming decision on a
+        # verified sync row, and a rewrite can keep size and mtime.
+        key = (name, st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns)
         cached = self._cache.get(key)
         if cached is not None:
             self._cache.move_to_end(key)

@@ -6,6 +6,7 @@ the v_80 media names, and the module helpers of more than one resource.
 
 from __future__ import annotations
 
+import functools
 import logging
 import pathlib
 from collections import OrderedDict
@@ -171,28 +172,28 @@ class ReceiverBase:
         (owner decision B); another provider's map is ignored (legacy
         names)."""
         hashes = parse_file_hashes(record) if from_host else None
-        direct = self._media_names.localize(
+        gfs = (
+            None
+            if self._gfs_media is None
+            else functools.partial(
+                self._gfs_media.localize,
+                space_id,
+                record.get(MEDIA_REFS_FIELD) if takes_descriptor else None,
+                item_id=item_id,
+                origin=provider,
+                # The same map the direct names took: a hashed described
+                # file keeps its one content name, verified on fetch.
+                hashes=hashes,
+            )
+        )
+        return await self._media_names.localize_held(
             space_id,
             provider,
             urls,
             held=held or (),
             hashes=hashes,
             verified=VERIFIED_ROW.get() == (space_id, provider),
-        )
-        if self._gfs_media is None:
-            return direct
-        return SpaceMediaNamer.combine(
-            direct,
-            await self._gfs_media.localize(
-                space_id,
-                record.get(MEDIA_REFS_FIELD) if takes_descriptor else None,
-                urls,
-                item_id=item_id,
-                origin=provider,
-                # The same map the direct names took: a hashed described
-                # file keeps its one content name, verified on fetch.
-                hashes=hashes,
-            ),
+            gfs=gfs,
         )
 
     async def _keep_media(self, media: SpaceMediaLocalization) -> None:

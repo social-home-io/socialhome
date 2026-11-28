@@ -358,25 +358,27 @@ class SpaceContentInboundHandlers:
         before the item is saved; :meth:`_keep_media` once it is."""
         present = [u for u in urls if u]
         hashes = parse_file_hashes(event.payload)
-        direct = self._media_names.localize(
+        # A release of our own person's item: the files it shows are held
+        # here under their upload names.
+        released = await self._authorship.released_files(event, space_id, item_id)
+        return await self._media_names.localize_held(
             space_id,
             event.from_instance,
             present,
-            held=held or (),
+            held=[*(held or ()), *released],
             # v_85 — vouched for by the sender's envelope signature.
             hashes=hashes,
-        )
-        if self._gfs_media is None:
-            return direct
-        return SpaceMediaNamer.combine(
-            direct,
-            await self._gfs_media.localize(
-                space_id,
-                event.payload.get(MEDIA_REFS_FIELD),
-                present,
-                item_id=item_id,
-                origin=event.from_instance,
-                hashes=hashes,
+            gfs=(
+                None
+                if self._gfs_media is None
+                else functools.partial(
+                    self._gfs_media.localize,
+                    space_id,
+                    event.payload.get(MEDIA_REFS_FIELD),
+                    item_id=item_id,
+                    origin=event.from_instance,
+                    hashes=hashes,
+                )
             ),
         )
 
@@ -1272,7 +1274,7 @@ class SpaceContentInboundHandlers:
                 page_id, space_id=space_id
             ):
                 held.extend(page_media_urls(version.cover_image_url, version.content))
-        names = self._media_names.localize(
+        names = await self._media_names.localize_held(
             space_id, event.from_instance, urls, held=held
         )
         proposal = names.item("pages", proposal)
@@ -2764,7 +2766,10 @@ class SpaceContentInboundHandlers:
             return
         is_new = await self._gallery_repo.get_item(item_id) is None
         media = await self._localize_media(
-            event, space_id, item.id, item_media_urls("gallery", item)
+            event,
+            space_id,
+            item.id,
+            item_media_urls("gallery", item),
         )
         item = media.item("gallery", item)
         try:
@@ -3448,10 +3453,13 @@ class SpaceContentInboundHandlers:
             )
             return
         # The seller's household ships the photos: they take its names here.
-        names = self._media_names.localize(
+        names = await self._media_names.localize_held(
             space_id,
             event.from_instance,
             item_media_urls("bazaar", listing),
+            # A release of our own seller's listing: the photos it shows
+            # are held here under their upload names.
+            held=await self._authorship.released_files(event, space_id, post_id),
             hashes=parse_file_hashes(event.payload),
         )
         listing = names.item("bazaar", listing)
