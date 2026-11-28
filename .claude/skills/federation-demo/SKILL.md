@@ -2349,10 +2349,7 @@ python .claude/skills/federation-demo/harness.py mesh-direct-fallback # after tr
   video and opens it: its first holder, the host a, logs ``sent directly to
   <e> (… bytes, over gfs_relay)`` — binary relay frames. Neither household
   opens a WebRTC link, the GFS gets no on-demand ask and stores no new
-  blob. WebRTC is switched back on at the end. (The author b is not a
-  piece holder here: after a verified sync from the host its own row names
-  the content name of a file it keeps under its upload name — a known gap,
-  see the PR's follow-ups.)
+  blob. WebRTC is switched back on at the end.
 - ``mesh-direct-fallback`` (``all`` chain, after ``space-sync-catchup-media``)
   — decision B in mesh spaces: **(1)** in b's ``traffic`` space (a, b, c all
   paired) b and c run with WebRTC off; c lost b's picture and opens it — its
