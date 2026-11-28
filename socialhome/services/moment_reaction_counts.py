@@ -20,8 +20,10 @@ both sides:
 
   What was last sent lives in memory only. After a restart each own live
   moment of the last :data:`RESTART_CATCH_UP_S` that has reactions gets one
-  checkpoint (its latest due one) — older moments wait for their next
-  checkpoint, so a restart costs at most one update per recent moment.
+  mesh checkpoint (its latest due one) — older moments wait for their next
+  checkpoint, so a restart costs at most one update per recent moment. The
+  GFS path gets no catch-up: a GFS can't read the rev and never queues, so a
+  re-post would only spend its per-moment day budget.
 
   A checkpoint's ``rev`` is when it was due (:func:`checkpoint_rev`: made at
   + offset, ms), never the clock at send. A restart's re-send of a
@@ -30,7 +32,10 @@ both sides:
   a checkpoint it never had is a new rev. Revs grow with the checkpoints,
   and a mesh and a GFS checkpoint of one moment order by when they were due
   (the two +10 min ones share a rev). Nothing new is stored: the rev comes
-  from the moment's ``created_at``.
+  from the moment's ``created_at``. A catch-up (or a GFS retry) whose totals
+  changed since that checkpoint's first send is dropped where the first was
+  kept, so it is not recorded as sent: the next checkpoint goes out even if
+  unchanged.
 
   **Paced** under every receiver's budget: at most
   :data:`MESH_SENDS_PER_TICK` mesh updates and :data:`GFS_SENDS_PER_TICK`
@@ -394,7 +399,21 @@ class MomentReactionCounts(ProtectionGateMixin):
                 retry = self._gfs_retry.get(key)
                 if retry is not None and retry.idx == idx and now_ms < retry.next_ms:
                     continue  # a GFS refused it lately: not before the retry
-                catch_up = first_seen and created * 1000 < self._started_ms
+                # A catch-up: this checkpoint was due before the process
+                # started, so it may have gone out already. One that comes
+                # due only now (even for an older moment) was never sent.
+                catch_up = (
+                    first_seen
+                    and (created + checkpoints[idx]) * 1000 < self._started_ms
+                )
+                if catch_up and path == _GFS:
+                    # Not re-posted after a restart: the GFS can't read the
+                    # rev, so a re-post would spend one of its few posts a
+                    # day for this moment, and it never queues — followers
+                    # online then got the first post. The next checkpoint
+                    # posts (nothing is recorded as sent).
+                    self._done[key] = idx
+                    continue
                 due.append((catch_up, created, m, path, idx))
         if not due:
             return 0
@@ -404,7 +423,7 @@ class MomentReactionCounts(ProtectionGateMixin):
         )
         room = {_MESH: MESH_SENDS_PER_TICK, _GFS: GFS_SENDS_PER_TICK}
         sent = 0
-        for _catch_up, made_s, m, path, idx in due:
+        for catch_up, made_s, m, path, idx in due:
             counts, total = summarize_reactions(tallies.get(m.id, {}))
             state = (tuple(counts.items()), total)
             key = (m.id, path)
@@ -419,6 +438,7 @@ class MomentReactionCounts(ProtectionGateMixin):
             rev = checkpoint_rev(
                 made_s, MESH_CHECKPOINTS_S if path == _MESH else GFS_CHECKPOINTS_S, idx
             )
+            retried = key in self._gfs_retry
             if path == _MESH:
                 if not await self._send_mesh(m, rev, counts, total):
                     continue  # not handed on: still due, tried next tick
@@ -438,7 +458,11 @@ class MomentReactionCounts(ProtectionGateMixin):
                 )
             if done:
                 self._done[key] = idx
-                if complete:
+                # A restart's catch-up or a GFS retry repeats the rev of a
+                # checkpoint some receivers may already keep (other totals
+                # then): those drop it as not newer, so it is not recorded
+                # as sent — the next checkpoint goes out even if unchanged.
+                if complete and not catch_up and not retried:
                     self._sent[key] = state
         return sent
 
