@@ -7,6 +7,7 @@ protocol-level proof (real app, real registry, table snapshots) lives in
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from socialhome.domain.federation import FederationEvent, FederationEventType
+from socialhome.domain.file_hashes import space_content_media_name
 from socialhome.domain.space import (
     ContentAction,
     ModerationStatus,
@@ -26,6 +28,7 @@ from socialhome.domain.user import SYSTEM_AUTHOR
 from socialhome.federation.space_authorship import SpaceAuthorship
 from socialhome.repositories.space_remote_member_repo import SpaceRemoteMember
 from socialhome.services.inbound_media_store import space_direct_media_name
+from socialhome.services.media_file_hasher import MediaFileHasher
 from socialhome.services.space_media_names import SpaceMediaNamer
 
 SPACE = "sp-1"
@@ -1393,20 +1396,22 @@ def _sd(origin: str, name: str) -> str:
         (_sd(HOST, "h.webp"), "api/media/h.webp"),
     ],
 )
-def test_a_releases_files_align_to_the_names_held_here(held_cover, released_cover):
+async def test_a_releases_files_align_to_the_names_held_here(
+    held_cover, released_cover
+):
     """Received files are named per delivering household, so the host and
     this household rarely spell one file the same: the comparison with the
     held item sees the name held here."""
     a = _mod_auth()
     a.attach_media_names(SpaceMediaNamer(own_instance_id="us"))
-    aligned = a._aligned_media(
+    aligned = await a._aligned_media(
         _cover_release(released_cover), SPACE, _cover_item(held_cover), None
     )
     assert aligned["cover_url"] == held_cover
     assert aligned["summary"] == "s"
 
 
-def test_a_releases_media_descriptor_is_not_compared_as_content():
+async def test_a_releases_media_descriptor_is_not_compared_as_content():
     """A link-joined household holding the item gets the release with its
     files' ``media_refs`` descriptor (its own copy, checked by the GFS
     fetcher) — never content the held item has, so never a mismatch."""
@@ -1414,16 +1419,39 @@ def test_a_releases_media_descriptor_is_not_compared_as_content():
     a.attach_media_names(SpaceMediaNamer(own_instance_id="us"))
     event = _cover_release(_sd(AUTHOR_HOUSE, "c.webp"))
     event.payload["media_refs"] = {"x.webp": {"blob_id": "b" * 64}}
-    aligned = a._aligned_media(
+    aligned = await a._aligned_media(
         event, SPACE, _cover_item(_sd(AUTHOR_HOUSE, "c.webp")), None
     )
     assert "media_refs" not in aligned
 
 
-def test_a_release_naming_another_file_is_not_aligned():
+async def test_a_release_of_our_own_hashed_file_aligns_to_its_upload_name(
+    tmp_path,
+):
+    """Our own people's submission: the item shows the cover under its
+    upload name, the host's release calls it by its content name with the
+    hash. The bytes held here are that hash, so the release matches the
+    item (it was refused as "does not match the item held here")."""
+    (tmp_path / "c.webp").write_bytes(b"our cover")
+    h = hashlib.sha256(b"our cover").hexdigest()
+    sc = space_content_media_name(SPACE, h, "c.webp")
+    a = _mod_auth()
+    a.attach_media_names(
+        SpaceMediaNamer(own_instance_id="us", files=MediaFileHasher(tmp_path))
+    )
+    event = _cover_release(f"api/media/{sc}")
+    event.payload["files"] = {sc: {"h": h}}
+    event.payload["files_suite"] = "sha256"
+    aligned = await a._aligned_media(
+        event, SPACE, _cover_item("api/media/c.webp"), None
+    )
+    assert aligned["cover_url"] == "api/media/c.webp"
+
+
+async def test_a_release_naming_another_file_is_not_aligned():
     a = _mod_auth()
     a.attach_media_names(SpaceMediaNamer(own_instance_id="us"))
-    aligned = a._aligned_media(
+    aligned = await a._aligned_media(
         _cover_release("api/media/swap.webp"),
         SPACE,
         _cover_item("api/media/c.webp"),

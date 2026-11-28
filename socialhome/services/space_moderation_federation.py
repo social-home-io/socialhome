@@ -1088,7 +1088,7 @@ class SpaceModerationFederation(FileHashesMixin):
             # A reviewed resolution or revert repeats a side's or a history
             # version's files: they keep the names the page shows.
             held_urls = [*held_urls, *await self._page_media(space_id, target_id)]
-        names = self._media_names.localize(
+        names = await self._media_names.localize_held(
             space_id,
             str(event.from_instance or ""),
             feature_media_urls(feature, clean),

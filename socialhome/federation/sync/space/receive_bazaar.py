@@ -63,15 +63,12 @@ class BazaarMixin(ReceiverBase):
                 )
                 # v_85 — the host's hashes only.
                 hashes = parse_file_hashes(r) if bazaar_from_host else None
-                names = self._media_names.localize(
+                names = await self._media_names.localize_held(
                     space_id,
                     provider,
                     item_media_urls("bazaar", listing),
                     held=held,
                     hashes=hashes,
-                    held_content=await self._media_names.held_files(
-                        space_id, held, hashes
-                    ),
                     verified=VERIFIED_ROW.get() == (space_id, provider),
                 )
                 listing = names.item("bazaar", listing)

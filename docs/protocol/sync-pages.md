@@ -1144,7 +1144,9 @@ between asks, and a stale memo would prove nothing.
    never a delivered `sd-` name) — the author's own upload, which the
    host's copy calls by its content name. Re-pointed, the author's row named
    a file it never held, so it fetched its own file whole from the host and
-   could no longer serve it. Every refused row of an
+   could no longer serve it. The same rule, through the same call
+   (`SpaceMediaNamer.localize_held`), names the files of every live event
+   and moderation release ([media.md](./media.md)). Every refused row of an
    answer is counted in one WARNING.
 5. Verified rows apply in stream order (lists before tasks, posts before
    comments and polls) through the normal receiver (`_apply`), one row at a

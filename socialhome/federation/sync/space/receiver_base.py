@@ -6,6 +6,7 @@ the v_80 media names, and the module helpers of more than one resource.
 
 from __future__ import annotations
 
+import functools
 import logging
 import pathlib
 from collections import OrderedDict
@@ -19,7 +20,6 @@ from ....domain.file_hashes import FileHash, parse_file_hashes
 from ....domain.space import ContentAction
 from ....domain.space_media_ref import MEDIA_REFS_FIELD, SpaceMediaLocalization
 from ....infrastructure.event_bus import EventBus
-from ....services.inbound_media_store import media_basename
 from ....services.space_media_names import SpaceMediaNamer
 from ...owner_bound_id import OwnerBinding, check_owner_bound_id
 from .stream_health import HeldBack
@@ -172,38 +172,28 @@ class ReceiverBase:
         (owner decision B); another provider's map is ignored (legacy
         names)."""
         hashes = parse_file_hashes(record) if from_host else None
-        held_content = await self._media_names.held_files(space_id, held or (), hashes)
-        direct = self._media_names.localize(
-            space_id,
-            provider,
-            urls,
-            held=held or (),
-            hashes=hashes,
-            held_content=held_content,
-            verified=VERIFIED_ROW.get() == (space_id, provider),
-        )
-        if self._gfs_media is None:
-            return direct
-        # A file held here with the committed bytes keeps its name: no GFS
-        # name re-points it to be fetched again.
-        kept = set(held_content.values())
-        return SpaceMediaNamer.combine(
-            direct,
-            await self._gfs_media.localize(
+        gfs = (
+            None
+            if self._gfs_media is None
+            else functools.partial(
+                self._gfs_media.localize,
                 space_id,
                 record.get(MEDIA_REFS_FIELD) if takes_descriptor else None,
-                [
-                    u
-                    for u in urls
-                    if direct.names.get(media_basename(u), media_basename(u))
-                    not in kept
-                ],
                 item_id=item_id,
                 origin=provider,
                 # The same map the direct names took: a hashed described
                 # file keeps its one content name, verified on fetch.
                 hashes=hashes,
-            ),
+            )
+        )
+        return await self._media_names.localize_held(
+            space_id,
+            provider,
+            urls,
+            held=held or (),
+            hashes=hashes,
+            verified=VERIFIED_ROW.get() == (space_id, provider),
+            gfs=gfs,
         )
 
     async def _keep_media(self, media: SpaceMediaLocalization) -> None:

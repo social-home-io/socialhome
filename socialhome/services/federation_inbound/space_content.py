@@ -358,25 +358,24 @@ class SpaceContentInboundHandlers:
         before the item is saved; :meth:`_keep_media` once it is."""
         present = [u for u in urls if u]
         hashes = parse_file_hashes(event.payload)
-        direct = self._media_names.localize(
+        return await self._media_names.localize_held(
             space_id,
             event.from_instance,
             present,
             held=held or (),
             # v_85 — vouched for by the sender's envelope signature.
             hashes=hashes,
-        )
-        if self._gfs_media is None:
-            return direct
-        return SpaceMediaNamer.combine(
-            direct,
-            await self._gfs_media.localize(
-                space_id,
-                event.payload.get(MEDIA_REFS_FIELD),
-                present,
-                item_id=item_id,
-                origin=event.from_instance,
-                hashes=hashes,
+            gfs=(
+                None
+                if self._gfs_media is None
+                else functools.partial(
+                    self._gfs_media.localize,
+                    space_id,
+                    event.payload.get(MEDIA_REFS_FIELD),
+                    item_id=item_id,
+                    origin=event.from_instance,
+                    hashes=hashes,
+                )
             ),
         )
 
@@ -1272,7 +1271,7 @@ class SpaceContentInboundHandlers:
                 page_id, space_id=space_id
             ):
                 held.extend(page_media_urls(version.cover_image_url, version.content))
-        names = self._media_names.localize(
+        names = await self._media_names.localize_held(
             space_id, event.from_instance, urls, held=held
         )
         proposal = names.item("pages", proposal)
@@ -3448,7 +3447,7 @@ class SpaceContentInboundHandlers:
             )
             return
         # The seller's household ships the photos: they take its names here.
-        names = self._media_names.localize(
+        names = await self._media_names.localize_held(
             space_id,
             event.from_instance,
             item_media_urls("bazaar", listing),

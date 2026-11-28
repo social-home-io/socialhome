@@ -797,14 +797,14 @@ class SpaceAuthorship:
             or not item_matches_event(
                 item,
                 event.event_type,
-                self._aligned_media(event, space_id, item, held),
+                await self._aligned_media(event, space_id, item, held),
                 held=held,
             )
         ):
             return "it does not match the item held here", None
         return None, item
 
-    def _aligned_media(
+    async def _aligned_media(
         self,
         event: FederationEvent,
         space_id: str,
@@ -825,13 +825,16 @@ class SpaceAuthorship:
         ]
         origin = str(event.from_instance or "")
         urls = feature_media_urls(item.feature, payload)
-        names = self._media_names.localize(space_id, origin, urls, held=expected)
+        names = await self._media_names.localize_held(
+            space_id, origin, urls, held=expected
+        )
         # v_85 — a hashed file is held here under its content name (when
-        # the submission carried the hash) or under a sender-bound one:
-        # whichever the item shows.
+        # the submission carried the hash), under a sender-bound one, or —
+        # our own people's submission — under its upload name, whose bytes
+        # are the hash: whichever the item shows.
         hashes = parse_file_hashes(payload) if item.feature != "pages" else {}
         hashed = (
-            self._media_names.localize(
+            await self._media_names.localize_held(
                 space_id, origin, urls, held=expected, hashes=hashes
             )
             if hashes

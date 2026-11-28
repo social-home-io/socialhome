@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from types import SimpleNamespace
@@ -39,6 +40,7 @@ from socialhome.domain.events import (
     TaskUpdated,
 )
 from socialhome.domain.federation import FederationEvent, FederationEventType
+from socialhome.domain.file_hashes import space_content_media_name
 from socialhome.domain.gallery import GalleryItem
 from socialhome.domain.page import Page
 from socialhome.domain.post import (
@@ -74,6 +76,8 @@ from socialhome.services.gallery_service import (
 )
 from socialhome.services.inbound_media_store import space_direct_media_name
 from socialhome.services.legacy_album_deletes import LegacyAlbumDeletes
+from socialhome.services.media_file_hasher import MediaFileHasher
+from socialhome.services.space_media_names import SpaceMediaNamer
 
 
 class _FakeRegistry:
@@ -7142,6 +7146,54 @@ async def test_calendar_event_keeps_only_a_local_cover(
     if expected == "LOCAL":  # the sender's file, by its name here
         expected = _here("cover.webp")
     assert repos["calendar"].saved[0][1].cover_url == expected
+
+
+async def test_a_collaborators_edit_of_our_event_keeps_our_cover(
+    repos, handlers, tmp_path
+):
+    """Our event shows its cover under our upload name. A collaborator
+    household edits the event and keeps the cover: it holds it by its
+    content name and sends that name with the hash. The bytes held here are
+    that hash, so the event keeps our cover's name — re-pointed, it named a
+    file we never held (fetched again from the host, no longer ours to
+    serve)."""
+    (tmp_path / "397e.webp").write_bytes(b"our cover")
+    h = hashlib.sha256(b"our cover").hexdigest()
+    sc = space_content_media_name("sp-1", h, "397e.webp")
+    handlers.attach_media_names(
+        SpaceMediaNamer(own_instance_id="self", files=MediaFileHasher(tmp_path))
+    )
+    base = {
+        "id": "ev-ours",
+        "calendar_id": "cal-1",
+        "summary": "Picnic",
+        "created_by": "u-1",
+        "start": "2026-06-10T17:00:00+00:00",
+        "end": "2026-06-10T19:00:00+00:00",
+    }
+    await handlers._on_calendar_saved(
+        _event(FederationEventType.SPACE_CALENDAR_EVENT_CREATED, base, space_id="sp-1")
+    )
+    sp, held = repos["calendar"]._events["ev-ours"]
+    repos["calendar"]._events["ev-ours"] = (
+        sp,
+        replace(held, cover_url="api/media/397e.webp"),
+    )
+    await handlers._on_calendar_saved(
+        _event(
+            FederationEventType.SPACE_CALENDAR_EVENT_UPDATED,
+            {
+                **base,
+                "summary": "Picnic at noon",
+                "cover_url": f"api/media/{sc}",
+                "files": {sc: {"h": h}},
+                "files_suite": "sha256",
+            },
+            space_id="sp-1",
+        )
+    )
+    _sp, ev = repos["calendar"].saved[-1]
+    assert (ev.summary, ev.cover_url) == ("Picnic at noon", "api/media/397e.webp")
 
 
 # ─── Migration 0085: a tombstoned id never comes back by a live create ──

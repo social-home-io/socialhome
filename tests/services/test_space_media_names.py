@@ -186,6 +186,41 @@ async def test_held_files_hashes_nothing_it_does_not_need():
     )
 
 
+async def test_localize_held_is_the_one_path_with_the_gfs_names_on_top():
+    """Every receiver names files through ``localize_held``: a held file with
+    the committed bytes keeps its name and is never offered to the GFS
+    namer; the other files are, and its names take precedence."""
+    h = "ab" * 32
+    sc = space_content_media_name(SP, h, "397e.webp")
+    namer = SpaceMediaNamer(own_instance_id="us", files=_Hashes({"397e.webp": h}))
+    offered: list[list[str]] = []
+
+    async def gfs(urls: list[str]) -> SpaceMediaLocalization:
+        offered.append(urls)
+        return SpaceMediaLocalization(names={"new.webp": "sg-new.webp"})
+
+    loc = await namer.localize_held(
+        SP,
+        "hh-w",
+        [f"api/media/{sc}", "api/media/new.webp", None],
+        held=["api/media/397e.webp"],
+        hashes={sc: FileHash(h)},
+        gfs=gfs,
+    )
+    assert offered == [["api/media/new.webp"]]
+    assert loc.url(f"api/media/{sc}") == "api/media/397e.webp"
+    assert loc.url("api/media/new.webp") == "api/media/sg-new.webp"
+    # Without a GFS namer: the direct names alone.
+    direct = await namer.localize_held(
+        SP,
+        "hh-w",
+        [f"api/media/{sc}"],
+        held=["api/media/397e.webp"],
+        hashes={sc: FileHash(h)},
+    )
+    assert direct.url(f"api/media/{sc}") == "api/media/397e.webp"
+
+
 async def test_held_files_never_keeps_a_name_another_household_delivered():
     """An ``sd-`` file is bytes a household delivered, which that household
     alone could refill under that name: a verified row never keeps one by

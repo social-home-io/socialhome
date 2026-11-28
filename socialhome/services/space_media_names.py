@@ -29,6 +29,9 @@ hash the item claims, or (unhashed) rebound to its sender like any name.
 A file the stored row shows whose bytes, hashed here, are the committed
 hash keeps the name it has here (:meth:`SpaceMediaNamer.held_files`) — the
 author's own upload, which the host's copy calls by its content name.
+Every receiver (live events, the moderation queue, §25.6 / verified sync
+rows) names files through :meth:`SpaceMediaNamer.localize_held`, so the
+paths cannot drift.
 
 GFS descriptors (v_80, :class:`SpaceMediaGfsFetcher`) name the files a
 link-joined reader fetches from a GFS instead; they take precedence
@@ -37,7 +40,7 @@ link-joined reader fetches from a GFS instead; they take precedence
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Protocol
 
 from ..domain.file_hashes import (
@@ -202,6 +205,51 @@ class SpaceMediaNamer:
                 or direct
             )
         return SpaceMediaLocalization(names=names)
+
+    async def localize_held(
+        self,
+        space_id: str,
+        origin: str,
+        urls: Iterable[str | None],
+        *,
+        held: Iterable[str | None] = (),
+        hashes: Mapping[str, FileHash] | None = None,
+        verified: bool = False,
+        gfs: Callable[[list[str]], Awaitable[SpaceMediaLocalization]] | None = None,
+    ) -> SpaceMediaLocalization:
+        """The one path every receiver names a space item's files by — live
+        events, the moderation queue and §25.6 / verified sync rows alike:
+        :meth:`localize` with *held_content* from :meth:`held_files`, so a
+        held file whose bytes are the committed hash keeps the name it has
+        here (the author's own upload, which another household calls by its
+        content name).
+
+        *gfs* (optional) names the item's GFS-described files
+        (:class:`SpaceMediaGfsFetcher.localize` bound to the item): it gets
+        the files not kept by their bytes — a kept file is here, so no GFS
+        name re-points it to be fetched again — and its names take
+        precedence (:meth:`combine`)."""
+        urls = list(urls)
+        held = list(held)
+        held_content = await self.held_files(space_id, held, hashes)
+        direct = self.localize(
+            space_id,
+            origin,
+            urls,
+            held=held,
+            hashes=hashes,
+            held_content=held_content,
+            verified=verified,
+        )
+        if gfs is None:
+            return direct
+        kept = set(held_content.values())
+        open_urls = [
+            u
+            for u in urls
+            if u and direct.names.get(media_basename(u), media_basename(u)) not in kept
+        ]
+        return self.combine(direct, await gfs(open_urls))
 
     @staticmethod
     def combine(
