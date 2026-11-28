@@ -8830,11 +8830,7 @@ def _check_private_channel(state: dict, failures: list[str], cap) -> None:
             "GFS: the paired member b holds no seat although the owner turned "
             "private_gfs on"
         )
-    a_id = state["instances"]["a"]["instance_id"]
-    if _gfs_rows(
-        "SELECT 1 FROM gfs_channel_subscribers WHERE instance_id = ?", (a_id,)
-    ):
-        failures.append("GFS: the owner a holds a channel seat")
+    # v_97: the owner a holds its own seat (it always watches the ring).
     off_space = state.get("gfs_private_channel_off_space_id")
     if off_space:
         rows = _rows(
