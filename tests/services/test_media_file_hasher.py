@@ -58,6 +58,25 @@ async def test_a_rewritten_file_is_hashed_again(tmp_path: pathlib.Path) -> None:
     assert second == FileHash(hashlib.sha256(b"other").hexdigest(), 5)
 
 
+async def test_a_replaced_file_with_the_same_size_and_mtime_is_hashed_again(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The hash backs a naming decision on a verified sync row: a file
+    replaced under the same name, size and mtime (a restore that keeps
+    mtimes) is not taken from the cache."""
+    _put(tmp_path, "a.webp", b"one")
+    hasher = MediaFileHasher(tmp_path)
+    first = await hasher.hash_name("a.webp")
+    path = tmp_path / "a.webp"
+    st = path.stat()
+    _put(tmp_path, "b.webp", b"two")
+    os.replace(tmp_path / "b.webp", path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    second = await hasher.hash_name("a.webp")
+    assert first == FileHash(hashlib.sha256(b"one").hexdigest(), 3)
+    assert second == FileHash(hashlib.sha256(b"two").hexdigest(), 3)
+
+
 async def test_at_most_the_map_cap(tmp_path: pathlib.Path) -> None:
     urls = [_put(tmp_path, f"f{i}.webp", bytes([i])) for i in range(20)]
     got = await MediaFileHasher(tmp_path).hashes_for(urls)

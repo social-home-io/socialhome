@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
 from socialhome.crypto import generate_identity_keypair
+from socialhome.domain.file_hashes import space_content_media_name
 from socialhome.domain.space_media_sync import SyncSource
 from socialhome.federation.encoder import FederationEncoder
 from socialhome.federation.sync.space.receive_bazaar import _apply_bazaar_faq
 from socialhome.federation.sync.space.receiver import SpaceSyncReceiver
+from socialhome.services.media_file_hasher import MediaFileHasher
+from socialhome.services.space_media_names import SpaceMediaNamer
 from tests.federation.sync.space.receiver_fakes import (
     _SYNC_REFS,
     _CalendarRepoStub,
@@ -191,6 +196,51 @@ async def test_a_synced_listing_never_names_a_reserved_media_file(setup):
         ],
     )
     assert c.bazaar_listings[0].image_urls == (_here("chair.webp"),)
+
+
+async def test_the_sellers_own_photo_keeps_its_upload_name(setup, tmp_path):
+    """The seller holds its photo under its upload name; the host's stream
+    names the same bytes by their content name. The listing keeps the name
+    the file has here (no re-download of the seller's own photo)."""
+    r, c, kp = setup
+    r.attach_media_names(SpaceMediaNamer("us", files=MediaFileHasher(tmp_path)))
+    (tmp_path / "397e.webp").write_bytes(b"the chair")
+    h = hashlib.sha256(b"the chair").hexdigest()
+    sc = space_content_media_name("sp-1", h, "397e.webp")
+    record = {
+        "post_id": "bzr-own",
+        "space_id": "sp-1",
+        "seller_user_id": "u-seller",
+        "mode": "fixed",
+        "title": "Chair",
+        "image_urls": ["api/media/397e.webp"],
+        "end_time": "2026-06-01T00:00:00+00:00",
+        "currency": "USD",
+        "status": "active",
+        "price": 1,
+    }
+    await _send(r, kp, "bazaar", [record])
+    held = replace(c.bazaar_listings[0], image_urls=("api/media/397e.webp",))
+
+    async def _held(post_id):
+        return held
+
+    r._bazaar_repo.get_listing = _held
+    await _send(
+        r,
+        kp,
+        "bazaar",
+        [
+            {
+                **record,
+                "image_urls": [f"api/media/{sc}"],
+                "files": {sc: {"h": h}},
+                "files_suite": "sha256",
+            }
+        ],
+        sync_id="sync-2",
+    )
+    assert c.bazaar_listings[-1].image_urls == ("api/media/397e.webp",)
 
 
 async def test_bazaar_listings(setup):

@@ -1134,10 +1134,19 @@ between asks, and a stale memo would prove nothing.
    a receiver reads an absent key as "keep what is held", so a deliverer
    dropping a field the signer cleared (a task's due date, its
    description) would otherwise apply a row nobody signed (re-review R1).
-   A verified file always takes its **content name** (`sc-…` from the
-   committed hash and extension), never a name our copy of the row already
-   shows: a deliverer naming the new cover after our old file would
-   otherwise keep the old picture (re-review R2). Every refused row of an
+   A verified file takes its **content name** (`sc-…` from the committed
+   hash and extension), never a name our copy of the row already shows
+   just because it is that name: a deliverer naming the new cover after our
+   old file would otherwise keep the old picture (re-review R2). The one
+   exception is decided by bytes, not names: a file our row shows whose
+   bytes, hashed here, are the committed hash and extension keeps its name
+   here (`SpaceMediaNamer.held_files`; only a name this household minted,
+   never a delivered `sd-` name) — the author's own upload, which the
+   host's copy calls by its content name. Re-pointed, the author's row named
+   a file it never held, so it fetched its own file whole from the host and
+   could no longer serve it. The same rule, through the same call
+   (`SpaceMediaNamer.localize_held`), names the files of every live event
+   and moderation release ([media.md](./media.md)). Every refused row of an
    answer is counted in one WARNING.
 5. Verified rows apply in stream order (lists before tasks, posts before
    comments and polls) through the normal receiver (`_apply`), one row at a
@@ -1354,7 +1363,7 @@ requester asks one member at a time):
 | Tampered row | its committed part does not hash to the listed leaf → refused (WARNING); the rest of the answer is kept |
 | A file reference rewritten (full URL, reserved `dm-` / `sg-` name, a `?query`) while the hash map keeps the leaf | refused: every file reference must be in the canonical local shape (re-review N1) |
 | A field the signer cleared, dropped from the row (absent reads as "keep") | applied as cleared: every committed field is applied, absent as `null` (re-review R1) |
-| A new file named after the one our copy already shows, or served under another extension | the content name of the committed hash is used, never a held name; the extension is committed with the hash (re-review R2) |
+| A new file named after the one our copy already shows, or served under another extension | the content name of the committed hash is used, never a held name; the extension is committed with the hash (re-review R2). A held name is kept only when the bytes stored under it hash to the committed hash with the committed extension — the committed file itself |
 | A row our receiver refuses, asked for again and again | remembered per page, not asked again; still missing in the status (re-review R3) |
 | A row the receiver refuses without an error (id held in another space, unbound tombstone id, newer words kept) | still missing: completeness is re-read from our rows after the apply (re-review N1) |
 | The page's archived copy of a task we hold live and edited since (or, as the owner, at all) | not applied: the live counterpart is the same row (re-review N2); a delete still wins |

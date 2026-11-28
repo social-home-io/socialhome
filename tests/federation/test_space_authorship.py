@@ -7,14 +7,16 @@ protocol-level proof (real app, real registry, table snapshots) lives in
 
 from __future__ import annotations
 
+import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
 from socialhome.domain.federation import FederationEvent, FederationEventType
+from socialhome.domain.file_hashes import space_content_media_name
 from socialhome.domain.space import (
     ContentAction,
     ModerationStatus,
@@ -26,7 +28,9 @@ from socialhome.domain.user import SYSTEM_AUTHOR
 from socialhome.federation.space_authorship import SpaceAuthorship
 from socialhome.repositories.space_remote_member_repo import SpaceRemoteMember
 from socialhome.services.inbound_media_store import space_direct_media_name
+from socialhome.services.media_file_hasher import MediaFileHasher
 from socialhome.services.space_media_names import SpaceMediaNamer
+from tests.federation.test_moderation_approval import POST_CREATE, POST_WIRE
 
 SPACE = "sp-1"
 HOST = "inst-host"
@@ -1393,20 +1397,22 @@ def _sd(origin: str, name: str) -> str:
         (_sd(HOST, "h.webp"), "api/media/h.webp"),
     ],
 )
-def test_a_releases_files_align_to_the_names_held_here(held_cover, released_cover):
+async def test_a_releases_files_align_to_the_names_held_here(
+    held_cover, released_cover
+):
     """Received files are named per delivering household, so the host and
     this household rarely spell one file the same: the comparison with the
     held item sees the name held here."""
     a = _mod_auth()
     a.attach_media_names(SpaceMediaNamer(own_instance_id="us"))
-    aligned = a._aligned_media(
+    aligned = await a._aligned_media(
         _cover_release(released_cover), SPACE, _cover_item(held_cover), None
     )
     assert aligned["cover_url"] == held_cover
     assert aligned["summary"] == "s"
 
 
-def test_a_releases_media_descriptor_is_not_compared_as_content():
+async def test_a_releases_media_descriptor_is_not_compared_as_content():
     """A link-joined household holding the item gets the release with its
     files' ``media_refs`` descriptor (its own copy, checked by the GFS
     fetcher) — never content the held item has, so never a mismatch."""
@@ -1414,16 +1420,109 @@ def test_a_releases_media_descriptor_is_not_compared_as_content():
     a.attach_media_names(SpaceMediaNamer(own_instance_id="us"))
     event = _cover_release(_sd(AUTHOR_HOUSE, "c.webp"))
     event.payload["media_refs"] = {"x.webp": {"blob_id": "b" * 64}}
-    aligned = a._aligned_media(
+    aligned = await a._aligned_media(
         event, SPACE, _cover_item(_sd(AUTHOR_HOUSE, "c.webp")), None
     )
     assert "media_refs" not in aligned
 
 
-def test_a_release_naming_another_file_is_not_aligned():
+async def test_a_release_of_our_own_hashed_file_aligns_to_its_upload_name(
+    tmp_path,
+):
+    """Our own people's submission: the item shows the cover under its
+    upload name, the host's release calls it by its content name with the
+    hash. The bytes held here are that hash, so the release matches the
+    item (it was refused as "does not match the item held here")."""
+    (tmp_path / "c.webp").write_bytes(b"our cover")
+    h = hashlib.sha256(b"our cover").hexdigest()
+    sc = space_content_media_name(SPACE, h, "c.webp")
+    a = _mod_auth()
+    a.attach_media_names(
+        SpaceMediaNamer(own_instance_id="us", files=MediaFileHasher(tmp_path))
+    )
+    event = _cover_release(f"api/media/{sc}")
+    event.payload["files"] = {sc: {"h": h}}
+    event.payload["files_suite"] = "sha256"
+    aligned = await a._aligned_media(
+        event, SPACE, _cover_item("api/media/c.webp"), None
+    )
+    assert aligned["cover_url"] == "api/media/c.webp"
+
+
+def _own_post_release(images, *, sender=HOST) -> FederationEvent:
+    """The host's release of our ``u-author``'s queued post (``item-1``)."""
+    return FederationEvent(
+        msg_id="m",
+        event_type=FederationEventType.SPACE_POST_CREATED,
+        from_instance=sender,
+        to_instance="us",
+        timestamp="2026-01-01T00:00:00+00:00",
+        payload={
+            **POST_WIRE,
+            "space_id": SPACE,
+            "author": "u-author",
+            "actor_user_id": "u-author",
+            "image_urls": list(images),
+            "moderation": dict(_APPROVAL),
+        },
+        space_id=SPACE,
+    )
+
+
+async def test_released_files_only_for_a_release_that_passes():
+    """A release of our own person's item that passes every check of
+    ``may_author_approved``: the files that item shows (their upload names
+    here), so the released row keeps them. Nothing for a claim that is no
+    such release — a plain member household's, another feature's item,
+    other content, a lapsed item, another household's person, no block."""
+    rows = [_seat(MOD_HOUSE, "u-mod", role="moderator"), _seat(OTHER_HOUSE, "u-o")]
+    item = _queued(
+        feature="posts", payload={**POST_CREATE, "image_urls": ["api/media/c.webp"]}
+    )
+
+    def auth(held, *, local=frozenset({"u-author"})):
+        return _mod_auth(
+            rows=rows,
+            local=local,
+            members={"u-author": "member"},
+            items={"item-1": held},
+        )
+
+    release = _own_post_release(["api/media/c.webp"])
+    assert await auth(item).released_files(release, SPACE, "p-1") == [
+        "api/media/c.webp"
+    ]
+    # Approve beats reject: a rejected item still takes the host's release.
+    rejected = replace(item, status=ModerationStatus.REJECTED)
+    assert await auth(rejected).released_files(release, SPACE, "p-1") == [
+        "api/media/c.webp"
+    ]
+    # A plain member household's claim is no release (Fable re-review I1:
+    # an OPEN-level edit naming our person's queued item got its files).
+    plain = _own_post_release(["api/media/c.webp"], sender=OTHER_HOUSE)
+    assert await auth(item).released_files(plain, SPACE, "p-1") == []
+    # Other content than the item proposed, or another feature's item.
+    other = _own_post_release(["api/media/x.webp"])
+    assert await auth(item).released_files(other, SPACE, "p-1") == []
+    assert await auth(_queued()).released_files(release, SPACE, "p-1") == []
+    # A lapsed item, another space, another household's person, no block.
+    expired = replace(item, status=ModerationStatus.EXPIRED)
+    assert await auth(expired).released_files(release, SPACE, "p-1") == []
+    assert await auth(item).released_files(release, "sp-other", "p-1") == []
+    assert (
+        await auth(item, local=frozenset()).released_files(release, SPACE, "p-1") == []
+    )
+    assert await auth(item).released_files(_cover_release("x"), SPACE, "p-1") == []
+    # A valid release, but the caller writes another row than the item's
+    # target (Fable re-check I1: a payload whose id keys disagree).
+    assert await auth(item).released_files(release, SPACE, "p-other") == []
+    assert await auth(item).released_files(release, SPACE, "") == []
+
+
+async def test_a_release_naming_another_file_is_not_aligned():
     a = _mod_auth()
     a.attach_media_names(SpaceMediaNamer(own_instance_id="us"))
-    aligned = a._aligned_media(
+    aligned = await a._aligned_media(
         _cover_release("api/media/swap.webp"),
         SPACE,
         _cover_item("api/media/c.webp"),

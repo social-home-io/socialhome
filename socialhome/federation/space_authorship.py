@@ -734,6 +734,44 @@ class SpaceAuthorship:
         )
         return False
 
+    async def released_files(
+        self, event: FederationEvent, space_id: str, row_id: str
+    ) -> list[str]:
+        """The files our own person's queued item shows, when *event* is a
+        release of that item that passes every check of
+        :meth:`may_author_approved` (judged for the item's submitter) AND
+        the row the caller writes (*row_id*) is the item's target — the
+        names this household holds them under (their own uploads), so the
+        released row keeps them (:meth:`SpaceMediaNamer.localize_held`)
+        instead of naming the host's copy. Anything else — no release
+        block, an item not held here, another household's person, a
+        release that does not pass (a plain member's claim, another
+        feature or content, a lapsed item), another row than the item's
+        (a payload whose id keys disagree): none."""
+        if MODERATION_BLOCK_KEY not in event.payload:
+            return []
+        approval = ModerationApproval.from_wire(event.payload.get(MODERATION_BLOCK_KEY))
+        if approval is None:
+            return []
+        item = await self._spaces.get_moderation_item(approval.item_id)
+        if (
+            item is None
+            or not item.feature
+            or not await self._is_local_user(item.submitted_by)
+        ):
+            return []
+        reason, released = await self._release_refusal(
+            event, space_id, item.submitted_by
+        )
+        if (
+            reason is not None
+            or released is None
+            or not row_id
+            or str((released.payload or {}).get("target_id") or "") != row_id
+        ):
+            return []
+        return feature_media_urls(released.feature, released.payload or {})
+
     async def _release_refusal(
         self, event: FederationEvent, space_id: str, author: str
     ) -> tuple[str | None, SpaceModerationItem | None]:
@@ -796,14 +834,14 @@ class SpaceAuthorship:
             or not item_matches_event(
                 item,
                 event.event_type,
-                self._aligned_media(event, space_id, item, held),
+                await self._aligned_media(event, space_id, item, held),
                 held=held,
             )
         ):
             return "it does not match the item held here", None
         return None, item
 
-    def _aligned_media(
+    async def _aligned_media(
         self,
         event: FederationEvent,
         space_id: str,
@@ -824,13 +862,16 @@ class SpaceAuthorship:
         ]
         origin = str(event.from_instance or "")
         urls = feature_media_urls(item.feature, payload)
-        names = self._media_names.localize(space_id, origin, urls, held=expected)
+        names = await self._media_names.localize_held(
+            space_id, origin, urls, held=expected
+        )
         # v_85 — a hashed file is held here under its content name (when
-        # the submission carried the hash) or under a sender-bound one:
-        # whichever the item shows.
+        # the submission carried the hash), under a sender-bound one, or —
+        # our own people's submission — under its upload name, whose bytes
+        # are the hash: whichever the item shows.
         hashes = parse_file_hashes(payload) if item.feature != "pages" else {}
         hashed = (
-            self._media_names.localize(
+            await self._media_names.localize_held(
                 space_id, origin, urls, held=expected, hashes=hashes
             )
             if hashes

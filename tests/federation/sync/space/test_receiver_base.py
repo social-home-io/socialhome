@@ -4,9 +4,12 @@ takes, who counts as the host, and the shared module helpers."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
+
+import pytest
 
 from socialhome.domain.federation import FederationEventType
 from socialhome.domain.file_hashes import space_content_media_name
@@ -21,6 +24,8 @@ from socialhome.federation.sync.space.receiver_base import (
     _parse_iso,
     _sync_event,
 )
+from socialhome.services.media_file_hasher import MediaFileHasher
+from socialhome.services.space_media_names import SpaceMediaNamer
 from tests.federation.sync.space.receiver_fakes import (
     _SYNC_REFS,
     _GfsMediaSink,
@@ -311,6 +316,125 @@ async def test_a_non_host_providers_hash_map_never_reaches_the_gfs_namer(
     )
     assert "p-n" in sink.hashes
     assert sink.hashes["p-n"] is None
+
+
+def _authors_file(tmp_path, data: bytes) -> tuple[str, str]:
+    """The author's own upload, held here under its upload name: that name
+    and the content name the host's copy of it has."""
+    (tmp_path / "397e.webp").write_bytes(data)
+    return "397e.webp", space_content_media_name(
+        "sp-1", hashlib.sha256(data).hexdigest(), "397e.webp"
+    )
+
+
+@pytest.mark.parametrize("verified", [False, True])
+async def test_the_authors_own_file_keeps_its_upload_name(setup, tmp_path, verified):
+    """The author's row names its file by its upload name; the host's
+    stream (or a row verified against a signed sync page) names the same
+    bytes by their content name. The row keeps the name the file has here —
+    re-pointed, it named a file this household does not hold, so the
+    missing-file sweep fetched the author's own file whole from the host and
+    the author could no longer serve it."""
+    r, c, kp = setup
+    r.attach_media_names(SpaceMediaNamer("us", files=MediaFileHasher(tmp_path)))
+    upload, sc = _authors_file(tmp_path, b"the author's video")
+    c.held_posts["p-own"] = Post(
+        id="p-own",
+        author="u-1",
+        type=PostType.IMAGE,
+        created_at=datetime(2026, 4, 18, tzinfo=UTC),
+        image_urls=(f"api/media/{upload}",),
+    )
+    record = {
+        "id": "p-own",
+        "author": "u-1",
+        "type": "image",
+        "image_urls": [f"api/media/{sc}"],
+        "files": {sc: {"h": hashlib.sha256(b"the author's video").hexdigest()}},
+        "files_suite": "sha256",
+    }
+    token = VERIFIED_ROW.set(("sp-1", "peer-a")) if verified else None
+    try:
+        await _send(r, kp, "posts", [record])
+    finally:
+        if token is not None:
+            VERIFIED_ROW.reset(token)
+    _sid, post = c.posts[-1]
+    assert post.image_urls == (f"api/media/{upload}",)
+
+
+async def test_a_held_file_with_other_bytes_takes_the_content_name(setup, tmp_path):
+    """R2: our old file is not the committed one when its bytes differ."""
+    r, c, kp = setup
+    r.attach_media_names(SpaceMediaNamer("us", files=MediaFileHasher(tmp_path)))
+    upload, _sc = _authors_file(tmp_path, b"old cover")
+    c.held_posts["p-old"] = Post(
+        id="p-old",
+        author="u-1",
+        type=PostType.IMAGE,
+        created_at=datetime(2026, 4, 18, tzinfo=UTC),
+        image_urls=(f"api/media/{upload}",),
+    )
+    new = hashlib.sha256(b"new cover").hexdigest()
+    token = VERIFIED_ROW.set(("sp-1", "peer-a"))
+    try:
+        await _send(
+            r,
+            kp,
+            "posts",
+            [
+                {
+                    "id": "p-old",
+                    "author": "u-1",
+                    "type": "image",
+                    "image_urls": [f"api/media/{upload}"],
+                    "files": {upload: {"h": new}},
+                    "files_suite": "sha256",
+                }
+            ],
+        )
+    finally:
+        VERIFIED_ROW.reset(token)
+    _sid, post = c.posts[-1]
+    assert post.image_urls == (_content(upload, new),)
+
+
+async def test_a_held_file_kept_by_its_bytes_takes_no_gfs_name(setup, tmp_path):
+    """A described file this household holds with the committed bytes keeps
+    its name here — the GFS namer never re-points it to fetch it again."""
+    r, c, kp = setup
+    r.attach_media_names(SpaceMediaNamer("us", files=MediaFileHasher(tmp_path)))
+    sink = _GfsMediaSink()
+    r.attach_gfs_media(sink)
+    upload, sc = _authors_file(tmp_path, b"the author's picture")
+    c.held_posts["p-g"] = Post(
+        id="p-g",
+        author="u-1",
+        type=PostType.IMAGE,
+        created_at=datetime(2026, 4, 18, tzinfo=UTC),
+        image_urls=(f"api/media/{upload}",),
+    )
+    await _send(
+        r,
+        kp,
+        "posts",
+        [
+            {
+                "id": "p-g",
+                "author": "u-1",
+                "type": "image",
+                "image_urls": [f"api/media/{sc}"],
+                "media_refs": {sc: _SYNC_REFS["a.webp"]},
+                "files": {
+                    sc: {"h": hashlib.sha256(b"the author's picture").hexdigest()}
+                },
+                "files_suite": "sha256",
+            }
+        ],
+    )
+    _sid, post = c.posts[-1]
+    assert post.image_urls == (f"api/media/{upload}",)
+    assert sink.kept == []
 
 
 # ─── Direct helpers ──────────────────────────────────────────────────

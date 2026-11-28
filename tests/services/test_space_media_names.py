@@ -97,6 +97,143 @@ def test_a_verified_rows_hashed_file_always_takes_its_content_name():
     )
 
 
+class _Hashes:
+    """``MediaFileHasher.hash_name`` over a fixed table (name → hash)."""
+
+    def __init__(self, table: dict[str, str]) -> None:
+        self.table = table
+        self.asked: list[str] = []
+
+    async def hash_name(self, name: str) -> FileHash | None:
+        self.asked.append(name)
+        h = self.table.get(name)
+        return FileHash(h) if h is not None else None
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_a_held_file_with_the_committed_bytes_keeps_its_name(verified):
+    """The author's own row: the host names the author's file by its content
+    name, the author holds it under its upload name. When those bytes hash
+    to the committed hash, the row keeps the name the file has here — a
+    verified row too (R2 is about the content, never the name)."""
+    namer = SpaceMediaNamer(own_instance_id=lambda: "us")
+    h = FileHash("ab" * 32)
+    sc = space_content_media_name(SP, h.h, "397e.webm")
+    loc = namer.localize(
+        SP,
+        "host",
+        [f"api/media/{sc}"],
+        held=["api/media/397e.webm"],
+        hashes={sc: h},
+        held_content={sc: "397e.webm"},
+        verified=verified,
+    )
+    assert loc.url(f"api/media/{sc}") == "api/media/397e.webm"
+
+
+def test_a_held_file_with_other_bytes_never_wins_over_the_committed_hash():
+    """R2 still holds: a held file whose bytes are another hash (our old
+    cover) is not the committed file — the content name wins."""
+    namer = SpaceMediaNamer(own_instance_id=lambda: "us")
+    new, old = FileHash("ab" * 32), FileHash("cd" * 32)
+    loc = namer.localize(
+        SP,
+        "hh-w",
+        ["api/media/old.webp"],
+        held=["api/media/old.webp"],
+        hashes={"old.webp": new},
+        held_content={space_content_media_name(SP, old.h, "old.webp"): "old.webp"},
+        verified=True,
+    )
+    assert loc.url("api/media/old.webp") == (
+        "api/media/" + space_content_media_name(SP, new.h, "old.webp")
+    )
+
+
+async def test_held_files_maps_the_held_bytes_the_item_commits():
+    h, other = "ab" * 32, "cd" * 32
+    sc = space_content_media_name(SP, h, "397e.webm")
+    files = _Hashes({"397e.webm": h, "old.webp": other})
+    namer = SpaceMediaNamer(own_instance_id=lambda: "us", files=files)
+    got = await namer.held_files(
+        SP,
+        ["api/media/397e.webm", "api/media/old.webp", "api/media/dm-x.webp", None],
+        {sc: FileHash(h), "n.webp": FileHash("ee" * 32)},
+    )
+    assert got == {sc: "397e.webm"}
+    # A reserved name is never hashed (another receiving path owns it).
+    assert "dm-x.webp" not in files.asked
+    # Another extension is another file (R2: the extension is committed).
+    assert await namer.held_files(SP, ["api/media/397e.webp"], {sc: FileHash(h)}) == {}
+
+
+async def test_held_files_hashes_nothing_it_does_not_need():
+    h = "ab" * 32
+    sc = space_content_media_name(SP, h, "a.webp")
+    files = _Hashes({"a.webp": h})
+    namer = SpaceMediaNamer(files=files)
+    # No map, nothing held, or the row already shows the content name.
+    assert await namer.held_files(SP, ["api/media/a.webp"], None) == {}
+    assert await namer.held_files(SP, [], {sc: FileHash(h)}) == {}
+    assert await namer.held_files(SP, [f"api/media/{sc}"], {sc: FileHash(h)}) == {}
+    assert files.asked == []
+    # A file missing here is no match.
+    assert await namer.held_files(SP, ["api/media/b.webp"], {sc: FileHash(h)}) == {}
+    # No hasher wired: nothing (the usual rules).
+    assert (
+        await SpaceMediaNamer().held_files(SP, ["api/media/a.webp"], {sc: FileHash(h)})
+        == {}
+    )
+
+
+async def test_localize_held_is_the_one_path_with_the_gfs_names_on_top():
+    """Every receiver names files through ``localize_held``: a held file with
+    the committed bytes keeps its name and is never offered to the GFS
+    namer; the other files are, and its names take precedence."""
+    h = "ab" * 32
+    sc = space_content_media_name(SP, h, "397e.webp")
+    namer = SpaceMediaNamer(own_instance_id="us", files=_Hashes({"397e.webp": h}))
+    offered: list[list[str]] = []
+
+    async def gfs(urls: list[str]) -> SpaceMediaLocalization:
+        offered.append(urls)
+        return SpaceMediaLocalization(names={"new.webp": "sg-new.webp"})
+
+    loc = await namer.localize_held(
+        SP,
+        "hh-w",
+        [f"api/media/{sc}", "api/media/new.webp", None],
+        held=["api/media/397e.webp"],
+        hashes={sc: FileHash(h)},
+        gfs=gfs,
+    )
+    assert offered == [["api/media/new.webp"]]
+    assert loc.url(f"api/media/{sc}") == "api/media/397e.webp"
+    assert loc.url("api/media/new.webp") == "api/media/sg-new.webp"
+    # Without a GFS namer: the direct names alone.
+    direct = await namer.localize_held(
+        SP,
+        "hh-w",
+        [f"api/media/{sc}"],
+        held=["api/media/397e.webp"],
+        hashes={sc: FileHash(h)},
+    )
+    assert direct.url(f"api/media/{sc}") == "api/media/397e.webp"
+
+
+async def test_held_files_never_keeps_a_name_another_household_delivered():
+    """An ``sd-`` file is bytes a household delivered, which that household
+    alone could refill under that name: a verified row never keeps one by
+    its bytes — only a name this household minted (its own upload)."""
+    h = "ab" * 32
+    held = sd("hh-a", "f.webp")
+    sc = space_content_media_name(SP, h, held)
+    files = _Hashes({held: h})
+    namer = SpaceMediaNamer(own_instance_id=lambda: "us", files=files)
+    assert await namer.held_files(SP, [f"api/media/{held}"], {sc: FileHash(h)}) == {}
+    assert files.asked == []
+
+
 def test_a_held_row_keeps_the_file_it_has():
     """The same file under the name it has here: verbatim (a relay of a file
     from the same origin), the sender's own name mapped, or our own file as
