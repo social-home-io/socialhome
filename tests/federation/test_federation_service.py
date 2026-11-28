@@ -3256,8 +3256,7 @@ async def test_a_proven_inbox_that_is_busy_or_down_keeps_its_address(status):
     p.cap.https_ok, p.cap.https_fail_status = False, status
     assert await _direct_send(p) == "gfs_relay"
     assert p.svc_a._web_addresses.get(p.b_id) == ANNOUNCED
-    # Re-announcing the same address keeps it proven; a new one is not.
-    assert p.svc_a._web_addresses.proven(p.b_id)
+    assert p.svc_a._web_addresses.proven(p.b_id, ANNOUNCED)
 
 
 @pytest.mark.asyncio

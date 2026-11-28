@@ -75,6 +75,9 @@ def test_the_https_port_or_an_unprivileged_one_is_taken(port):
         "https://home.example.org/federation/inbox/x?a=b",
         "https://home.example.org/x/../../admin",
         "https://home.example.org/federation/./inbox/x",
+        # Round-5 re-review M5: dot segments in the form the client sends.
+        "https://home.example.org/x/%2e%2e/%2E%2e/admin",
+        "https://home.example.org/a/%2e/b/inbox",
         # Round-5 M-d: deprecated IPv6 site-local.
         "https://[fec0::1]/federation/inbox/x",
         "",
@@ -417,14 +420,54 @@ def test_an_address_is_proven_until_it_changes():
     now = [0.0]
     store = WebAddresses(clock=lambda: now[0])
     assert store.note("seat-a", GOOD)
-    assert not store.proven("seat-a")
+    assert not store.proven("seat-a", GOOD)
     store.prove("seat-a", GOOD)
-    assert store.proven("seat-a")
-    assert store.note("seat-a", GOOD) and store.proven("seat-a")
+    assert store.proven("seat-a", GOOD)
+    assert store.note("seat-a", GOOD) and store.proven("seat-a", GOOD)
     # A proof for an address that is no longer the household's counts nothing.
     now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
     other = "https://other.example.org/federation/inbox/x"
     assert store.note("seat-a", other)
-    assert not store.proven("seat-a")
+    assert not store.proven("seat-a", other)
     store.prove("seat-a", GOOD)
-    assert not store.proven("seat-a")
+    assert not store.proven("seat-a", other)
+
+
+def test_proven_is_judged_for_the_address_that_answered():
+    """Round-5 re-review M1: a late answer from an old address is judged by
+    that address, not by the household's newer, proven one."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", GOOD)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    store.prove("seat-a", other)
+    assert store.proven("seat-a", other)
+    assert not store.proven("seat-a", GOOD)
+
+
+def test_a_late_refusal_of_an_old_address_keeps_the_current_one():
+    """Round-5 re-review M2."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", GOOD)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    store.prove("seat-a", other)
+    store.refuse("seat-a", GOOD)
+    assert store.get("seat-a") == other
+    assert not store.note("seat-a", GOOD)
+
+
+def test_a_valid_receipt_lifts_a_refusal_of_that_address():
+    """Round-5 re-review M3: a concurrent send refused the address, then a
+    receipt from it lands — the receipt is the proof."""
+    store = WebAddresses(clock=lambda: 0.0)
+    assert store.note("seat-a", GOOD)
+    store.refuse("seat-a", GOOD)
+    store.prove("seat-a", GOOD)
+    # Taken again at the household's next announcement (every direct
+    # request carries it), not refused for an hour.
+    assert store.note("seat-a", GOOD)

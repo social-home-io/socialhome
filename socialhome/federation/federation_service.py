@@ -4235,13 +4235,15 @@ class FederationService:
                 answer,
                 session_key,
                 str(header.get("msg_id", "")),
-                proven=self._web_addresses.proven(instance.id),
+                proven=self._web_addresses.proven(instance.id, web_address),
             ):
                 # I3: a 2xx proves nothing — only the inbox holding our
                 # pair key answers with a receipt; a 4xx (round-4 M2: what
                 # most endpoints that are no inbox answer) proves nothing
-                # either. Not the household's: never POSTed there again;
-                # the relay takes this chunk.
+                # either, and an address that never proved itself is
+                # refused on ANY other answer (round-5 I1). Not the
+                # household's: never POSTed there again; the relay takes
+                # this chunk.
                 log.warning(
                     "web address of %s answered without proving the "
                     "household — refused, its media takes the relay",

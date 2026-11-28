@@ -1733,8 +1733,8 @@ address. The owner changed that for feature parity with paired households:
   the pair's session key (`web_receipt`). An address that has not proven
   itself yet is refused for that household on any other answer; a proven
   one on a 2xx without it or a 4xx other than 429. Its media then takes
-  the relay — one POST that proved nothing per household per minute at
-  most, so no household can aim another's media at a third party. Only
+  the relay — one POST that proved nothing per household per minute
+  (plus the few already in flight when it answers), so no household can aim another's media at a third party. Only
   port 443 or an unprivileged one (≥ 1024) is taken, with no query. A
   household on a LAN or `http://` address announces
   nothing (its answers take the relay). What the holder learns is the

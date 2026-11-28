@@ -72,7 +72,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
@@ -253,7 +253,17 @@ def check_web_address(url: object) -> str:
         raise _refuse("an inbox address has no fragment")
     if "?" in url:
         raise _refuse("an inbox address has no query")
-    if any(seg in (".", "..") for seg in parts.path.split("/")):
+    try:
+        sent_path = URL(url).path
+    except ValueError as exc:
+        raise _refuse("unreadable path") from exc
+    # Re-review M5: judged in the form the client sends too (``%2e%2e``
+    # decodes to a dot segment that yarl resolves away).
+    if any(
+        seg in (".", "..")
+        for path in (parts.path, sent_path)
+        for seg in path.split("/")
+    ) or sent_path.rstrip("/") != unquote(parts.path).rstrip("/"):
         raise _refuse("an inbox address has no dot segments")
     try:
         port = parts.port
@@ -427,16 +437,25 @@ class WebAddresses:
             return None
         return str(entry[0])
 
-    def proven(self, instance_id: str) -> bool:
-        """Whether *instance_id*'s current address has answered with a valid
-        receipt (round-5 I1): only then is a busy or down answer backed off
-        rather than refused."""
+    def proven(self, instance_id: str, address: str) -> bool:
+        """Whether *address* — the one a POST went to, still *instance_id*'s
+        current address — has answered with a valid receipt (round-5 I1;
+        re-review M1: a late answer from an old address is judged by that
+        address): only then is a busy or down answer backed off rather than
+        refused."""
         entry = self._entries.get(instance_id)
-        return entry is not None and bool(entry[3])
+        return entry is not None and entry[0] == address and bool(entry[3])
 
     def prove(self, instance_id: str, address: str) -> None:
-        """*address* answered with a valid receipt for *instance_id* — if it
-        is still that household's address."""
+        """*address* answered with a valid receipt for *instance_id*. The
+        receipt is the proof, so it also lifts a refusal of that address a
+        concurrent send's failure just recorded (re-review M3); the address
+        is marked proven if it is still that household's."""
+        refused = self._refused.get(instance_id)
+        if refused is not None:
+            refused.pop(address, None)
+            if not refused:
+                self._refused.pop(instance_id, None)
         entry = self._entries.get(instance_id)
         if entry is not None and entry[0] == address:
             entry[3] = True
@@ -450,7 +469,11 @@ class WebAddresses:
         :data:`WEB_ADDRESS_TTL_S`, and take no other address from that
         household for :data:`WEB_ADDRESS_MIN_CHANGE_S` — so a household
         can aim at most one unproven POST a minute at someone else."""
-        self._entries.pop(instance_id, None)
+        entry = self._entries.get(instance_id)
+        if entry is not None and entry[0] == address:
+            # Re-review M2: a late failure of an old address leaves the
+            # household's current one alone.
+            self._entries.pop(instance_id, None)
         refused = self._refused.setdefault(instance_id, OrderedDict())
         refused.pop(address, None)
         refused[address] = self._clock()

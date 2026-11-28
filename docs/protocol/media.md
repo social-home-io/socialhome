@@ -1291,8 +1291,9 @@ one, an error status, a timeout) refuses it; after that, a 2xx without a
 valid receipt or a 4xx other than 429 does. A refused address is refused for it (each
 such address for an hour, up to 8 per household; no other address for a
 minute), that chunk and the rest take the relay, and nothing marks the
-household reachable — at most one POST that proved nothing (≤ 528 KiB) per
-household per minute. A proven address answering 429, a 5xx or nothing is
+household reachable — one POST that proved nothing (≤ 528 KiB) per
+household per minute, plus the few sends already in flight to that address
+when the first answer comes (at most 2 pieces and the outbox's chunks). A proven address answering 429, a 5xx or nothing is
 a busy or down inbox: backed off like any HTTPS media leg, not refused. A household whose own
 address is `http://` or on a LAN announces nothing (its answers take the
 relay). Paired households keep their pairing's inbox URL.
@@ -1329,7 +1330,7 @@ pieces, a resume's files — is charged to ONE direct upload budget
   with no backoff;
 - **the relay leg** is paced to the GFS's media budget (1 MiB/s, under its
   64 MiB a minute per address) and a 429 is retried every 3 s, both within
-  20 s per chunk — under the reader's 75 s wait between chunks (90 s for a piece's first chunk, which may follow the holder's describe pass). A handshake's OFFER
+  20 s per chunk — under the reader's 75 s wait between chunks (90 s for a piece's first chunk, which may follow the holder's describe pass). A GFS that stalls the last relay POST itself (its 60 s timeout) can still outlast that wait; the reader then backs that holder off and asks the next one. A handshake's OFFER
   the GFS throttled is dropped (best effort, [push-relay.md](push-relay.md)):
   no link comes up that round, so the media stays on the relay leg until
   the next send dials again;
