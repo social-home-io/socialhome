@@ -3823,9 +3823,11 @@ async def test_n8_a_replaced_connection_announces_the_link_down():
 class _MediaInbox:
     def __init__(self) -> None:
         self.urls: list[str] = []
+        self.receipts_asked: list[bool] = []
 
-    async def send_media(self, *, instance, body):
+    async def send_media(self, *, instance, body, want_receipt=False):
         self.urls.append(instance.remote_inbox_url)
+        self.receipts_asked.append(want_receipt)
         return MediaPostResult(ok=True, status_code=200)
 
 
@@ -3855,6 +3857,8 @@ async def test_a_web_address_goes_through_the_guarded_client_without_a_dial():
         instance=seat, header_dict={"msg_id": "m"}, payload_bytes=b"x", web_address=url
     )
     assert answer.ok and guarded.urls == [url] and plain.urls == []
+    # I3: the answer's receipt is read — it proves the address.
+    assert guarded.receipts_asked == [True]
     assert not t.has_peer("seat-1") and signal.events == []
 
 

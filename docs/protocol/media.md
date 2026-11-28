@@ -1268,7 +1268,18 @@ private, loopback, link-local, CGNAT, multicast, reserved or unspecified
 address (also inside IPv4-mapped / NAT64 / 6to4 / Teredo IPv6), so
 rebinding and redirects to internal names fail; at most one same-host
 redirect; the inbox timeout and body cap; a household may move its address
-at most once a minute; at most 1 024 kept. A household whose own address
+at most once a minute; at most 1 024 kept. The URL must be plain ASCII in
+the form the client connects to (IDNA names; no Unicode digits or dots, no
+numeric IPv4 shorthand), and the connector's socket factory refuses any
+non-public address at connect time, IP literals included. **Ownership
+proof:** a 2xx proves nothing, so the inbox answers every validated binary
+body with a `web_receipt` — HMAC-SHA256 over the envelope's `msg_id` under
+an HKDF subkey of the pair's session key (suite `hkdf-sha256+hmac-sha256`,
+[crypto.md](../crypto.md)). The holder uses an announced address only while
+its receipts check; one that cannot prove the household is refused for it
+(an hour; no other address for a minute), that chunk and the rest take the
+relay, and nothing marks the household reachable — at most one unproven
+POST (≤ 528 KiB) per household per minute. A household whose own address
 is `http://` or on a LAN announces nothing (its answers take the relay).
 Paired households keep their pairing's inbox URL.
 

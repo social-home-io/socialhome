@@ -10,10 +10,16 @@ import pytest
 
 from socialhome.federation import web_address as mod
 from socialhome.federation.web_address import (
+    RECEIPT_SUITE_HMAC_SHA256,
+    SUPPORTED_RECEIPT_SUITES,
     PublicOnlyResolver,
+    UnsupportedReceiptSuite,
     WebAddresses,
     check_web_address,
+    check_web_receipt,
     is_public_ip,
+    parse_web_receipt,
+    web_receipt,
 )
 from socialhome.peer_url import InvalidPeerUrlError
 
@@ -287,3 +293,65 @@ def test_forget_drops_an_address():
     store.note("seat-a", GOOD)
     store.forget("seat-a")
     assert store.get("seat-a") is None
+
+
+# ── Ownership proof (Fable round 3, I3) ─────────────────────────────────
+
+KEY = bytes(range(32))
+
+
+def test_a_receipt_proves_the_pair_key_over_that_envelope():
+    receipt = web_receipt(KEY, "msg-1")
+    assert receipt["suite"] == RECEIPT_SUITE_HMAC_SHA256
+    assert RECEIPT_SUITE_HMAC_SHA256 in SUPPORTED_RECEIPT_SUITES
+    assert check_web_receipt(KEY, "msg-1", receipt)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        {},
+        "yes",
+        {"suite": RECEIPT_SUITE_HMAC_SHA256},
+        {"suite": RECEIPT_SUITE_HMAC_SHA256, "mac": 42},
+        {"suite": RECEIPT_SUITE_HMAC_SHA256, "mac": "not-base64!"},
+        {"mac": "AAAA"},  # no suite: never a default
+    ],
+)
+def test_anything_but_a_receipt_proves_nothing(answer):
+    assert not check_web_receipt(KEY, "msg-1", answer)
+
+
+def test_a_receipt_for_another_key_or_envelope_proves_nothing():
+    receipt = web_receipt(KEY, "msg-1")
+    assert not check_web_receipt(bytes(32), "msg-1", receipt)
+    assert not check_web_receipt(KEY, "msg-2", receipt)
+
+
+def test_an_unknown_receipt_suite_is_refused():
+    receipt = {**web_receipt(KEY, "msg-1"), "suite": "hmac-sha3"}
+    with pytest.raises(UnsupportedReceiptSuite):
+        parse_web_receipt(receipt)
+    assert not check_web_receipt(KEY, "msg-1", receipt)
+
+
+def test_a_refused_address_is_not_taken_again_and_bounds_changes():
+    """An address that answered without proof is refused for that
+    household for the address's lifetime, and a new one waits the change
+    gap — one unproven POST per household per minute at most."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    assert store.note("seat-a", GOOD)
+    store.refuse("seat-a", GOOD)
+    assert store.get("seat-a") is None
+    assert not store.note("seat-a", GOOD)
+    other = "https://other.example.org/federation/inbox/x"
+    assert not store.note("seat-a", other)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    assert not store.note("seat-b", "x") and store.note("seat-b", GOOD)
+    now[0] += mod.WEB_ADDRESS_TTL_S
+    store.refuse("seat-a", other)
+    now[0] += mod.WEB_ADDRESS_TTL_S + 1
+    assert store.note("seat-a", other)

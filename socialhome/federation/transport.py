@@ -74,7 +74,12 @@ from .media_envelope import (
     encode_media_body,
 )
 from .media_https_backoff import MediaPostResult
-from .web_address import WEB_ADDRESS_TIMEOUT_S, WebAddressSession, check_web_address
+from .web_address import (
+    WEB_ADDRESS_TIMEOUT_S,
+    WEB_RECEIPT_FIELD,
+    WebAddressSession,
+    check_web_address,
+)
 
 if TYPE_CHECKING:
     from ..infrastructure.event_bus import EventBus
@@ -178,7 +183,7 @@ class HttpsInboxTransport:
         error returns ``(False, None)`` so the caller can record a failure
         and enqueue for retry.
         """
-        ok, status, _retry_after = await self._post(
+        ok, status, _retry_after, _receipt = await self._post(
             instance, held_is_ok=True, json=envelope_dict
         )
         return ok, status
@@ -188,15 +193,19 @@ class HttpsInboxTransport:
         *,
         instance: RemoteInstance,
         body: bytes,
+        want_receipt: bool = False,
     ) -> MediaPostResult:
         """POST one binary media body (proto v_81) to the peer's inbox URL —
         the same URL as :meth:`send`, whatever sits in front of it (Home
         Assistant's inbox relay forwards the bytes as they are). Raw bytes,
         no JSON, no base64; the receiver recognises the body by its magic.
         Never raises; the status (``None`` without an answer) and a 429's
-        ``Retry-After`` feed the sender's per-peer backoff."""
-        ok, status, retry_after = await self._post(
+        ``Retry-After`` feed the sender's per-peer backoff. *want_receipt*:
+        read the 2xx answer's ``web_receipt`` (an announced web address,
+        I3)."""
+        ok, status, retry_after, receipt = await self._post(
             instance,
+            want_receipt=want_receipt,
             data=body,
             headers={"Content-Type": MEDIA_HTTPS_CONTENT_TYPE},
         )
@@ -204,6 +213,7 @@ class HttpsInboxTransport:
             ok=ok,
             status_code=status,
             retry_after_s=_retry_after_s(retry_after) if status == 429 else None,
+            receipt=receipt,
         )
 
     async def _post(
@@ -211,12 +221,15 @@ class HttpsInboxTransport:
         instance: RemoteInstance,
         *,
         held_is_ok: bool = False,
+        want_receipt: bool = False,
         **kwargs: Any,
-    ) -> tuple[bool, int | None, str | None]:
-        """``(ok, status, Retry-After header)``; ``(False, None, None)`` on
-        any error. *held_is_ok*: the peer's "I already hold this envelope"
-        answer counts as ``ok`` (JSON envelopes only — a media body whose
-        chunk was refused has burnt its ``msg_id`` without being held)."""
+    ) -> tuple[bool, int | None, str | None, object]:
+        """``(ok, status, Retry-After header, receipt)``; ``(False, None,
+        None, None)`` on any error. *held_is_ok*: the peer's "I already
+        hold this envelope" answer counts as ``ok`` (JSON envelopes only — a
+        media body whose chunk was refused has burnt its ``msg_id`` without
+        being held). *want_receipt*: the 2xx answer's ``web_receipt``
+        (at most :data:`_RECEIPT_ANSWER_MAX_BYTES` read), else ``None``."""
         try:
             client = await self._client_once()
             async with post_to_peer(
@@ -230,7 +243,12 @@ class HttpsInboxTransport:
                 ok = 200 <= status < 300 or (
                     held_is_ok and await inbox_holds_envelope(resp)
                 )
-                return ok, status, retry_after
+                receipt = None
+                if want_receipt and 200 <= status < 300:
+                    receipt = _answer_receipt(
+                        await resp.content.read(_RECEIPT_ANSWER_MAX_BYTES)
+                    )
+                return ok, status, retry_after, receipt
         except _PEER_UNREACHABLE_ERRORS as exc:
             # The peer is down, unreachable or slow — ordinary operation
             # for a household that is offline: the caller marks it
@@ -246,7 +264,7 @@ class HttpsInboxTransport:
                 instance.id,
                 describe_exception(exc),
             )
-            return False, None, None
+            return False, None, None, None
         except Exception as exc:
             # Anything else is a fault on OUR side (a bad envelope, a
             # client-factory bug) — keep the traceback for it.
@@ -256,7 +274,20 @@ class HttpsInboxTransport:
                 describe_exception(exc),
                 exc_info=True,
             )
-            return False, None, None
+            return False, None, None, None
+
+
+#: The most of an inbox's 2xx answer read for its receipt (I3).
+_RECEIPT_ANSWER_MAX_BYTES: int = 4096
+
+
+def _answer_receipt(body: bytes) -> object:
+    """The ``web_receipt`` of an inbox's JSON answer, or ``None``."""
+    try:
+        answer = orjson.loads(body)
+    except orjson.JSONDecodeError:
+        return None
+    return answer.get(WEB_RECEIPT_FIELD) if isinstance(answer, dict) else None
 
 
 def _retry_after_s(value: str | None) -> float | None:
@@ -2614,6 +2645,7 @@ class FederationTransport:
             return await self._web_inbox.send_media(
                 instance=replace(instance, remote_inbox_url=web_address),
                 body=body,
+                want_receipt=True,
             )
         if self._peers.get(instance.id) is None and not self._rtc_suppressed(
             instance.id

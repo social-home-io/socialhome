@@ -37,6 +37,14 @@ test_web_address.py``):
   (:func:`public_socket`) refuses to open a socket towards any
   non-public address, so nothing can skip the resolver. Redirects are followed at most once and only on the
   same host (:func:`~socialhome.peer_http.post_to_peer`).
+* **Proven.** Answering 2xx proves nothing (any web server does): the
+  inbox answers a binary media body with a :func:`web_receipt` — a MAC
+  over the envelope's ``msg_id`` under the pair's session key, suite
+  tagged — and the holder keeps using the address only while the receipt
+  checks (:func:`check_web_receipt`). An address that cannot prove the
+  household is refused for it (:meth:`WebAddresses.refuse`); that chunk
+  and the rest go over the relay, and nothing marks the household
+  reachable. At most one unproven POST per household per minute.
 * **Bounded.** The POST has the inbox timeout and the media body cap
   (``HTTPS_MEDIA_MAX_BODY_BYTES``); a household may change its address at
   most once per :data:`WEB_ADDRESS_MIN_CHANGE_S`; at most
@@ -45,6 +53,10 @@ test_web_address.py``):
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import hmac
 import ipaddress
 import logging
 import re
@@ -58,6 +70,8 @@ from urllib.parse import urlsplit
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from yarl import URL
 
 from ..peer_url import InvalidPeerUrlError, validate_peer_url
@@ -77,9 +91,69 @@ MAX_WEB_ADDRESSES: int = 1024
 #: One POST to an announced address may take this long.
 WEB_ADDRESS_TIMEOUT_S: float = 15.0
 
+#: The inbox answer's field proving it holds the pair's key (I3).
+WEB_RECEIPT_FIELD: str = "web_receipt"
+#: HKDF-SHA256 of the pair's directional session key (the key the sender
+#: seals the chunk under), then HMAC-SHA256 over the envelope's msg_id.
+RECEIPT_SUITE_HMAC_SHA256: str = "hkdf-sha256+hmac-sha256"
+SUPPORTED_RECEIPT_SUITES: frozenset[str] = frozenset({RECEIPT_SUITE_HMAC_SHA256})
+_RECEIPT_INFO: bytes = b"socialhome/web-address-receipt/v1"
+
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 _NUMERIC_LABEL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)", re.IGNORECASE)
+
+
+class UnsupportedReceiptSuite(ValueError):
+    """A web receipt names a suite this household does not know."""
+
+
+def _receipt_mac(session_key: bytes, msg_id: str) -> bytes:
+    subkey = HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=None, info=_RECEIPT_INFO
+    ).derive(session_key)
+    return hmac.new(subkey, msg_id.encode("utf-8"), hashlib.sha256).digest()
+
+
+def web_receipt(session_key: bytes, msg_id: str) -> dict[str, str]:
+    """What an inbox answers a binary media body with once it validated
+    and opened it (Fable round 3, I3): a MAC over the envelope's *msg_id*
+    under the pair's session key — which only the household the envelope
+    was sealed for holds. The sender requires it before it trusts an
+    announced web address (:func:`check_web_receipt`)."""
+    mac = _receipt_mac(session_key, msg_id)
+    return {
+        "suite": RECEIPT_SUITE_HMAC_SHA256,
+        "mac": base64.urlsafe_b64encode(mac).decode("ascii").rstrip("="),
+    }
+
+
+def parse_web_receipt(answer: object) -> bytes:
+    """The MAC of a receipt; :class:`UnsupportedReceiptSuite` for an
+    unknown or missing suite (never a default), :class:`ValueError` /
+    :class:`TypeError` for anything malformed."""
+    if not isinstance(answer, dict):
+        raise TypeError("no receipt")
+    suite = answer.get("suite")
+    if suite not in SUPPORTED_RECEIPT_SUITES:
+        raise UnsupportedReceiptSuite(f"receipt suite {suite!r}")
+    mac = answer.get("mac")
+    if not isinstance(mac, str) or len(mac) > 64:
+        raise ValueError("bad receipt")
+    try:
+        return base64.urlsafe_b64decode(mac + "=" * (-len(mac) % 4))
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("bad receipt") from exc
+
+
+def check_web_receipt(session_key: bytes, msg_id: str, answer: object) -> bool:
+    """Whether *answer* proves the inbox that took the envelope *msg_id*
+    holds *session_key* (the key the sender sealed it under)."""
+    try:
+        mac = parse_web_receipt(answer)
+    except ValueError, TypeError:
+        return False
+    return hmac.compare_digest(mac, _receipt_mac(session_key, msg_id))
 
 
 def _refuse(message: str) -> InvalidPeerUrlError:
@@ -261,12 +335,14 @@ class WebAddressSession:
 class WebAddresses:
     """Web addresses households announced for themselves, in memory."""
 
-    __slots__ = ("_clock", "_entries")
+    __slots__ = ("_clock", "_entries", "_refused")
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         #: household → [address, announced at, last changed at].
         self._entries: OrderedDict[str, list[Any]] = OrderedDict()
+        #: household → (address that could not prove it, refused at) — I3.
+        self._refused: OrderedDict[str, tuple[str, float]] = OrderedDict()
 
     def note(self, instance_id: str, url: object) -> bool:
         """Keep *url* as *instance_id*'s web address — the caller proved the
@@ -278,6 +354,17 @@ class WebAddresses:
             log.info("web address from %s refused: %s", instance_id, exc)
             return False
         now = self._clock()
+        refused = self._refused.get(instance_id)
+        if refused is not None:
+            if now - refused[1] > WEB_ADDRESS_TTL_S:
+                self._refused.pop(instance_id, None)
+            elif address == refused[0] or now - refused[1] < WEB_ADDRESS_MIN_CHANGE_S:
+                log.info(
+                    "web address from %s: refused (an address of it could "
+                    "not prove the household)",
+                    instance_id,
+                )
+                return False
         entry = self._entries.get(instance_id)
         if entry is not None and entry[0] != address:
             if now - entry[2] < WEB_ADDRESS_MIN_CHANGE_S:
@@ -310,19 +397,38 @@ class WebAddresses:
     def forget(self, instance_id: str) -> None:
         self._entries.pop(instance_id, None)
 
+    def refuse(self, instance_id: str, address: str) -> None:
+        """*address* answered without proving it is *instance_id*'s inbox
+        (no valid :func:`web_receipt`): drop it, refuse it for
+        :data:`WEB_ADDRESS_TTL_S`, and take no other address from that
+        household for :data:`WEB_ADDRESS_MIN_CHANGE_S` — so a household
+        can aim at most one unproven POST a minute at someone else."""
+        self._entries.pop(instance_id, None)
+        self._refused[instance_id] = (address, self._clock())
+        self._refused.move_to_end(instance_id)
+        while len(self._refused) > MAX_WEB_ADDRESSES:
+            self._refused.popitem(last=False)
+
 
 __all__ = [
     "MAX_WEB_ADDRESSES",
     "MAX_WEB_ADDRESS_CHARS",
+    "RECEIPT_SUITE_HMAC_SHA256",
+    "SUPPORTED_RECEIPT_SUITES",
     "WEB_ADDRESS_FIELD",
     "WEB_ADDRESS_MIN_CHANGE_S",
     "WEB_ADDRESS_TIMEOUT_S",
     "WEB_ADDRESS_TTL_S",
+    "WEB_RECEIPT_FIELD",
     "PublicOnlyResolver",
+    "UnsupportedReceiptSuite",
     "WebAddressSession",
     "WebAddresses",
     "canonical_web_address",
     "check_web_address",
+    "check_web_receipt",
     "is_public_ip",
+    "parse_web_receipt",
     "public_socket",
+    "web_receipt",
 ]

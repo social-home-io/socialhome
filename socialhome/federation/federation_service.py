@@ -214,7 +214,14 @@ from .relay_event_body import (
     pack_event_body,
     unpack_event_body,
 )
-from .web_address import WebAddresses, canonical_web_address, check_web_address
+from .web_address import (
+    WEB_RECEIPT_FIELD,
+    WebAddresses,
+    canonical_web_address,
+    check_web_address,
+    check_web_receipt,
+    web_receipt,
+)
 
 
 def _dumps(obj: dict) -> str:
@@ -3951,8 +3958,14 @@ class FederationService:
                 return result
             # Binary send didn't land (channel raced closed / over HWM) —
             # try the HTTPS leg so the chunk still goes as binary.
-        # Only a seat's announcement is ever kept (:meth:`note_web_address`).
-        announced = self._web_addresses.get(instance.id)
+        # Only a seat's announcement is ever kept (:meth:`note_web_address`)
+        # — and used only while the household is still one (M3: one that
+        # paired since takes its pairing's inbox URL below).
+        announced = (
+            self._web_addresses.get(instance.id)
+            if instance.source is InstanceSource.SPACE_SESSION
+            else None
+        )
         if (
             # Owner 2026-11-28 (decisions B/C): a household met through a
             # GFS that announced its own web address gets the binary HTTPS
@@ -4128,6 +4141,23 @@ class FederationService:
                 payload_bytes=sealed,
                 web_address=web_address,
             )
+            if (
+                web_address is not None
+                and answer.ok
+                and not check_web_receipt(
+                    session_key, str(header.get("msg_id", "")), answer.receipt
+                )
+            ):
+                # I3: a 2xx proves nothing — only the inbox holding our
+                # pair key answers with a receipt. Not the household's:
+                # never POSTed there again; the relay takes this chunk.
+                log.warning(
+                    "web address of %s answered without proving the "
+                    "household — refused, its media takes the relay",
+                    instance.id,
+                )
+                self._web_addresses.refuse(instance.id, web_address)
+                return None
             self._media_https_backoff.record(instance.id, answer)
             sent = answer.ok
         else:
@@ -5723,9 +5753,30 @@ class FederationService:
         # chunk, fresh msg_id), whose part lands under the same transfer key
         # and index (a re-send overwrites its part, the assembled file is
         # write-once), so nothing legitimate is lost or applied twice.
-        return await self._finish_media_frame(
+        result = await self._finish_media_frame(
             ctx, frame.payload, wire_frame_suite=wire_suite
         )
+        return {**result, **self._web_receipt_for(ctx)}
+
+    def _web_receipt_for(self, ctx: InboundContext) -> dict:
+        """I3: the answer's proof that this inbox holds the pair's key —
+        a MAC over the validated envelope's ``msg_id`` under the session
+        key it was sealed with (:func:`~socialhome.federation.web_address
+        .web_receipt`). The same for every validated body, whatever the
+        gates after decrypt decided. ``{}`` when it can't be made."""
+        msg_id = ctx.envelope.get("msg_id") if isinstance(ctx.envelope, dict) else None
+        if ctx.instance is None or not isinstance(msg_id, str):
+            return {}
+        try:
+            key = self._key_manager.decrypt(ctx.instance.key_remote_to_self)
+        except Exception:
+            log.warning(
+                "web receipt for %s not made: session key unreadable",
+                ctx.instance.id,
+                exc_info=True,
+            )
+            return {}
+        return {WEB_RECEIPT_FIELD: web_receipt(key, msg_id)}
 
     async def handle_inbound_media_relay(
         self,

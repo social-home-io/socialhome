@@ -90,6 +90,7 @@ from socialhome.federation.transport import (
     FederationTransport,
     _TransportSendResult,
 )
+from socialhome.federation.web_address import check_web_receipt, web_receipt
 from socialhome.hardening import DEFAULT_JSON_MAX_BYTES
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
@@ -3026,13 +3027,20 @@ class _DirectTransport(_CaptureMediaTransport):
         self.https_ok = True
         self.relayed: list[str] = []
         self.relay_ok = True
+        #: The receiving household's key: the inbox's receipt (I3).
+        self.prove: bytes | None = None
 
     async def send_media_https(
         self, *, instance, header_dict, payload_bytes, web_address=None
     ):
         self.https.append((instance.remote_inbox_url, web_address))
+        receipt = None
+        if self.prove is not None:
+            receipt = web_receipt(self.prove, header_dict["msg_id"])
         return MediaPostResult(
-            ok=self.https_ok, status_code=200 if self.https_ok else 503
+            ok=self.https_ok,
+            status_code=200 if self.https_ok else 503,
+            receipt=receipt,
         )
 
     async def relay_media_ready(self, instance):
@@ -3101,10 +3109,50 @@ async def test_send_media_direct_to_a_seat_takes_its_announced_address():
     """(2) for a household met through a GFS: the web address it announced
     for itself (decision C), before the relay."""
     p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = p.session
     assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
     assert await _direct_send(p) == "https"
     assert p.cap.https == [("", ANNOUNCED)]
     assert p.cap.relayed == [] and p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("prove", [None, b"k" * 32], ids=["no-receipt", "wrong-key"])
+async def test_an_announced_address_that_cannot_prove_the_household_is_refused(
+    prove,
+):
+    """Fable round 3, I3: any endpoint answering 2xx (a reflector, another
+    service) is not the household's — without a receipt under the pair's
+    session key the chunk goes over the relay, the address is refused for
+    that household, and nothing marks the household reachable."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = prove
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.cap.https == [("", ANNOUNCED)] and p.cap.relayed == [p.b_id]
+    assert p.b_id not in p.repo_a.reachable_calls
+    # Never POSTed there again — and not taken again when re-announced.
+    assert await _direct_send(p) == "gfs_relay"
+    assert len(p.cap.https) == 1
+    assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_a_household_that_pairs_later_drops_its_announced_address():
+    """M3: the announced address is a seat's only — checked at use, so a
+    household that is paired by now takes its pairing's inbox URL."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = p.session
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    p.repo_a._instances[p.b_id] = dataclasses.replace(
+        p.repo_a._instances[p.b_id],
+        source=InstanceSource.MANUAL,
+        remote_inbox_url="http://peer.example.com/fed/inbox",
+    )
+    assert await _direct_send(p) == "https"
+    assert p.cap.https == [("http://peer.example.com/fed/inbox", None)]
 
 
 @pytest.mark.asyncio
@@ -6974,7 +7022,9 @@ async def test_https_frame_round_trips_through_the_inbox_pipeline():
     res = await p.svc_b.handle_inbound_media_https(
         p.inbox_id, _encode_media_body(header, sealed)
     )
-    assert res == {"status": "ok"}
+    assert res["status"] == "ok"
+    # I3: the answer proves the inbox holds the pair's key for this envelope.
+    assert check_web_receipt(p.session, header["msg_id"], res["web_receipt"])
     [event] = p.received
     assert event.event_type is FederationEventType.SPACE_MEDIA_BLOB
     assert event.media_bytes == raw
@@ -7128,7 +7178,11 @@ async def test_https_frame_from_a_banned_household_is_dropped():
     res = await p.svc_b.handle_inbound_media_https(
         p.inbox_id, _mf.encode_body(header, sealed)
     )
-    assert res == {"status": "ok"}  # the uniform answer, no ban oracle
+    # The uniform answer, no ban oracle: the same receipt every validated
+    # body gets (I3).
+    assert res["status"] == "ok" and set(res) == {"status", "web_receipt"}
+    msg_id = orjson.loads(header)["msg_id"]
+    assert check_web_receipt(p.session, msg_id, res["web_receipt"])
     assert p.received == []
 
 

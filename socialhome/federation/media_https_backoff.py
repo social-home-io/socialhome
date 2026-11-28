@@ -53,6 +53,9 @@ class MediaPostResult:
     ok: bool
     status_code: int | None
     retry_after_s: float | None = None
+    #: The inbox's ``web_receipt`` on a 2xx, when asked for (I3) — what
+    #: proves an announced web address is the household's.
+    receipt: object = None
 
 
 @dataclass(slots=True)
