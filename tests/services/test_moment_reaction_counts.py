@@ -652,3 +652,102 @@ async def test_a_retried_gfs_checkpoint_is_not_recorded_as_sent(svc):
     await counts.tick()  # +3 h, unchanged — still posted to every GFS
     assert gfs.sent[-1][1] == _ms(GFS_CHECKPOINTS_S[1])
     assert gfs.skips[-1] == frozenset()
+
+
+async def test_after_a_retry_totals_back_to_the_last_recorded_still_go_out(svc):
+    """+3 h reached g1 with 2 and, retried, g2 with 3; back at 1 by +24 h —
+    the last totals recorded before — +24 h still posts (receivers hold 2
+    and 3, not 1)."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    gfs.ok = frozenset({"g1", "g2"})
+    counts.attach_gfs(gfs)
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(601)
+    await counts.tick()
+    repo.tallies["m-1"] = {"🔥": 2}
+    gfs.ok, gfs.refusing = frozenset({"g1"}), frozenset({"g2"})
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    await counts.tick()
+    gfs.ok, gfs.refusing = frozenset({"g1", "g2"}), frozenset()
+    repo.tallies["m-1"] = {"🔥": 3}
+    clock[0] += GFS_RETRY_S * 1000
+    await counts.tick()
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(GFS_CHECKPOINTS_S[2] + 1)
+    assert await counts.tick() == 1
+    assert gfs.sent[-1][1:] == (_ms(GFS_CHECKPOINTS_S[2]), {"🔥": 1}, 1)
+
+
+async def test_after_a_catch_up_all_reactions_removed_still_go_out(svc):
+    """A catch-up with 5 may be dropped where older totals are kept; every
+    reaction then taken back — +6 h sends the zero."""
+    counts, repo, out, _bus, clock = svc
+    counts._started_ms = _ms(3600)
+    repo.own = [_moment()]
+    repo.tallies["m-1"] = {"🔥": 5}
+    clock[0] = _ms(3601)
+    assert await counts.tick() == 1
+    repo.tallies.pop("m-1")
+    clock[0] = _ms(MESH_CHECKPOINTS_S[1] + 1)
+    assert await counts.tick() == 1
+    assert out.fanned[-1]["total"] == 0
+
+
+async def test_a_partial_gfs_send_reverted_before_the_retry_still_heals(svc):
+    """+3 h reached g1 only (2); back at 1 before the retry — the retry and
+    +24 h must not count the 1 as what everyone holds."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    gfs.ok = frozenset({"g1", "g2"})
+    counts.attach_gfs(gfs)
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(601)
+    await counts.tick()
+    repo.tallies["m-1"] = {"🔥": 2}
+    gfs.ok, gfs.refusing = frozenset({"g1"}), frozenset({"g2"})
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    await counts.tick()
+    repo.tallies["m-1"] = {"🔥": 1}
+    gfs.ok, gfs.refusing = frozenset({"g1", "g2"}), frozenset()
+    n = len(gfs.sent)
+    clock[0] += GFS_RETRY_S * 1000
+    await counts.tick()
+    clock[0] = _ms(GFS_CHECKPOINTS_S[2] + 1)
+    await counts.tick()
+    assert len(gfs.sent) == n + 2  # the retry (g2) and +24 h (every GFS)
+    assert gfs.sent[-1][1:] == (_ms(GFS_CHECKPOINTS_S[2]), {"🔥": 1}, 1)
+
+
+async def test_a_gfs_last_checkpoint_due_while_down_is_still_posted(svc):
+    """A 1-day moment has no +24 h: down from before +10 min until +4 h, its
+    +3 h is its last GFS checkpoint — posted on the catch-up, or never."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    counts.attach_gfs(gfs)
+    counts._started_ms = _ms(4 * 3600)
+    repo.own = [_moment(public=True, days=1)]
+    repo.tallies["m-1"] = {"🔥": 5}
+    clock[0] = _ms(4 * 3600 + 1)
+    await counts.tick()
+    assert gfs.sent == [("m-1", _ms(GFS_CHECKPOINTS_S[1]), {"🔥": 5}, 5)]
+
+
+async def test_a_stale_retry_of_an_older_checkpoint_is_no_retry(svc):
+    """A retry of +10 min still pending when +3 h comes due: +3 h is a fresh
+    checkpoint, recorded as sent once every GFS took it."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    gfs.ok, gfs.refusing = frozenset(), frozenset({"g1"})
+    counts.attach_gfs(gfs)
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(601)
+    await counts.tick()  # refused: a retry of +10 min pending
+    gfs.ok, gfs.refusing = frozenset({"g1"}), frozenset()
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    assert await counts.tick() == 1  # +3 h, taken by every GFS
+    clock[0] = _ms(GFS_CHECKPOINTS_S[2] + 1)
+    assert await counts.tick() == 0  # +24 h, unchanged since +3 h

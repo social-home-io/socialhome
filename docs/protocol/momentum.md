@@ -1297,7 +1297,9 @@ restart's catch-up after live checkpoints. A checkpoint counts as sent only
 once handed to the outbox — a send that fails stays due and is tried again
 next tick. What was last sent is kept in memory only; after a restart each
 own live moment of the last 24 h that has reactions gets one mesh checkpoint
-(its latest due one; the GFS path gets none), older ones wait for their next — so a restart costs
+(its latest due one; the GFS path only its last one — see
+[`momentum_public.md`](momentum_public.md#reaction-totals-through-the-gfs-v_69)),
+older ones wait for their next — so a restart costs
 at most one update per moment of the last day, spread at 8 a minute (60
 such moments: ~8 minutes). Public moments also go through their GFSs, on
 their own checkpoints
@@ -1322,9 +1324,9 @@ re-send was a fresh clock rev, and a household restarting 4+ times a day
 had its honest totals refused as over the per-moment budget). Nothing is
 stored for it: the rev is derived from `created_at`. A re-send whose
 counts changed since the first send of that checkpoint is not kept where
-the first one was, so a catch-up is never recorded as sent: the next
-checkpoint goes out even if the totals didn't change since, and brings
-them. A late send leaves less of the 25 h age window for an offline peer's
+the first one was, so after a catch-up what receivers hold counts as
+unknown: the next checkpoint goes out whatever the totals are (even back
+to zero), and brings them. A late send leaves less of the 25 h age window for an offline peer's
 outbox (a catch-up's rev may already be ~18 h old); a drop there is quiet,
 and the next checkpoint heals it. A mesh and a GFS
 checkpoint of one moment order by when they were due (the two +10 min ones

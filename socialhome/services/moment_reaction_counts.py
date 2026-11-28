@@ -22,8 +22,9 @@ both sides:
   moment of the last :data:`RESTART_CATCH_UP_S` that has reactions gets one
   mesh checkpoint (its latest due one) — older moments wait for their next
   checkpoint, so a restart costs at most one update per recent moment. The
-  GFS path gets no catch-up: a GFS can't read the rev and never queues, so a
-  re-post would only spend its per-moment day budget.
+  GFS path re-posts only a moment's last checkpoint: a GFS can't read the
+  rev and never queues, so any other re-post would only spend its
+  per-moment day budget — the next checkpoint brings the totals.
 
   A checkpoint's ``rev`` is when it was due (:func:`checkpoint_rev`: made at
   + offset, ms), never the clock at send. A restart's re-send of a
@@ -34,8 +35,9 @@ both sides:
   (the two +10 min ones share a rev). Nothing new is stored: the rev comes
   from the moment's ``created_at``. A catch-up (or a GFS retry) whose totals
   changed since that checkpoint's first send is dropped where the first was
-  kept, so it is not recorded as sent: the next checkpoint goes out even if
-  unchanged.
+  kept — as a partial GFS send leaves some followers on older totals — so
+  what receivers hold then counts as unknown (``_UNKNOWN``): the next
+  checkpoint goes out whatever the totals are.
 
   **Paced** under every receiver's budget: at most
   :data:`MESH_SENDS_PER_TICK` mesh updates and :data:`GFS_SENDS_PER_TICK`
@@ -168,6 +170,11 @@ _GFS = "gfs"
 
 #: What a moment's totals were before any send: nothing to say.
 _NOTHING: tuple[tuple[tuple[str, int], ...], int] = ((), 0)
+
+#: What receivers hold is not known (a restart's catch-up, a GFS retry or a
+#: partial GFS send may have left them on other totals): matches no real
+#: totals, so the next checkpoint goes out whatever they are.
+_UNKNOWN: tuple[tuple[tuple[str, int], ...], int] = ((), -1)
 
 
 class CountsPublisher(Protocol):
@@ -406,13 +413,29 @@ class MomentReactionCounts(ProtectionGateMixin):
                     first_seen
                     and (created + checkpoints[idx]) * 1000 < self._started_ms
                 )
-                if catch_up and path == _GFS:
-                    # Not re-posted after a restart: the GFS can't read the
-                    # rev, so a re-post would spend one of its few posts a
-                    # day for this moment, and it never queues — followers
-                    # online then got the first post. The next checkpoint
-                    # posts (nothing is recorded as sent).
+                if (
+                    catch_up
+                    and path == _GFS
+                    and (
+                        due_checkpoint(
+                            checkpoints,
+                            created_s=created,
+                            expires_s=expires,
+                            now_s=float("inf"),
+                        )
+                        or 0
+                    )
+                    > idx
+                ):
+                    # Not re-posted after a restart while a later checkpoint
+                    # will come: the GFS can't read the rev, so a re-post
+                    # would spend one of its few posts a day for this
+                    # moment, and it never queues. The next checkpoint posts
+                    # whatever the totals (receivers' state is unknown). The
+                    # moment's last checkpoint is posted: nothing after it
+                    # needs the budget, and it may never have gone out.
                     self._done[key] = idx
+                    self._sent[key] = _UNKNOWN
                     continue
                 due.append((catch_up, created, m, path, idx))
         if not due:
@@ -438,7 +461,8 @@ class MomentReactionCounts(ProtectionGateMixin):
             rev = checkpoint_rev(
                 made_s, MESH_CHECKPOINTS_S if path == _MESH else GFS_CHECKPOINTS_S, idx
             )
-            retried = key in self._gfs_retry
+            retry = self._gfs_retry.get(key)
+            retried = retry is not None and retry.idx == idx
             if path == _MESH:
                 if not await self._send_mesh(m, rev, counts, total):
                     continue  # not handed on: still due, tried next tick
@@ -458,12 +482,15 @@ class MomentReactionCounts(ProtectionGateMixin):
                 )
             if done:
                 self._done[key] = idx
+            if complete and not catch_up and not retried:
+                self._sent[key] = state
+            elif went or catch_up or retried:
                 # A restart's catch-up or a GFS retry repeats the rev of a
-                # checkpoint some receivers may already keep (other totals
-                # then): those drop it as not newer, so it is not recorded
-                # as sent — the next checkpoint goes out even if unchanged.
-                if complete and not catch_up and not retried:
-                    self._sent[key] = state
+                # checkpoint some receivers may keep with other totals (they
+                # drop it as not newer), and a partial GFS send left some
+                # on these, some on the last: what they hold is unknown, so
+                # the next checkpoint goes out whatever the totals are.
+                self._sent[key] = _UNKNOWN
         return sent
 
     async def _send_mesh(
