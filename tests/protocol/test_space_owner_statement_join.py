@@ -512,6 +512,34 @@ async def test_the_owner_does_not_terminate_a_household_it_never_seated(db):
     assert reason == "removed" and extra["removed_at"]
 
 
+async def test_a_member_that_is_not_the_owner_never_answers_removed(db):
+    """ALL-chain verify (log audit): a household that is not the owner, asked
+    to sync by one whose seat it holds tombstoned, said ``removed`` — a
+    terminal answer only the owner may give, which the requester drops with
+    a warning. It answers nothing now (the silent S-1 drop)."""
+    spaces = SqliteSpaceRepo(db)
+    seats = SqliteSpaceRemoteMemberRepo(db)
+    await db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username,"
+        " identity_public_key, space_type) VALUES(?, 'S', ?, 'r', 'ab', 'private')",
+        (SPACE, R),
+    )
+    await seats.add(
+        space_id=SPACE,
+        instance_id=JOINER,
+        user_id="u-joe",
+        user_pk=None,
+        display_name="Joe",
+        role=SpaceRole.MEMBER.value,
+    )
+    await seats.remove(SPACE, JOINER, "u-joe")
+    helper = make_sync_reject_reason(spaces, seats, own_instance_id=lambda: "helper")
+    assert await helper(SPACE, JOINER) is None
+    owner = make_sync_reject_reason(spaces, seats, own_instance_id=lambda: R)
+    reason, _extra = await owner(SPACE, JOINER)
+    assert reason == "removed"
+
+
 async def test_an_honest_admins_real_snapshot_carries_what_the_joiner_needs(
     joiner, tmp_dir
 ):

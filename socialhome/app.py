@@ -1745,7 +1745,11 @@ def _wire_federation_stack(
         federation_repo,
         get_max_seq=_get_max_seq,
         check_member=_check_member,
-        reject_reason=make_sync_reject_reason(space_repo, space_remote_member_repo),
+        reject_reason=make_sync_reject_reason(
+            space_repo,
+            space_remote_member_repo,
+            own_instance_id=lambda: federation_service.own_instance_id,
+        ),
         owner_statement_for=_owner_statement_for,
     )
     federation_service.attach_sync_manager(sync_manager)

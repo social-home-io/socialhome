@@ -11748,8 +11748,10 @@ def cmd_gfs_private_channel_multi() -> None:
             "  d restarted (loopback public — harness shim); e is on B only, seated there ✓"
         )
 
-        # 5. Host offline; d posts through every channel server.
+        # 5. Host offline; d posts through every channel server. A person of
+        # e has the space open (v_97 pushes items live only to watchers).
         _kill_household("a", a)
+        _view_space("e", space_id)
         b_off = _gfs_b_log_size()
         e_off = _log_size("e")
         content = f"Private channel, two GFSs, host offline — {time.time_ns()}"
