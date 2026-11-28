@@ -4201,6 +4201,9 @@ def _follower_comment_round(
     st, body = _comment(text)
     first = _must(f"{what}: {follower} comments", st, body, ok=(200, 201))["id"]
     for label in members:
+        # v_97: a seat that is not watching pulls the ring when a person
+        # opens the space.
+        _view_space(label, space_id)
         _poll_rows(
             label,
             "SELECT content FROM space_post_comments WHERE id = ? AND deleted = 0",
@@ -4272,6 +4275,7 @@ def _follower_comment_round(
     if st != 204:
         raise SystemExit(f"{what}: {follower}'s own delete answered {st} {body!r}")
     for label in members:
+        _view_space(label, space_id)
         _poll_rows(
             label,
             "SELECT deleted FROM space_post_comments WHERE id = ?",
