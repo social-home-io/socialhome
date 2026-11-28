@@ -360,7 +360,7 @@ class SpaceContentInboundHandlers:
         hashes = parse_file_hashes(event.payload)
         # A release of our own person's item: the files it shows are held
         # here under their upload names.
-        released = await self._authorship.released_files(event, space_id)
+        released = await self._authorship.released_files(event, space_id, item_id)
         return await self._media_names.localize_held(
             space_id,
             event.from_instance,
@@ -3459,7 +3459,7 @@ class SpaceContentInboundHandlers:
             item_media_urls("bazaar", listing),
             # A release of our own seller's listing: the photos it shows
             # are held here under their upload names.
-            held=await self._authorship.released_files(event, space_id),
+            held=await self._authorship.released_files(event, space_id, post_id),
             hashes=parse_file_hashes(event.payload),
         )
         listing = names.item("bazaar", listing)

@@ -1489,24 +1489,34 @@ async def test_released_files_only_for_a_release_that_passes():
         )
 
     release = _own_post_release(["api/media/c.webp"])
-    assert await auth(item).released_files(release, SPACE) == ["api/media/c.webp"]
+    assert await auth(item).released_files(release, SPACE, "p-1") == [
+        "api/media/c.webp"
+    ]
     # Approve beats reject: a rejected item still takes the host's release.
     rejected = replace(item, status=ModerationStatus.REJECTED)
-    assert await auth(rejected).released_files(release, SPACE) == ["api/media/c.webp"]
+    assert await auth(rejected).released_files(release, SPACE, "p-1") == [
+        "api/media/c.webp"
+    ]
     # A plain member household's claim is no release (Fable re-review I1:
     # an OPEN-level edit naming our person's queued item got its files).
     plain = _own_post_release(["api/media/c.webp"], sender=OTHER_HOUSE)
-    assert await auth(item).released_files(plain, SPACE) == []
+    assert await auth(item).released_files(plain, SPACE, "p-1") == []
     # Other content than the item proposed, or another feature's item.
     other = _own_post_release(["api/media/x.webp"])
-    assert await auth(item).released_files(other, SPACE) == []
-    assert await auth(_queued()).released_files(release, SPACE) == []
+    assert await auth(item).released_files(other, SPACE, "p-1") == []
+    assert await auth(_queued()).released_files(release, SPACE, "p-1") == []
     # A lapsed item, another space, another household's person, no block.
     expired = replace(item, status=ModerationStatus.EXPIRED)
-    assert await auth(expired).released_files(release, SPACE) == []
-    assert await auth(item).released_files(release, "sp-other") == []
-    assert await auth(item, local=frozenset()).released_files(release, SPACE) == []
-    assert await auth(item).released_files(_cover_release("x"), SPACE) == []
+    assert await auth(expired).released_files(release, SPACE, "p-1") == []
+    assert await auth(item).released_files(release, "sp-other", "p-1") == []
+    assert (
+        await auth(item, local=frozenset()).released_files(release, SPACE, "p-1") == []
+    )
+    assert await auth(item).released_files(_cover_release("x"), SPACE, "p-1") == []
+    # A valid release, but the caller writes another row than the item's
+    # target (Fable re-check I1: a payload whose id keys disagree).
+    assert await auth(item).released_files(release, SPACE, "p-other") == []
+    assert await auth(item).released_files(release, SPACE, "") == []
 
 
 async def test_a_release_naming_another_file_is_not_aligned():

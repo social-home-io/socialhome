@@ -732,7 +732,7 @@ class FederationInboundService(ProtectionGateMixin):
         without a fetcher)."""
         hashes = parse_file_hashes(event.payload)
         released = (
-            await self._authorship.released_files(event, space_id)
+            await self._authorship.released_files(event, space_id, item_id)
             if self._authorship is not None
             else []
         )

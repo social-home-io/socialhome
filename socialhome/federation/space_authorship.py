@@ -735,16 +735,20 @@ class SpaceAuthorship:
         )
         return False
 
-    async def released_files(self, event: FederationEvent, space_id: str) -> list[str]:
+    async def released_files(
+        self, event: FederationEvent, space_id: str, row_id: str
+    ) -> list[str]:
         """The files our own person's queued item shows, when *event* is a
         release of that item that passes every check of
-        :meth:`may_author_approved` (judged for the item's submitter) — the
+        :meth:`may_author_approved` (judged for the item's submitter) AND
+        the row the caller writes (*row_id*) is the item's target — the
         names this household holds them under (their own uploads), so the
         released row keeps them (:meth:`SpaceMediaNamer.localize_held`)
         instead of naming the host's copy. Anything else — no release
         block, an item not held here, another household's person, a
         release that does not pass (a plain member's claim, another
-        feature or content, a lapsed item): none."""
+        feature or content, a lapsed item), another row than the item's
+        (a payload whose id keys disagree): none."""
         if MODERATION_BLOCK_KEY not in event.payload:
             return []
         approval = ModerationApproval.from_wire(event.payload.get(MODERATION_BLOCK_KEY))
@@ -760,7 +764,12 @@ class SpaceAuthorship:
         reason, released = await self._release_refusal(
             event, space_id, item.submitted_by
         )
-        if reason is not None or released is None or released.id != item.id:
+        if (
+            reason is not None
+            or released is None
+            or not row_id
+            or str((released.payload or {}).get("target_id") or "") != row_id
+        ):
             return []
         return feature_media_urls(released.feature, released.payload or {})
 

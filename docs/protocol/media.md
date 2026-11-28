@@ -495,7 +495,8 @@ encrypted payload (live events) and in each §25.6 record:
   only an item one of our users submitted, and only when the event passes
   every release check for it — content authority, approver, item status,
   feature and content, the same `_release_refusal` as
-  `may_author_approved`; a plain member's claim of a release gets nothing)
+  `may_author_approved` — and only for the row that is the item's target;
+  a plain member's claim of a release gets nothing)
   — the moderation queue, and a §25.6 record (a host's stream, a
   row verified against a signed sync page). A page proposal carries no hash
   map, so it keeps the page rule. A held file whose bytes, hashed

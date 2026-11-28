@@ -138,7 +138,7 @@ class _AllowAuthorship:
     #: ``released_files``: the files our own person's released item shows.
     released: tuple[str, ...] = ()
 
-    async def released_files(self, event, space_id):
+    async def released_files(self, event, space_id, row_id):
         return list(self.released)
 
     #: The people of THIS household (a bazaar offer's seller / offerer).
