@@ -56,17 +56,22 @@ class BazaarMixin(ReceiverBase):
             if listing is not None:
                 # The provider ships the photos (catch-up): its names.
                 held_listing = await self._bazaar_repo.get_listing(listing.post_id)
+                held = (
+                    item_media_urls("bazaar", held_listing)
+                    if held_listing is not None
+                    else []
+                )
+                # v_85 — the host's hashes only.
+                hashes = parse_file_hashes(r) if bazaar_from_host else None
                 names = self._media_names.localize(
                     space_id,
                     provider,
                     item_media_urls("bazaar", listing),
-                    held=(
-                        item_media_urls("bazaar", held_listing)
-                        if held_listing is not None
-                        else ()
+                    held=held,
+                    hashes=hashes,
+                    held_content=await self._media_names.held_files(
+                        space_id, held, hashes
                     ),
-                    # v_85 — the host's hashes only.
-                    hashes=parse_file_hashes(r) if bazaar_from_host else None,
                     verified=VERIFIED_ROW.get() == (space_id, provider),
                 )
                 listing = names.item("bazaar", listing)

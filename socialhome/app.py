@@ -5347,7 +5347,12 @@ def create_app(config: Config | None = None) -> web.Application:
         moderation_federation.attach_to(federation_service)
         # Received space files take names bound to the household that
         # delivered them; one namer, knowing who "we" are, for every path.
-        media_names = SpaceMediaNamer(own_instance_id=real_instance_id)
+        media_names = SpaceMediaNamer(
+            own_instance_id=real_instance_id,
+            # A held file with the bytes an item commits keeps its name
+            # (the author's own upload, which the host calls by content).
+            files=space_media_sync_service.file_hasher,
+        )
         moderation_federation.attach_media_names(media_names)
         # v_82: a reviewed page edit keeps the names its page already shows.
         moderation_federation.attach_page_media(space_page_service.held_media)

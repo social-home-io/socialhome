@@ -267,6 +267,9 @@ class _PostRepoStub:
         held = self._c.held_posts.get(post_id)
         return ("sp-1", held) if held is not None else None
 
+    async def merge_reaction_stamps(self, post_id, stamps, **_kw):
+        return None
+
     async def add_comment(self, comment, *, space_id):
         self._c.comments.append(comment)
         return True

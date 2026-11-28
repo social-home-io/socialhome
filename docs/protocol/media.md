@@ -487,6 +487,15 @@ encrypted payload (live events) and in each §25.6 record:
 * **Rows held here keep their names:** a file the stored row already shows
   (by its own name, or under the sender's `sd-` name) is not re-pointed by
   an edit or a stream that now carries hashes — no re-download at upgrade.
+  On a §25.6 record (a host's stream, a row verified against a signed sync
+  page) the hash decides: a held file whose bytes, hashed here
+  (`MediaFileHasher`, cached), are the committed hash under the same
+  extension keeps its name even when the provider calls it by its content
+  name (`SpaceMediaNamer.held_files`) — the author's own upload stays under
+  its upload name, so the author neither fetches its own file from the host
+  nor loses it from `confined_to_space` (it still serves it under the
+  content name on a `SPACE_MEDIA_WANTED`, below). Such a file takes no GFS
+  name either. A held file with other bytes takes the content name (R2).
 * **`SPACE_MEDIA_BLOB`** carries `h` + `h_suite` (the sender reads it from
   the household hasher's cache). The receiver stores it under the content
   name when the correlated row (a post, listing, gallery item, calendar
