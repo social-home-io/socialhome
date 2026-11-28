@@ -2315,7 +2315,10 @@ python .claude/skills/federation-demo/harness.py gfs-direct-admin     # after me
   cache let picture 2 go (its last store aged past the 7-day fresh window):
   e asks the GFS on demand, a streams it through, the GFS stores nothing.
 - ``gfs-direct-pieces`` (GFS chain, and the ``all`` command) — **(4)** the
-  ``gfs-big-file`` video (two 8 MiB pieces): the cache let every piece go,
+  ``gfs-big-file`` video (two 8 MiB pieces). e is restarted first: the
+  previous step took a and b down on purpose, so e still holds them backed
+  off for 15 min (a dead holder costs one wait; a skipped holder is logged
+  "skipped (backed off…"). The cache let every piece go,
   e opens it and asks a for piece after piece over the link (the sealed
   piece + its proof, checked as the GFS checks it). As soon as the first
   piece is kept, e is SIGKILLed (the link drops mid-transfer); back up, the

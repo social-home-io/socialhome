@@ -513,6 +513,52 @@ async def test_send_falls_back_to_inbox_when_rtc_send_raises():
     assert https_inbox.calls
 
 
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+        FederationEventType.FEDERATION_RTC_ICE,
+    ],
+)
+async def test_rtc_signalling_never_rides_the_link_it_sets_up(event_type):
+    """REGRESSION (federation-demo ``gfs-direct-pieces``): the signalling
+    for a link never travels over that link's own DataChannel — a channel
+    to a household that just restarted still looks open here, swallows the
+    frame and the new handshake never completes."""
+    https_inbox = _RecordingHttpsInbox()
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=https_inbox,
+        signaling_send=_FakeSignaler(),
+    )
+    inst = _fake_instance("peer-sig")
+    peer = _RtcPeer(
+        instance_id=inst.id,
+        signaling=t._signaling_factory(inst.id),
+        inbound=t._inbound_factory(inst.id),
+    )
+
+    class _BufferingChannel:
+        def __init__(self):
+            self.sent = []
+            self.buffered_amount = 0
+
+        async def send(self, data, *, wait_for_drain: bool = True):
+            self.sent.append(data)
+
+    ch = _BufferingChannel()
+    peer._channel = ch  # type: ignore[attr-defined]
+    peer._open.set()  # type: ignore[attr-defined]
+    t._peers[inst.id] = peer  # type: ignore[attr-defined]
+    result = await t.send(
+        instance=inst,
+        envelope_dict={"msg_id": "x", "event_type": event_type.value},
+    )
+    assert ch.sent == []
+    assert result.via == "https" and https_inbox.calls
+
+
 @pytest.mark.parametrize("inbox_ok", [True, False])
 async def test_unpair_skips_open_datachannel_for_the_inbox_receipt(inbox_ok):
     """REGRESSION (federation-demo ``unpair-offline``: ``c was down yet
@@ -1557,6 +1603,44 @@ async def test_glare_polite_side_rolls_back_and_accepts():
     assert answer_events, "Polite side must send an ANSWER after rollback"
 
     peer_b.close()
+
+
+async def test_an_offer_on_a_live_link_replaces_it(monkeypatch):
+    """REGRESSION (federation-demo ``gfs-direct-pieces``): the remote
+    household restarted and dials again while our old link to it still
+    looks open (its death not seen yet). Its OFFER starts a new session:
+    the old PeerConnection is closed at once and the peer no longer reads
+    as ready — so the ANSWER cannot go into the dead channel, and the old
+    channels' late "closed" can never mark the NEW link down."""
+    signal = _FakeSignaler()
+    peer, _ = await _make_peer("bbbb", "aaaa", signal=signal)
+    await peer.accept_offer(sdp=_STUB_SDP, from_instance="aaaa")
+    old_pc = peer._pc
+    peer._channel = object()  # type: ignore[attr-defined]
+    peer._open.set()  # type: ignore[attr-defined]
+    assert peer.is_ready
+    closed: list = []
+    real_close = old_pc.close  # type: ignore[union-attr]
+
+    def _close():
+        closed.append(True)
+        real_close()
+
+    monkeypatch.setattr(old_pc, "close", _close)
+    seen_ready: list[bool] = []
+    real_signal = peer._signaling  # type: ignore[attr-defined]
+
+    async def _spy(event_type, payload):
+        if event_type is FederationEventType.FEDERATION_RTC_ANSWER:
+            seen_ready.append(peer.is_ready)
+        await real_signal(event_type, payload)
+
+    peer._signaling = _spy  # type: ignore[attr-defined]
+    await peer.accept_offer(sdp=_STUB_SDP, from_instance="aaaa")
+    assert closed == [True]
+    assert peer._pc is not old_pc
+    assert seen_ready == [False]
+    peer.close()
 
 
 async def test_late_answer_after_rollback_is_ignored():

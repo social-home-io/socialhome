@@ -343,7 +343,9 @@ _COUNTS: dict[str, dict[str, int]] = {
         # link on the answering side, and open_direct_link counts its own.
         # +1 (final review M3, transport): a seat link is tracked from the
         # dial, so one that comes up after the wait is still capped / reaped.
-        "socialhome/federation/federation_service.py": 26,
+        # −2: open_direct_link reads the seat class once (its gate, its dial
+        # log line, its cap / reap tracking).
+        "socialhome/federation/federation_service.py": 24,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
         "socialhome/federation/routed_envelope.py": 1,

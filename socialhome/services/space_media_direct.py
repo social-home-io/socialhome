@@ -376,8 +376,20 @@ class SpaceMediaDirect:
         while len(self._failed) > MAX_TRACKED_HOLDERS:
             self._failed.pop(next(iter(self._failed)))
 
+    def _skipped(self, holder: str, ref: SpaceMediaRef, size: int) -> bool:
+        """Whether *holder* is not asked now — logged, so a fetch that
+        asked nobody can be told from one nobody answered."""
+        if self._may_ask(holder, ref.space_id, size):
+            return False
+        log.info(
+            "space media %s: %s skipped (backed off, or its budget for us is spent)",
+            ref.local_name,
+            holder,
+        )
+        return True
+
     async def _from(self, holder: str, ref: SpaceMediaRef, path: pathlib.Path) -> bool:
-        if not self._may_ask(holder, ref.space_id, ref.size):
+        if self._skipped(holder, ref, ref.size):
             return False
         if not await self._fed.open_direct_link(holder, timeout_s=DIRECT_LINK_WAIT_S):
             log.info(
@@ -464,7 +476,7 @@ class SpaceMediaDirect:
         scope_id: str,
         hint: dict,
     ) -> bytes | None:
-        if not self._may_ask(holder, ref.space_id, PIECE_CHARGE_BYTES):
+        if self._skipped(holder, ref, PIECE_CHARGE_BYTES):
             return None
         if not await self._fed.peer_supports(
             holder, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES

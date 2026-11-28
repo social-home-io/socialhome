@@ -6045,28 +6045,27 @@ class FederationService:
             inst = await self._federation_repo.get_instance(instance_id)
             if inst is None or inst.status is not PairingStatus.CONFIRMED:
                 return False
-            if inst.source is InstanceSource.SPACE_SESSION and not (
-                await self._may_link_seat(instance_id)
-            ):
+            # A household met through a GFS: its link is gated, signalled
+            # through the GFS relay, capped and reaped (transport reason).
+            seat = inst.source is InstanceSource.SPACE_SESSION
+            if seat and not await self._may_link_seat(instance_id):
                 return False
             log.info(
                 "direct link to %s: dialling (%s)",
                 instance_id,
-                "signalled through the GFS relay"
-                if inst.source is InstanceSource.SPACE_SESSION
-                else "paired household",
+                "signalled through the GFS relay" if seat else "paired household",
             )
             await transport.open_link(inst)
             if not transport.has_peer(instance_id):
                 return False  # suppressed after a failure: nothing to wait on
-            if inst.source is InstanceSource.SPACE_SESSION:
+            if seat:
                 # Tracked from the dial (final review M3): a link that comes
                 # up after the wait is still capped and reaped.
                 await self._use_seat_link(instance_id)
             deadline = time.monotonic() + timeout_s
             while time.monotonic() < deadline:
                 if transport.is_media_ready(instance_id):
-                    if inst.source is InstanceSource.SPACE_SESSION:
+                    if seat:
                         await self._use_seat_link(instance_id)
                     return True
                 await asyncio.sleep(DIRECT_LINK_POLL_S)

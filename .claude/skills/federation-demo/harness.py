@@ -9872,6 +9872,12 @@ def cmd_gfs_direct_pieces() -> None:
     held_a = _instance_dir("a") / "media" / name
     if not held_a.is_file():
         raise SystemExit(f"{step}: the host a does not keep the big file {name}")
+    # gfs-direct-files took a (and b's link) down on purpose, so e holds both
+    # backed off for 15 min (Fable A6: a dead holder costs one wait) and
+    # would ask nobody directly: a fresh e starts this case clean.
+    _kill_household("e", e)
+    _respawn(state, "e")
+    e = state["instances"]["e"]
     data = held_a.read_bytes()
     count = piece_count(size)
     pieces = [piece_address(file_addr, i) for i in range(count)]

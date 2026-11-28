@@ -156,6 +156,19 @@ async def test_a_holder_that_failed_is_not_asked_again_for_a_while(tmp_path):
     assert fed.opened == [HOST, AUTHOR, AUTHOR]
 
 
+async def test_a_holder_skipped_for_its_backoff_says_so(tmp_path, caplog):
+    """A fetch that asked nobody (every holder backed off) is told apart in
+    the log from one nobody answered (the demo found it silent)."""
+    fed = _Fed(tmp_path, links=())
+    d = _direct(tmp_path, fed)
+    assert not await d.fetch(_ref())
+    fed.opened.clear()
+    with caplog.at_level("INFO", logger=mod.__name__):
+        assert not await d.fetch(_ref())
+    assert fed.opened == []
+    assert f"{HOST} skipped (backed off" in caplog.text
+
+
 async def test_a_holders_budget_for_us_is_never_overrun(tmp_path, monkeypatch):
     """Fable A6: past the provider's budget (files per window) the holder
     would drop the request unanswered — it is not asked."""

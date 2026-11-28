@@ -699,6 +699,18 @@ class _RtcPeer:
             )
             await self._close_pc()
             self._making_offer = False
+        elif self._pc is not None:
+            # No glare, yet a PeerConnection exists: the remote started a
+            # NEW session (it restarted, or rebuilt its side) while our old
+            # link to it may still look open — its death not seen yet.
+            # Close the old one now: the ANSWER must not go into its dead
+            # channel, and its channels' late "closed" must never mark the
+            # new link down (federation-demo ``gfs-direct-pieces``).
+            log.info(
+                "fed RTC peer %s: a new OFFER replaces the existing connection",
+                from_instance,
+            )
+            await self._close_pc()
 
         self._ignoring_offer = False
         self._expected_answer_from = None  # answerer, no outstanding offer
@@ -1672,6 +1684,7 @@ class _RtcPeer:
                 pass
             self._pc = None
         self._channel = None
+        self._open.clear()
         self._media_channel = None
         self._media_open.clear()
         self._media_buf.clear()
@@ -1764,6 +1777,19 @@ TRANSPORT_ERROR_NO_ROUTE = "no_route"
 #: ``UNPAIR`` queued, so a false ``ok`` means the peer never learns.
 NEEDS_RECEIPT_EVENT_TYPES: frozenset[str] = frozenset(
     {FederationEventType.UNPAIR.value},
+)
+
+#: Events that never ride the peer's DataChannel even when it is open: the
+#: ones that need the peer's receipt, and the RTC signalling — a link's
+#: OFFER / ANSWER / ICE never travel over that link, which a household that
+#: just restarted no longer reads (its channel still looks open here and
+#: swallows the frame, so the new handshake never completes).
+OFF_CHANNEL_EVENT_TYPES: frozenset[str] = NEEDS_RECEIPT_EVENT_TYPES | frozenset(
+    {
+        FederationEventType.FEDERATION_RTC_OFFER.value,
+        FederationEventType.FEDERATION_RTC_ANSWER.value,
+        FederationEventType.FEDERATION_RTC_ICE.value,
+    }
 )
 
 #: :meth:`FederationTransport.send_via_gfs_relay` asked to relay to a paired
@@ -2085,9 +2111,10 @@ class FederationTransport:
           (``RemoteInstance.gfs_relay``) and only when the inbox was not
           reached or there is no inbox URL — the connection-server relay
           over its confirmed routes.
-        * An event in :data:`NEEDS_RECEIPT_EVENT_TYPES` skips the
-          DataChannel even when it is open: its ``ok`` must be the peer's
-          receipt, not our own buffer's.
+        * An event in :data:`OFF_CHANNEL_EVENT_TYPES` skips the
+          DataChannel even when it is open: one that needs a receipt (its
+          ``ok`` must be the peer's, not our own buffer's), and the RTC
+          signalling, which never rides the link it sets up.
 
         The envelope is unchanged across transports — the signature and
         AES-256-GCM payload are already baked in.
@@ -2100,7 +2127,7 @@ class FederationTransport:
             if (
                 peer is not None
                 and peer.is_ready
-                and envelope_dict.get("event_type") not in NEEDS_RECEIPT_EVENT_TYPES
+                and envelope_dict.get("event_type") not in OFF_CHANNEL_EVENT_TYPES
             ):
                 try:
                     if await peer.send(envelope_dict):
@@ -2120,7 +2147,7 @@ class FederationTransport:
         if (
             peer is not None
             and peer.is_ready
-            and envelope_dict.get("event_type") not in NEEDS_RECEIPT_EVENT_TYPES
+            and envelope_dict.get("event_type") not in OFF_CHANNEL_EVENT_TYPES
         ):
             try:
                 sent = await peer.send(envelope_dict)
