@@ -94,6 +94,29 @@ The ICE candidates are sent only after the OFFER is queued, so a candidate
 never overtakes its offer (`federation/transport.py`). TURN credentials
 are the household's own (`webrtc_turn_*`, see `docs/operations/turn.md`).
 
+Since v_97 (chanK review N1/N2):
+
+- **OFFER / ANSWER / ICE never ride the DataChannel** they set up — a
+  restarted household's ANSWER must not vanish into the old side's dead
+  channel. They take the HTTPS inbox, the mesh or the GFS relay.
+- **An OFFER replaces a live link at most once per rebuild floor**
+  (60 s): the other side restarted and dials again. A second OFFER within
+  the floor — a stale one, a reordered glare one, a flood — is ignored. An
+  OFFER / ANSWER waits in the outbox at most 2 minutes (`SHORT_LIVED`).
+- **ICE candidates are best effort** (`BEST_EFFORT`): one that does not go
+  through at once is dropped — never queued, never marking the household
+  unreachable. Cost: each is a few hundred bytes; over the GFS relay a
+  handshake costs ≈ 2–6 KiB in all.
+- **`[federation] webrtc = false`** (owner 2026-11-28) turns direct links
+  off for an operator behind a network that blocks WebRTC: the household
+  never dials, answers no OFFER and drops every candidate; every envelope
+  and file takes the HTTPS inbox, the web address or the relay
+  ([media.md](./media.md)).
+- **Households met through a GFS exchange web addresses too**, so a file
+  can take HTTPS before the relay: a reader announces its own inbox address
+  inside the sealed request (`web_address`), guarded as in
+  [principles](../principles.md#sign-off-households-met-through-a-gfs-may-connect-directly-owner-approved-2026-11-28).
+
 ## Push privacy (§25.3)
 
 A notification carries the title only. The body is omitted for DMs,

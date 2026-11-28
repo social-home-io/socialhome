@@ -1547,7 +1547,7 @@ class _LinkFed:
         timeout_s,
     ):
         self.chunks.append((to_instance_id, payload, raw_chunk))
-        return True
+        return "rtc"
 
     async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
         self.declines.append((to_instance_id, payload))

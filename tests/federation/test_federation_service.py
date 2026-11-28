@@ -3079,7 +3079,7 @@ async def test_send_media_direct_takes_the_link_first():
     """Owner 2026-11-28 (decision B): (1) the direct WebRTC link — waiting
     for room on its media channel — and nothing else when it takes it."""
     p = _direct_pair()
-    assert await _direct_send(p)
+    assert await _direct_send(p) == "rtc"
     assert p.cap.media is not None and p.cap.waited == 7.0
     assert p.cap.https == [] and p.cap.relayed == [] and p.cap.json_envelopes == []
 
@@ -3090,7 +3090,7 @@ async def test_send_media_direct_then_a_paired_households_web_address():
     """(2) no link: the paired household's own inbox URL, binary over HTTPS
     — never a JSON chunk."""
     p = _direct_pair(channel=False)
-    assert await _direct_send(p)
+    assert await _direct_send(p) == "https"
     assert p.cap.https == [("http://peer.example.com/fed/inbox", None)]
     assert p.cap.json_envelopes == [] and p.cap.relayed == []
 
@@ -3102,7 +3102,7 @@ async def test_send_media_direct_to_a_seat_takes_its_announced_address():
     for itself (decision C), before the relay."""
     p = _direct_pair(seat=True, channel=False)
     assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
-    assert await _direct_send(p)
+    assert await _direct_send(p) == "https"
     assert p.cap.https == [("", ANNOUNCED)]
     assert p.cap.relayed == [] and p.cap.json_envelopes == []
 
@@ -3113,7 +3113,7 @@ async def test_send_media_direct_to_a_seat_without_an_address_takes_the_relay():
     """(3) no link and no web address: one binary frame through the GFS
     relay (v_87) — never JSON."""
     p = _direct_pair(seat=True, channel=False)
-    assert await _direct_send(p)
+    assert await _direct_send(p) == "gfs_relay"
     assert p.cap.https == [] and p.cap.relayed == [p.b_id]
     assert p.cap.json_envelopes == []
 

@@ -295,9 +295,10 @@ sending household was sent it for. Both blob types share
   one household that asked — the rows name the files' hashes like their
   live events ([sync.md](./sync.md), "A replayed row is its live event"),
   so the bytes land under the rows' content names — with these bounds:
-  - at most 50 files and 32 MiB per (requester, space) per 30 min, ONE
-    budget shared with `SPACE_MEDIA_WANTED` (`file_gate.SpaceFileBudget`);
-    a file past the budget, or one that isn't here, is skipped;
+  - ONE direct upload budget shared with `SPACE_MEDIA_WANTED` and pieces
+    (`file_gate.DirectUploadBudget`: the holder's rate over 10 min, one
+    requester at most half — see "Direct exchange: transport order and
+    limits"); a file past the budget, or one that isn't here, is skipped;
   - a household that is not the roster authority (a v_92 helper) replays
     only its own people's rows and ships only their files;
   - one replay per (household, space) per `RESUME_COOLDOWN_S` (30 min);
@@ -306,9 +307,11 @@ sending household was sent it for. Both blob types share
     and a §319.6 `INSTANCE_RESYNC_REQUEST` share it. It is taken before
     the replay awaits anything, so concurrent requests can't all pass.
 
-  The cost is at most 32 MiB to one household per space per 30 minutes,
-  which is 64 MiB an hour even when a member asks with an old `since`. The
-  rows themselves were already capped at `MAX_PER_RESOURCE`.
+  The cost is at most half the holder's rate to one household (1.76 GiB
+  per 10 min at the default 6 MiB/s), one replay per 30 min, even when a
+  member asks with an old `since` — sized so a newcomer's catch-up takes
+  minutes, not hours (owner 2026-11-28). The rows themselves were already
+  capped at `MAX_PER_RESOURCE`.
 
   A file whose sends ran out of attempts (`status='failed'` in
   `space_media_outbox`) is re-armed by the next enqueue of the same file
@@ -613,8 +616,8 @@ resync, `resume.replay_space_to`) ships the files of the rows it replays:
 | Admin / moderator household | its own people's files only | its own people's rows and their files only (the fallback while the host is silent, [sync.md](./sync.md#host-offline-trusted-helpers-v_92)) | other people's files too — the bytes proven to hash to the asked-for content name |
 | Any other household | its own people's files only | its own people's rows and their files | its own people's files only |
 
-Replays and `SPACE_MEDIA_WANTED` share ONE budget per (requester, space):
-50 files / 32 MiB per 30 minutes (`SpaceFileBudget`).
+Replays, `SPACE_MEDIA_WANTED` and pieces share ONE budget: the direct upload budget (owner 2026-11-28: the holder's `direct_upload_bytes_per_s`, default 6 MiB/s, over 10 min; one requester ≤ half — 1.76 GiB / 10 min — and ≤ 3 000 files)
+(`DirectUploadBudget`).
 
 Why not on the full catch-up or a helper's replay: a full stream is the
 host's job and the host already ships every file. A newcomer that pairs
@@ -633,14 +636,14 @@ GFS media cache holds the file.
 **Cost (recipients × files × bytes per trigger):** a replay is asked by
 one household of one provider (`SPACE_SYNC_RESUME` after a long offline,
 or an admin's targeted `INSTANCE_RESYNC_REQUEST`; the upgrade resync asks
-for capabilities only), so one trigger costs **1 recipient × ≤ 50 files ×
-≤ 32 MiB total** per helper — the same bound every replay already had. A
-provider serves one replay per (household, space) per 30 min
-(`RESUME_COOLDOWN_S`), so the ceiling is 64 MiB per helper per requester
-per space per hour. Worst realistic case — a household that asks all 5
-moderator households of a space at once: 5 × 32 MiB = 160 MiB once (the
-host's replay is bounded the same way); duplicates are dropped
-write-once at the receiver, the bytes still cross once per asked helper.
+for capabilities only), so one trigger costs **1 recipient × ≤ 3 000
+files × ≤ half the helper's 10-minute rate** (1.76 GiB at the default
+6 MiB/s) per helper. A provider serves one replay per (household, space)
+per 30 min (`RESUME_COOLDOWN_S`). Worst realistic case — a household that
+asks all 5 moderator households of a space at once: each ships at most
+its own people's missing files, bounded by its own uplink setting;
+duplicates are dropped write-once at the receiver, the bytes still cross
+once per asked helper.
 Full streams add nothing for helpers: a plain member household now ships
 *less* than before (only its own people's files). For one missing file
 a member asks with `SPACE_MEDIA_WANTED` (host first, a helper as
@@ -774,10 +777,12 @@ held) answers `SPACE_MEDIA_BLOB {space_id, piece: {blob, declined: true}}`
    GFS copy, which carries no hash map, keeps it under its `sg-` name);
    it is sent under the asked-for `sc-` name, read from the local file —
    a receiver refuses a reserved `sg-` filename.
-4. ONE **budget** per (requester, space), shared with the resume's files
-   (`SpaceFileBudget`, wired once): at most 50 files / 32 MiB per 30 min
-   (a request arriving with the window spent is dropped whole, before any
-   query or hash). Over it: skipped (logged at INFO with counts).
+4. ONE **budget**, shared with the resume's files and pieces
+   (`DirectUploadBudget`, wired once): the direct upload budget (owner 2026-11-28: the holder's `direct_upload_bytes_per_s`, default 6 MiB/s, over 10 min; one requester ≤ half — 1.76 GiB / 10 min — and ≤ 3 000 files) (a request arriving with the
+   window spent queues nothing, before any query or hash). Over it:
+   skipped (logged at INFO with counts), and a v_97 requester is told which
+   names (`declined_files`, at most one answer per 5 s) so it asks the next
+   holder at once.
 5. Queued with `enqueue_for_blob(..., push=True)`: the media outbox never
    drops such a row for "reads from its GFS" — the requester already
    missed it. The mark is in memory and LRU-bounded (`MAX_PUSHED_MARKS`,
@@ -848,19 +853,19 @@ picture holds the picture a few minutes after the row reaches it, before
 anyone opens the post. **Cost:** nothing on the wire while every file is
 here (one bounded local read per active space per 5 min); per lost file one
 request entry (< 1 KiB per ≤ 50 files) to one provider and the file's bytes
-once, inside the provider's 50 files / 32 MiB per 30 min budget. Worst
-case, a host back after a day with 200 missing pictures of 5 authors: 50
-files per check, so 4 checks and ≤ 20 requests (one per author household
-per check), ≤ 32 MiB per 30 min per author household; nothing fans out.
+once, inside the provider's direct upload budget. Worst case, a host
+back after a day with 200 missing pictures of 5 authors: 50 files per
+check, so 4 checks and ≤ 20 requests (one per author household per check),
+each within that household's uplink setting; nothing fans out.
 
 **Cost (recipients × files × bytes per trigger).** One old file on view:
 1 request (< 1 KiB) to the host and the file's bytes once (+ at most
 `MAX_HELPERS` = 2 more requests while the host is silent or unreachable).
-A batch of 50 files: 1 request, ≤ 32 MiB once. Per (requester, space)
-≤ 32 MiB per 30 min per provider, the same provider's resume files
-included — a host that answers is the only provider, so one household
-scrolling a whole space's old pictures pulls ≤ 32 MiB per 30 min, and only
-bytes it is missing. Nothing fans out: the
+A batch of 50 files: 1 request, the files' bytes once. Per requester ≤
+half the provider's rate (1.76 GiB per 10 min at the default), the same
+provider's resume files and pieces included — a host that answers is the
+only provider, so one household scrolling a whole space's old pictures
+pulls at most that, and only bytes it is missing. Nothing fans out: the
 request goes to one provider at a time and the answer to the one
 requester; a global space with 10 000 followers adds nothing (followers
 never send it).
@@ -1168,63 +1173,59 @@ the push.
   | The host archive's scan (a file it missed) | **direct** from a holder → the GFS cache |
   | A view the GFS cache missed (it let the file go) | the cache → **direct** from an acting host, then the household that delivered the item → v_83 on demand |
   | A big file in pieces (> 8 MiB) | per piece, as the rows above: one reader (catch-up, archive scan) **direct** first, then the cache; a view the cache, then **direct**, then v_83 on demand — pieces already here are kept whoever delivered them |
-  | A mesh space (no channel) | unchanged: pushes, `SPACE_MEDIA_WANTED` to the host / helpers |
+  | A mesh space (no channel) | pushes, `SPACE_MEDIA_WANTED` to the host / helpers — each answer in the direct-exchange order below, the mesh route last |
 
   **Direct** (`services/space_media_direct.py`): the households that can
   ship the file under the `SPACE_MEDIA_WANTED` file gate — the acting
   hosts (owner first), then the household that delivered the item — one at
   a time, at most 3 — for a view too (owner 2026-11-28: households inside
   the space may learn who fetched a file from them; anyone outside the
-  space still learns nothing). Over a direct WebRTC link: the paired one, or one
-  opened on demand to a household met through a GFS (v_97; its offer /
-  answer / ICE travel sealed through the GFS relay, see
-  [principles](../principles.md#sign-off-households-met-through-a-gfs-may-connect-directly-owner-approved-2026-11-28)).
-  One `SPACE_MEDIA_WANTED` for the file's content name (`sc-` only — a file
-  without one is never asked for directly) over the link; the holder's
-  `SPACE_MEDIA_BLOB` comes back as binary frames on `fed-media-v1`, checked
-  against the content name. A link that does not come up within 20 s (NAT
-  without TURN, offline, older than v_97) skips that holder; nothing
-  delivered within 120 s → the next path. At most 2 direct fetches at once,
-  one per space; links this opened to seats close after 10 min idle (at
-  most 8 kept). Nothing is stored on the GFS.
+  space still learns nothing). One `SPACE_MEDIA_WANTED` for the file's
+  content name (`sc-` only — a file without one is never asked for
+  directly); the holder's `SPACE_MEDIA_BLOB` comes back as binary frames in
+  the **direct-exchange order** (below), checked against the content name.
+  A link that does not come up within 20 s is no reason to skip a holder:
+  the request goes anyway and the answer takes the next leg. A holder over
+  its budget for us says so at once (`declined_files`, v_97) and the next
+  is asked with no backoff; nothing delivered within 120 s → that holder
+  backs off 15 min and the next path is tried. At most 2 direct fetches at
+  once, one per space; links this opened to seats close after 10 min idle
+  (a transfer keeps them busy; at most 8 kept). Nothing is stored on the
+  GFS.
 
-  **A file in pieces over the link** (v_97, `MIN_FOR_DIRECT_PIECES`;
-  coordinator 2026-11-28 under the owner's routing rule): the missing
-  pieces one at a time, each by one `SPACE_MEDIA_WANTED` `{space_id,
-  piece: {blob, scope, scope_id, hint}}` to a holder at v_97 (an older one
-  is not asked). The holder finds the piece by exactly the on-demand rules
+  **A file in pieces** (v_97, `MIN_FOR_DIRECT_PIECES`; coordinator
+  2026-11-28 under the owner's routing rule): the missing pieces one at a
+  time, each by one `SPACE_MEDIA_WANTED` `{space_id, piece: {blob, scope,
+  scope_id, hint}}` to a holder at v_97 (an older one is not asked). The
+  holder finds the piece by exactly the on-demand rules
   (`SpaceMediaGfsResponder.find_piece_for_member`: the hint opens under
   the space media key, only its own names, confined to the space and live
   in it, resealed at exactly that address — a hint naming a whole file is
   declined before any file is read), and sends the very sealed piece the
-  GFS cache would hold, with its proof, as `SPACE_MEDIA_BLOB` chunks over
-  the link's `fed-media-v1` channel ONLY: each chunk waits up to 30 s for
-  room in the channel's send buffer, and a link that drops or stays full
-  stops the send — never the HTTPS inbox, the GFS relay or a JSON chunk
-  (`FederationService.send_media_on_link`). Before any work the holder
-  checks that the request came with the link up, takes a slot (2 finds or
-  sends at once, 1 per requester) and charges 8 MiB to the same
-  (requester, space) budget as every file — found or not, so made-up
-  requests are paid for; the reader counts the same 8 MiB per ask, so it
-  never asks for a piece the holder would refuse. A busy or over-budget
-  holder, or one that does not hold it, declines at once. The reader takes
-  chunks only from the holder it asked, for the piece it asked; checks the
-  joined piece as the GFS does (`check_piece`: its SHA-256 in the
-  manifest, the manifest → the file address → this piece's address), opens
-  it under its piece name, and keeps it in the file's part directory; the
-  joined file must hash to its content name. A decline asks the next
-  holder with no backoff; a piece not delivered within 60 s (or one that
-  fails the check) backs the holder off (15 min) and the next path takes
-  the rest —
-  only the missing pieces, whoever delivers them, so a link dropped mid-file
-  or a restart resumes where it stopped. **Cost** per piece: < 2 KiB of
-  request, ≤ 8 MiB + 32 bytes once household to household, the proof
-  (≤ 2.3 KiB) on each 512 KiB chunk; the holder reseals the piece (and,
-  once per file, describes it: one pass over the file). A 200 MiB video:
-  25 pieces, paced by the 32 MiB / 30 min budget per requester and space —
-  4 pieces per window, taken at the 15-min archive scans (≈ 4–4.5 h from
-  one holder; with 3 holders up ≈ 1.5 h) — a background sync; a
-  view that cannot wait takes the cache. Nothing stored on the GFS.
+  GFS cache would hold, with its proof, as binary `SPACE_MEDIA_BLOB`
+  chunks of at most 512 KiB (every leg can carry them) in the
+  direct-exchange order — never a JSON chunk
+  (`FederationService.send_media_direct`); a chunk no leg takes stops the
+  send. Before any work the holder takes a slot (4 finds or sends at once,
+  2 per requester) and charges 8 MiB to the requester's direct upload
+  budget — found or not, so made-up requests are paid for — and at most 16
+  pieces it does not hold per requester per 10 minutes; a busy or
+  over-budget holder, or one that does not hold it, declines at once (at
+  most one decline per requester per 5 s). The reader takes chunks only
+  from the holder it asked, for the piece it asked; checks the joined piece
+  as the GFS does (`check_piece`: its SHA-256 in the manifest, the manifest
+  → the file address → this piece's address), whichever leg it took; opens
+  it under its piece name and keeps it in the file's part directory; the
+  joined file must hash to its content name. It waits by **progress**, not
+  a deadline: 60 s for the first chunk (the holder may describe the whole
+  file first), 30 s between chunks, 5 min in all. A decline asks the next
+  holder with no backoff; a piece that stalls (or fails the check) backs the
+  holder off (15 min) and the next path takes the rest — only the missing
+  pieces, whoever delivers them, so a link dropped mid-file or a restart
+  resumes where it stopped. **Cost** per piece: < 2 KiB of request,
+  ≤ 8 MiB + 32 bytes once household to household, the proof (≤ 2.3 KiB) on
+  each 512 KiB chunk; the holder reseals the piece (and, once per file,
+  describes it: one pass over the file). Nothing stored on the GFS.
 
   **v_83 on demand** is the last resort for a view: the GFS asks a seated
   holder and **streams** old content through to the waiting reader without
@@ -1235,10 +1236,78 @@ the push.
 
   **Cost** per directly fetched file: one link setup when none is up (a
   few relayed signalling envelopes, ~2–6 KiB through the GFS mailbox), a
-  < 1 KiB request, the file's bytes once household to household. A
-  newcomer's 2 GiB gallery from the host: ~2 GiB once over one link, paced
-  by the holder's budget (32 MiB per 30 min per requester and space) — a
-  low-priority background sync; with 3 holders up, ~3× that pace.
+  < 1 KiB request, the file's bytes once household to household.
+
+### Direct exchange: transport order and limits (owner 2026-11-28)
+
+Every **direct exchange** — a file or piece a household asks one holder
+for (`SPACE_MEDIA_WANTED`, above and in "Older files on view"), and a
+holder's catch-up / resume files — travels in ONE order, for every
+household, every role, in every space:
+
+| | GFS space | Mesh space |
+|---|---|---|
+| 1 | a direct WebRTC link (`fed-media-v1`, waiting up to 30 s for room) | the same |
+| 2 | the other household's **web address** over HTTPS, binary v_81 bodies: a paired household's inbox URL, or the address a household met through a GFS **announced** in its sealed request (`web_address`) | the same |
+| 3 | the **GFS relay**, one binary `\x00SHR` frame per chunk (v_87, `envelope_media`) | the **mesh route** (`SPACE_ROUTED`, sealed end to end through other households) |
+
+The piece / SHA checks are the same on every leg. `[federation] webrtc =
+false` (a real operator option for networks that block WebRTC, default
+`true`) skips leg 1 everywhere: the household never dials, answers no
+OFFER and drops every candidate.
+
+**Web addresses of households met through a GFS** (owner 2026-11-28): a
+seat holds no inbox URL of its own, so the reader announces its own inbox
+address inside the sealed, signed request (`SPACE_MEDIA_WANTED`
+`web_address`); the holder keeps it for that household alone, in memory,
+for an hour, and POSTs the answer there before the relay. Guards
+(`federation/web_address.py`, each tested): `https://` only, a public name
+or public IP literal, an inbox path, ≤ 512 characters; the name is
+resolved again at EVERY connection and refused when any answer is a
+private, loopback, link-local, CGNAT, multicast, reserved or unspecified
+address (also inside IPv4-mapped / NAT64 / 6to4 / Teredo IPv6), so
+rebinding and redirects to internal names fail; at most one same-host
+redirect; the inbox timeout and body cap; a household may move its address
+at most once a minute; at most 1 024 kept. A household whose own address
+is `http://` or on a LAN announces nothing (its answers take the relay).
+Paired households keep their pairing's inbox URL.
+
+**Mesh-only households** (members reached only over the mesh, no pairing
+and no seat) share no session with us, so neither a link nor a web address
+is possible yet: they go straight to the mesh route (leg 3), under the same
+limits and checks. A sealed mesh handshake that gives them a session is a
+**follow-up** (owner 2026-11-28, option 2).
+
+**Limits** (owner 2026-11-28: "Sending 200 MB should not take that many
+hours because of a limit"). Everything a holder ships on request — files,
+pieces, a resume's files — is charged to ONE direct upload budget
+(`file_gate.DirectUploadBudget`):
+
+- **the holder's rate**: `[federation] direct_upload_bytes_per_s`, default
+  **6 MiB/s** (floor 1 MiB/s), counted over a **10-minute window** —
+  3.5 GiB per window in all;
+- **per requester**: at most **half** of it (1.76 GiB / 10 min), and at most
+  3 000 files per window;
+- **per piece request**: 8 MiB charged before any work, found or not; at
+  most 16 misses per requester per window; 4 pieces found / sent at once,
+  2 per requester.
+
+| | Old (32 MiB / 30 min) | Now (default 6 MiB/s) |
+|---|---|---|
+| A 200 MiB file (25 pieces), one holder | ≈ 4–4.5 h | one window: ≈ 70 s at a requester's 3 MiB/s share (the link's speed when lower) |
+| A newcomer's 2 GiB gallery, one holder | ≈ 32 h | ≈ 12 min (two windows) |
+| A 2 GiB mesh resume | 32 MiB per resume | 1.76 GiB at once, the rest at the next resume or on view |
+
+**A busy space** (a 10 000-seat global space; a popular old video wanted by
+many newcomers at once; 3 holders — the host plus 2 trusted households):
+each holder serves at most 4 pieces at once and 6 MiB/s in all, so the
+three serve ≈ 18 MiB/s ≈ 2.2 pieces/s together. The 13th requester at once
+is declined (a few bytes, at most one per 5 s) and goes to the GFS cache
+or v_83 on demand — the path built for many readers. A holder's worst
+case is its configured uplink, never more; a requester's worst case is
+half of one holder's. A made-up hint costs its sender 8 MiB of its share,
+and 16 misses stop it for the window.
+
 - **A file the cache can't take is shown, never pushed.** No GFS of the
   space keeps media (or this household holds no upload authorization):
   its author sees "Couldn't send" (`refused`); a file over 8 MiB with no
@@ -1324,7 +1393,8 @@ the push.
 every path: each module that queues a push names the test proving a
 cache-only household gets the same files described.
 
-Mesh spaces keep the push and `SPACE_MEDIA_WANTED` unchanged.
+Mesh spaces keep the push and `SPACE_MEDIA_WANTED`; their direct
+exchanges follow the order above (the mesh route last).
 
 ### Files in pieces (`sm1p`)
 

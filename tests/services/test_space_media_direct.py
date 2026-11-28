@@ -106,6 +106,7 @@ class _Spaces:
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch):
     monkeypatch.setattr(mod, "DIRECT_FILE_WAIT_S", 0.05)
+    monkeypatch.setattr(mod, "DIRECT_FILE_UNLINKED_WAIT_S", 0.05)
     monkeypatch.setattr(mod, "DIRECT_POLL_S", 0.01)
 
 
@@ -411,7 +412,7 @@ class _PieceFed(_Fed):
         ):
             return False
         self.chunks.append((to_instance_id, payload, raw_chunk))
-        return True
+        return "rtc"
 
     async def send_media_chunk(self, **kw):
         # The JSON-capable sender: never used for a piece (binary only).
@@ -889,3 +890,15 @@ async def test_a_malformed_piece_request_finds_nothing(tmp_path):
     assert not d.serve_piece("reader", SPACE, {"blob": "x"}, charge=budget)
     assert not d.serve_piece("reader", SPACE, "piece", charge=budget)
     assert budget.charged == []
+
+
+async def test_a_holder_without_a_link_gets_the_short_wait(tmp_path, monkeypatch):
+    """Decision B: without a link an offline holder reached through the
+    relay (which accepts everything) costs the short wait, not 120 s."""
+    monkeypatch.setattr(mod, "DIRECT_FILE_WAIT_S", 5.0)
+    monkeypatch.setattr(mod, "DIRECT_FILE_UNLINKED_WAIT_S", 0.05)
+    fed = _Fed(tmp_path, links=(), delivers={AUTHOR})
+    started = asyncio.get_running_loop().time()
+    assert await _direct(tmp_path, fed).fetch(_ref())
+    assert asyncio.get_running_loop().time() - started < 2.0
+    assert [to for to, _p in fed.sent] == [HOST, AUTHOR]

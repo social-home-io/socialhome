@@ -619,6 +619,12 @@ class GfsMemberPublishService:
         if not queued:
             # Too large, or the space's queue is full: its author was told.
             return SealedItem(space_id=space_id, epoch=epoch, item="", via_channel=True)
+        log.info(
+            "space items: a %s of GFS space %s queued for %d GFS(s)",
+            event_type.value,
+            space_id,
+            len(targets),
+        )
         wire = {"space_id": space_id, "epoch": epoch, "item": ct}
         return SealedItem(
             space_id=space_id,

@@ -124,8 +124,12 @@ log = logging.getLogger(__name__)
 #: How long a link may take to come up before the request goes anyway
 #: (the answer then takes the web address or the relay).
 DIRECT_LINK_WAIT_S: float = 20.0
-#: How long a whole file (≤ 8 MiB) may take to arrive.
+#: How long a whole file (≤ 8 MiB) may take to arrive — over a link that
+#: came up, and without one (over the web address or the relay a holder
+#: that is up answers within seconds; an offline one costs this once, then
+#: backs off).
 DIRECT_FILE_WAIT_S: float = 120.0
+DIRECT_FILE_UNLINKED_WAIT_S: float = 30.0
 DIRECT_POLL_S: float = 0.2
 #: Holders asked per file, direct fetches at once (one per space).
 MAX_DIRECT_HOLDERS: int = 3
@@ -197,7 +201,7 @@ class _Federation(Protocol):
         raw_chunk: bytes,
         space_id: str | None = None,
         timeout_s: float,
-    ) -> bool: ...
+    ) -> str | None: ...
 
     async def send_event(
         self,
@@ -415,13 +419,14 @@ class SpaceMediaDirect:
         )
         return True
 
-    async def _prepare(self, holder: str, ref: SpaceMediaRef) -> dict:
-        """Before a request: a direct link if one comes up within
-        :data:`DIRECT_LINK_WAIT_S` (else the answer takes the web address
-        or the relay — never a reason to skip the holder, decision B), and
-        our own web address for a household met through a GFS (decision
-        C). The fields the request carries for it."""
-        if not await self._fed.open_direct_link(holder, timeout_s=DIRECT_LINK_WAIT_S):
+    async def _prepare(self, holder: str, ref: SpaceMediaRef) -> tuple[bool, dict]:
+        """Before a request: whether a direct link came up within
+        :data:`DIRECT_LINK_WAIT_S` (without one the answer takes the web
+        address or the relay — never a reason to skip the holder, decision
+        B), and the fields the request carries: our own web address for a
+        household met through a GFS (decision C)."""
+        linked = await self._fed.open_direct_link(holder, timeout_s=DIRECT_LINK_WAIT_S)
+        if not linked:
             log.info(
                 "space media %s: no direct link to %s — its answer takes the "
                 "web address or the relay",
@@ -429,12 +434,13 @@ class SpaceMediaDirect:
                 holder,
             )
         address = await self._fed.own_web_address(holder)
-        return {WEB_ADDRESS_FIELD: address} if address else {}
+        return linked, ({WEB_ADDRESS_FIELD: address} if address else {})
 
     async def _from(self, holder: str, ref: SpaceMediaRef, path: pathlib.Path) -> bool:
         if self._skipped(holder, ref):
             return False
-        extra = await self._prepare(holder, ref)
+        linked, extra = await self._prepare(holder, ref)
+        wait_s = DIRECT_FILE_WAIT_S if linked else DIRECT_FILE_UNLINKED_WAIT_S
         key = (holder, ref.local_name)
         declined = self._file_waits[key] = asyncio.Event()
         try:
@@ -451,7 +457,7 @@ class SpaceMediaDirect:
             if not result.ok:
                 self._fail(holder)
                 return False
-            deadline = time.monotonic() + DIRECT_FILE_WAIT_S
+            deadline = time.monotonic() + wait_s
             while time.monotonic() < deadline:
                 if await aiofiles.os.path.isfile(path):
                     if not await self._fits(ref, path):
@@ -482,7 +488,7 @@ class SpaceMediaDirect:
             "space media %s: %s did not deliver it in %.0f s",
             ref.local_name,
             holder,
-            DIRECT_FILE_WAIT_S,
+            wait_s,
         )
         self._fail(holder)
         return False
@@ -534,7 +540,7 @@ class SpaceMediaDirect:
             holder, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES
         ):
             return None  # an older holder answers no piece: not a failure
-        extra = await self._prepare(holder, ref)
+        _linked, extra = await self._prepare(holder, ref)
         key = (holder, address)
         wait = _PieceWait(ref.scope, scope_id)
         self._waits[key] = wait
@@ -905,26 +911,31 @@ class SpaceMediaDirect:
                 self._fed.media_chunk_bytes(requester, file_size_bytes=len(blob)),
                 HTTPS_CHUNK_BYTES,
             )
+            legs: list[str] = []
             for seq, raw in split_into_chunks(blob, size):
-                if not await self._fed.send_media_direct(
+                leg = await self._fed.send_media_direct(
                     to_instance_id=requester,
                     event_type=FederationEventType.SPACE_MEDIA_BLOB,
                     payload={**common, **seq},
                     raw_chunk=raw,
                     space_id=space_id,
                     timeout_s=PIECE_ROOM_WAIT_S,
-                ):
+                )
+                if not leg:
                     log.info(
                         "space media piece %s: no path to %s took a chunk — stopped",
                         address[:12],
                         requester,
                     )
                     return
+                if leg not in legs:
+                    legs.append(str(leg))
             log.info(
-                "space media piece %s: sent directly to %s (%d bytes)",
+                "space media piece %s: sent directly to %s (%d bytes, over %s)",
                 address[:12],
                 requester,
                 len(blob),
+                " + ".join(legs),
             )
         except Exception:
             log.warning(
@@ -1008,6 +1019,7 @@ class SeatLinkReaper:
 __all__ = [
     "DECLINED_FILES_FIELD",
     "DECLINE_GAP_S",
+    "DIRECT_FILE_UNLINKED_WAIT_S",
     "DIRECT_FILE_WAIT_S",
     "DIRECT_LINK_WAIT_S",
     "LINK_IDLE_S",

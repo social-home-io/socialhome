@@ -1710,11 +1710,36 @@ address. The owner changed that for feature parity with paired households:
   over the link, the bytes on `fed-media-v1`), never re-uploaded into the
   GFS cache for one reader. New content many households read still goes
   through the GFS cache once.
+- **Members of a shared space may learn each other's web address**
+  (owner 2026-11-28, an extension of this sign-off). A direct exchange
+  goes WebRTC → the other household's own web address (HTTPS) → the GFS
+  relay (in a mesh space: the mesh route). So a household met through a
+  GFS announces its federation inbox address inside the sealed, signed
+  request it sends a holder (`SPACE_MEDIA_WANTED` `web_address`); the
+  holder POSTs the answer's binary frames there. The rules
+  (`federation/web_address.py`, a test for each): only the address that
+  household announced for itself, kept for it alone, in memory for an hour,
+  never relayed; `https://` only, a public name or a public IP literal, an
+  inbox path, at most 512 characters; every connection resolves the name
+  again and refuses it if ANY answer is private, loopback, link-local,
+  CGNAT, multicast, reserved or unspecified (IPv4-mapped / NAT64 / 6to4 /
+  Teredo included), so DNS rebinding and redirects onto internal names
+  fail; at most one same-host redirect; the inbox timeout and body cap; a
+  household may move its address at most once a minute; at most 1 024
+  kept. A household on a LAN or `http://` address announces nothing (its
+  answers take the relay). What the holder learns is the address it would
+  learn from a WebRTC link anyway.
+- **An operator may turn WebRTC off** (`[federation] webrtc = false`, owner
+  2026-11-28): for a network that blocks it. Every direct exchange then
+  takes the web address or the relay.
 - **Abuse bounds.** A household can make us open at most one
   PeerConnection; a re-dial after a closed link is accepted once per
-  backoff floor; the holder's `SPACE_MEDIA_WANTED` budget (50 files /
-  32 MiB per requester and space per 30 minutes) bounds what one household
-  can pull; the file gate decides what a holder may ship at all.
+  backoff floor, and an OFFER replaces a live link at most once per floor;
+  the holder's direct upload budget (owner 2026-11-28: its
+  `direct_upload_bytes_per_s`, default 6 MiB/s, over a 10-minute window,
+  one requester at most half; a requested piece paid for before any work,
+  and at most 16 misses per requester per window) bounds what one
+  household can pull; the file gate decides what a holder may ship at all.
 
 What does not change: the GFS still reads nothing it relays; a household
 that met another only through moments, or that holds no seat in a shared

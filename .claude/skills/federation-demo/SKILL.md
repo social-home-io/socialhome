@@ -808,7 +808,7 @@ The canonical ``all`` sequence runs ``up → pair → traffic →
 calendar → verify → relay-pair → visibility → moment-reach → invite-redeem →
 invite-redeem-routed → remote-invite-routed → space-post-routed →
 mesh-member-cert → space-media-blob → space-gallery-media-blob →
-space-sync-catchup-media → sync-https-fallback → admin-promote-kick →
+space-sync-catchup-media → mesh-direct-fallback → sync-https-fallback → admin-promote-kick →
 app-session → remote-invite-decline → group-dm → federated-moderation →
 space-report → forwarded-role-change → page-concurrent-edit →
 admin-revoke-rotation → rotation-offline-catchup → space-chat → space-follow-paired →
@@ -818,7 +818,7 @@ unpair → unpair-offline → gfs-up → gfs-pair → local-community →
 gfs-moment-profile → gfs-highlight-link → gfs-public-pages →
 gfs-moment-late-delete → gfs-join-request → gfs-space-follow →
 gfs-global-channel → gfs-big-file → gfs-channel-flows → gfs-direct-catchup →
-gfs-direct-files → gfs-direct-pieces → gfs-follower-comment → gfs-space-bans → members-page-catchup → verify``
+gfs-direct-files → gfs-direct-pieces → gfs-direct-fallback → gfs-follower-comment → gfs-space-bans → members-page-catchup → verify``
 in that order. The tail brings the GFS up because ``local-community``'s
 last case (a GFS-only joiner), ``gfs-moment-profile`` and
 ``gfs-highlight-link`` need it; the closing ``verify`` runs the log
@@ -2302,6 +2302,8 @@ python .claude/skills/federation-demo/harness.py gfs-direct-catchup   # after gf
 python .claude/skills/federation-demo/harness.py gfs-direct-files     # after gfs-direct-catchup
 python .claude/skills/federation-demo/harness.py gfs-direct-pieces    # after gfs-big-file + gfs-direct-catchup
 python .claude/skills/federation-demo/harness.py gfs-direct-admin     # after members-parity (GFS chain)
+python .claude/skills/federation-demo/harness.py gfs-direct-fallback  # after gfs-direct-pieces (WebRTC off)
+python .claude/skills/federation-demo/harness.py mesh-direct-fallback # after traffic + remote-invite-routed (all chain)
 ```
 
 - ``gfs-direct-catchup`` — **(1)** a's old gallery file the cache let go
@@ -2324,6 +2326,24 @@ python .claude/skills/federation-demo/harness.py gfs-direct-admin     # after me
   piece is kept, e is SIGKILLed (the link drops mid-transfer); back up, the
   next view fetches only the missing piece(s), joins and checks the file.
   If the transfer already finished before the cut, the step says so.
+- ``gfs-direct-fallback`` (GFS chain, and the ``all`` command) — owner
+  2026-11-28 decisions B + D: a, b and e restart with ``[federation] webrtc
+  = false`` (the real config option, written into their ``socialhome.toml``).
+  The cache lets the big video's pieces go; **(1)** b (paired with a) opens
+  it: a logs ``sent directly to <b> (… bytes, over https)`` — the pieces as
+  binary HTTPS bodies to b's own inbox; **(2)** e (met through the GFS; its
+  loopback ``http://`` address is refused by the web-address guard, so it
+  announces none) opens it: ``over gfs_relay`` — binary relay frames. Neither
+  household opens a WebRTC link, the GFS gets no on-demand ask and stores no
+  new blob. WebRTC is switched back on at the end.
+- ``mesh-direct-fallback`` (``all`` chain, after ``space-sync-catchup-media``)
+  — decision B in mesh spaces: **(1)** in b's ``traffic`` space (a, b, c all
+  paired) b and c run with WebRTC off; c lost b's picture and opens it — its
+  ``SPACE_MEDIA_WANTED`` reaches b and the answer comes as binary HTTPS bodies
+  to c's inbox, no link. **(2)** in c's ``remote-invite-routed`` space d is
+  mesh-only (no pairing, no seat — no session, so no link and no web address
+  yet; the sealed mesh handshake is a follow-up): d lost c's picture and
+  opens it — request and answer travel as ``SPACE_ROUTED`` through b.
 - ``gfs-direct-admin`` (GFS chain) — **(3) + (6)**: in the ``members-parity``
   private space d was seated by the delegated admin b, so b acts as d's
   host. a adds a picture, a goes offline, the cache lets it go, d opens it:

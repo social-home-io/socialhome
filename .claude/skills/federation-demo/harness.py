@@ -9949,6 +9949,237 @@ def cmd_gfs_direct_pieces() -> None:
     print(f"{step}: ok (a file in pieces over a direct link, resumed after a cut)")
 
 
+def _set_webrtc(label: str, on: bool) -> None:
+    """``[federation] webrtc`` in *label*'s config file (owner 2026-11-28,
+    decision D: a real operator option, never an env stub). Takes effect at
+    the next start."""
+    path = _instance_dir(label) / "socialhome.toml"
+    text = path.read_text().replace("webrtc = false\n", "")
+    if not on:
+        text = text.replace("[federation]\n", "[federation]\nwebrtc = false\n", 1)
+    path.write_text(text)
+
+
+def _restart_with_webrtc(state: dict, label: str, on: bool, *, plain: bool) -> None:
+    """Restart *label* with WebRTC on / off."""
+    _set_webrtc(label, on)
+    _kill_household(label, state["instances"][label])
+    (_respawn_plain if plain else _respawn)(state, label)
+    print(f"  {label}: [federation] webrtc = {'true' if on else 'false'}")
+
+
+def _no_link_since_start(step: str, *labels: str) -> None:
+    """None of *labels* opened a direct link in its current process."""
+    for label in labels:
+        if _log_lines_matching(label, "fed RTC channel open to"):
+            raise SystemExit(f"{step}: {label} opened a WebRTC link with WebRTC off")
+
+
+@_offline_step
+def cmd_gfs_direct_fallback() -> None:
+    """Owner 2026-11-28 (decisions B + D) — the direct exchange's order
+    when WebRTC is unavailable: the link → the other household's web
+    address → the GFS relay. a, b and e run with ``[federation] webrtc =
+    false`` (a real config option). The big video of ``gfs-big-file`` (two
+    8 MiB pieces), which the host a keeps:
+
+    1. **Web address.** The GFS cache let the pieces go; b (paired with a,
+       a member) opens it: a sends each piece as binary HTTPS bodies to b's
+       inbox (v_81) — no link, no JSON, no on-demand ask, no new GFS blob.
+    2. **GFS relay.** The same for e (met through the GFS; its own address
+       is a loopback http:// one, which the web-address guard refuses, so it
+       announces none): a sends each piece as binary relay frames (v_87).
+
+    WebRTC is switched back on for a, b and e afterwards.
+    Prereqs: ``gfs-direct-pieces``."""
+    from socialhome.domain.gfs_space_media import piece_address, piece_count
+
+    step = "gfs-direct-fallback"
+    state = _load()
+    if not state or not _gfs_alive(state):
+        raise SystemExit("run the gfs chain through 'gfs-direct-pieces' first")
+    space_id = (state.get("gfs") or {}).get("global_channel_space_id")
+    rows = _rows(
+        "e",
+        "SELECT local_name, blob_id, size FROM space_media_refs WHERE space_id = ?"
+        " AND addr_suite = 'sm1p' ORDER BY rowid DESC LIMIT 1",
+        (space_id,),
+    )
+    if not rows:
+        raise SystemExit(f"{step}: e holds no file in pieces — run 'gfs-big-file'")
+    name, file_addr, size = rows[0]
+    held_a = _instance_dir("a") / "media" / name
+    if not held_a.is_file():
+        raise SystemExit(f"{step}: the host a does not keep the big file {name}")
+    data = held_a.read_bytes()
+    pieces = [piece_address(file_addr, i) for i in range(piece_count(size))]
+    for label in ("a", "b", "e"):
+        _restart_with_webrtc(state, label, False, plain=False)
+    a, b, e = (state["instances"][x] for x in ("a", "b", "e"))
+
+    def _reader_case(label: str, reader: dict, want: str, number: int) -> None:
+        for blob in pieces:
+            _gfs_write("DELETE FROM gfs_space_media WHERE blob_id = ?", (blob,))
+            (GFS_DIR / "space_media" / blob).unlink(missing_ok=True)
+        (_instance_dir(label) / "media" / name).unlink(missing_ok=True)
+        shutil.rmtree(
+            _instance_dir(label) / "media" / ".partial" / f"pieces-{name}",
+            ignore_errors=True,
+        )
+        blobs_before, gfs_off = _gfs_blob_count(), _gfs_log_size()
+        a_off, r_off = _log_size("a"), _log_size(label)
+        _view_until_held(label, {name: data}, timeout=300.0)
+        got = [
+            line
+            for line in _log_lines_matching(label, "fetched directly from", offset=r_off)
+            if a["instance_id"] in line and "piece" in line
+        ]
+        if not got:
+            raise SystemExit(f"{step}: {label}'s pieces did not come from a directly")
+        sent = [
+            line
+            for line in _log_lines_matching("a", "sent directly to", offset=a_off)
+            if reader["instance_id"] in line
+        ]
+        if not sent or any(f"over {want})" not in line for line in sent):
+            raise SystemExit(
+                f"{step}: a's pieces to {label} did not all go over {want}: {sent!r}"
+            )
+        _no_link_since_start(step, "a", label)
+        _direct_untouched_gfs(step, pieces, blobs_before=blobs_before, gfs_off=gfs_off)
+        where = "its web address (HTTPS)" if want == "https" else "the GFS relay"
+        print(
+            f"  {number}. WebRTC off: {label} got the {len(data)}-byte video's"
+            f" {len(pieces)} pieces from a over {where} — byte-identical, no"
+            " on-demand ask, no new GFS blob ✓"
+        )
+
+    _reader_case("b", b, "https", 1)
+    _reader_case("e", e, "gfs_relay", 2)
+    for label in ("a", "b", "e"):
+        _restart_with_webrtc(state, label, True, plain=False)
+    print(f"{step}: ok (WebRTC off → web address, then → the GFS relay)")
+
+
+def _mesh_picture(
+    state: dict, host: str, reader: str, space_id: str, *, what: str
+) -> tuple[str, bytes]:
+    """*host* adds a gallery picture to *space_id*; waits until *reader*
+    holds the full file. ``(reader's file name, bytes)``."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    info = state["instances"][host]
+    s, album = _request(
+        f"http://127.0.0.1:{info['port']}/api/spaces/{space_id}/gallery/albums",
+        token=info["token"],
+        method="POST",
+        body={"name": f"{what} album", "description": "direct exchange"},
+    )
+    album_id = _must(f"{what}: {host} creates an album", s, album, ok=(201,))["id"]
+    buf = BytesIO()
+    Image.new("RGB", (40, 40), color=(200, 120, 30)).save(buf, format="PNG")
+    boundary = "----sh-demo-mesh-direct"
+    body = (
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="m.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode()
+        + buf.getvalue()
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{info['port']}/api/gallery/albums/{album_id}/items",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {info['token']}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        item = json.loads(resp.read())
+    filename = str(item["url"]).rsplit("/", 1)[-1].split("?", 1)[0]
+    name = _received_name(space_id, info, filename)
+    path = _instance_dir(reader) / "media" / name
+    deadline = time.monotonic() + 120.0
+    while time.monotonic() < deadline and not path.is_file():
+        time.sleep(1.0)
+    if not path.is_file():
+        raise SystemExit(f"{what}: {reader} never got {host}'s picture {name}")
+    return name, path.read_bytes()
+
+
+@_offline_step
+def cmd_mesh_direct_fallback() -> None:
+    """Owner 2026-11-28 (decision B, mesh spaces) — a mesh space's direct
+    exchange when WebRTC is unavailable: the link → the other household's
+    web address → the mesh route.
+
+    1. **Web address.** In b's mesh space (``traffic``: a, b, c, all
+       paired) b adds a picture; b and c run with ``[federation] webrtc =
+       false``; c lost the file and opens it: its ``SPACE_MEDIA_WANTED``
+       reaches b and b's answer comes as binary HTTPS bodies to c's inbox —
+       no link.
+    2. **Mesh route.** In c's mesh space (``remote-invite-routed``) d is a
+       member reached only over the mesh (no pairing, no seat — no session,
+       so no link and no web address yet: a follow-up adds a sealed mesh
+       handshake, owner option 2). c adds a picture; d lost it and opens
+       it: request and answer travel as ``SPACE_ROUTED`` through b, which
+       never sees the inner event.
+
+    WebRTC is switched back on afterwards. Prereqs: ``traffic``,
+    ``remote-invite-routed``."""
+    step = "mesh-direct-fallback"
+    state = _load()
+    space_id = state.get("space_id")
+    routed_id = state.get("remote_invite_routed_space_id")
+    if not space_id or not routed_id:
+        raise SystemExit(f"{step}: run 'traffic' and 'remote-invite-routed' first")
+    b, c = state["instances"]["b"], state["instances"]["c"]
+
+    # 1. Paired members, WebRTC off → the web address.
+    name, data = _mesh_picture(state, "b", "c", space_id, what=step)
+    for label in ("b", "c"):
+        _restart_with_webrtc(state, label, False, plain=True)
+    (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
+    c_off = _log_size("c")
+    _view_until_held("c", {name: data}, timeout=180.0)
+    if not _log_lines_matching(
+        "c", f"of space {space_id} to {b['instance_id']}: sent", offset=c_off
+    ):
+        raise SystemExit(f"{step}: c never asked b for the file it lost")
+    _no_link_since_start(step, "b", "c")
+    print(
+        "  1. WebRTC off: c lost b's picture and asked b; b's answer came over"
+        " c's web address (binary HTTPS) — byte-identical ✓"
+    )
+    for label in ("b", "c"):
+        _restart_with_webrtc(state, label, True, plain=True)
+
+    # 2. A mesh-only member → the mesh route.
+    name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
+    (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
+    b_off, d_off = _log_size("b"), _log_size("d")
+    _view_until_held("d", {name: data}, timeout=240.0)
+    if not _log_lines_matching(
+        "d", f"of space {routed_id} to {c['instance_id']}: sent", offset=d_off
+    ):
+        raise SystemExit(f"{step}: d never asked c for the file it lost")
+    b_after = (_instance_dir("b") / "log.txt").read_text(errors="replace")[b_off:]
+    for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
+        if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
+            raise SystemExit(f"{step}: relay b saw the inner {inner}")
+    print(
+        "  2. d (mesh-only: no session, so no link and no web address) lost c's"
+        " picture: request and answer went over the mesh route through b,"
+        " sealed end to end ✓"
+    )
+    print(f"{step}: ok (web address for paired members, the mesh route for mesh-only)")
+
+
 @_offline_step
 def cmd_gfs_direct_admin() -> None:
     """Owner 2026-11-28 routing — a delegated admin acting as host serves a
@@ -28484,6 +28715,10 @@ def main() -> None:
         # joining a long-running space sees post/gallery rows but
         # broken ``<img src>`` tags.
         cmd_space_sync_catchup_media()
+        # ``mesh-direct-fallback`` (owner 2026-11-28, decision B): WebRTC off
+        # → a mesh space's file takes the web address; a mesh-only member
+        # gets it over the mesh route.
+        cmd_mesh_direct_fallback()
         # ``sync-https-fallback`` proves the Part C wiring: dave
         # restarts with ``SH_FORCE_SYNC_HTTPS=1`` so the scheduler
         # asks for ``prefer_direct=False`` syncs. c streams chunks
@@ -28664,6 +28899,10 @@ def main() -> None:
         # ``gfs-direct-pieces``: the big video in pieces over a direct link,
         # resumed after e is cut off mid-transfer.
         cmd_gfs_direct_pieces()
+        # ``gfs-direct-fallback`` (owner 2026-11-28, decisions B + D): WebRTC
+        # off → the pieces take the web address (paired b), then the GFS
+        # relay (e, met through the GFS).
+        cmd_gfs_direct_fallback()
         # ``gfs-follower-comment`` (v_96, P4): e (GFS follower) comments over
         # the channel under the switch; switch off → one rotation, refused;
         # e's own delete with the switch off reaches a and b.

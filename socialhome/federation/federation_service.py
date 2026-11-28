@@ -3815,21 +3815,22 @@ class FederationService:
         raw_chunk: bytes,
         space_id: str | None = None,
         timeout_s: float,
-    ) -> bool:
+    ) -> str | None:
         """Ship one media chunk of a DIRECT exchange as binary, in the owner's
         order (2026-11-28, decision B): (1) the direct WebRTC link's
         ``fed-media-v1`` channel — waiting up to *timeout_s* for room in its
         send buffer; (2) the other household's own web address over HTTPS
         (v_81) — a paired one's inbox URL, or the address a seat announced
         (decision C); (3) the GFS relay as one binary frame (v_87). Never a
-        JSON chunk. ``False`` when no leg took it (the caller stops); a
+        JSON chunk. The leg that took it (``"rtc"``, ``"https"``,
+        ``"gfs_relay"``), or ``None`` when none did (the caller stops); a
         chunk of at most :data:`HTTPS_CHUNK_BYTES` has every leg open."""
         transport = self._transport
         if transport is None:
-            return False
+            return None
         instance = await self._federation_repo.get_instance(to_instance_id)
         if instance is None or instance.status is not PairingStatus.CONFIRMED:
-            return False
+            return None
         if transport.is_media_ready(to_instance_id):
             # A full buffer drains within the wait, or the chunk goes on to
             # the next leg (the channel send itself refuses over the mark).
@@ -3843,9 +3844,9 @@ class FederationService:
             space_id=space_id,
         )
         if result is None or not result.ok:
-            return False
+            return None
         self.touch_seat_link(to_instance_id)
-        return True
+        return result.via or "rtc"
 
     def touch_seat_link(self, instance_id: str) -> None:
         """A seat's link was used now (N4): a link carrying a transfer is
@@ -4138,7 +4139,12 @@ class FederationService:
         await self._federation_repo.mark_reachable(instance.id)
         if instance.unreachable_since is not None:
             await self._bus.publish(ConnectionReachable(instance_id=instance.id))
-        return DeliveryResult(instance_id=instance.id, ok=True, status_code=None)
+        return DeliveryResult(
+            instance_id=instance.id,
+            ok=True,
+            status_code=None,
+            via="https" if via_https else "rtc",
+        )
 
     async def send_app_message(
         self,

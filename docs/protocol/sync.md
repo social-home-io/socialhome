@@ -240,8 +240,10 @@ arrives through the §25.6 sync. Since v_92 a replay reaches back at most
 bounded on every path; an older file arrives on view
 (`SPACE_MEDIA_WANTED`). The replayed rows' files — posts, **comments**,
 covers, gallery items, the host's pages — ship from the replaying household
-within ONE budget per (requester, space) that `SPACE_MEDIA_WANTED` shares:
-50 files / 32 MiB per 30 minutes (`file_gate.SpaceFileBudget`). A household
+within ONE direct upload budget that `SPACE_MEDIA_WANTED` shares
+(`file_gate.DirectUploadBudget`, owner 2026-11-28: the holder's
+`direct_upload_bytes_per_s`, default 6 MiB/s, over 10 min, one requester
+at most half; [media.md](./media.md#direct-exchange-transport-order-and-limits-owner-2026-11-28)). A household
 that is not the roster authority ships only the files of the rows it
 replays — its own people's.
 
@@ -341,7 +343,7 @@ sequenceDiagram
     Note over M: HOST_ANSWER_WAIT_S (120 s) after the BEGIN went out, host not heard → silent
     M->>A: SPACE_SYNC_RESUME to helper (offset + round) mod k (since = max(host heard, A's people's newest row stored before boot − 5 min, last ok ask to A − 5 min, now − 30 d) ≤ now)
     A->>M: SPACE_*_CREATED (its own people's rows only)
-    A->>M: SPACE_MEDIA_BLOB (the files of those rows, shared budget ≤ 50 / 32 MiB per 30 min)
+    A->>M: SPACE_MEDIA_BLOB (the files of those rows, within the direct upload budget)
     Note over M: next round asks the host first again
 ```
 
@@ -358,8 +360,8 @@ requests plus its own people's new rows and their files, never other
 people's files. Global space, 200 member households, 2 helpers, host
 offline: ~100 requests per helper per round, each answered with only what
 that helper's people wrote since the requester last held one of their rows
-(a quiet helper's replays are near empty; at most 50 files / 32 MiB per
-requester per 30 min in all, `SPACE_MEDIA_WANTED` included) — 200 × 48 =
+(a quiet helper's replays are near empty; at most half the helper's
+upload rate per requester, `SPACE_MEDIA_WANTED` included) — 200 × 48 =
 9 600 small requests a day in all, ~4 800 per helper. Nothing fans out: one
 requester, one helper, one space per round.
 
