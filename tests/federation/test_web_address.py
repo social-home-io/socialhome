@@ -33,6 +33,12 @@ def test_a_public_https_address_is_taken():
     assert check_web_address("https://93.184.216.34/federation/inbox/x")
 
 
+@pytest.mark.parametrize("port", [443, 1024, 8443, 65535])
+def test_the_https_port_or_an_unprivileged_one_is_taken(port):
+    url = f"https://home.example.org:{port}/federation/inbox/x"
+    assert check_web_address(url) == url
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -57,6 +63,14 @@ def test_a_public_https_address_is_taken():
         "https://router/federation/inbox/x",  # a single-label name
         "https://home.example.org/x\n",  # control characters
         "https://home.example.org/" + "a" * 600,  # too long
+        # Round-4 M3: a well-known service port (SMTP, SSH, Redis on a
+        # privileged one…) is never an inbox; neither is a fragment.
+        "https://home.example.org:25/federation/inbox/x",
+        "https://home.example.org:22/federation/inbox/x",
+        "https://home.example.org:80/federation/inbox/x",
+        "https://home.example.org:1023/federation/inbox/x",
+        "https://home.example.org/federation/inbox/x#frag",
+        "https://home.example.org/federation/inbox/x#",
         "",
         None,
         42,
@@ -355,3 +369,37 @@ def test_a_refused_address_is_not_taken_again_and_bounds_changes():
     store.refuse("seat-a", other)
     now[0] += mod.WEB_ADDRESS_TTL_S + 1
     assert store.note("seat-a", other)
+
+
+def test_alternating_addresses_stay_refused_for_their_lifetime():
+    """Round-4 M1: every address a household could not prove stays refused
+    for :data:`WEB_ADDRESS_TTL_S` — alternating two of them does not clear
+    the first."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", GOOD)
+    store.refuse("seat-a", GOOD)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    store.refuse("seat-a", other)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert not store.note("seat-a", GOOD)
+    assert not store.note("seat-a", other)
+    now[0] += mod.WEB_ADDRESS_TTL_S
+    assert store.note("seat-a", GOOD)
+
+
+def test_the_refused_addresses_of_a_household_are_bounded(monkeypatch):
+    monkeypatch.setattr(mod, "MAX_REFUSED_PER_HOUSEHOLD", 2)
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    urls = [f"https://h{i}.example.org/federation/inbox/x" for i in range(3)]
+    for url in urls:
+        store.refuse("seat-a", url)
+        now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    # The oldest refusal went first; the newer two still hold.
+    assert store.note("seat-a", urls[0])
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert not store.note("seat-a", urls[1])
+    assert not store.note("seat-a", urls[2])

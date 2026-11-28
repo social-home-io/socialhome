@@ -192,7 +192,7 @@ from .media_framing import (
     UnsupportedMediaFrameSuite,
     decode_body,
 )
-from .media_https_backoff import MediaHttpsBackoff
+from .media_https_backoff import MediaHttpsBackoff, MediaPostResult
 from .mesh_member_claim import (
     MESH_CLAIM_IDENTITY_PK_FIELD,
     MESH_CLAIM_VERSION_FIELD,
@@ -263,6 +263,17 @@ def _digest_matches(expected: object, actual: str) -> bool:
         and bool(expected)
         and hmac.compare_digest(expected.encode("utf-8"), actual.encode("ascii"))
     )
+
+
+def _unproven_answer(answer: MediaPostResult, session_key: bytes, msg_id: str) -> bool:
+    """Whether an announced web address's *answer* fails to prove it is the
+    household's inbox: a 2xx without a valid ``web_receipt`` (I3), or a 4xx
+    other than 429 (round-4 M2 — what an endpoint that is no inbox answers).
+    A 429, a 5xx or no answer is a busy or down inbox: backed off, kept."""
+    status = answer.status_code
+    if answer.ok:
+        return not check_web_receipt(session_key, msg_id, answer.receipt)
+    return status is not None and 400 <= status < 500 and status != 429
 
 
 log = logging.getLogger(__name__)
@@ -4212,16 +4223,14 @@ class FederationService:
                 payload_bytes=sealed,
                 web_address=web_address,
             )
-            if (
-                web_address is not None
-                and answer.ok
-                and not check_web_receipt(
-                    session_key, str(header.get("msg_id", "")), answer.receipt
-                )
+            if web_address is not None and _unproven_answer(
+                answer, session_key, str(header.get("msg_id", ""))
             ):
                 # I3: a 2xx proves nothing — only the inbox holding our
-                # pair key answers with a receipt. Not the household's:
-                # never POSTed there again; the relay takes this chunk.
+                # pair key answers with a receipt; a 4xx (round-4 M2: what
+                # most endpoints that are no inbox answer) proves nothing
+                # either. Not the household's: never POSTed there again;
+                # the relay takes this chunk.
                 log.warning(
                     "web address of %s answered without proving the "
                     "household — refused, its media takes the relay",

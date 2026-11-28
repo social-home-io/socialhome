@@ -20,7 +20,8 @@ test_web_address.py``):
   :data:`WEB_ADDRESS_TTL_S` — never stored, never relayed, never used for
   anyone else.
 * **https only**, a host name with at least one dot or a public IP literal,
-  an inbox path, no credentials, at most :data:`MAX_WEB_ADDRESS_CHARS`
+  port 443 or an unprivileged one (≥ 1024), an inbox path, no credentials,
+  no fragment, at most :data:`MAX_WEB_ADDRESS_CHARS`
   (:func:`check_web_address`).
 * **Canonical, ASCII host.** The host is judged in the form the client
   connects to: plain ASCII (IDNA ``xn--`` names), no numeric IPv4
@@ -42,9 +43,12 @@ test_web_address.py``):
   over the envelope's ``msg_id`` under the pair's session key, suite
   tagged — and the holder keeps using the address only while the receipt
   checks (:func:`check_web_receipt`). An address that cannot prove the
-  household is refused for it (:meth:`WebAddresses.refuse`); that chunk
-  and the rest go over the relay, and nothing marks the household
-  reachable. At most one unproven POST per household per minute.
+  household — a 2xx without a valid receipt, or a 4xx other than 429 — is
+  refused for it (:meth:`WebAddresses.refuse`, each such address for
+  :data:`WEB_ADDRESS_TTL_S`); that chunk and the rest go over the relay,
+  and nothing marks the household reachable. A 429, 5xx or no answer is a
+  busy or down inbox: backed off (``MediaHttpsBackoff``), not refused. At
+  most one POST that proved nothing per household per minute.
 * **Bounded.** The POST has the inbox timeout and the media body cap
   (``HTTPS_MEDIA_MAX_BODY_BYTES``); a household may change its address at
   most once per :data:`WEB_ADDRESS_MIN_CHANGE_S`; at most
@@ -88,6 +92,8 @@ WEB_ADDRESS_TTL_S: float = 3600.0
 WEB_ADDRESS_MIN_CHANGE_S: float = 60.0
 #: Households whose address is kept (the least recently announced go).
 MAX_WEB_ADDRESSES: int = 1024
+#: Addresses kept refused per household (round-4 M1; the oldest goes).
+MAX_REFUSED_PER_HOUSEHOLD: int = 8
 #: One POST to an announced address may take this long.
 WEB_ADDRESS_TIMEOUT_S: float = 15.0
 
@@ -237,6 +243,16 @@ def check_web_address(url: object) -> str:
     parts = urlsplit(url)
     if parts.scheme.lower() != "https":
         raise _refuse("it must be https")
+    if "#" in url:
+        raise _refuse("an inbox address has no fragment")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise _refuse("unreadable port") from exc
+    if port is not None and port != 443 and port < 1024:
+        # Round-4 M3: a privileged port other than https' is another
+        # service (SMTP, SSH…), never an inbox.
+        raise _refuse("a privileged port other than 443")
     if parts.path.strip("/") == "":
         raise _refuse("it names no inbox")
     try:
@@ -341,8 +357,9 @@ class WebAddresses:
         self._clock = clock
         #: household → [address, announced at, last changed at].
         self._entries: OrderedDict[str, list[Any]] = OrderedDict()
-        #: household → (address that could not prove it, refused at) — I3.
-        self._refused: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        #: household → {address that could not prove it: refused at} — I3;
+        #: every one stays refused for its lifetime (round-4 M1).
+        self._refused: OrderedDict[str, OrderedDict[str, float]] = OrderedDict()
 
     def note(self, instance_id: str, url: object) -> bool:
         """Keep *url* as *instance_id*'s web address — the caller proved the
@@ -356,9 +373,14 @@ class WebAddresses:
         now = self._clock()
         refused = self._refused.get(instance_id)
         if refused is not None:
-            if now - refused[1] > WEB_ADDRESS_TTL_S:
+            for old, at in list(refused.items()):
+                if now - at > WEB_ADDRESS_TTL_S:
+                    del refused[old]
+            if not refused:
                 self._refused.pop(instance_id, None)
-            elif address == refused[0] or now - refused[1] < WEB_ADDRESS_MIN_CHANGE_S:
+            elif address in refused or (
+                now - max(refused.values()) < WEB_ADDRESS_MIN_CHANGE_S
+            ):
                 log.info(
                     "web address from %s: refused (an address of it could "
                     "not prove the household)",
@@ -404,13 +426,18 @@ class WebAddresses:
         household for :data:`WEB_ADDRESS_MIN_CHANGE_S` — so a household
         can aim at most one unproven POST a minute at someone else."""
         self._entries.pop(instance_id, None)
-        self._refused[instance_id] = (address, self._clock())
+        refused = self._refused.setdefault(instance_id, OrderedDict())
+        refused.pop(address, None)
+        refused[address] = self._clock()
+        while len(refused) > MAX_REFUSED_PER_HOUSEHOLD:
+            refused.popitem(last=False)
         self._refused.move_to_end(instance_id)
         while len(self._refused) > MAX_WEB_ADDRESSES:
             self._refused.popitem(last=False)
 
 
 __all__ = [
+    "MAX_REFUSED_PER_HOUSEHOLD",
     "MAX_WEB_ADDRESSES",
     "MAX_WEB_ADDRESS_CHARS",
     "RECEIPT_SUITE_HMAC_SHA256",

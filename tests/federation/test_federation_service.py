@@ -3032,6 +3032,8 @@ class _DirectTransport(_CaptureMediaTransport):
         self.prove: bytes | None = None
         #: Relay answers in order before ``relay_ok`` (I4).
         self.relay_answers: list[tuple[bool, int | None]] = []
+        #: A failed HTTPS answer's status (default 503).
+        self.https_fail_status: int | None = 503
 
     async def send_media_https(
         self, *, instance, header_dict, payload_bytes, web_address=None
@@ -3042,7 +3044,7 @@ class _DirectTransport(_CaptureMediaTransport):
             receipt = web_receipt(self.prove, header_dict["msg_id"])
         return MediaPostResult(
             ok=self.https_ok,
-            status_code=200 if self.https_ok else 503,
+            status_code=200 if self.https_ok else self.https_fail_status,
             receipt=receipt,
         )
 
@@ -3181,6 +3183,37 @@ async def test_an_announced_address_that_cannot_prove_the_household_is_refused(
     assert await _direct_send(p) == "gfs_relay"
     assert len(p.cap.https) == 1
     assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 405, 413])
+async def test_an_announced_address_that_refuses_the_body_is_refused(status):
+    """Round-4 M2: an endpoint that is not an inbox (another service the
+    announcement aimed us at) mostly answers 4xx, not 2xx — that proves
+    nothing either: the address is refused for the household like a 2xx
+    without a receipt, so it gets at most one POST a minute whatever it
+    answers, not one per backoff round."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.https_ok, p.cap.https_fail_status = False, status
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "gfs_relay"
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.cap.https == [("", ANNOUNCED)]
+    assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("status", [429, 500, 503, None])
+async def test_a_busy_or_down_inbox_keeps_its_address(status):
+    """A busy (429) or down (5xx / no answer) inbox is backed off, not
+    refused: the household's own inbox says so too."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.https_ok, p.cap.https_fail_status = False, status
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.svc_a._web_addresses.get(p.b_id) == ANNOUNCED
 
 
 @pytest.mark.asyncio

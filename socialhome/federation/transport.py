@@ -56,6 +56,7 @@ from ..domain.federation import (
 )
 from ..exception_text import describe_exception
 from ..peer_http import post_to_peer
+from ..services.gfs_http import read_body_capped
 from ..webrtc_ice import rtc_configuration
 from . import app_framing, media_framing
 
@@ -246,7 +247,11 @@ class HttpsInboxTransport:
                 receipt = None
                 if want_receipt and 200 <= status < 300:
                     receipt = _answer_receipt(
-                        await resp.content.read(_RECEIPT_ANSWER_MAX_BYTES)
+                        await read_body_capped(
+                            resp,
+                            url=instance.id,
+                            limit=_RECEIPT_ANSWER_MAX_BYTES,
+                        )
                     )
                 return ok, status, retry_after, receipt
         except _PEER_UNREACHABLE_ERRORS as exc:
@@ -281,8 +286,11 @@ class HttpsInboxTransport:
 _RECEIPT_ANSWER_MAX_BYTES: int = 4096
 
 
-def _answer_receipt(body: bytes) -> object:
-    """The ``web_receipt`` of an inbox's JSON answer, or ``None``."""
+def _answer_receipt(body: bytes | None) -> object:
+    """The ``web_receipt`` of an inbox's JSON answer (read to its end, at
+    most :data:`_RECEIPT_ANSWER_MAX_BYTES`: ``None`` past it), or ``None``."""
+    if body is None:
+        return None
     try:
         answer = orjson.loads(body)
     except orjson.JSONDecodeError:

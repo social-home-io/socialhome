@@ -2793,3 +2793,77 @@ async def test_the_durable_queue_waits_while_the_capability_is_unknown(env):
     assert (await env.other.svc.deliver_item(_queued_row(conn.id))).kind == "transient"
     env.other.gfs.unknown = set()
     assert (await env.other.svc.deliver_item(_queued_row(conn.id))).kind == "gone"
+
+
+class _FragmentedAnswer:
+    """A delivered POST whose JSON answer arrives in network fragments:
+    ``content.read(n)`` hands back one fragment at a time, as aiohttp does."""
+
+    status = 200
+    reason = "OK"
+    content_length = None
+
+    def __init__(self, parts: list[bytes]) -> None:
+        self._parts = list(parts)
+        self.content = self
+        self.headers: dict = {}
+
+    async def read(self, _n: int = -1) -> bytes:
+        return self._parts.pop(0) if self._parts else b""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        return None
+
+
+class _FragmentClient:
+    def __init__(self, parts: list[bytes]) -> None:
+        self._parts = parts
+
+    def post(self, *_a, **_kw) -> _FragmentedAnswer:
+        return _FragmentedAnswer(self._parts)
+
+
+def _conn() -> GfsConnection:
+    return GfsConnection(
+        id="conn-1",
+        gfs_instance_id=GFS_ID,
+        display_name="GFS",
+        public_key=_FIXTURE_KEY,
+        inbox_url="http://gfs.test",
+        status="active",
+        paired_at="2026-10-04T00:00:00+00:00",
+    )
+
+
+async def test_a_seat_answer_in_fragments_is_read_to_its_end(env):
+    """Round-4 I4: the subscribe answer (the ring head that seeds a new
+    seat's cursor) split over several network fragments is still read
+    whole — not parsed from the first fragment and dropped."""
+    body = b'{"head_seq": 7, "ring_id": "rrrrrrrrrrrrrrrrrrrrrr"}'
+    answer: list[dict] = []
+    outcome = await env.owner.svc._post(
+        _FragmentClient([body[:5], body[5:17], body[17:]]),  # type: ignore[arg-type]
+        "http://gfs.test/gfs/channel/subscribe",
+        {},
+        _conn(),
+        answer=answer,
+    )
+    assert outcome.kind == "delivered"
+    assert answer == [{"head_seq": 7, "ring_id": "r" * 22}]
+
+
+async def test_a_seat_answer_past_the_cap_is_dropped(env):
+    body = b'{"head_seq": 7, "pad": "' + b"x" * 5000 + b'"}'
+    answer: list[dict] = []
+    outcome = await env.owner.svc._post(
+        _FragmentClient([body[:3000], body[3000:]]),  # type: ignore[arg-type]
+        "http://gfs.test/gfs/channel/subscribe",
+        {},
+        _conn(),
+        answer=answer,
+    )
+    assert outcome.kind == "delivered"
+    assert answer == []

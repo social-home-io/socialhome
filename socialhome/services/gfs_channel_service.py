@@ -151,7 +151,7 @@ from ..infrastructure.key_manager import KeyManagerError
 from ..outbound_fetch import OutboundFetchRefused
 from ..task_drain import wait_tasks_done
 from .gfs_connection_service import GfsConnectionService
-from .gfs_http import refused_gfs_key
+from .gfs_http import read_body_capped, refused_gfs_key
 from .gfs_publish_retry import (
     GfsPublish,
     GfsPublishRetryQueue,
@@ -2462,8 +2462,9 @@ class GfsChannelService:
                         url.rsplit("/", 1)[-1],
                     )
                 if answer is not None and outcome.kind == "delivered":
+                    raw = await read_body_capped(resp, url=url, limit=_ANSWER_MAX_BYTES)
                     try:
-                        data = orjson.loads(await resp.content.read(_ANSWER_MAX_BYTES))
+                        data = orjson.loads(raw) if raw is not None else None
                     except orjson.JSONDecodeError:
                         data = None
                     if isinstance(data, dict):
