@@ -730,9 +730,11 @@ switches there either. Both hold on every path, `SPACE_ROUTED` included.
     only**, on the per-household path (direct or mailbox; the event is
     `NEVER_DROP`, so the outbox never gives up on it; with no acting host
     to send to, it stays local and says so at WARNING). An acting host
-    checks authorship as above and applies it; the owner then relays the
-    removal onto the channel as it does every applied removal (an
-    authority removal item, `space_public_outbound._relay_removal`). Cost:
+    checks authorship as above and applies it. The owner then puts it on
+    the channel as one event item under its own cert (its content
+    authority admits it on every seat) — only for a delete a follower-only
+    household sent off the channel, never a member's legacy event or
+    twin; a delegated admin answers nothing that merely reached it. Cost:
     one small event to each acting host (1–2) and one channel item, per
     delete;
   - **sync:** a streamed `comments_deleted` record is the live delete's

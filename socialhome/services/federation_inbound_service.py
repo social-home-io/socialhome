@@ -159,6 +159,7 @@ from ..federation.pending_parent_buffer import (
     PendingParentBuffer,
 )
 from ..federation.space_authorship import SpaceAuthorship, payload_actor
+from ..federation.space_item_dispatch import ITEM_MSG_ID_PREFIX
 from ..federation.space_scope import (
     log_cross_space_refusal,
     log_not_applied,
@@ -3286,6 +3287,8 @@ class FederationInboundService(ProtectionGateMixin):
                 comment_id=comment_id,
                 space_id=space_id,
                 origin_instance_id=event.from_instance,
+                author_user_id=deleted.author if deleted is not None else "",
+                follower_off_channel=await self._follower_off_channel(event, space_id),
             ),
         )
 
@@ -3446,6 +3449,25 @@ class FederationInboundService(ProtectionGateMixin):
             actor=payload_actor(event),
             row_owner=post.author,
         )
+
+    async def _follower_off_channel(
+        self, event: FederationEvent, space_id: str
+    ) -> bool:
+        """Owner 2026-11-28 (F6): did a household holding only follower
+        seats here send this on the per-household path (not a channel
+        item)? Members' legacy events and twins never count. Never raises."""
+        if event.msg_id.startswith(ITEM_MSG_ID_PREFIX):
+            return False
+        if self._space_remote_member_repo is None:
+            return False
+        try:
+            seats = await self._space_remote_member_repo.list_for_instance(
+                space_id, event.from_instance, include_tombstoned=False
+            )
+        except Exception:
+            log.warning("space %s: seats not read", space_id, exc_info=True)
+            return False
+        return bool(seats) and all(s.role == SpaceRole.SUBSCRIBER.value for s in seats)
 
     async def _owned_comment_mutation_allowed(
         self,

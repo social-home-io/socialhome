@@ -195,6 +195,25 @@ class SpacePostOutbound(SpaceMediaRefsMixin, FileHashesMixin):
         through the durable queue, whoever the author is. Never raises."""
         return await self._gfs_space(space_id)
 
+    async def _owns_gfs_space(self, space_id: str) -> bool:
+        """Owner 2026-11-28 (F6): whether we own *space_id* and it is a GFS
+        space — then a follower's own delete that reached us off the
+        channel goes on it as one item. A delegated admin answers nothing
+        that merely reached it (``space_public_outbound._relay_removal``).
+        Never raises."""
+        if not await self._gfs_space(space_id):
+            return False
+        try:
+            space = await self._spaces.get(space_id)
+        except Exception:
+            log.exception("space lookup failed for space=%s", space_id)
+            return False
+        return (
+            space is not None
+            and bool(self._own_instance_id)
+            and space.owner_instance_id == self._own_instance_id
+        )
+
     async def _gfs_space(self, space_id: str | None) -> bool:
         """Whether *space_id* is a GFS space here (v_97): its posts and
         comments go as space items through the durable queue
@@ -878,7 +897,9 @@ class SpacePostOutbound(SpaceMediaRefsMixin, FileHashesMixin):
     async def _on_comment_deleted(self, event: CommentDeleted) -> None:
         if not event.space_id:
             return
-        if event.origin_instance_id is not None:
+        if event.origin_instance_id is not None and not (
+            event.follower_off_channel and await self._owns_gfs_space(event.space_id)
+        ):
             return
         payload = {
             "comment_id": event.comment_id,
