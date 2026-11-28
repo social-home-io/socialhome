@@ -348,7 +348,10 @@ _COUNTS: dict[str, dict[str, int]] = {
         # +1 (owner 2026-11-28 decision C, seat): a web address is exchanged
         # only with a seat — the one row with no inbox URL of its own
         # (``_confirmed_seat``, used to announce ours and keep theirs).
-        "socialhome/federation/federation_service.py": 25,
+        # +1 (Fable round 3, M3, transport): a kept web address is used only
+        # while the household is still a seat — one that paired since takes
+        # its pairing's inbox URL (``_send_media_direct``).
+        "socialhome/federation/federation_service.py": 26,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
         "socialhome/federation/routed_envelope.py": 1,

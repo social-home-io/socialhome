@@ -8519,9 +8519,12 @@ def cmd_gfs_relay_media() -> None:
 def cmd_gfs_media_on_demand() -> None:
     """v_83 — a space picture that left the GFS cache comes back on a view.
 
-    Prereqs: ``gfs-global-channel``: member **b**'s photo in a's global
-    space reached the follower **e** through the GFS media cache, under the
-    space's opaque channel (since v_96 the cache's only scope).
+    Prereqs: ``gfs-global-channel``. The host **a** adds a picture to its
+    global space; member **b** and the follower **e** read it through the
+    GFS media cache, under the space's opaque channel (since v_96 the
+    cache's only scope). a then goes away: it is the item's only direct
+    holder for e (owner 2026-11-28 routing — a view the cache missed asks
+    a holder directly first), so e's view falls through to v_83.
 
     Expiry is simulated exactly as the GFS store does it
     (``GfsSpaceMediaStore._drop`` + ``_remember_left``): the
@@ -8554,7 +8557,6 @@ def cmd_gfs_media_on_demand() -> None:
     photo_state = (state or {}).get("gfs_channel_photo")
     if not state or not _gfs_alive(state) or not photo_state:
         raise SystemExit("run 'gfs-global-channel' first")
-    space_photo = photo_state["filename"]
     holder = photo_state["holder"]
     follower = photo_state["reader"]
     gfs = f"http://127.0.0.1:{GFS_PORT}"
@@ -8643,24 +8645,41 @@ def cmd_gfs_media_on_demand() -> None:
     # v_92: only a FOLLOWER asks its GFS on demand. A member household
     # (the link-joined e) asks the space's host and helpers with
     # ``SPACE_MEDIA_WANTED`` instead — ``gfs-space-healing`` proves that.
-    cases = [(follower, space_photo, "", "the follower")]
-    blobs: dict[str, tuple[str, str, bytes]] = {}
-    for reader, photo, _other, _kind in cases:
-        ref = _ref(reader, photo)
-        if ref is None:
-            raise SystemExit(
-                f"{step}: {reader} holds no space_media_refs row for {photo}"
-            )
-        blobs[reader] = (
-            ref[0],
-            ref[1],
-            (_instance_dir(holder) / "media" / photo).read_bytes(),
-        )
-
-    # Owner 2026-11-28 routing: a view the cache missed asks the space's
-    # acting host (a) directly first — this step is about the LAST resort,
-    # v_83 on demand, so the host is away for it.
-    _kill_household("a", state["instances"]["a"])
+    # Owner 2026-11-28 routing: a view the cache missed asks a holder
+    # directly first — the acting hosts, then the household that delivered
+    # the item. This step is about the LAST resort, v_83 on demand, so the
+    # picture is the HOST's (a, the item's only direct holder for e) and a
+    # is away for it; b holds a copy and is asked by the GFS. (b's own photo
+    # would come from b directly: no on-demand ask at all.)
+    space_id = (state.get("gfs") or {}).get("global_channel_space_id")
+    a = state["instances"]["a"]
+    s_, album = _request(
+        f"http://127.0.0.1:{a['port']}/api/spaces/{space_id}/gallery/albums",
+        token=a["token"],
+        method="POST",
+        body={"name": "On demand", "description": "v_83"},
+    )
+    album_id = _must(f"{step}: a creates an album", s_, album, ok=(201,))["id"]
+    _view_space(follower, space_id)
+    _view_space(holder, space_id)
+    files, held = _gallery_picture(
+        state,
+        "a",
+        space_id,
+        album_id=album_id,
+        color=(120, 60, 220),
+        readers=(follower, holder),
+        what=step,
+    )
+    local_name, blob_id = held[0]
+    if not (_instance_dir(holder) / "media" / local_name).is_file():
+        raise SystemExit(f"{step}: {holder} does not hold {local_name}")
+    cases = [(follower, local_name, "", "the follower")]
+    blobs: dict[str, tuple[str, str, bytes]] = {
+        follower: (blob_id, local_name, files[local_name])
+    }
+    time.sleep(5.0)  # the live fetches settle
+    _kill_household("a", a)
 
     # 1. Fresh content: one re-upload into the cache.
     for reader, photo, other, kind in cases:

@@ -1834,9 +1834,14 @@ on the one wire that cannot fall back to a peer row — see below.
 
 ### ``gfs-media-on-demand`` — a picture that left the GFS cache comes back on a view (v_83)
 
-Prereqs: ``gfs-global-channel`` — member **b**'s photo in a's global space
-reached the follower **e** through the GFS media cache, under the space's
-opaque channel (since v_96 the cache's only scope). Since v_92 only a
+Prereqs: ``gfs-global-channel``. The host **a** adds a picture to its
+global space; member **b** and the follower **e** read it through the GFS
+media cache, under the space's opaque channel (since v_96 the cache's only
+scope). Then a goes away: a view the cache missed asks a holder directly
+first (owner 2026-11-28 routing), and a is the item's only direct holder
+for e, so e's view falls through to v_83. (b's own photo would come from b
+directly, with no on-demand ask — which is what made the step depend on an
+earlier step's backoff.) Since v_92 only a
 **follower** asks its GFS on demand; a member household asks the host and
 helpers with ``SPACE_MEDIA_WANTED`` instead (``gfs-space-healing``). The blob is expired exactly as the GFS
 store does it (``gfs_space_media`` row + ``data_dir/space_media/<blob>``
