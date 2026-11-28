@@ -1290,7 +1290,11 @@ pieces, a resume's files — is charged to ONE direct upload budget
   3 000 files per window;
 - **per piece request**: 8 MiB charged before any work, found or not; at
   most 16 misses per requester per window; 4 pieces found / sent at once,
-  2 per requester.
+  2 per requester;
+- **a file shipped whole** (a `files` entry, a resume's file) is at most
+  **64 MiB** (`file_gate.MAX_ASKED_FILE_BYTES`, the media outbox's
+  in-flight bound — it reads a file whole): a larger one is declined,
+  uncharged, and comes in 8 MiB pieces or from the GFS cache.
 
 | | Old (32 MiB / 30 min) | Now (default 6 MiB/s) |
 |---|---|---|

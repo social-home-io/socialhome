@@ -71,7 +71,10 @@ and pieces (:class:`~socialhome.federation.sync.space.file_gate
 .DirectUploadBudget`, owner 2026-11-28: this household's
 ``direct_upload_bytes_per_s`` — default 6 MiB/s — over a 10-minute window,
 one requester at most half) bounds the upload (a request arriving with the
-window spent queues nothing). A v_97 requester is told which files are not
+window spent queues nothing). A file over ``MAX_ASKED_FILE_BYTES`` (64 MiB,
+the media outbox's in-flight bound: it reads a file whole) is never shipped
+whole on request — it is declined, uncharged, and comes in pieces or from
+the GFS cache. A v_97 requester is told which files are not
 coming now (``declined_files``, at most one such answer per 5 s) so it asks
 the next holder at once. The files go out as ordinary ``SPACE_MEDIA_BLOB``
 pushes from the media outbox with ``push=True`` (never dropped for "reads
@@ -115,6 +118,7 @@ from ..federation.host_equivalence import acting_hosts
 from ..federation.sync.space.file_gate import (
     CatchUpFileGates,
     DirectUploadBudget,
+    fits_on_request,
     local_file_size,
 )
 from ..federation.sync.space.trusted_helpers import helper_offset, trusted_helpers
@@ -851,7 +855,7 @@ class SpaceMediaWantedProvider:
                 if not shipped or size is None:
                     skipped += 1
                     continue
-                if not self._budget.take(requester, size):
+                if not fits_on_request(size) or not self._budget.take(requester, size):
                     over += 1
                     declined.append(name)
                     continue

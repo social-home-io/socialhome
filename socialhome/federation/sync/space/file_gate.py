@@ -26,7 +26,9 @@ direct upload budget (:class:`DirectUploadBudget`, owner 2026-11-28): the
 holder's ``[federation] direct_upload_bytes_per_s`` (default 6 MiB/s, sized
 to a real uplink) over a :data:`BUDGET_WINDOW_S` window, one requester at
 most half of it (so a second always has room), and at most
-:data:`BUDGET_MAX_FILES` files per requester per window. A 200 MiB file
+:data:`BUDGET_MAX_FILES` files per requester per window. A file is shipped
+whole on request only up to :data:`MAX_ASKED_FILE_BYTES` (the outbox reads
+it whole); a larger one comes in pieces. A 200 MiB file
 fits one requester's window at once; a newcomer's 2 GiB gallery takes two
 windows. Rows are not this module's concern: a non-host provider streams
 only its own people's rows (``_OwnPeopleOnly``).
@@ -59,6 +61,13 @@ BUDGET_MAX_FILES: int = 3000
 REQUESTER_SHARE: int = 2
 #: Requester windows remembered (oldest dropped).
 BUDGET_TRACKED: int = 4096
+#: The largest file shipped WHOLE on request — a ``SPACE_MEDIA_WANTED``
+#: ``files`` entry or a resume's file (Fable round 3, I2). The media outbox
+#: reads a file whole before it sends it, and its in-flight bound
+#: (``space_media_sync_service.MAX_INFLIGHT_FILE_BYTES``) holds only for
+#: files up to it; a larger file comes in pieces (v_97, 8 MiB each) or from
+#: the GFS cache, never whole on request.
+MAX_ASKED_FILE_BYTES: int = 64 * 1024 * 1024
 
 _CONTENT_ROLES: frozenset[str] = frozenset(r.value for r in CONTENT_AUTHORITY_ROLES)
 
@@ -73,6 +82,12 @@ async def local_file_size(media_dir: pathlib.Path, url: str) -> int | None:
         return (await aiofiles.os.stat(path)).st_size
     except OSError:
         return None
+
+
+def fits_on_request(size: int | None) -> bool:
+    """Whether a file of *size* bytes may be shipped whole on request
+    (:data:`MAX_ASKED_FILE_BYTES`); ``None`` (not here) never."""
+    return size is not None and 0 <= size <= MAX_ASKED_FILE_BYTES
 
 
 class DirectUploadBudget:

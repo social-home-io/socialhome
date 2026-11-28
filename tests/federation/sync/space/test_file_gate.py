@@ -10,10 +10,13 @@ from socialhome.federation.sync.space.file_gate import (
     BUDGET_MAX_FILES,
     BUDGET_WINDOW_S,
     DEFAULT_DIRECT_UPLOAD_BYTES_PER_S,
+    MAX_ASKED_FILE_BYTES,
     CatchUpFileGates,
     DirectUploadBudget,
+    fits_on_request,
     local_file_size,
 )
+from socialhome.services.space_media_sync_service import MAX_INFLIGHT_FILE_BYTES
 
 SP = "sp-g"
 SC = f"api/media/{space_content_media_name(SP, 'a' * 64, 'x.webp')}"
@@ -190,3 +193,16 @@ async def test_own_only_ships_this_households_people_even_for_the_authority():
     assert gate.ship("u-other", ["a"]) == ["a"]
     assert gate.own_only("u-other", ["a"]) == []
     assert gate.own_only("u-me", ["a"]) == ["a"]
+
+
+def test_a_file_shipped_whole_on_request_fits_the_outbox_in_flight_bound():
+    """Fable round 3, I2: the outbox reads a file whole before it sends it,
+    and its in-flight bound holds only for files up to that bound — a
+    larger file asked for whole (a request, a resume) is never shipped; a
+    big file comes in pieces (v_97) or from the cache."""
+    assert MAX_ASKED_FILE_BYTES <= MAX_INFLIGHT_FILE_BYTES
+    assert fits_on_request(0)
+    assert fits_on_request(MAX_ASKED_FILE_BYTES)
+    assert not fits_on_request(MAX_ASKED_FILE_BYTES + 1)
+    assert not fits_on_request(200 * MIB)
+    assert not fits_on_request(None)

@@ -31,6 +31,7 @@ from socialhome.domain.space import (
 from socialhome.federation.sync.space import file_gate as file_gate_mod
 from socialhome.federation.sync.space.file_gate import (
     BUDGET_WINDOW_S,
+    MAX_ASKED_FILE_BYTES,
     DirectUploadBudget,
 )
 from socialhome.federation.sync.space.trusted_helpers import (
@@ -924,6 +925,32 @@ async def test_the_byte_budget_skips_a_file_that_would_pass_it(tmp_path):
     p, _outbox = _provider(tmp_path, items, budget=budget)
     files = [{"item": "p1", "name": a}, {"item": "p2", "name": b}]
     assert await p.handle(_event(files)) == 1
+
+
+def _sparse(path, size: int) -> None:
+    """A file of *size* bytes that takes no disk (a sparse file)."""
+    with open(path, "wb") as f:
+        f.truncate(size)
+
+
+async def test_a_file_too_big_to_ship_whole_is_declined_uncharged(tmp_path):
+    """Fable round 3, I2: a 200 MiB file asked for whole is never read into
+    memory — it is declined (the reader asks the next holder or the cache)
+    and costs the requester nothing."""
+    big, small = _sc("big"), _sc("small")
+    _sparse(tmp_path / big, MAX_ASKED_FILE_BYTES + 1)
+    (tmp_path / small).write_bytes(b"x" * 10)
+    items = {(SPACE, "p1"): [(big, "u1")], (SPACE, "p2"): [(small, "u1")]}
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    p, outbox = _provider(tmp_path, items, budget=budget)
+    d, fed, _finder = _holder(tmp_path)
+    p.attach_pieces(d)
+    files = [{"item": "p1", "name": big}, {"item": "p2", "name": small}]
+    assert await p.handle(_event(files)) == 1
+    await d.drain()
+    assert [row["media_urls"] for row in outbox.queued] == [[small]]
+    assert fed.declines == [("req", {"space_id": SPACE, "declined_files": [big]})]
+    assert budget.take("req", budget.requester_bytes - 10)
 
 
 async def test_files_a_resume_already_sent_count_against_the_same_budget(tmp_path):

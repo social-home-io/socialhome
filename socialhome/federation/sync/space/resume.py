@@ -98,7 +98,7 @@ from ....services.file_hashes_sender import FileHashesMixin
 from ....services.inbound_media_store import media_basename, media_file_path
 from ....services.page_conflict_service import side_to_wire
 from ....services.space_media_names import space_own_files
-from .file_gate import DirectUploadBudget
+from .file_gate import DirectUploadBudget, fits_on_request
 
 if TYPE_CHECKING:
     from ....domain.federation import FederationEvent
@@ -157,7 +157,8 @@ MAX_PER_RESOURCE: int = 500
 #: budget ``SPACE_MEDIA_WANTED`` shares (:class:`.file_gate
 #: .DirectUploadBudget`: the holder's rate over a 10-minute window, one
 #: requester at most half — 1.76 GiB / 10 min at the default 6 MiB/s). A
-#: file that would pass it is skipped (it reaches the household through its
+#: file that would pass it, or one over ``MAX_ASKED_FILE_BYTES`` (the
+#: outbox reads a file whole; Fable round 3, I2), is skipped (it reaches the household through its
 #: author's push, the §25.6 catch-up, the next resume, or on view).
 #: One ``SPACE_SYNC_RESUME`` per (household, space) per this many seconds;
 #: a sooner one is dropped (the replay is idempotent — the first one already
@@ -593,7 +594,9 @@ class SpaceSyncResumeProvider(FileHashesMixin):
             kept: list[str] = []
             for url in urls:
                 size = await self._size(url)
-                if size is None or not self._budget.take(to, size):
+                if not fits_on_request(size) or not self._budget.take(
+                    to, int(size or 0)
+                ):
                     skipped += 1
                     continue
                 kept.append(url)

@@ -39,7 +39,10 @@ from socialhome.domain.task import (
 from socialhome.domain.tombstone import SpaceRowTombstone
 from socialhome.federation.sync.space import file_gate as file_gate_mod
 from socialhome.federation.sync.space import resume as resume_mod
-from socialhome.federation.sync.space.file_gate import DirectUploadBudget
+from socialhome.federation.sync.space.file_gate import (
+    MAX_ASKED_FILE_BYTES,
+    DirectUploadBudget,
+)
 from socialhome.federation.sync.space.resume import (
     MAX_PER_RESOURCE,
     SpaceSyncResumeProvider,
@@ -1329,6 +1332,33 @@ async def test_a_resumes_files_are_bounded_in_bytes_and_count(tmp_path, monkeypa
     # 40 + 40 + 10 bytes, three files: "big" is over the bytes, "gone" is
     # missing, "d" is over the count.
     assert shipped == ["api/media/a.webp", "api/media/b.webp", "api/media/c.webp"]
+
+
+def _sparse(path, size: int) -> None:
+    """A file of *size* bytes that takes no disk (a sparse file)."""
+    with open(path, "wb") as f:
+        f.truncate(size)
+
+
+async def test_a_resume_never_ships_a_file_too_big_to_ship_whole(tmp_path):
+    """Fable round 3, I2: a replayed row's 200 MiB file is skipped (read
+    whole it would pass the outbox's in-flight bound) — uncharged."""
+    _sparse(tmp_path / "big.webp", MAX_ASKED_FILE_BYTES + 1)
+    (tmp_path / "a.webp").write_bytes(b"x")
+    base = datetime(2026, 4, 1, tzinfo=UTC)
+    outbox = _FakeMediaOutbox()
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    provider = _bounded_provider(
+        tmp_path,
+        [_image_post(0, base + timedelta(minutes=1), "big.webp", "a.webp")],
+        outbox,
+        budget=budget,
+    )
+    await provider.handle_request(
+        _event("peer-a", {"space_id": "sp-1", "since": base.isoformat()})
+    )
+    assert [u for row in outbox.rows for u in row[3]] == ["api/media/a.webp"]
+    assert budget.take("peer-a", budget.requester_bytes - 1)
 
 
 async def test_a_resume_and_space_media_wanted_share_one_budget(tmp_path):
