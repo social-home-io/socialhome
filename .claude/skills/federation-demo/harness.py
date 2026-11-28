@@ -7956,8 +7956,10 @@ def _forget_gfs_copies(local_name: str) -> int:
 def cmd_gfs_space_healing() -> None:
     """v_92 — a GFS-only member heals from the host, then from a helper
     while the host is offline. P10 (by path, never by role): e reaches the
-    space only through the GFS, so its missed PICTURES come back through the
-    GFS on-demand fetch (steps 2 and 4 assert no SPACE_MEDIA_WANTED);
+    space only through the GFS, so its missed PICTURES come back directly
+    from the host (owner 2026-11-28 routing: a view the cache missed asks
+    an acting host over a direct link) or through the GFS on-demand fetch —
+    never from the helper d (step 4 asserts no SPACE_MEDIA_WANTED to d);
     missed EVENTS still come from the helper's resume (step 3).
 
     Prereqs: the gfs chain through ``gfs-member-mesh`` (e holds a
@@ -8107,21 +8109,20 @@ def cmd_gfs_space_healing() -> None:
         (_instance_dir("e") / "media" / name1).unlink()
         a_off = _log_size("a")
         _, first = _view_until(post1, pic1, 90.0)
-        # P10, by path: e reaches the space only through the GFS — its view
-        # asked the GFS on demand, never the host with SPACE_MEDIA_WANTED.
+        # Owner 2026-11-28 media routing: a view the GFS cache missed asks
+        # an acting host DIRECTLY (SPACE_MEDIA_WANTED over a direct link,
+        # households met through a GFS may connect), then v_83 on demand.
         served = _log_lines_matching(
             "a", f"SPACE_MEDIA_WANTED from {e['instance_id']}", offset=a_off
         )
-        if served:
-            raise SystemExit(
-                f"{step}: GFS-reached e asked the host with SPACE_MEDIA_WANTED "
-                f"instead of its GFS: {served!r}"
-            )
+        path = (
+            "direct from the host over a WebRTC link"
+            if served
+            else "through its GFS on demand"
+        )
         print(
             f"  old picture {name1[:15]}… (GFS copies dropped: {dropped}, e's copy "
-            f"gone): e's view → HTTP {first}, through its GFS on demand (P10: by "
-            "path — e reaches the space only through the GFS); e holds it "
-            "byte-identical ✓"
+            f"gone): e's view → HTTP {first}, {path}; e holds it byte-identical ✓"
         )
 
         # 3. A second picture both hold, gone from the GFS and from e; then
