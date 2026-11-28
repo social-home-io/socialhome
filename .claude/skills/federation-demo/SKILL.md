@@ -2333,11 +2333,16 @@ python .claude/skills/federation-demo/harness.py mesh-direct-fallback # after tr
 - ``gfs-direct-fallback`` (GFS chain, and the ``all`` command) — owner
   2026-11-28 decisions B + D: a, b and e restart with ``[federation] webrtc
   = false`` (the real config option, written into their ``socialhome.toml``).
-  The cache lets the big video's pieces go; **(1)** b (paired with a) opens
-  it: a logs ``sent directly to <b> (… bytes, over https)`` — the pieces as
-  binary HTTPS bodies to b's own inbox; **(2)** e (met through the GFS; its
-  loopback ``http://`` address is refused by the web-address guard, so it
-  announces none) opens it: ``over gfs_relay`` — binary relay frames. Neither
+  The cache lets the big video's pieces go. The readers are the two that
+  read it in pieces (an ``sm1p`` row), so the v_92 missing-file sweep — it
+  never asks for a file read from a GFS cache — stays out of it (a reader
+  without that row, like the author b, heals a lost copy whole over the
+  outbox before any view). **(1)** a (paired with b) lost it and opens it:
+  its holder is the author b, which logs ``sent directly to <a> (… bytes,
+  over https)`` — the pieces as binary HTTPS bodies to a's own inbox;
+  **(2)** e (met through the GFS; its loopback ``http://`` address is
+  refused by the web-address guard, so it announces none) opens it: its
+  first holder, the host a, logs ``over gfs_relay`` — binary relay frames. Neither
   household opens a WebRTC link, the GFS gets no on-demand ask and stores no
   new blob. WebRTC is switched back on at the end.
 - ``mesh-direct-fallback`` (``all`` chain, after ``space-sync-catchup-media``)
