@@ -491,9 +491,12 @@ encrypted payload (live events) and in each §25.6 record:
   path through one call (`SpaceMediaNamer.localize_held`): a live event (a
   collaborator's edit of our event that keeps our cover, a post edit), a
   host's moderation release of our own person's item — a create too: the
-  queued item's files count as held (`SpaceAuthorship.released_files`,
-  only for one of our users, whose row is admitted only as that verified
-  release) — the moderation queue, and a §25.6 record (a host's stream, a
+  queued item's files count as held (`SpaceAuthorship.released_files`:
+  only an item one of our users submitted, and only when the event passes
+  every release check for it — content authority, approver, item status,
+  feature and content, the same `_release_refusal` as
+  `may_author_approved`; a plain member's claim of a release gets nothing)
+  — the moderation queue, and a §25.6 record (a host's stream, a
   row verified against a signed sync page). A page proposal carries no hash
   map, so it keeps the page rule. A held file whose bytes, hashed
   here (`MediaFileHasher`, cached by name, size, mtime, inode and ctime),

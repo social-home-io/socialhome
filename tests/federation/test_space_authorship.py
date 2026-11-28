@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -30,6 +30,7 @@ from socialhome.repositories.space_remote_member_repo import SpaceRemoteMember
 from socialhome.services.inbound_media_store import space_direct_media_name
 from socialhome.services.media_file_hasher import MediaFileHasher
 from socialhome.services.space_media_names import SpaceMediaNamer
+from tests.federation.test_moderation_approval import POST_CREATE, POST_WIRE
 
 SPACE = "sp-1"
 HOST = "inst-host"
@@ -1448,35 +1449,64 @@ async def test_a_release_of_our_own_hashed_file_aligns_to_its_upload_name(
     assert aligned["cover_url"] == "api/media/c.webp"
 
 
-async def test_released_files_are_our_own_persons_queued_items_only():
-    """A release of our own person's item: the files that item shows (their
-    upload names here), so the released row keeps them. Nothing for another
-    person, another space, an item not held, or an event with no release."""
-    item = _queued(
-        submitted_by="u-local",
-        feature="calendar",
+def _own_post_release(images, *, sender=HOST) -> FederationEvent:
+    """The host's release of our ``u-author``'s queued post (``item-1``)."""
+    return FederationEvent(
+        msg_id="m",
+        event_type=FederationEventType.SPACE_POST_CREATED,
+        from_instance=sender,
+        to_instance="us",
+        timestamp="2026-01-01T00:00:00+00:00",
         payload={
-            "entity": "event",
-            "target_id": "ev-1",
-            "cover_url": "api/media/c.webp",
+            **POST_WIRE,
+            "space_id": SPACE,
+            "author": "u-author",
+            "actor_user_id": "u-author",
+            "image_urls": list(images),
+            "moderation": dict(_APPROVAL),
         },
+        space_id=SPACE,
     )
-    a = _mod_auth(items={"item-1": item}, local=frozenset({"u-local"}))
-    release = _cover_release("api/media/x.webp")
-    release.payload["moderation"] = dict(_APPROVAL)
-    assert await a.released_files(release, SPACE, "u-local") == ["api/media/c.webp"]
-    # Not one of ours: a remote person's row is admitted by other rules.
-    b = _mod_auth(items={"item-1": item}, local=frozenset())
-    assert await b.released_files(release, SPACE, "u-local") == []
-    # Another person than the item's submitter, or another space.
-    assert await a.released_files(release, SPACE, "u-other") == []
-    assert await a.released_files(release, "sp-other", "u-local") == []
-    # No release block, or an item not held here.
-    assert await a.released_files(_cover_release("x"), SPACE, "u-local") == []
-    missing = _cover_release("api/media/x.webp")
-    missing.payload["moderation"] = {"item_id": "item-9", "approved_by": "u-mod"}
-    assert await a.released_files(missing, SPACE, "u-local") == []
-    assert await a.released_files(release, SPACE, "") == []
+
+
+async def test_released_files_only_for_a_release_that_passes():
+    """A release of our own person's item that passes every check of
+    ``may_author_approved``: the files that item shows (their upload names
+    here), so the released row keeps them. Nothing for a claim that is no
+    such release — a plain member household's, another feature's item,
+    other content, a lapsed item, another household's person, no block."""
+    rows = [_seat(MOD_HOUSE, "u-mod", role="moderator"), _seat(OTHER_HOUSE, "u-o")]
+    item = _queued(
+        feature="posts", payload={**POST_CREATE, "image_urls": ["api/media/c.webp"]}
+    )
+
+    def auth(held, *, local=frozenset({"u-author"})):
+        return _mod_auth(
+            rows=rows,
+            local=local,
+            members={"u-author": "member"},
+            items={"item-1": held},
+        )
+
+    release = _own_post_release(["api/media/c.webp"])
+    assert await auth(item).released_files(release, SPACE) == ["api/media/c.webp"]
+    # Approve beats reject: a rejected item still takes the host's release.
+    rejected = replace(item, status=ModerationStatus.REJECTED)
+    assert await auth(rejected).released_files(release, SPACE) == ["api/media/c.webp"]
+    # A plain member household's claim is no release (Fable re-review I1:
+    # an OPEN-level edit naming our person's queued item got its files).
+    plain = _own_post_release(["api/media/c.webp"], sender=OTHER_HOUSE)
+    assert await auth(item).released_files(plain, SPACE) == []
+    # Other content than the item proposed, or another feature's item.
+    other = _own_post_release(["api/media/x.webp"])
+    assert await auth(item).released_files(other, SPACE) == []
+    assert await auth(_queued()).released_files(release, SPACE) == []
+    # A lapsed item, another space, another household's person, no block.
+    expired = replace(item, status=ModerationStatus.EXPIRED)
+    assert await auth(expired).released_files(release, SPACE) == []
+    assert await auth(item).released_files(release, "sp-other") == []
+    assert await auth(item, local=frozenset()).released_files(release, SPACE) == []
+    assert await auth(item).released_files(_cover_release("x"), SPACE) == []
 
 
 async def test_a_release_naming_another_file_is_not_aligned():

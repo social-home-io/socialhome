@@ -516,7 +516,8 @@ async def test_a_reviewed_picture_keeps_one_file_per_delivering_household(mesh):
     delivered it (``SpaceMediaNamer``): the reviewers hold the submitter's
     picture under the submitter's name, the host's release names it as the
     host holds it, and every household — the submitter's own included —
-    still takes the release (its comparison aligns the names)."""
+    still takes the release (its comparison aligns the names); the
+    submitter's row keeps its upload's own name."""
     a, h, c, d = mesh["A"], mesh["H"], mesh["C"], mesh["D"]
     r = await a.tc.post(
         f"/api/spaces/{SID}/posts",
@@ -539,7 +540,10 @@ async def test_a_reviewed_picture_keeps_one_file_per_delivering_household(mesh):
     assert {tuple(p["image_urls"]) for _to, p in released} == {(f"api/media/{from_a}",)}
     await _pump(mesh)
     from_h = space_direct_media_name(SID, h.iid, from_a)
-    expected = {"H": from_a, "A": from_h, "C": from_h, "D": from_h}
+    # The submitter keeps its own upload: the release of its verified item
+    # counts that item's files as held (``SpaceAuthorship.released_files``),
+    # so it never names a file it does not hold nor waits for the host's.
+    expected = {"H": from_a, "A": "pic.webp", "C": from_h, "D": from_h}
     for house in (a, h, c, d):
         rows = await house.db.fetchall("SELECT image_urls_json FROM space_posts", ())
         assert [x["image_urls_json"] for x in rows] == [
@@ -584,8 +588,8 @@ async def test_a_reviewed_event_with_a_cover_from_another_household_is_released(
     before the apply re-checks the cover — which then counted only a
     *pending* item as the submitter's. Released by the host itself or by a
     moderator elsewhere, the event lands on every household with the cover
-    under the delivering household's name, and the host ships the bytes to
-    every other member household."""
+    under the delivering household's name (the submitter's own: its upload
+    name), and the host ships the bytes to every other member household."""
     a, h, c, d = mesh["A"], mesh["H"], mesh["C"], mesh["D"]
     item_id = await _submit_event_with_cover(mesh)
     await _pump(mesh)
@@ -603,7 +607,8 @@ async def test_a_reviewed_event_with_a_cover_from_another_household_is_released(
     assert {p["cover_url"] for _to, p in released} == {f"api/media/{from_a}"}
     await _pump(mesh)
     from_h = space_direct_media_name(SID, h.iid, from_a)
-    expected = {"H": from_a, "A": from_h, "C": from_h, "D": from_h}
+    # The submitter keeps its own upload (``released_files``).
+    expected = {"H": from_a, "A": "cover.webp", "C": from_h, "D": from_h}
     for house in (a, h, c, d):
         assert await _covers(house) == [f"api/media/{expected[house.name]}"], house.name
     # The host ships the cover file to every other member household.

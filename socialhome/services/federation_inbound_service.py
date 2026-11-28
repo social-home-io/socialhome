@@ -723,17 +723,16 @@ class FederationInboundService(ProtectionGateMixin):
         urls: list[str],
         *,
         held: list[str] | None = None,
-        author: str = "",
     ) -> SpaceMediaLocalization:
         """This household's names for item *item_id*'s files, as delivered
         by the envelope's (authenticated) sender: its direct names
         (:class:`SpaceMediaNamer`; *held* — the files the stored row shows
-        already, and on a release of our own person's (*author*'s) item the
-        files that item shows) under the v_80 GFS reader names (empty
+        already, and on a release of our own person's item the files that
+        item shows) under the v_80 GFS reader names (empty
         without a fetcher)."""
         hashes = parse_file_hashes(event.payload)
         released = (
-            await self._authorship.released_files(event, space_id, author)
+            await self._authorship.released_files(event, space_id)
             if self._authorship is not None
             else []
         )
@@ -2173,7 +2172,6 @@ class FederationInboundService(ProtectionGateMixin):
             post.id,
             post_media_urls(post),
             held=post_media_urls(existing[1]) if existing is not None else None,
-            author=post.author,
         )
         post = media.post(post)
         if await self._space_post_repo.save(space_id, post) is None:
