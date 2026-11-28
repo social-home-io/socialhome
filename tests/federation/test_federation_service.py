@@ -7675,6 +7675,32 @@ async def test_f6_a_delete_for_the_hosts_goes_to_them_and_the_old_members_only()
     assert sorted(kw["only_instances"]) == ["b96", "host"]
 
 
+@pytest.mark.security
+async def test_f6_a_delete_with_no_host_to_reach_is_said_at_warning(caplog):
+    """Fable review I3: no acting host in the audience (a lookup that
+    failed, a host not seated here) — the delete stays local; never silent."""
+    sealed = SealedItem(
+        space_id="sp", epoch=0, item="", via_channel=True, to_hosts=True
+    )
+    fed = _ItemFed(["me", "a97"], {"a97"}, sealed)
+
+    async def hosts(space_id):
+        return frozenset()
+
+    fed._hosts_elsewhere = hosts
+    with caplog.at_level("WARNING"):
+        await fed._broadcast_as_item(
+            "sp",
+            FederationEventType.SPACE_COMMENT_DELETED,
+            {"space_id": "sp", "comment_id": "c-1"},
+            min_proto_version=None,
+            legacy_payload=None,
+            legacy_below=None,
+        )
+    assert fed.calls == []
+    assert "no acting host" in caplog.text
+
+
 async def test_without_a_seal_the_caller_sends_the_event_to_everyone():
     fed = _ItemFed(["a97"], {"a97"}, None)
     assert (

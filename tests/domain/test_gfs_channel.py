@@ -338,6 +338,9 @@ def test_the_largest_live_event_fits_one_channel_item_and_one_publish():
     plaintext = build_item_plaintext(
         "space_page_created", inner, buckets=EVENT_ITEM_SIZE_BUCKETS
     )
+    # Padded to a size bucket like any item (Fable review I5: the GFS must
+    # not learn a large page's exact size), and that bucket still fits.
+    assert len(plaintext) in EVENT_ITEM_SIZE_BUCKETS
     # SpaceContentEncryption.encrypt: b64url(nonce) ":" b64url(ct + tag).
     chars = (
         len(b64url_encode(b"\0" * 12))

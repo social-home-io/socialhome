@@ -4275,7 +4275,15 @@ class FederationService:
             # not seal goes to the acting hosts, who re-publish it on the
             # channel — the per-household path, NEVER_DROP.
             hosts = await self._hosts_elsewhere(space_id)
-            legacy_to.extend(i for i in audience if i in hosts and i not in legacy_to)
+            to_hosts = [i for i in audience if i in hosts]
+            if not to_hosts:
+                log.warning(
+                    "space %s: a %s for the acting hosts found no acting host to"
+                    " send it to — it stays on this household only",
+                    space_id,
+                    event_type.value,
+                )
+            legacy_to.extend(i for i in to_hosts if i not in legacy_to)
         parts: list[BroadcastResult] = []
         if items_to:
             parts.append(

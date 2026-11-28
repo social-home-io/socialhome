@@ -523,8 +523,21 @@ ITEM_SIZE_BUCKETS: tuple[int, ...] = (1024, 4096, 16384, 65536, 131072)
 #: v_97 — the buckets an event-shaped item is padded to: the same plus
 #: 2 KiB (a chat message or a pin padded to 4 KiB doubled the GFS egress of
 #: the busiest items; owner sign-off 4). Only items use it — the envelope
-#: paddings that share :data:`ITEM_SIZE_BUCKETS` keep theirs.
-EVENT_ITEM_SIZE_BUCKETS: tuple[int, ...] = (1024, 2048, 4096, 16384, 65536, 131072)
+#: paddings that share :data:`ITEM_SIZE_BUCKETS` keep theirs. 256, 384 and
+#: 512 KiB (Fable review I5): a page up to the size every space allows goes
+#: on the channel, and the GFS must not learn its exact size or each edit's
+#: delta; 512 KiB holds the largest live event, signed, with its cert.
+EVENT_ITEM_SIZE_BUCKETS: tuple[int, ...] = (
+    1024,
+    2048,
+    4096,
+    16384,
+    65536,
+    131072,
+    262144,
+    393216,
+    524288,
+)
 
 #: The padding field. A JSON key, so the padding sits INSIDE the AEAD
 #: (authenticated with the item) and a receiver from before padding — which

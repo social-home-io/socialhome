@@ -344,3 +344,43 @@ async def test_added_diffs_old_and_new_content(env):
     assert await added("x", "@here x", bob.user_id) == []
     assert await added("@bob", "no mentions", anna.user_id) == []
     assert await added("@bob", "@bob", anna.user_id) == []
+
+
+@pytest.mark.security
+async def test_m1_a_roster_name_never_shadows_a_real_handle(env):
+    """Fable review M1: a roster display name is self-chosen. One that
+    matches a person's handle (live or deprovisioned) is not mentionable by
+    it — @bob keeps reaching Bob, and a deprovisioned member's handle is not
+    taken over."""
+    await env.user_svc.provision(username="anna", display_name="Anna")
+    bob = await env.user_svc.provision(username="bob", display_name="Bob")
+    space = await env.space_svc.create_space(owner_username="anna", name="S")
+    await env.space_svc.add_member(space.id, actor_username="anna", user_id=bob.user_id)
+    await env.users.upsert_remote(
+        RemoteUser(
+            user_id="gone-1",
+            instance_id="peer-b",
+            remote_username="gone",
+            display_name="Gone",
+        )
+    )
+    await env.users.mark_remote_deprovisioned("gone-1")
+    await env.remote.add(
+        space_id=space.id,
+        instance_id="peer-b",
+        user_id="gone-1",
+        user_pk=None,
+        display_name="Gone",
+    )
+    for uid, name in (("fake-bob", "BOB"), ("fake-gone", "gone")):
+        await env.remote.add(
+            space_id=space.id,
+            instance_id="peer-b",
+            user_id=uid,
+            user_pk=None,
+            display_name=name,
+        )
+    out = await env.resolver.resolve(space.id, "@bob @gone", author_id=None)
+    assert [m.user_id for m in out] == [bob.user_id]
+    tokens = await env.resolver.tokens(space.id)
+    assert "fake-bob" not in tokens and "fake-gone" not in tokens

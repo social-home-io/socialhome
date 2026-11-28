@@ -64,6 +64,7 @@ from typing import TYPE_CHECKING
 
 from ..domain.gfs_channel import (
     CHANNEL_ROUTES,
+    MEMBER_PUBLISH_MAX_PAYLOAD_CHARS,
     ChannelEpochNotice,
     ChannelPublishAnonRequest,
     ChannelRegisterRequest,
@@ -192,12 +193,14 @@ FAN_OUT_TARGETS_MAX: int = 1024
 
 class ByteBudget:
     """Bytes per key per sliding minute, in this process (each node allows
-    its :func:`~.public.node_share`). Bounded keys (oldest dropped)."""
+    its :func:`~.public.node_share`, never less than *floor*). Bounded keys
+    (oldest dropped)."""
 
-    __slots__ = ("_limit", "_max_keys", "_used")
+    __slots__ = ("_floor", "_limit", "_max_keys", "_used")
 
-    def __init__(self, limit: int, *, max_keys: int = 10_000) -> None:
+    def __init__(self, limit: int, *, floor: int = 0, max_keys: int = 10_000) -> None:
         self._limit = limit
+        self._floor = floor
         self._max_keys = max_keys
         self._used: dict[str, list[tuple[float, int]]] = {}
 
@@ -206,7 +209,7 @@ class ByteBudget:
     ) -> bool:
         at = time.monotonic() if now is None else now
         hits = [h for h in self._used.get(key, []) if at - h[0] < 60.0]
-        limit = node_share(self._limit, nodes)
+        limit = max(node_share(self._limit, nodes), self._floor)
         if hits and sum(n for _, n in hits) + size > limit:
             self._used[key] = hits
             return False
@@ -314,13 +317,23 @@ class GfsChannelService:
         self._anon_seen = SeenPayloadCache(ttl_s=float(2 * CHANNEL_TS_SKEW_S))
         #: v_97 — the channel rings; ``None`` keeps the v_96 behaviour.
         self._ring: GfsChannelRing | None = None
-        self._byte_budget = ByteBudget(CHANNEL_PUBLISH_MAX_BYTES_PER_MINUTE)
-        self._anon_ip_bytes = ByteBudget(CHANNEL_ANON_MAX_BYTES_PER_MINUTE_PER_ADDRESS)
+        # Each node admits at least one largest item a minute per key (a
+        # page up to the size every space allows), whatever its share.
+        self._byte_budget = ByteBudget(
+            CHANNEL_PUBLISH_MAX_BYTES_PER_MINUTE, floor=MEMBER_PUBLISH_MAX_PAYLOAD_CHARS
+        )
+        self._anon_ip_bytes = ByteBudget(
+            CHANNEL_ANON_MAX_BYTES_PER_MINUTE_PER_ADDRESS,
+            floor=MEMBER_PUBLISH_MAX_PAYLOAD_CHARS,
+        )
         #: v_97 — the v_96 caps of a channel that still has non-ring seats.
         self._legacy_limiter = SlidingWindowCounter(
             CHANNEL_PUBLISH_MAX_PER_MINUTE_LEGACY
         )
-        self._legacy_bytes = ByteBudget(CHANNEL_PUBLISH_MAX_BYTES_PER_MINUTE_LEGACY)
+        self._legacy_bytes = ByteBudget(
+            CHANNEL_PUBLISH_MAX_BYTES_PER_MINUTE_LEGACY,
+            floor=MEMBER_PUBLISH_MAX_PAYLOAD_CHARS,
+        )
         #: channel id → (valid until, seats, recently-seen seats).
         self._targets: OrderedDict[str, tuple[float, list[str], set[str]]] = (
             OrderedDict()

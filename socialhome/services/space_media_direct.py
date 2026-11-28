@@ -197,7 +197,9 @@ class SpaceMediaDirect:
 
     async def _holders(self, ref: SpaceMediaRef) -> list[str]:
         """Who may ship it: the acting hosts (owner first), then the
-        household that delivered the item."""
+        household that delivered the item — only while it holds a live seat
+        in this space (Fable review I4: one that left never learns who
+        opened the file)."""
         own = self._fed.own_instance_id
         space = await self._spaces.get(ref.space_id)
         found: list[str] = []
@@ -207,7 +209,14 @@ class SpaceMediaDirect:
                     self._spaces, self._seats, space, own_instance_id=own
                 )
             )
-        found.append(ref.origin)
+        if (
+            ref.origin
+            and self._seats is not None
+            and await self._seats.list_for_instance(
+                ref.space_id, ref.origin, include_tombstoned=False
+            )
+        ):
+            found.append(ref.origin)
         out: list[str] = []
         for iid in found:
             if iid and iid != own and iid not in out:

@@ -358,7 +358,15 @@ planned for accepted it (`space_item_outbox`, household migration 0158;
   a GFS takes (704 KiB of ciphertext, `MEMBER_PUBLISH_MAX_PAYLOAD_CHARS`:
   the largest live event any space allows — a page up to ~504 KiB — sealed,
   ~679 KiB; the GFS takes a publish body up to 720 KiB. Larger is refused
-  there and then, the author told), and stored as one row per planned GFS (the owner's signed
+  there and then, the author told). An event item is padded to 1, 2, 4,
+  16, 64, 128, 256, 384 or 512 KiB of plaintext, so the GFS learns only the
+  bucket — of a large page too. Every GFS byte budget (per channel, per
+  address, the v_96 legacy cap) admits at least one largest item per node
+  a minute, so a page is never refused forever on a busy channel; a
+  second within the minute waits (`429`, the queue retries). Cost of one
+  largest page save: ~0.7 MiB to each watching seat (200 watching at
+  10 000 seats ≈ 137 MiB) plus one ring fetch per later opener. The item
+  is then stored as one row per planned GFS (the owner's signed
   list ∩ the grant; none yet, e.g. no grant: one row planned when due). It
   survives a restart.
 - **Per GFS, until accepted.** A transient answer (down, timeout, 5xx, 429)

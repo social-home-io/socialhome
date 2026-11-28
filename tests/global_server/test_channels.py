@@ -1112,6 +1112,26 @@ async def test_ten_thousand_offline_seats_at_a_full_relay_queue(gfs, monkeypatch
 # ── v_97: sized for an active 10 000-seat space ──────────────────────────
 
 
+def test_every_byte_budget_admits_one_largest_item_per_node_a_minute() -> None:
+    """Fable review I5: on a 4-node GFS a byte budget's node share can be
+    under one largest item (a ~504 KiB page sealed: up to
+    MEMBER_PUBLISH_MAX_PAYLOAD_CHARS) — the page would 429 forever once
+    anything else was published. The service's budgets floor each node's
+    share at one such item; the second within the minute is still refused."""
+    from socialhome.domain.gfs_channel import MEMBER_PUBLISH_MAX_PAYLOAD_CHARS
+
+    big = MEMBER_PUBLISH_MAX_PAYLOAD_CHARS
+    budget = ByteBudget(1024 * 1024, floor=big)
+    assert budget.allow("k", 2_000, 4, now=0.0)
+    assert budget.allow("k", big - 2_000, 4, now=1.0)
+    assert not budget.allow("k", 1, 4, now=2.0)
+    assert budget.allow("k", big, 4, now=61.5)
+    # Without a floor the node share (256 KiB) holds, as before.
+    plain = ByteBudget(1024 * 1024)
+    assert plain.allow("k", 2_000, 4, now=0.0)
+    assert not plain.allow("k", big - 2_000, 4, now=1.0)
+
+
 @pytest.mark.security
 async def test_one_address_cannot_spend_the_channels_shared_bytes(gfs) -> None:
     """A quarter of the channel's byte budget per address: one household

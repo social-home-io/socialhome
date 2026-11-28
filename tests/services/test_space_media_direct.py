@@ -90,9 +90,9 @@ def _fast(monkeypatch):
     monkeypatch.setattr(mod, "DIRECT_POLL_S", 0.01)
 
 
-def _direct(tmp_path, fed):
+def _direct(tmp_path, fed, *, seated=((SPACE, AUTHOR),)):
     return SpaceMediaDirect(
-        federation=fed, spaces=_Spaces(), seats=None, media_dir=tmp_path
+        federation=fed, spaces=_Spaces(), seats=_Seats(set(seated)), media_dir=tmp_path
     )
 
 
@@ -241,3 +241,13 @@ async def test_a7_a_view_asks_the_author_after_the_acting_hosts(tmp_path):
     assert await _direct(tmp_path, fed).fetch(_ref())
     assert fed.opened == [HOST, AUTHOR]
     assert [to for to, _p in fed.sent] == [AUTHOR]
+
+
+@pytest.mark.security
+async def test_i4_a_household_no_longer_in_the_space_is_never_asked(tmp_path):
+    """Fable review I4: the household that delivered the item is asked only
+    while it holds a live seat in THIS space — one that left or was removed
+    (still paired, or seated elsewhere) never learns who opened the file."""
+    fed = _Fed(tmp_path, links={AUTHOR}, delivers={AUTHOR})
+    assert not await _direct(tmp_path, fed, seated=()).fetch(_ref())
+    assert AUTHOR not in fed.opened and fed.sent == []
