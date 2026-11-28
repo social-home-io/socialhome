@@ -1448,6 +1448,37 @@ async def test_a_release_of_our_own_hashed_file_aligns_to_its_upload_name(
     assert aligned["cover_url"] == "api/media/c.webp"
 
 
+async def test_released_files_are_our_own_persons_queued_items_only():
+    """A release of our own person's item: the files that item shows (their
+    upload names here), so the released row keeps them. Nothing for another
+    person, another space, an item not held, or an event with no release."""
+    item = _queued(
+        submitted_by="u-local",
+        feature="calendar",
+        payload={
+            "entity": "event",
+            "target_id": "ev-1",
+            "cover_url": "api/media/c.webp",
+        },
+    )
+    a = _mod_auth(items={"item-1": item}, local=frozenset({"u-local"}))
+    release = _cover_release("api/media/x.webp")
+    release.payload["moderation"] = dict(_APPROVAL)
+    assert await a.released_files(release, SPACE, "u-local") == ["api/media/c.webp"]
+    # Not one of ours: a remote person's row is admitted by other rules.
+    b = _mod_auth(items={"item-1": item}, local=frozenset())
+    assert await b.released_files(release, SPACE, "u-local") == []
+    # Another person than the item's submitter, or another space.
+    assert await a.released_files(release, SPACE, "u-other") == []
+    assert await a.released_files(release, "sp-other", "u-local") == []
+    # No release block, or an item not held here.
+    assert await a.released_files(_cover_release("x"), SPACE, "u-local") == []
+    missing = _cover_release("api/media/x.webp")
+    missing.payload["moderation"] = {"item_id": "item-9", "approved_by": "u-mod"}
+    assert await a.released_files(missing, SPACE, "u-local") == []
+    assert await a.released_files(release, SPACE, "") == []
+
+
 async def test_a_release_naming_another_file_is_not_aligned():
     a = _mod_auth()
     a.attach_media_names(SpaceMediaNamer(own_instance_id="us"))

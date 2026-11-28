@@ -735,6 +735,33 @@ class SpaceAuthorship:
         )
         return False
 
+    async def released_files(
+        self, event: FederationEvent, space_id: str, author: str
+    ) -> list[str]:
+        """The files our own person's queued item shows, when *event*
+        releases it — the names this household holds them under (their own
+        uploads), so the released row keeps them
+        (:meth:`SpaceMediaNamer.localize_held`) instead of naming the
+        host's copy. Only for one of OUR users (*author*, the row's): a row
+        of theirs from another household is admitted only as a release of
+        that very item (:meth:`may_author_approved`), so the item is the
+        one checked. Anything else (no release, another person, another
+        space, no such item): none."""
+        if MODERATION_BLOCK_KEY not in event.payload or not author:
+            return []
+        approval = ModerationApproval.from_wire(event.payload.get(MODERATION_BLOCK_KEY))
+        if approval is None or not await self._is_local_user(author):
+            return []
+        item = await self._spaces.get_moderation_item(approval.item_id)
+        if (
+            item is None
+            or not item.feature
+            or item.space_id != space_id
+            or item.submitted_by != author
+        ):
+            return []
+        return feature_media_urls(item.feature, item.payload or {})
+
     async def _release_refusal(
         self, event: FederationEvent, space_id: str, author: str
     ) -> tuple[str | None, SpaceModerationItem | None]:

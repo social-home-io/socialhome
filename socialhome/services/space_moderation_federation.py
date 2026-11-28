@@ -1073,6 +1073,22 @@ class SpaceModerationFederation(FileHashesMixin):
         snapshot = await self._moderation.local_snapshot(
             space_id, feature, action, clean
         )
+        # 6. Caps — the count caps before any file is named (naming may
+        # hash this household's held files); the size cap once it is.
+        if (
+            await self._spaces.count_pending(space_id, submitted_by=submitted_by)
+            >= MAX_PENDING_PER_SUBMITTER
+        ):
+            return self._refuse(event, space_id, item_id, "submitter cap reached")
+        if (
+            await self._spaces.count_pending_from_instance(
+                space_id, origin if relayed else str(event.from_instance or "")
+            )
+            >= MAX_PENDING_PER_HOUSEHOLD
+        ):
+            return self._refuse(event, space_id, item_id, "household cap reached")
+        if await self._spaces.count_pending(space_id) >= MAX_PENDING_PER_SPACE:
+            return self._refuse(event, space_id, item_id, "space queue full")
         # The submitter's household ships the files the item proposes
         # (``_send_media``): they take its names here, like any received
         # space file - so another household can't fill them first. A file
@@ -1100,24 +1116,9 @@ class SpaceModerationFederation(FileHashesMixin):
         clean = renamed_media(feature, clean, names.url)
         if relay is not None:
             clean[PUBLIC_RELAY_KEY] = relay
-        # 6. Caps.
         size = len(dump_json(clean).encode()) + len((snapshot or "").encode())
         if size > MAX_PAYLOAD_BYTES:
             return self._refuse(event, space_id, item_id, f"too large ({size} bytes)")
-        if (
-            await self._spaces.count_pending(space_id, submitted_by=submitted_by)
-            >= MAX_PENDING_PER_SUBMITTER
-        ):
-            return self._refuse(event, space_id, item_id, "submitter cap reached")
-        if (
-            await self._spaces.count_pending_from_instance(
-                space_id, origin if relayed else str(event.from_instance or "")
-            )
-            >= MAX_PENDING_PER_HOUSEHOLD
-        ):
-            return self._refuse(event, space_id, item_id, "household cap reached")
-        if await self._spaces.count_pending(space_id) >= MAX_PENDING_PER_SPACE:
-            return self._refuse(event, space_id, item_id, "space queue full")
         now = datetime.now(UTC)
         expires_at = min(
             _when(p.get("expires_at")) or now + MODERATION_TTL, now + MAX_EXPIRY

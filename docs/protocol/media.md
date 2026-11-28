@@ -489,10 +489,13 @@ encrypted payload (live events) and in each §25.6 record:
   an edit or a stream that now carries hashes — no re-download at upgrade.
   When the item carries a hash map the hash decides, on every receiving
   path through one call (`SpaceMediaNamer.localize_held`): a live event (a
-  collaborator's edit of our event that keeps our cover, an author's post
-  edit, a host's moderation release of our own submission, a bazaar
-  listing), the moderation queue, and a §25.6 record (a host's stream, a
-  row verified against a signed sync page). A held file whose bytes, hashed
+  collaborator's edit of our event that keeps our cover, a post edit), a
+  host's moderation release of our own person's item — a create too: the
+  queued item's files count as held (`SpaceAuthorship.released_files`,
+  only for one of our users, whose row is admitted only as that verified
+  release) — the moderation queue, and a §25.6 record (a host's stream, a
+  row verified against a signed sync page). A page proposal carries no hash
+  map, so it keeps the page rule. A held file whose bytes, hashed
   here (`MediaFileHasher`, cached by name, size, mtime, inode and ctime),
   are the committed hash under the same extension keeps its name even when
   the sender calls it by its content name (`SpaceMediaNamer.held_files`) —

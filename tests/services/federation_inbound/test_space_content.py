@@ -135,6 +135,12 @@ class _AllowAuthorship:
         self.calls.append(("writes_here", space_id, ""))
         return self.answer
 
+    #: ``released_files``: the files our own person's released item shows.
+    released: tuple[str, ...] = ()
+
+    async def released_files(self, event, space_id, author):
+        return list(self.released)
+
     #: The people of THIS household (a bazaar offer's seller / offerer).
     local_users: frozenset[str] = frozenset({"u-seller", "u-buyer"})
 
@@ -7194,6 +7200,85 @@ async def test_a_collaborators_edit_of_our_event_keeps_our_cover(
     )
     _sp, ev = repos["calendar"].saved[-1]
     assert (ev.summary, ev.cover_url) == ("Picnic at noon", "api/media/397e.webp")
+
+
+async def test_a_collaborators_cover_with_other_bytes_takes_its_content_name(
+    repos, handlers, tmp_path
+):
+    """R2 on the live path: a held cover whose bytes are not the hash the
+    edit commits is not that file — the event takes the content name."""
+    (tmp_path / "397e.webp").write_bytes(b"our old cover")
+    new = hashlib.sha256(b"the new cover").hexdigest()
+    sc = space_content_media_name("sp-1", new, "397e.webp")
+    handlers.attach_media_names(
+        SpaceMediaNamer(own_instance_id="self", files=MediaFileHasher(tmp_path))
+    )
+    base = {
+        "id": "ev-new",
+        "calendar_id": "cal-1",
+        "summary": "Picnic",
+        "created_by": "u-1",
+        "start": "2026-06-10T17:00:00+00:00",
+        "end": "2026-06-10T19:00:00+00:00",
+    }
+    await handlers._on_calendar_saved(
+        _event(FederationEventType.SPACE_CALENDAR_EVENT_CREATED, base, space_id="sp-1")
+    )
+    sp, held = repos["calendar"]._events["ev-new"]
+    repos["calendar"]._events["ev-new"] = (
+        sp,
+        replace(held, cover_url="api/media/397e.webp"),
+    )
+    await handlers._on_calendar_saved(
+        _event(
+            FederationEventType.SPACE_CALENDAR_EVENT_UPDATED,
+            {
+                **base,
+                "cover_url": f"api/media/{sc}",
+                "files": {sc: {"h": new}},
+                "files_suite": "sha256",
+            },
+            space_id="sp-1",
+        )
+    )
+    _sp, ev = repos["calendar"].saved[-1]
+    assert ev.cover_url == f"api/media/{sc}"
+
+
+async def test_a_release_of_our_own_event_keeps_our_upload_name(
+    repos, handlers, tmp_path
+):
+    """The host releases our own person's moderated event (a create: no row
+    here yet, only the queued item). The item shows the cover under its
+    upload name; the release calls it by its content name with the hash.
+    The stored event keeps the upload name — no fetch of our own cover."""
+    (tmp_path / "397e.webp").write_bytes(b"our cover")
+    h = hashlib.sha256(b"our cover").hexdigest()
+    sc = space_content_media_name("sp-1", h, "397e.webp")
+    handlers.attach_media_names(
+        SpaceMediaNamer(own_instance_id="self", files=MediaFileHasher(tmp_path))
+    )
+    repos["auth"].released = ("api/media/397e.webp",)
+    await handlers._on_calendar_saved(
+        _event(
+            FederationEventType.SPACE_CALENDAR_EVENT_CREATED,
+            {
+                "id": "ev-rel",
+                "calendar_id": "cal-1",
+                "summary": "Picnic",
+                "created_by": "u-1",
+                "start": "2026-06-10T17:00:00+00:00",
+                "end": "2026-06-10T19:00:00+00:00",
+                "cover_url": f"api/media/{sc}",
+                "files": {sc: {"h": h}},
+                "files_suite": "sha256",
+                "moderation": {"item_id": "item-1", "approved_by": "u-mod"},
+            },
+            space_id="sp-1",
+        )
+    )
+    _sp, ev = repos["calendar"].saved[-1]
+    assert ev.cover_url == "api/media/397e.webp"
 
 
 # ─── Migration 0085: a tombstoned id never comes back by a live create ──
