@@ -65,7 +65,8 @@ class SpaceMentionResolver:
 
         Names are the public ``handle`` first, then the login / remote
         username. Inactive local users and deprovisioned remote users are
-        skipped; a seat with no user row carries no name and is skipped.
+        skipped. A remote seat with no user row here (a follower met only
+        through a GFS) is named by its roster ``display_name``.
         """
         members = await self._spaces.list_members(space_id)
         remote_seats = (
@@ -73,6 +74,7 @@ class SpaceMentionResolver:
             if self._remote_members is not None
             else []
         )
+        roster_names = {rm.user_id: rm.display_name for rm in remote_seats}
         ids = {m.user_id for m in members}
         local = (
             {u.user_id: u for u in await self._users.list_by_ids(ids)} if ids else {}
@@ -96,7 +98,12 @@ class SpaceMentionResolver:
                     )
                 continue
             remote = await self._users.get_remote(user_id)
-            if remote is None or remote.deprovisioned_at:
+            if remote is None:
+                name = roster_names.get(user_id)
+                if name:
+                    out.append(MentionCandidate(user_id=user_id, handles=(name,)))
+                continue
+            if remote.deprovisioned_at:
                 continue
             out.append(
                 MentionCandidate(

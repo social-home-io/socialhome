@@ -135,10 +135,15 @@ async def test_colliding_handles_get_qualified_tokens(env):
         assert [m.user_id for m in out] == [uid]
 
 
-async def test_deprovisioned_remote_and_missing_rows_are_skipped(env):
+async def test_deprovisioned_remote_skipped_a_seat_without_a_user_row_named_from_the_roster(
+    env,
+):
+    """A seat with no ``remote_users`` row — a follower met only through a
+    GFS, which this household never got a user row for — is still
+    mentionable by the name the space's roster carries for it."""
     await env.user_svc.provision(username="anna", display_name="Anna")
     space = await env.space_svc.create_space(owner_username="anna", name="S")
-    # Remote seat without a remote_users row → no handle to match.
+    # Remote seat without a remote_users row → its roster name.
     await env.remote.add(
         space_id=space.id,
         instance_id="peer-b",
@@ -163,8 +168,9 @@ async def test_deprovisioned_remote_and_missing_rows_are_skipped(env):
         display_name="Gone",
     )
     tokens = await env.resolver.tokens(space.id)
-    assert "ghost-1" not in tokens and "gone-1" not in tokens
-    assert await env.resolver.resolve(space.id, "@gone @ghost", author_id=None) == ()
+    assert tokens["ghost-1"] == "Ghost" and "gone-1" not in tokens
+    out = await env.resolver.resolve(space.id, "@gone @ghost", author_id=None)
+    assert [m.user_id for m in out] == ["ghost-1"]
 
 
 async def test_without_remote_repo_only_local_members(env):
