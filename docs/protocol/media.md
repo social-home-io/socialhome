@@ -496,6 +496,10 @@ encrypted payload (live events) and in each §25.6 record:
   nor loses it from `confined_to_space` (it still serves it under the
   content name on a `SPACE_MEDIA_WANTED`, below). Such a file takes no GFS
   name either. A held file with other bytes takes the content name (R2).
+  Only a name this household minted (its own upload) is kept this way:
+  never an `sd-` name (bytes a household delivered, which that household
+  alone could refill), an `sc-` or a reserved name. The live inbound paths
+  (an edit, a moderation release) do not apply this rule yet.
 * **`SPACE_MEDIA_BLOB`** carries `h` + `h_suite` (the sender reads it from
   the household hasher's cache). The receiver stores it under the content
   name when the correlated row (a post, listing, gallery item, calendar

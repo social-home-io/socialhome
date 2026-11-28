@@ -55,7 +55,11 @@ from ..domain.space_media_fields import (
     rename_moderation_payload,
 )
 from ..domain.space_media_ref import SpaceMediaLocalization
-from .inbound_media_store import media_basename, space_direct_media_name
+from .inbound_media_store import (
+    is_space_direct_media_name,
+    media_basename,
+    space_direct_media_name,
+)
 
 
 class _ConfinedFiles(Protocol):
@@ -100,9 +104,11 @@ class SpaceMediaNamer:
 
         Hashes only what it must: nothing without a map or a hasher, nor
         when the row already shows every committed content name; a
-        reserved name (another receiving path's) or an ``sc-`` name (its
-        own content name already) is never hashed. A file missing here is
-        no match."""
+        reserved name (another receiving path's), an ``sc-`` name (its own
+        content name already) or an ``sd-`` name (bytes a household
+        delivered, which that household alone could refill under it — a
+        verified row keeps only a content name or a name this household
+        minted) is never hashed. A file missing here is no match."""
         if self._files is None or not hashes:
             return {}
         names = {n for n in (media_basename(u) for u in held) if n}
@@ -114,7 +120,11 @@ class SpaceMediaNamer:
             return {}
         found: dict[str, str] = {}
         for name in sorted(names):
-            if is_reserved_media_name(name) or is_space_content_media_name(name):
+            if (
+                is_reserved_media_name(name)
+                or is_space_content_media_name(name)
+                or is_space_direct_media_name(name)
+            ):
                 continue
             fh = await self._files.hash_name(name)
             if fh is None:

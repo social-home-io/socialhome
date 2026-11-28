@@ -186,6 +186,19 @@ async def test_held_files_hashes_nothing_it_does_not_need():
     )
 
 
+async def test_held_files_never_keeps_a_name_another_household_delivered():
+    """An ``sd-`` file is bytes a household delivered, which that household
+    alone could refill under that name: a verified row never keeps one by
+    its bytes — only a name this household minted (its own upload)."""
+    h = "ab" * 32
+    held = sd("hh-a", "f.webp")
+    sc = space_content_media_name(SP, h, held)
+    files = _Hashes({held: h})
+    namer = SpaceMediaNamer(own_instance_id=lambda: "us", files=files)
+    assert await namer.held_files(SP, [f"api/media/{held}"], {sc: FileHash(h)}) == {}
+    assert files.asked == []
+
+
 def test_a_held_row_keeps_the_file_it_has():
     """The same file under the name it has here: verbatim (a relay of a file
     from the same origin), the sender's own name mapped, or our own file as

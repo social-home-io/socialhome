@@ -1140,7 +1140,8 @@ between asks, and a stale memo would prove nothing.
    old file would otherwise keep the old picture (re-review R2). The one
    exception is decided by bytes, not names: a file our row shows whose
    bytes, hashed here, are the committed hash and extension keeps its name
-   here (`SpaceMediaNamer.held_files`) — the author's own upload, which the
+   here (`SpaceMediaNamer.held_files`; only a name this household minted,
+   never a delivered `sd-` name) — the author's own upload, which the
    host's copy calls by its content name. Re-pointed, the author's row named
    a file it never held, so it fetched its own file whole from the host and
    could no longer serve it. Every refused row of an
