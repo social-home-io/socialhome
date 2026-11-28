@@ -583,10 +583,12 @@ the GFSs its followers read the moment on:
   before it is **not** re-posted while a later one will come: the GFS
   can't read the rev, so a re-post would spend one of its 3 posts a day
   for that moment, and it never queues. The next checkpoint then posts
-  whatever the totals are. So a checkpoint that came due while the
-  household was down reaches followers only with the next one; the
-  moment's last checkpoint (+3 h for a moment kept a day, else +24 h) is
-  posted on the catch-up, as nothing after it needs the budget. At most 8 posts a tick
+  whatever the totals are (for a moment that had reactions at the
+  restart). So a checkpoint that came due while the household was down
+  reaches followers only with the next one; a moment kept a day has no
+  +24 h, so its +3 h is posted on the catch-up. (A moment more than a day
+  old at the restart gets no catch-up at all, as before — its +24 h, if it
+  came due while the household was down, is not sent.) At most 8 posts a tick
   (≥ 60 s apart — under the GFS's 10 a minute); the rest wait for the next
   ticks. A checkpoint counts as sent to a GFS only on a `2xx`: one that
   answered `429` or failed is posted again after 5 min — only that GFS, at

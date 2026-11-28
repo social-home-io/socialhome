@@ -1325,8 +1325,9 @@ had its honest totals refused as over the per-moment budget). Nothing is
 stored for it: the rev is derived from `created_at`. A re-send whose
 counts changed since the first send of that checkpoint is not kept where
 the first one was, so after a catch-up what receivers hold counts as
-unknown: the next checkpoint goes out whatever the totals are (even back
-to zero), and brings them. A late send leaves less of the 25 h age window for an offline peer's
+unknown (for a moment that had reactions at the restart): the next
+checkpoint goes out whatever the totals are (even back to zero), and
+brings them. A late send leaves less of the 25 h age window for an offline peer's
 outbox (a catch-up's rev may already be ~18 h old); a drop there is quiet,
 and the next checkpoint heals it. A mesh and a GFS
 checkpoint of one moment order by when they were due (the two +10 min ones

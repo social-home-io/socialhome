@@ -36,8 +36,9 @@ both sides:
   from the moment's ``created_at``. A catch-up (or a GFS retry) whose totals
   changed since that checkpoint's first send is dropped where the first was
   kept — as a partial GFS send leaves some followers on older totals — so
-  what receivers hold then counts as unknown (``_UNKNOWN``): the next
-  checkpoint goes out whatever the totals are.
+  what receivers hold then counts as unknown (``_UNKNOWN``, for a moment
+  with reactions then): the next checkpoint goes out whatever the totals
+  are.
 
   **Paced** under every receiver's budget: at most
   :data:`MESH_SENDS_PER_TICK` mesh updates and :data:`GFS_SENDS_PER_TICK`
