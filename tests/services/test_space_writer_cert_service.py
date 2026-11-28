@@ -1158,7 +1158,8 @@ _READER_NEEDS: dict[str, str | None] = {
     "post_delete": None,
     "comment": "comment",
     "comment_edit": "comment",
-    "comment_delete": "always",
+    # Owner 2026-11-28 (replacing F6): with comments off, no delete either.
+    "comment_delete": "comment",
     "reaction_add": "react",
     "reaction_remove": "react",
     "author_profile": None,

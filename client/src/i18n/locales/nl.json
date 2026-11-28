@@ -4398,6 +4398,7 @@
   "comments.edited": "bewerkt",
   "comments.options_aria": "Opties voor reactie",
   "comments.confirm_delete": "Deze reactie verwijderen?",
+  "comments.follower_delete_off": "Reacties staan hier uit voor volgers, dus je kunt die van jou ook niet verwijderen.",
   "confirm.default_title": "Weet je het zeker?",
   "cp.load_failed": "Kon de leden niet laden",
   "cp.enabled": "Bescherming aangezet",

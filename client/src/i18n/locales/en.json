@@ -4434,6 +4434,7 @@
   "comments.edited": "edited",
   "comments.options_aria": "Comment options",
   "comments.confirm_delete": "Delete this comment?",
+  "comments.follower_delete_off": "Comments are off for followers here, so you can't remove yours either.",
   "confirm.default_title": "Are you sure?",
   "cp.load_failed": "Couldn't load the members",
   "cp.enabled": "Protection turned on",

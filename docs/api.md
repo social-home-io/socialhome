@@ -508,9 +508,9 @@ space (`403` otherwise) and a `{pid}` of that space (another space's post is
 the author's own, or content authority's (owner / admin / moderator) on
 somebody else's. Writing and editing one's own comment needs the comment
 right (a follower's: `allow_subscriber_comment`, else `403
-SUBSCRIBER_READ_ONLY`); **deleting one's own comment needs only a seat** of
-any role — a follower may always delete their own comment, with the switch
-off too (v_96, owner decision F6). `DELETE` answers 204.
+SUBSCRIBER_READ_ONLY`), and so does **deleting one's own comment** (owner
+2026-11-28, replacing decision F6: with comments off for followers they
+can't remove one either). `DELETE` answers 204.
 
 `GET /api/spaces/{id}/posts/{pid}` is the post's permalink (a notification
 opens `/spaces/{id}?post={pid}`): one post in the feed's shape, behind the

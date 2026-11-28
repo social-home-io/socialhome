@@ -245,8 +245,7 @@ class SpaceAuthorship:
         The seat must be the user's own household's: never one of OUR
         people, nor a user holding a LIVE seat under another household. A
         user id belongs to one household; a seat taken under somebody else's
-        id is no proof of acting for them (P4 adversarial review — the
-        own-comment delete needs no switch, owner decision F6). Receivers
+        id is no proof of acting for them (P4 adversarial review). Receivers
         see no anchors: they trust the seats the host seated, which since P5
         proves every seated id (``user_id_proven``); only a legacy pre-proof
         seat can put one id under two households, and once an admin removes
@@ -343,8 +342,8 @@ class SpaceAuthorship:
         ``subscriber_ok``, a live ``subscriber`` seat: a follower's comment
         (or an edit of its own comment) while ``allow_subscriber_comment``
         is on, a follower's reaction while ``allow_subscriber_react`` is on,
-        and a follower's delete of its own comment always (the caller passes
-        ``subscriber_ok=True``: owner decision F6). Banned users, removed
+        and a follower's delete of its own comment while
+        ``allow_subscriber_comment`` is on (owner 2026-11-28). Banned users, removed
         seats and unknown users hold nothing.
         Never the host leniency of :meth:`may_author`: a member-published
         item is the author's own, never relayed for someone else."""

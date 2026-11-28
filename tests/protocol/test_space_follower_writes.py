@@ -196,8 +196,9 @@ async def test_a_follower_edits_its_comment_only_under_the_switch(env):  # noqa:
 async def test_a_mixed_households_follower_edits_only_under_the_switch(env):  # noqa: F811
     """Final review I1: a household holding a member seat AND a follower
     seat passes the §24.11 gate on its member seat — the handler still
-    holds its follower's edit to the comment switch, as the channel does
-    (members equal on any path). Its delete stays free (F6)."""
+    holds its follower's edit AND delete to the comment switch, as the
+    channel does (members equal on any path; owner 2026-11-28 replacing
+    F6)."""
     app, db = env
     await _follower(db, comment=False, react=False)
     await db.enqueue(
@@ -214,15 +215,31 @@ async def test_a_mixed_households_follower_edits_only_under_the_switch(env):  # 
     await _switches(db, comment=False, react=False)
     delete = {"id": OWN, "comment_id": OWN, "post_id": "post-a", "author": FAN}
     await _gated(app, _event(FET.SPACE_COMMENT_DELETED, delete))
+    assert await _comment(db, OWN) == (FAN, 0, "rewritten")
+    await _switches(db, comment=True, react=False)
+    await _gated(app, _event(FET.SPACE_COMMENT_DELETED, delete))
     assert await _comment(db, OWN) == (FAN, 1, None)
 
 
-async def test_a_follower_deletes_its_own_comment_with_every_switch_off(env):  # noqa: F811
-    """Owner decision F6: the author's own delete, no switch and no cert —
-    the household's signed envelope and its live follower seat prove the
-    author; the handler deletes only a comment that author wrote."""
+@pytest.mark.parametrize(("comment", "react"), [(False, False), (False, True)])
+async def test_a_follower_cannot_delete_its_own_comment_with_comments_off(
+    env,  # noqa: F811
+    comment,
+    react,
+):
+    """Owner 2026-11-28 (replacing F6): "If comments get disabled for
+    followers, they also can't remove it anymore." The §24.11 gate refuses
+    the follower household's delete; the comment stays."""
     app, db = env
-    await _follower(db, comment=False, react=False)
+    await _follower(db, comment=comment, react=react)
+    delete = {"id": OWN, "comment_id": OWN, "post_id": "post-a", "author": FAN}
+    assert not await _gated(app, _event(FET.SPACE_COMMENT_DELETED, delete))
+    assert await _comment(db, OWN) == (FAN, 0, "mine")
+
+
+async def test_a_follower_deletes_its_own_comment_while_comments_are_on(env):  # noqa: F811
+    app, db = env
+    await _follower(db, comment=True, react=False)
     delete = {"id": OWN, "comment_id": OWN, "post_id": "post-a", "author": FAN}
     assert await _gated(app, _event(FET.SPACE_COMMENT_DELETED, delete))
     assert await _comment(db, OWN) == (FAN, 1, None)
@@ -371,12 +388,13 @@ def _space(*, comment: bool, react: bool) -> Space:
     )
 
 
-#: What a follower's ``reader`` cert carries, per type: the switch it needs
-#: (``None``: always — the own-comment delete), or absent: never.
+#: What a follower's ``reader`` cert carries, per type: the switch it needs,
+#: or absent: never (owner 2026-11-28: the own-comment delete follows the
+#: comment switch).
 _READER_NEEDS: dict[str, str | None] = {
     ITEM_TYPE_COMMENT: "comment",
     ITEM_TYPE_COMMENT_EDIT: "comment",
-    ITEM_TYPE_COMMENT_DELETE: None,
+    ITEM_TYPE_COMMENT_DELETE: "comment",
     ITEM_TYPE_REACTION_ADD: "react",
     ITEM_TYPE_REACTION_REMOVE: "react",
 }

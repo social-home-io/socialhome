@@ -4398,6 +4398,7 @@
   "comments.edited": "modifié",
   "comments.options_aria": "Options du commentaire",
   "comments.confirm_delete": "Supprimer ce commentaire ?",
+  "comments.follower_delete_off": "Les commentaires sont désactivés ici pour les abonnés : vous ne pouvez donc pas non plus supprimer les vôtres.",
   "confirm.default_title": "Êtes-vous sûr ?",
   "cp.load_failed": "Impossible de charger les membres",
   "cp.enabled": "Protection activée",

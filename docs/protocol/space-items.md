@@ -138,7 +138,7 @@ One entry per item type (`domain/space_item.py`):
 | `scope` | writer-cert scope the receiver requires: `write` only for the post-shaped types (posts, and the poll, schedule and Bazaar listing that ride a post, with their authors' follow-ups) — a household holds `write` only where the `posts` access level lets its people post directly; `comment` for every other type, whose own feature's access level the receiver's handler judges exactly as for the legacy event (so a member under moderated posts still chats, votes, RSVPs and shares a pin in a GFS space) |
 | `ring_class` | `durable` (24 h in the ring) or `ephemeral` (15 min — live location) |
 | `idempotency` | the per-type stamp audit — how a copy is harmless: `id` (insert-once), `lww` (a stamp / version the handler compares: post and comment edits, post reactions, poll votes, pages, timetables), `tombstone` (a delete leaves a tombstone), `advance` (a state that only moves forward), `latest` (only the newest counts: a location pin), `arrival` (applied in arrival order — see below) |
-| `reader_as` | the v1 type a follower's `reader` cert is judged as (comments, own comment deletes, post reactions); none → a reader cert never carries it |
+| `reader_as` | the v1 type a follower's `reader` cert is judged as (comments and own comment edits / deletes under the comment switch — owner 2026-11-28 —, post reactions under the react switch); none → a reader cert never carries it |
 | `budget` | sender priority class: `content` > `chat` > `location` |
 
 **The `arrival` residual.** Tasks, task lists, stickies, calendar events,

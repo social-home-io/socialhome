@@ -159,7 +159,6 @@ from ..federation.pending_parent_buffer import (
     PendingParentBuffer,
 )
 from ..federation.space_authorship import SpaceAuthorship, payload_actor
-from ..federation.space_item_dispatch import ITEM_MSG_ID_PREFIX
 from ..federation.space_scope import (
     log_cross_space_refusal,
     log_not_applied,
@@ -3201,9 +3200,7 @@ class FederationInboundService(ProtectionGateMixin):
         space_id = resolve_space_id(event)
         if not space_id:
             return
-        if not await self._owned_comment_mutation_allowed(
-            event, space_id, comment_id, edit=True
-        ):
+        if not await self._owned_comment_mutation_allowed(event, space_id, comment_id):
             return
         # The body this edit replaces — only mentions it newly adds notify.
         prior = await self._space_post_repo.get_comment(comment_id)
@@ -3287,8 +3284,6 @@ class FederationInboundService(ProtectionGateMixin):
                 comment_id=comment_id,
                 space_id=space_id,
                 origin_instance_id=event.from_instance,
-                author_user_id=deleted.author if deleted is not None else "",
-                follower_off_channel=await self._follower_off_channel(event, space_id),
             ),
         )
 
@@ -3450,41 +3445,19 @@ class FederationInboundService(ProtectionGateMixin):
             row_owner=post.author,
         )
 
-    async def _follower_off_channel(
-        self, event: FederationEvent, space_id: str
-    ) -> bool:
-        """Owner 2026-11-28 (F6): did a household holding only follower
-        seats here send this on the per-household path (not a channel
-        item)? Members' legacy events and twins never count. Never raises."""
-        if event.msg_id.startswith(ITEM_MSG_ID_PREFIX):
-            return False
-        if self._space_remote_member_repo is None:
-            return False
-        try:
-            seats = await self._space_remote_member_repo.list_for_instance(
-                space_id, event.from_instance, include_tombstoned=False
-            )
-        except Exception:
-            log.warning("space %s: seats not read", space_id, exc_info=True)
-            return False
-        return bool(seats) and all(s.role == SpaceRole.SUBSCRIBER.value for s in seats)
-
     async def _owned_comment_mutation_allowed(
         self,
         event: FederationEvent,
         space_id: str,
         comment_id: str,
-        *,
-        edit: bool = False,
     ) -> bool:
         """Edit / delete of a comment: the author's household or a
         moderator (``SpaceService.edit_comment`` / ``delete_comment``).
 
-        ``edit``: a follower's edit of its own comment needs the comment
-        switch (``allow_subscriber_comment``) — also from a household that
-        passed the §24.11 gate on another, writer seat, the rule the channel
-        applies (``SpaceItemInbound._comment_edit``). Its delete never does
-        (owner decision F6)."""
+        A follower's edit or delete of its own comment needs the comment
+        switch (``allow_subscriber_comment``, owner 2026-11-28 replacing F6)
+        — also from a household that passed the §24.11 gate on another,
+        writer seat, the rule the channel applies (``SpaceItemInbound``)."""
         authorship = self._space_authorship(event)
         if authorship is None:
             return False
@@ -3524,14 +3497,14 @@ class FederationInboundService(ProtectionGateMixin):
                 user_id=comment.author,
             )
             return False
-        if edit and not await self._follower_edit_allowed(
+        if not await self._follower_edit_allowed(
             event, space_id, comment.author, authorship
         ):
             log_not_applied(
                 event,
                 what="comment",
                 row_id=comment_id,
-                reason="a follower's edit with the comment switch off",
+                reason="a follower's edit or delete with the comment switch off",
             )
             return False
         return True
@@ -3543,8 +3516,8 @@ class FederationInboundService(ProtectionGateMixin):
         author: str,
         authorship: SpaceAuthorship,
     ) -> bool:
-        """An edit by the author's own household whose seat for the author
-        is a follower's needs ``allow_subscriber_comment`` in OUR config;
+        """An edit or delete by the author's own household whose seat for
+        the author is a follower's needs ``allow_subscriber_comment`` in OUR config;
         content authority (host / admin / moderator) edits regardless."""
         seat = await authorship.seat_repo.get(
             space_id, str(event.from_instance or ""), author

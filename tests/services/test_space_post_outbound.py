@@ -17,7 +17,6 @@ from socialhome.crypto import (
 )
 from socialhome.domain.events import (
     CommentAdded,
-    CommentDeleted,
     CommentUpdated,
     PostDeleted,
     PostEdited,
@@ -30,7 +29,6 @@ from socialhome.domain.post import Comment, CommentType, FileMeta, Post, PostTyp
 from socialhome.domain.space import JoinMode, SpaceType
 from socialhome.domain.space_item import CHANNEL_SENT_FIELD
 from socialhome.infrastructure.event_bus import EventBus
-from socialhome.services import space_post_outbound as space_post_outbound_mod
 from socialhome.services.media_file_hasher import MediaFileHasher
 from socialhome.services.moderation_release import release_scope
 from socialhome.services.space_post_outbound import SpacePostOutbound
@@ -59,8 +57,6 @@ class _FakeSpace:
     #: A pure membership gate now — it has no say over the relay hint.
     join_mode: JoinMode = JoinMode.OPEN
     features: _FakeFeatures = field(default_factory=_FakeFeatures)
-    #: The household that owns it — this one (``inst-self``) by default.
-    owner_instance_id: str = "inst-self"
 
 
 @dataclass
@@ -1330,92 +1326,6 @@ async def test_own_comment_edits_and_deletes_are_scheduled_others_are_not():
     assert [s[2] for s in member.scheduled] == ["comment_edit", "comment_delete"]
     edit = member.scheduled[0][3]
     assert (edit["content"], edit["comment_type"]) == ("changed", "text")
-
-
-def _owner_setup(*, owner="inst-self", channel=True):
-    bus = EventBus()
-    federation = AsyncMock()
-    keypair = generate_identity_keypair()
-    outbound = _make_outbound(
-        bus=bus,
-        federation=federation,
-        space_repo=_FakeSpaceRepo(
-            {"sp-1": _FakeSpace(space_type=SpaceType.GLOBAL, owner_instance_id=owner)}
-        ),
-        identity=(keypair, "inst-self"),
-    )
-    outbound.attach_member_gfs(_ItemGfs(channel=channel))
-
-    def deleted(*, follower):
-        return CommentDeleted(
-            post_id="post-1",
-            comment_id="c-1",
-            space_id="sp-1",
-            origin_instance_id="follower-inst",
-            author_user_id="fol-user",
-            follower_off_channel=follower,
-        )
-
-    return bus, federation, deleted
-
-
-@pytest.mark.security
-async def test_f6_the_owner_republishes_a_followers_own_delete_on_the_channel():
-    """Owner 2026-11-28 (F6): a follower whose switches are off holds no
-    channel cert, so its own comment delete reaches the acting hosts on the
-    per-household path; the owner (which applied it after the authorship
-    check) puts it on the GFS space's channel as one item under its cert."""
-    bus, federation, deleted = _owner_setup()
-    await bus.publish(deleted(follower=True))
-    federation.broadcast_to_space_members.assert_awaited_once()
-    args = federation.broadcast_to_space_members.await_args.args
-    assert args[:2] == ("sp-1", FederationEventType.SPACE_COMMENT_DELETED)
-    assert args[2] == {
-        "comment_id": "c-1",
-        "id": "c-1",
-        "post_id": "post-1",
-        "space_id": "sp-1",
-        "author": "fol-user",
-    }
-
-
-@pytest.mark.parametrize(
-    ("owner", "channel", "follower"),
-    [
-        # Not a follower's off-channel delete (a channel item, a member's
-        # legacy event or twin): every seat has it already.
-        ("inst-self", True, False),
-        # Not acting as the host here (another household owns it and we
-        # are no delegated admin): not ours to answer.
-        ("other-owner", True, True),
-        # A mesh space: the follower reached every member itself.
-        ("inst-self", False, True),
-    ],
-)
-async def test_f6_only_an_acting_host_of_a_gfs_space_republishes(
-    owner, channel, follower
-):
-    bus, federation, deleted = _owner_setup(owner=owner, channel=channel)
-    await bus.publish(deleted(follower=follower))
-    federation.broadcast_to_space_members.assert_not_awaited()
-
-
-async def test_f6_a_delegated_admin_acting_as_host_republishes_too(monkeypatch):
-    """ "Host" means acts_as_host (CLAUDE.md): a delegated admin household
-    serving as host re-publishes like the owner. The follower sends to every
-    acting host (1-2), so at most that many items; a second is a no-op on
-    every seat (the comment is already deleted there)."""
-    calls: list[str] = []
-
-    async def serves(space_repo, space, *, own_instance_id):
-        calls.append(own_instance_id)
-        return True
-
-    monkeypatch.setattr(space_post_outbound_mod, "serves_as_host", serves)
-    bus, federation, deleted = _owner_setup(owner="other-owner")
-    await bus.publish(deleted(follower=True))
-    assert calls == ["inst-self"]
-    federation.broadcast_to_space_members.assert_awaited_once()
 
 
 async def test_own_post_edits_and_deletes_are_scheduled():

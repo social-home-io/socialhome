@@ -90,6 +90,7 @@ from socialhome.domain.space import (
     SpacePermissionError,
     SpaceRole,
     SpaceType,
+    SubscriberReadOnlyError,
     mirrorable_remote_role,
 )
 from socialhome.domain.space_app_table import SpaceAppNotAllowedError
@@ -2507,17 +2508,30 @@ async def test_a_follower_edits_its_comment_only_under_the_switch(stack):
     assert held is not None and held.deleted
 
 
-async def test_a_follower_deletes_its_own_comment_with_the_switch_off(stack):
-    """Owner decision F6 (2026-11-23): an author may ALWAYS delete their own
-    comment, a follower included, with the comment switch off — the same
-    rule every other household applies (authorship, not the switch). The
-    delete goes out bound to the author, like a member's."""
+async def test_a_follower_cannot_delete_its_own_comment_with_the_switch_off(stack):
+    """Owner 2026-11-28 (replacing F6): "If comments get disabled for
+    followers, they also can't remove it anymore." The delete is refused
+    with a coded error (403 SUBSCRIBER_READ_ONLY), never dropped silently;
+    the comment stays and nothing goes out."""
     s, _anna, fan, c = await _follower_with_a_comment(stack)
     await stack.db.enqueue(
         "UPDATE spaces SET allow_subscriber_comment=0, allow_subscriber_react=0 "
         "WHERE id=?",
         (s.id,),
     )
+    seen: list[CommentDeleted] = []
+    stack.bus.subscribe(CommentDeleted, seen.append)
+    with pytest.raises(SubscriberReadOnlyError):
+        await stack.space_svc.delete_comment(c.id, actor_user_id=fan.user_id)
+    held = await stack.space_post_repo.get_comment(c.id)
+    assert held is not None and not held.deleted
+    assert seen == []
+
+
+async def test_a_follower_deletes_its_own_comment_while_the_switch_is_on(stack):
+    """With the comment switch on a follower deletes its own comment; the
+    delete goes out bound to the author, like a member's."""
+    _s, _anna, fan, c = await _follower_with_a_comment(stack)
     seen: list[CommentDeleted] = []
     stack.bus.subscribe(CommentDeleted, seen.append)
     await stack.space_svc.delete_comment(c.id, actor_user_id=fan.user_id)

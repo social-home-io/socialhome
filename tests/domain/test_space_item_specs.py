@@ -155,8 +155,10 @@ def test_a_reader_cert_carries_v2_comments_only_while_the_switch_is_on():
     off = SpaceFeatures(allow_subscriber_comment=False)
     assert reader_cert_permits(cert, "space_comment_created", on)
     assert not reader_cert_permits(cert, "space_comment_created", off)
-    # The author's own comment delete always (owner F6).
-    assert reader_cert_permits(cert, "space_comment_deleted", off)
+    # The author's own comment delete follows the comment switch (owner
+    # 2026-11-28, replacing F6).
+    assert reader_cert_permits(cert, "space_comment_deleted", on)
+    assert not reader_cert_permits(cert, "space_comment_deleted", off)
 
 
 def test_a_reader_cert_never_carries_a_v2_type_without_a_reader_mapping():

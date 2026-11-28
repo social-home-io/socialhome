@@ -1144,8 +1144,10 @@ cert. e comments: a and b hold it — b over the channel (the GFS accepted e's
 ``POST /gfs/channels/publish-anon``) — and both name e from their roster
 (role ``subscriber``). a turns the switch off: exactly one rotation (a's
 content epoch + 1); once e holds the change, its next comment answers 403.
-e deletes its first comment with the switch off (204, owner decision F6): a
-and b drop it. The GFS log never holds the comment's text.
+With the switch off e can't delete its first comment either (403
+``SUBSCRIBER_READ_ONLY``, owner 2026-11-28 replacing decision F6) and a and b
+keep it; a turns the switch back on, e gets a reader cert again and its
+delete reaches a and b. The GFS log never holds the comment's text.
 
 ``space-follow-paired`` runs the same round on the paired path (follower b,
 host a) before b unfollows.
@@ -2231,8 +2233,8 @@ b then holds a ``subscriber`` seat in ``space_members`` and a holds it in
 ``space_remote_members``; a's post reaches b; b's post is refused (403).
 Then the follower comment round (v_96 P4, shared with ``gfs-follower-comment``):
 a turns follower comments on, b's reader-cert comment reaches a (named from
-a's roster), the switch off rotates once and refuses b's next comment (403),
-and b's delete of its own comment with the switch off reaches a.
+a's roster), the switch off rotates once and refuses b's next comment and
+its own delete (403); back on, b's delete of its own comment reaches a.
 ``DELETE /subscribe`` is b's own leave: a tombstones the seat and the
 content-key epoch (``space_keys``) does not move.
 

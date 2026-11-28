@@ -414,9 +414,13 @@ function CommentItem({ comment, spaceId, onDelete, onEdit, onReplyClick, indent,
   const moderates = spaceId
     ? canModerate(viewerSpaceRole(spaceId))
     : !!currentUser.value?.is_admin
-  const canDelete = !!onDelete && (isMine || moderates)
-  // Editing one's own comment is writing: a follower needs the comment
-  // switch (the server refuses it otherwise). Delete stays (F6).
+  // Editing or deleting one's own comment is writing: a follower needs the
+  // comment switch (the server refuses it otherwise; owner 2026-11-28:
+  // with comments off for followers they can't remove one either).
+  const ownLocked = isMine && !moderates && !viewerMayComment(spaceId)
+  const canDelete = !!onDelete && ((isMine && !ownLocked) || moderates)
+  const deleteLocked = !!onDelete && ownLocked
+  const lockedHintId = `sh-comment-locked-${comment.id}`
   const canEdit = !!onEdit && comment.type === 'text'
     && ((isMine && viewerMayComment(spaceId)) || (!!spaceId && moderates))
 
@@ -486,7 +490,7 @@ function CommentItem({ comment, spaceId, onDelete, onEdit, onReplyClick, indent,
   // Anyone may report someone else's comment — in a space it goes to the
   // space's moderators (``ReportDialog``).
   const canReport = !isMine
-  const hasMenu = canEdit || canDelete || canReport
+  const hasMenu = canEdit || canDelete || deleteLocked || canReport
 
   const hint = () => personHint(spaceId, comment.author)
   return (
@@ -561,6 +565,20 @@ function CommentItem({ comment, spaceId, onDelete, onEdit, onReplyClick, indent,
                       }}>
                       {t('common.delete')}
                     </button>
+                  )}
+                  {deleteLocked && (
+                    <>
+                      <button
+                        role="menuitem"
+                        class="sh-post-menu-danger"
+                        disabled
+                        aria-describedby={lockedHintId}>
+                        {t('common.delete')}
+                      </button>
+                      <p id={lockedHintId} class="sh-post-menu-hint">
+                        {t('comments.follower_delete_off')}
+                      </p>
+                    </>
                   )}
                   {canReport && (
                     <button

@@ -6,7 +6,6 @@ import base64
 import io
 import logging
 import random
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -20,7 +19,6 @@ from socialhome.crypto import (
     ed25519_public_key,
     generate_space_keypair,
 )
-from socialhome.domain import events as events_mod
 from socialhome.domain.calendar import CalendarEvent
 from socialhome.domain.events import (
     CommentAdded,
@@ -4576,36 +4574,6 @@ async def test_same_space_comment_lifecycle_unchanged(db, bus, inbound, two_spac
     assert (await _comment_row(db, "cmt-new"))["deleted"] == 1
     assert (await _post_row(db, "post-b"))["comment_count"] == 0
     assert [c.comment_id for c in removed] == ["cmt-new"]
-
-
-@pytest.mark.parametrize(
-    ("msg_id", "role", "flag"),
-    [
-        ("m-1", "subscriber", True),  # a follower's own delete, per household
-        ("item:i-1", "subscriber", False),  # it came over the channel
-        ("m-1", "member", False),  # a member's legacy event or twin
-    ],
-)
-async def test_f6_a_delete_says_whether_a_follower_sent_it_off_the_channel(
-    db, bus, inbound, two_spaces, msg_id, role, flag
-):
-    """Owner 2026-11-28 (F6): the applied delete tells the outbound bridge
-    whether a follower-only household sent it on the per-household path —
-    the one case the owner puts it on the channel — and whose comment it was."""
-    await db.enqueue(
-        "UPDATE space_remote_members SET role=? WHERE space_id=? AND instance_id=?",
-        (role, "sp-b", "peer-a"),
-    )
-    removed: list[events_mod.CommentDeleted] = []
-    bus.subscribe(events_mod.CommentDeleted, removed.append)
-    event = _event(
-        FederationEventType.SPACE_COMMENT_DELETED,
-        {"comment_id": "cmt-b", "post_id": "post-b"},
-        space_id="sp-b",
-    )
-    await inbound._on_space_comment_deleted(replace(event, msg_id=msg_id))
-    (done,) = removed
-    assert (done.follower_off_channel, done.author_user_id) == (flag, "u-b")
 
 
 async def test_replayed_comment_delete_lowers_the_real_parent_once(

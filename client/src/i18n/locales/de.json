@@ -4398,6 +4398,7 @@
   "comments.edited": "bearbeitet",
   "comments.options_aria": "Kommentar-Optionen",
   "comments.confirm_delete": "Diesen Kommentar löschen?",
+  "comments.follower_delete_off": "Kommentare sind hier für Follower aus, deshalb kannst du deine auch nicht entfernen.",
   "confirm.default_title": "Bist du sicher?",
   "cp.load_failed": "Die Mitglieder konnten nicht geladen werden",
   "cp.enabled": "Schutz eingeschaltet",

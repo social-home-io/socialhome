@@ -64,21 +64,27 @@ describe('CommentThread', () => {
       expect(menuItems('sp-1')).toEqual(['Edit', 'Delete', 'Report'])
     })
 
-  it('a follower with the comment switch off: no field, no Reply, no Edit — Delete of its own stays (P8)', () => {
+  it('a follower with the comment switch off: no field, no Reply, no Edit, and Delete is off with a hint (owner 2026-11-28)', () => {
     seatMe('subscriber')
     setSpaceFollowerWrites('sp-1', { role: 'subscriber', comment: false, react: false })
     const mine = { ...(others as object), id: 'c-2', author: 'u-me' } as never
+    const onDelete = vi.fn()
     const r = render(
       <CommentThread comments={[mine, others]} spaceId="sp-1" postId="p-1" onReply={vi.fn()}
-        onDelete={vi.fn()} onEdit={vi.fn()} />,
+        onDelete={onDelete} onEdit={vi.fn()} />,
     )
     expect(r.container.querySelector('#sh-comment-new-input')).toBeNull()
     expect(r.queryByText('Reply')).toBeNull()
     expect(r.getByText('Only members comment here. As a follower you can read along.')).toBeTruthy()
     const btn = r.container.querySelectorAll('.sh-comment-overflow')[0]
     fireEvent.click(btn)
-    const items = Array.from(r.container.querySelectorAll('[role=menuitem]')).map(b => b.textContent)
-    expect(items).toEqual(['Delete'])
+    const items = Array.from(r.container.querySelectorAll('[role=menuitem]')) as HTMLButtonElement[]
+    expect(items.map(b => b.textContent)).toEqual(['Delete'])
+    expect(items[0].disabled).toBe(true)
+    const hint = r.getByText("Comments are off for followers here, so you can't remove yours either.")
+    expect(items[0].getAttribute('aria-describedby')).toBe(hint.id)
+    fireEvent.click(items[0])
+    expect(onDelete).not.toHaveBeenCalled()
   })
 
   it('a follower with the comment switch on comments, replies and edits its own', () => {

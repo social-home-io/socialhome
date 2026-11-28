@@ -4425,6 +4425,7 @@
   "comments.edited": "editado",
   "comments.options_aria": "Opciones del comentario",
   "comments.confirm_delete": "¿Eliminar este comentario?",
+  "comments.follower_delete_off": "Aquí los comentarios están desactivados para seguidores, así que tampoco puedes quitar los tuyos.",
   "confirm.default_title": "¿Seguro?",
   "cp.load_failed": "No se pudieron cargar los miembros",
   "cp.enabled": "Protección activada",

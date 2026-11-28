@@ -338,10 +338,6 @@ class SealedItem:
     #: names it to a v_97 member (:data:`LEGACY_TWIN_FIELD`), which then
     #: applies one of the two (M10).
     item_id: str = ""
-    #: Owner 2026-11-28 (F6): not sealed — a follower's own comment delete
-    #: with no channel cert. The event goes to the acting hosts on the
-    #: per-household path; they re-publish it on the channel.
-    to_hosts: bool = False
 
     def wire(self) -> dict:
         return {"space_id": self.space_id, "epoch": self.epoch, "item": self.item}
@@ -385,7 +381,7 @@ def item_spec(item_type: object) -> ItemSpec | None:
 #: v_96 — what a follower's ``reader`` cert may carry, by the follower switch
 #: that must be on in the RECEIVER's pinned space config.
 _READER_COMMENT_TYPES: frozenset[str] = frozenset(
-    {ITEM_TYPE_COMMENT, ITEM_TYPE_COMMENT_EDIT}
+    {ITEM_TYPE_COMMENT, ITEM_TYPE_COMMENT_EDIT, ITEM_TYPE_COMMENT_DELETE}
 )
 _READER_REACTION_TYPES: frozenset[str] = frozenset(
     {ITEM_TYPE_REACTION_ADD, ITEM_TYPE_REACTION_REMOVE}
@@ -402,9 +398,9 @@ def reader_cert_permits(
     ``reader`` cert carries comments (and their edits) only while
     ``allow_subscriber_comment`` is on, reactions only while
     ``allow_subscriber_react`` is on, and the author's delete of their own
-    comment always (owner decision F6, 2026-11-23: the receiver decides
-    that one on authorship — the stored comment's author — not on a
-    switch); anything else — posts and their edits / deletes, the v_60
+    comment only while ``allow_subscriber_comment`` is on (owner
+    2026-11-28, replacing F6: with comments off for followers they can't
+    remove one either); anything else — posts and their edits / deletes, the v_60
     ``author_profile`` (a follower is named by the roster and never
     publishes one), any type this build does not know — is refused. Fail
     closed: the flags are read from the receiver's own copy, never from the
@@ -418,8 +414,6 @@ def reader_cert_permits(
         if spec.reader_as is None:
             return False
         item_type = spec.reader_as
-    if item_type == ITEM_TYPE_COMMENT_DELETE:
-        return True
     if item_type in _READER_COMMENT_TYPES:
         return bool(features.allow_subscriber_comment)
     if item_type in _READER_REACTION_TYPES:

@@ -1703,19 +1703,23 @@ async def test_a_follower_edits_its_comment_only_with_the_opt_in():
 
 @pytest.mark.parametrize("allow_comment", [False, True])
 @pytest.mark.parametrize("allow_react", [False, True])
-async def test_a_follower_deletes_its_own_comment_whatever_the_switches(
+async def test_a_followers_own_comment_delete_follows_the_comment_switch(
     allow_comment, allow_react
 ):
-    """Owner decision F6 (2026-11-23): an author may always delete their own
-    comment, a follower included, with the comment switch off. The gate
-    still binds the named author to a live follower seat of the sender; the
-    handler checks the stored comment is that author's (authorship proof)."""
-    allowed = await _run(
+    """Owner 2026-11-28 (replacing F6): "If comments get disabled for
+    followers, they also can't remove it anymore." The gate admits a
+    follower's own delete only while the comment switch is on, and binds the
+    named author to a live follower seat of the sender; the handler checks
+    the stored comment is that author's (authorship proof)."""
+    got = await _run(
         _writer_step(allow_comment=allow_comment, allow_react=allow_react),
         FederationEventType.SPACE_COMMENT_DELETED,
         _OWN_COMMENT,
     )
-    assert allowed.early_response is None
+    if allow_comment:
+        assert got.early_response is None
+    else:
+        assert got.drop_reason == REFUSED
     spoof = await _run(
         _writer_step(allow_comment=allow_comment, allow_react=allow_react),
         FederationEventType.SPACE_COMMENT_DELETED,

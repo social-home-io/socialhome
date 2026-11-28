@@ -3835,8 +3835,8 @@ def cmd_space_follow_paired() -> None:
         )
     print("  b's own post is refused (403) ✓")
 
-    # v_96 P4 — b comments like a member, under the switch; its own
-    # comment's delete needs no switch (owner decision F6).
+    # v_96 P4 — b comments like a member, under the switch; so does its
+    # own comment's delete (owner 2026-11-28, replacing decision F6).
     _follower_comment_round(
         state,
         what="space-follow-paired",
@@ -4137,8 +4137,10 @@ def _follower_comment_round(
 ) -> str:
     """v_96 P4 — a follower comments the way a member does, on whatever
     path reaches the space's members (paired / mesh directly, the GFS
-    channel), under the space's switch; its own comment's delete needs no
-    switch (owner decision F6).
+    channel), under the space's switch — and so does its own comment's
+    delete (owner 2026-11-28, replacing decision F6: "If comments or
+    reactions get disabled for followers, they also can't remove it
+    anymore").
 
     1. ``host`` turns ``allow_subscriber_comment`` on: ``follower`` stores a
        ``reader`` comment cert (+ the writer key where the space has a
@@ -4147,8 +4149,12 @@ def _follower_comment_round(
        holds it, under the follower's own name in their roster.
     3. ``host`` turns the switch off: exactly ONE rotation; once the follower
        holds the change, its next comment is refused (403).
-    4. ``follower`` deletes its first comment (204) with the switch off and
-       its reader cert retired: every household in ``members`` drops it.
+    4. ``follower`` tries to delete its first comment with the switch off:
+       ``403 SUBSCRIBER_READ_ONLY``, and every household in ``members``
+       still holds it.
+    5. ``host`` turns the switch back on; once the follower holds its new
+       reader cert it deletes the comment (204) and every household in
+       ``members`` drops it.
 
     Returns the first comment's text.
     """
@@ -4265,13 +4271,52 @@ def _follower_comment_round(
         )
     print(f"  switch off: one rotation (epoch {before} → {after}), next comment 403 ✓")
 
-    # 4.
-    st, body = _as(
-        state,
-        follower,
-        "DELETE",
-        f"/api/spaces/{space_id}/posts/{post_id}/comments/{first}",
+    # 4. Switch off: the follower can't remove its comment either.
+    del_url = f"/api/spaces/{space_id}/posts/{post_id}/comments/{first}"
+    st, body = _as(state, follower, "DELETE", del_url)
+    code = (
+        ((body or {}).get("error") or {}).get("code")
+        if isinstance(body, dict)
+        else None
     )
+    if st != 403 or code != "SUBSCRIBER_READ_ONLY":
+        raise SystemExit(
+            f"{what}: {follower}'s own delete with the switch off answered "
+            f"{st} {body!r}, expected 403 SUBSCRIBER_READ_ONLY"
+        )
+    for label in members:
+        if not _rows(
+            label,
+            "SELECT 1 FROM space_post_comments WHERE id = ? AND deleted = 0",
+            (first,),
+        ):
+            raise SystemExit(
+                f"{what}: {label} dropped {follower}'s comment although its "
+                "delete was refused"
+            )
+    print(
+        f"  switch off: {follower}'s own delete is refused (403), every member keeps it ✓"
+    )
+
+    # 5. Switch on again: now the delete goes through.
+    _features(f"{host} turns follower comments back on", allow_subscriber_comment=True)
+    _poll_rows(
+        follower,
+        "SELECT writer_cert FROM space_keys WHERE space_id = ? AND epoch = "
+        "(SELECT MAX(epoch) FROM space_keys WHERE space_id = ?) "
+        "AND writer_cert IS NOT NULL",
+        (space_id, space_id),
+        lambda r: bool(r) and json.loads(r[0][0]).get("reader") is True,
+        what=f"{what}: {follower} never got its reader cert back",
+    )
+    _poll_rows(
+        follower,
+        "SELECT allow_subscriber_comment FROM spaces WHERE id = ?",
+        (space_id,),
+        lambda r: bool(r) and r[0][0] == 1,
+        what=f"{what}: {follower} never took the switch back on",
+    )
+    st, body = _as(state, follower, "DELETE", del_url)
     if st != 204:
         raise SystemExit(f"{what}: {follower}'s own delete answered {st} {body!r}")
     for label in members:
@@ -4284,7 +4329,7 @@ def _follower_comment_round(
             what=f"{what}: {label} never dropped {follower}'s deleted comment",
         )
     print(
-        f"  {follower} deleted its own comment with the switch off; "
+        f"  switch on: {follower} deleted its own comment; "
         f"{', '.join(members)} dropped it ✓"
     )
     return text
@@ -4691,7 +4736,9 @@ def _view_space(label: str, space_id: str) -> None:
     async def _run() -> None:
         async with aiohttp.ClientSession() as http:
             ws = await http.ws_connect(url)
-            await ws.send_json({"type": "space.viewing", "data": {"space_id": space_id}})
+            await ws.send_json(
+                {"type": "space.viewing", "data": {"space_id": space_id}}
+            )
             await asyncio.sleep(1.0)
             await ws.close()
 
@@ -9016,8 +9063,10 @@ def cmd_gfs_big_file() -> None:
         if not refs:
             raise SystemExit(f"gfs-big-file: {reader} holds no descriptor row")
         _blob_id, addr_suite, size, local_name = refs[0]
-        if addr_suite != "sm1p" or size != len(data) or not local_name.startswith(
-            "sc-"
+        if (
+            addr_suite != "sm1p"
+            or size != len(data)
+            or not local_name.startswith("sc-")
         ):
             raise SystemExit(
                 f"gfs-big-file: {reader}'s row is {addr_suite!r} / {size} /"
@@ -9056,7 +9105,9 @@ def cmd_gfs_big_file() -> None:
         )
     uploads = _log_lines_matching("b", "uploaded blob", offset=offs["b"])
     if len(uploads) < 2:
-        raise SystemExit(f"gfs-big-file: b logged {len(uploads)} piece uploads, want ≥ 2")
+        raise SystemExit(
+            f"gfs-big-file: b logged {len(uploads)} piece uploads, want ≥ 2"
+        )
     for label in ("a", "b", "e"):
         pushed = _log_lines_matching(label, "SPACE_MEDIA_BLOB", offset=offs[label])
         asked = _log_lines_matching(label, "space media wanted", offset=offs[label])
@@ -9085,7 +9136,6 @@ def cmd_gfs_big_file() -> None:
         " and the GFS-only follower through the GFS cache, in proven pieces,"
         " with no per-household push)"
     )
-
 
 
 def _space_feed_ids(label: str, space_id: str) -> set[str]:
@@ -9194,7 +9244,9 @@ def cmd_gfs_channel_flows() -> None:
     ):
         time.sleep(1.0)
     if mention_id not in _space_feed_ids("b", space_id):
-        raise SystemExit(f"{step}: the mention never reached b while it was not watching")
+        raise SystemExit(
+            f"{step}: the mention never reached b while it was not watching"
+        )
     s, notes = _request(f"{b_url}/api/notifications", token=b["token"])
     rows = notes if isinstance(notes, list) else (notes or {}).get("items") or []
     if not any("mention" in str(n.get("type", "")) for n in rows):
@@ -9227,7 +9279,9 @@ def cmd_gfs_channel_flows() -> None:
         raise SystemExit(f"{step}: e never fetched the post on open")
     if _log_lines_matching("e", "channel ring: gap", offset=e_off):
         raise SystemExit(f"{step}: the GFS restart cost e a gap — its cursor was lost")
-    print("  2. non-watcher: nothing live, heads after the GFS restart, fetched on open, no gap ✓")
+    print(
+        "  2. non-watcher: nothing live, heads after the GFS restart, fetched on open, no gap ✓"
+    )
 
     # 3. A gap: e's cursor names a ring that does not exist.
     gfs_rows = _rows(
@@ -9261,7 +9315,9 @@ def cmd_gfs_channel_flows() -> None:
     if not _await_log_lines("e", "channel ring: gap", offset=0, timeout=90.0):
         raise SystemExit(f"{step}: e never noticed the gap")
     print("  3. gap: e saw another ring and ran the §25.6 catch-up ✓")
-    print(f"{step}: ok (mention note, ping then fetch across a GFS restart, gap catch-up)")
+    print(
+        f"{step}: ok (mention note, ping then fetch across a GFS restart, gap catch-up)"
+    )
 
 
 def cmd_gfs_direct_catchup() -> None:
@@ -9384,7 +9440,9 @@ def cmd_gfs_direct_catchup() -> None:
             f"{step}: e never held the gallery item's files under content names:"
             f" {held!r}; item {item_id}; e's latest rows {every!r}; item {item!r}"
         )
-    files = {name: (_instance_dir("e") / "media" / name).read_bytes() for name, _b in held}
+    files = {
+        name: (_instance_dir("e") / "media" / name).read_bytes() for name, _b in held
+    }
     print(f"  1. a's gallery item {item_id[:8]}… reached e with {len(files)} file(s)")
 
     # 2. The GFS cache let the file go (its TTL), and e no longer holds it
@@ -9435,7 +9493,9 @@ def cmd_gfs_direct_catchup() -> None:
             raise SystemExit(f"{step}: the GFS was asked to fetch {blob_id[:12]}…")
     blobs_after = sum(1 for p in (GFS_DIR / "space_media").rglob("*") if p.is_file())
     if blobs_after > blobs_before:
-        raise SystemExit(f"{step}: the GFS stores {blobs_after - blobs_before} new file(s)")
+        raise SystemExit(
+            f"{step}: the GFS stores {blobs_after - blobs_before} new file(s)"
+        )
     print("  3. the cache missed; e's file came over a direct WebRTC link from a ✓")
     print("  4. no on-demand ask, nothing re-uploaded to the GFS ✓")
 
@@ -9452,8 +9512,8 @@ def cmd_gfs_direct_catchup() -> None:
 
 def cmd_gfs_follower_comment() -> None:
     """v_96 P4 — a GFS-reached follower comments like a member, over the
-    global space's opaque channel, under the switch; its own comment's
-    delete needs no switch (owner decision F6).
+    global space's opaque channel, under the switch; so does its own
+    comment's delete (owner 2026-11-28, replacing decision F6).
 
     Prereqs: ``gfs-global-channel`` — a's global space, b a member (paired
     with a), e a follower reached only through the GFS, both seated on the
@@ -9463,8 +9523,9 @@ def cmd_gfs_follower_comment() -> None:
     follower e and members a + b: switch on → e's reader cert (and the
     channel writer key); e's comment reaches a and b — b over the channel
     (e publishes it anonymously, ``POST /gfs/channels/publish-anon``), named
-    from the roster; switch off → one rotation, e's next comment 403; e
-    deletes its first comment with the switch off → a and b drop it. The
+    from the roster; switch off → one rotation, e's next comment and its
+    own delete 403 (a and b keep it); switch on → e's delete reaches a and
+    b. The
     GFS never sees the comment's text.
     """
     state = _load()
@@ -9520,7 +9581,7 @@ def cmd_gfs_follower_comment() -> None:
     print(
         "gfs-follower-comment: ok (a GFS follower comments over the channel "
         "under the switch, named from the roster; switch off → one rotation, "
-        "refused; its own delete reaches a and b with the switch off)"
+        "comment and own delete refused; switch on → its delete reaches a and b)"
     )
 
 
@@ -15428,8 +15489,7 @@ def cmd_moment_reach() -> None:
     ]
     if refused:
         raise SystemExit(
-            f"moment-reach: c was sent the reach-1 moment and refused it: "
-            f"{refused!r}"
+            f"moment-reach: c was sent the reach-1 moment and refused it: {refused!r}"
         )
     print(
         f"  reach 1: d's moment landed on a and b at hop 1 (reach 1) in "

@@ -1649,11 +1649,10 @@ def make_check_space_writer(
 
     The exceptions (:data:`_SUBSCRIBER_OPT_INS`) are
     ``SPACE_COMMENT_CREATED`` — and the author's own
-    ``SPACE_COMMENT_UPDATED`` — when the space has
-    ``allow_subscriber_comment`` on, (v_93) ``SPACE_POST_REACTION`` when it
-    has ``allow_subscriber_react`` on, and the author's own
-    ``SPACE_COMMENT_DELETED`` always (owner decision F6: an author may
-    always delete their own comment) — each only when the payload's acting
+    ``SPACE_COMMENT_UPDATED`` and ``SPACE_COMMENT_DELETED`` (owner
+    2026-11-28, replacing F6) — when the space has
+    ``allow_subscriber_comment`` on, and (v_93) ``SPACE_POST_REACTION``
+    when it has ``allow_subscriber_react`` on — each only when the payload's acting
     user names a LIVE ``subscriber`` seat of that same household: the user
     is bound to a real row, so a flag cannot be used to smuggle the spoof
     back in. They are the same admin opt-ins that decide what a LOCAL
@@ -1787,11 +1786,11 @@ _SUBSCRIBER_OPT_INS: dict[FederationEventType, tuple[str, str | None]] = {
     #: A follower's edit of its own comment follows the same switch (the
     #: handler checks the comment is the sending household's own).
     FederationEventType.SPACE_COMMENT_UPDATED: ("author", "allow_subscriber_comment"),
-    #: Owner decision F6 (2026-11-23): an author may always delete their own
-    #: comment, a follower included, whatever the switch says — still bound
-    #: to a live follower seat of the sender here, and the handler deletes
-    #: only a comment that author wrote (authorship, not the switch).
-    FederationEventType.SPACE_COMMENT_DELETED: ("author", None),
+    #: Owner 2026-11-28 (replacing F6): a follower's delete of its own
+    #: comment follows the comment switch too — with comments off for
+    #: followers they can't remove one either. The handler deletes only a
+    #: comment that author wrote.
+    FederationEventType.SPACE_COMMENT_DELETED: ("author", "allow_subscriber_comment"),
     #: v_93 — a follower's reaction on a space post.
     FederationEventType.SPACE_POST_REACTION: ("user_id", "allow_subscriber_react"),
 }

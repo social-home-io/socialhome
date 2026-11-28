@@ -3112,6 +3112,16 @@ button.sh-mention:hover { text-decoration: underline; text-underline-offset: 2px
   background: color-mix(in srgb, var(--sh-bg) 70%, transparent);
 }
 .sh-post-menu-danger { color: var(--sh-danger) !important; }
+.sh-post-menu button:disabled { opacity: 0.55; cursor: not-allowed; }
+.sh-post-menu button:disabled:hover { background: transparent; }
+/* Why an item is off (a follower's own comment with comments off). */
+.sh-post-menu-hint {
+  margin: 0;
+  padding: 0 var(--sh-space-md) var(--sh-space-sm);
+  max-width: 16rem;
+  font-size: var(--sh-font-size-xs);
+  color: var(--sh-text-muted);
+}
 /* Near the bottom of the screen (under a phone's tab bar) the menu opens
  * upward — OverflowMenu decides from the measured room. */
 .sh-post-menu.sh-post-menu--up { top: auto; bottom: calc(100% + 4px); }
