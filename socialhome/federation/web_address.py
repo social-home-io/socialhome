@@ -22,6 +22,10 @@ test_web_address.py``):
 * **https only**, a host name with at least one dot or a public IP literal,
   an inbox path, no credentials, at most :data:`MAX_WEB_ADDRESS_CHARS`
   (:func:`check_web_address`).
+* **Canonical, ASCII host.** The host is judged in the form the client
+  connects to: plain ASCII (IDNA ``xn--`` names), no numeric IPv4
+  shorthand, no numeric last label — so Unicode digits or dots never
+  normalise into an IP literal after the check.
 * **Public addresses only.** An IP literal must be public
   (:func:`is_public_ip`: not private, loopback, link-local, CGNAT,
   multicast, reserved, unspecified — nor such an address embedded in an
@@ -29,7 +33,9 @@ test_web_address.py``):
   EVERY connection by :class:`PublicOnlyResolver`, which refuses the whole
   name if ANY answer is not public — so a name that rebinds to an
   internal address later, or a redirect onto another name, is refused at
-  connect time too. Redirects are followed at most once and only on the
+  connect time too. Last, the connector's socket factory
+  (:func:`public_socket`) refuses to open a socket towards any
+  non-public address, so nothing can skip the resolver. Redirects are followed at most once and only on the
   same host (:func:`~socialhome.peer_http.post_to_peer`).
 * **Bounded.** The POST has the inbox timeout and the media body cap
   (``HTTPS_MEDIA_MAX_BODY_BYTES``); a household may change its address at
@@ -41,6 +47,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import socket
 import time
 from collections import OrderedDict
@@ -51,6 +58,7 @@ from urllib.parse import urlsplit
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
+from yarl import URL
 
 from ..peer_url import InvalidPeerUrlError, validate_peer_url
 
@@ -71,6 +79,7 @@ WEB_ADDRESS_TIMEOUT_S: float = 15.0
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+_NUMERIC_LABEL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)", re.IGNORECASE)
 
 
 def _refuse(message: str) -> InvalidPeerUrlError:
@@ -118,21 +127,51 @@ def _public(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+def _numeric_ipv4(host: str) -> bool:
+    """Whether the C resolver would read *host* as an IPv4 address — a
+    shorthand (``127.1``), octal / hex parts (``0177.0.0.1``,
+    ``0x7f.1``), one integer (``2130706433``) — or its last label is
+    numeric, which no public name has (WHATWG reads such a host as IPv4)."""
+    try:
+        socket.inet_aton(host)
+        return True
+    except OSError:
+        pass
+    last = host.rsplit(".", 1)[-1]
+    return bool(_NUMERIC_LABEL.fullmatch(last))
+
+
 def check_web_address(url: object) -> str:
     """*url* unchanged if it may be used as an announced web address, else
     :class:`~socialhome.peer_url.InvalidPeerUrlError` (see the module
-    docstring)."""
+    docstring).
+
+    The host is judged in the form the HTTP client connects to: the URL
+    must be plain ASCII (a name in its IDNA ``xn--`` form) — full-width or
+    circled digits and ideographic dots would otherwise normalise into an
+    IP literal AFTER this check, and aiohttp skips the resolver for a
+    literal (Fable round 3, I1). The socket factory
+    (:func:`public_socket`) refuses a non-public address at connect time
+    whatever the parser did."""
     if not isinstance(url, str) or not url:
         raise _refuse("empty or not text")
     if len(url) > MAX_WEB_ADDRESS_CHARS:
         raise _refuse("too long")
+    if not url.isascii():
+        raise _refuse("it must be plain ASCII (a name in its IDNA form)")
     validate_peer_url(url, field="web_address")
     parts = urlsplit(url)
     if parts.scheme.lower() != "https":
         raise _refuse("it must be https")
     if parts.path.strip("/") == "":
         raise _refuse("it names no inbox")
-    host = (parts.hostname or "").rstrip(".").lower()
+    try:
+        raw_host = URL(url).raw_host or ""
+    except ValueError as exc:
+        raise _refuse("unreadable host") from exc
+    host = raw_host.rstrip(".").lower()
+    if host != (parts.hostname or "").rstrip(".").lower():
+        raise _refuse("the host is not in its canonical form")
     try:
         ipaddress.ip_address(host)
         literal = True
@@ -142,6 +181,8 @@ def check_web_address(url: object) -> str:
         if not is_public_ip(host):
             raise _refuse("not a public address")
         return url
+    if _numeric_ipv4(host):
+        raise _refuse("a numeric address must be written out in full")
     if (
         "." not in host
         or host == "localhost"
@@ -149,6 +190,25 @@ def check_web_address(url: object) -> str:
     ):
         raise _refuse("not a public name")
     return url
+
+
+def canonical_web_address(url: str) -> str:
+    """*url* with its host in the IDNA ASCII form :func:`check_web_address`
+    asks for (this household's own base may be an internationalised
+    name)."""
+    return str(URL(url))
+
+
+def public_socket(addr_info: tuple[Any, ...]) -> socket.socket:
+    """The connector's socket factory for announced addresses: refuse to
+    open a socket towards a non-public address (:func:`is_public_ip`) —
+    whatever the URL parser or the resolver produced, an IP literal
+    included (aiohttp does not resolve those)."""
+    family, type_, proto, _canon, sockaddr = addr_info
+    if not is_public_ip(str(sockaddr[0])):
+        log.warning("web address: refusing to connect to non-public %s", sockaddr[0])
+        raise OSError(f"{sockaddr[0]} is not a public address")
+    return socket.socket(family=family, type=type_, proto=proto)
 
 
 class PublicOnlyResolver(AbstractResolver):
@@ -185,7 +245,10 @@ class WebAddressSession:
     async def get(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(resolver=PublicOnlyResolver()),
+                connector=aiohttp.TCPConnector(
+                    resolver=PublicOnlyResolver(), socket_factory=public_socket
+                ),
+                trust_env=False,
             )
         return self._session
 
@@ -258,6 +321,8 @@ __all__ = [
     "PublicOnlyResolver",
     "WebAddressSession",
     "WebAddresses",
+    "canonical_web_address",
     "check_web_address",
     "is_public_ip",
+    "public_socket",
 ]

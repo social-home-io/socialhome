@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 
 import pytest
@@ -180,6 +181,105 @@ def test_the_store_is_bounded(monkeypatch):
         store.note(name, GOOD)
     assert store.get("a") is None
     assert store.get("c") == GOOD
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Unicode that yarl / IDNA normalise into an IP literal: aiohttp then
+        # skips the resolver, so the check must see the normalised host.
+        "https://１２７.0.0.1/federation/inbox/x",  # full-width digits
+        "https://①②⑦.0.0.1/federation/inbox/x",  # circled digits
+        "https://127。0。0。1/federation/inbox/x",  # ideographic full stops
+        "https://１０.0.0.5/federation/inbox/x",
+        "https://９３.184.216.34/federation/inbox/x",  # even a public one
+        "https://bücher.example/federation/inbox/x",  # send the IDNA form
+        # Numeric shorthands the C resolver reads as an IPv4 address.
+        "https://127.1/federation/inbox/x",
+        "https://0x7f.0.0.1/federation/inbox/x",
+        "https://0177.0.0.1/federation/inbox/x",
+        "https://2130706433/federation/inbox/x",
+        "https://93.184.216.034/federation/inbox/x",
+        "https://home.example.123/federation/inbox/x",  # numeric last label
+        "https://home.example.0x7f/federation/inbox/x",
+    ],
+)
+def test_a_host_that_normalises_to_an_address_is_refused(url):
+    """Fable round 3, I1: the host is canonicalised (ASCII only, the form
+    the client connects to) BEFORE the public-address check."""
+    with pytest.raises(InvalidPeerUrlError):
+        check_web_address(url)
+
+
+def test_an_idna_name_is_taken():
+    url = "https://xn--bcher-kva.example/federation/inbox/x"
+    assert check_web_address(url) == url
+
+
+@pytest.mark.parametrize(
+    "sockaddr",
+    [
+        ("127.0.0.1", 443),
+        ("10.0.0.1", 443),
+        ("169.254.169.254", 443),
+        ("::1", 443, 0, 0),
+        ("::ffff:127.0.0.1", 443, 0, 0),
+    ],
+)
+def test_the_socket_factory_refuses_a_non_public_address(sockaddr):
+    """The last line: whatever the URL parser or the resolver did, the
+    socket is never opened towards a non-public address."""
+    family = socket.AF_INET6 if len(sockaddr) == 4 else socket.AF_INET
+    with pytest.raises(OSError):
+        mod.public_socket((family, socket.SOCK_STREAM, 6, "", sockaddr))
+
+
+def test_the_socket_factory_opens_a_public_one():
+    sock = mod.public_socket(
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+    )
+    try:
+        assert sock.family == socket.AF_INET
+    finally:
+        sock.close()
+
+
+async def test_the_session_never_skips_the_guards():
+    """An IP literal skips aiohttp's resolver; the connector's socket
+    factory still refuses it."""
+    holder = mod.WebAddressSession()
+    try:
+        session = await holder.get()
+        connector = session.connector
+        assert isinstance(connector._resolver, PublicOnlyResolver)
+        assert connector._socket_factory is mod.public_socket
+        assert session.trust_env is False  # no proxy from the environment
+    finally:
+        await holder.close()
+
+
+async def test_a_post_to_loopback_through_the_session_never_connects():
+    """A listener on loopback sees no connection at all."""
+    seen: list[int] = []
+
+    async def _accept(reader, writer):
+        seen.append(1)
+        writer.close()
+
+    server = await asyncio.start_server(_accept, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    holder = mod.WebAddressSession()
+    try:
+        session = await holder.get()
+        with pytest.raises(OSError):
+            async with session.post(f"https://127.0.0.1:{port}/x", data=b"x"):
+                pass
+        await asyncio.sleep(0.05)
+        assert seen == []
+    finally:
+        await holder.close()
+        server.close()
+        await server.wait_closed()
 
 
 def test_forget_drops_an_address():

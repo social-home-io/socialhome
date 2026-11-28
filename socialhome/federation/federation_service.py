@@ -214,7 +214,7 @@ from .relay_event_body import (
     pack_event_body,
     unpack_event_body,
 )
-from .web_address import WebAddresses, check_web_address
+from .web_address import WebAddresses, canonical_web_address, check_web_address
 
 
 def _dumps(obj: dict) -> str:
@@ -3877,7 +3877,9 @@ class FederationService:
             base = await self._web_base()
             if not base:
                 return None
-            return check_web_address(f"{base.rstrip('/')}/{inst.local_inbox_id}")
+            return check_web_address(
+                canonical_web_address(f"{base.rstrip('/')}/{inst.local_inbox_id}")
+            )
         except ValueError:
             return None  # a LAN / http address: nothing is announced
         except Exception:

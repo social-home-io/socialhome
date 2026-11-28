@@ -3192,6 +3192,15 @@ async def test_our_web_address_goes_to_a_seat_only_and_only_a_public_https_one()
     p.svc_a.attach_web_base(_lan)
     assert await p.svc_a.own_web_address(p.b_id) is None
 
+    async def _idn():
+        return "https://bücher.example/federation/inbox"
+
+    p.svc_a.attach_web_base(_idn)
+    assert (
+        await p.svc_a.own_web_address(p.b_id)
+        == f"https://xn--bcher-kva.example/federation/inbox/{seat_inbox}"
+    )
+
 
 @pytest.mark.asyncio
 async def test_media_frame_round_trip_dispatches_with_raw_bytes():
