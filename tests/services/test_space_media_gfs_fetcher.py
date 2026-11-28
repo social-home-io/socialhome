@@ -1828,6 +1828,25 @@ async def test_the_host_archive_keeps_within_the_quotas_free_space(tmp_path, cap
     assert "quota is full" in caplog.text
 
 
+async def test_b7_a_full_quota_warns_once_per_pass_not_per_file(tmp_path, caplog):
+    """Fable B7: files that don't fit wait for the next scan; the archive
+    says so once per pass instead of one WARNING per file."""
+    gfs = _Gfs({})
+    f = _fetcher(
+        tmp_path, gfs, conns=[_Conn("g", "https://g")], gfs_space=True, host=True
+    )
+    f.attach_storage(_Storage(free=5))
+    with caplog.at_level("WARNING"):
+        for i in range(4):
+            name = f"w{i}.webm"
+            blob = _blob(name, b"z" * 10)
+            await _recv(f, SPACE, _wire(name, blob), [f"api/media/{name}"])
+        await _settle(f)
+    assert gfs.fetches == []
+    warned = [r for r in caplog.records if "quota is full" in r.getMessage()]
+    assert 1 <= len(warned) < 4
+
+
 async def test_a_delegated_admin_acting_as_host_keeps_every_file(tmp_path):
     """Owner reminder 2026-11-28: "the host" is every household acting as
     host (``serves_as_host``): a delegated admin household — delegation on,

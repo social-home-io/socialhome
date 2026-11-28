@@ -826,17 +826,16 @@ class SpaceMediaGfsFetcher:
         return True
 
     async def _archive_worker(self) -> None:
+        #: Files that did not fit the quota's free space this pass (Fable
+        #: B7): said once, at the end; the next scan queues them again.
+        waiting = 0
         try:
             while self._archive_queue:
                 filename, size, single = self._archive_queue.popleft()
                 self._archive_bytes -= size
                 try:
                     if not await self._fits_quota(size):
-                        log.warning(
-                            "space media %s: the household quota is full — the "
-                            "host archive waits for room",
-                            filename,
-                        )
+                        waiting += 1
                         continue
                     outcome = await self._fetch_task(filename, single=single)
                 except Exception:
@@ -847,6 +846,13 @@ class SpaceMediaGfsFetcher:
                 self._note_archive_outcome(filename, outcome)
         finally:
             self._archive_workers -= 1
+            if waiting:
+                log.warning(
+                    "space media: the household quota is full — the host"
+                    " archive waits for room for %d file(s) (the next scan"
+                    " tries again)",
+                    waiting,
+                )
 
     def _note_archive_outcome(self, filename: str, outcome: str) -> None:
         if outcome != _MISS:
