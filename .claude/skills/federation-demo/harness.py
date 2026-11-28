@@ -9549,13 +9549,13 @@ def cmd_gfs_private_channel() -> None:
        internal one for b). a creates the space's channel: a random
        ``channel_id`` and a channel key registered anonymously at the GFS.
        e (link-joined) AND b (paired, on the GFS) get grants with a pass
-       and both take a seat; the owner never does.
+       and both take a seat; the owner takes one too (v_97).
     4. Stop **a**. b posts over the channel; e receives it decrypted while
        the host is offline. Then e posts: b receives it live over the
        channel (its envelope to a waits at the GFS).
     5. The GFS log and its whole database never contain the private space's
        id, its name or its authority public key (hex or base64url) — only
-       the channel id — and the owner never holds a seat.
+       the channel id.
     6. Restart a (bookmark first); a catches both posts up over the member
        path.
     7. A new private space (option OFF): a gfs link is refused (409
@@ -9629,21 +9629,23 @@ def cmd_gfs_private_channel() -> None:
             what=f"{label} never took its channel grant",
         )
     print(f"  a started channel {channel_id}; e and b hold their grants ✓")
-    want = {e["instance_id"], b["instance_id"]}
+    # v_97 (owner sign-off 3, space-items.md "Owner seat"): the owner takes
+    # a seat like every member, so it always watches the ring (owner F5).
+    want = {e["instance_id"], b["instance_id"], a["instance_id"]}
     seats = _poll_gfs_rows(
         "SELECT instance_id FROM gfs_channel_subscribers WHERE channel_id = ?",
         (channel_id,),
         lambda r: want <= {x[0] for x in r},
-        what="e and b never both took their seats on the channel",
+        what="e, b and the owner a never all took their seats on the channel",
     )
     held = {x[0] for x in seats}
     if held != want:
         raise SystemExit(
             f"gfs-private-channel: the channel's seats are {sorted(held)} — with "
             "private_gfs on every member household connected to the GFS takes "
-            "one (e and b), never the owner a."
+            "one (e and b), and the owner a takes its own (v_97)."
         )
-    print("  the GFS seats both members e and b (never the owner a) ✓")
+    print("  the GFS seats e, b and the owner a (v_97: the owner watches) ✓")
     # e's own fan-out reaches b through the host hop, sealed to b's card from
     # a's directory: e must hold it before a goes away. (A delta of b's card
     # landing between the parts of e's first snapshot used to be dropped,
@@ -9730,11 +9732,6 @@ def cmd_gfs_private_channel() -> None:
     for text in (content, b_content):
         if text in log_text or text.encode() in db_bytes:
             raise SystemExit("gfs-private-channel: the GFS saw a post's text")
-    if _gfs_rows(
-        "SELECT 1 FROM gfs_channel_subscribers WHERE instance_id = ?",
-        (a["instance_id"],),
-    ):
-        raise SystemExit("gfs-private-channel: the owner a holds a seat")
     if channel_id not in "\n".join(
         _gfs_log_lines_matching("gfs.channel", offset=gfs_off)
     ):
