@@ -9510,6 +9510,520 @@ def cmd_gfs_direct_catchup() -> None:
     print(f"{step}: ok (one reader's old file: direct, the GFS cache untouched)")
 
 
+def _gfs_blob_count() -> int:
+    """Blob files the GFS media cache holds now."""
+    return sum(1 for p in (GFS_DIR / "space_media").rglob("*") if p.is_file())
+
+
+def _hard_kill(label: str, info: dict) -> None:
+    """SIGKILL one household at once — no graceful shutdown that would let
+    a running fetch finish (a link that drops mid-transfer)."""
+    _open_offline_window(label)
+    print(f"  cutting {label} off mid-transfer (SIGKILL pid={info['pid']})")
+    try:
+        os.killpg(info["pid"], signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and _alive(info["pid"]):
+        time.sleep(0.1)
+
+
+def _direct_untouched_gfs(
+    step: str, blob_ids: list[str], *, blobs_before: int, gfs_off: int
+) -> None:
+    """A direct fetch: the GFS got no on-demand ask for these blobs and its
+    media cache holds no new blob (nothing re-uploaded for one reader)."""
+    for blob_id in blob_ids:
+        if [
+            line
+            for line in _gfs_log_lines_matching(blob_id, offset=gfs_off)
+            if "wanted" in line.lower()
+        ]:
+            raise SystemExit(f"{step}: the GFS was asked for {blob_id[:12]}… on demand")
+    after = _gfs_blob_count()
+    if after > blobs_before:
+        raise SystemExit(f"{step}: the GFS cache gained {after - blobs_before} blob(s)")
+
+
+def _gallery_picture(
+    state: dict,
+    label: str,
+    space_id: str,
+    *,
+    album_id: str,
+    color: tuple[int, int, int],
+    readers: tuple[str, ...],
+    what: str,
+) -> tuple[dict[str, bytes], list[tuple[str, str]]]:
+    """*label* adds a picture to *album_id*; waits until every reader holds
+    its files under their content names. ``({name: bytes}, [(name, blob)])``
+    as the first reader holds them."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    info = state["instances"][label]
+    buf = BytesIO()
+    Image.new("RGB", (48, 48), color=color).save(buf, format="PNG")
+    boundary = "----sh-demo-direct-files"
+    body = (
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="p.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode()
+        + buf.getvalue()
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{info['port']}/api/gallery/albums/{album_id}/items",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {info['token']}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        item = json.loads(resp.read())
+    names = [
+        u.rsplit("/", 1)[-1].split("?", 1)[0]
+        for u in (item.get("url"), item.get("thumbnail_url"))
+        if u
+    ]
+    marks = ",".join("?" for _ in names)
+    out: tuple[dict[str, bytes], list[tuple[str, str]]] | None = None
+    for reader in readers:
+        deadline = time.monotonic() + 120.0
+        held: list = []
+        while time.monotonic() < deadline:
+            held = _rows(
+                reader,
+                "SELECT local_name, blob_id FROM space_media_refs WHERE space_id = ?"
+                f" AND filename IN ({marks}) AND local_name LIKE 'sc-%'",
+                (space_id, *names),
+            )
+            if len(held) == len(names) and all(
+                (_instance_dir(reader) / "media" / n).is_file() for n, _b in held
+            ):
+                break
+            time.sleep(1.0)
+        else:
+            raise SystemExit(
+                f"{what}: {reader} never held {label}'s picture {item['id']} ({held!r})"
+            )
+        if out is None:
+            files = {
+                n: (_instance_dir(reader) / "media" / n).read_bytes() for n, _b in held
+            }
+            out = (files, [(str(n), str(b)) for n, b in held])
+    assert out is not None
+    return out
+
+
+def _view_until_held(
+    label: str, files: dict[str, bytes], *, timeout: float, view: bool = True
+) -> None:
+    """A person of *label* opens each file (*view*; else only wait); wait
+    until every one is here, byte-identical."""
+    info = _load()["instances"][label]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for name in files:
+            if view and not (_instance_dir(label) / "media" / name).is_file():
+                _http_get_bytes(
+                    f"http://127.0.0.1:{info['port']}/api/media/{name}",
+                    token=info["token"],
+                    timeout=30.0,
+                )
+        if all((_instance_dir(label) / "media" / n).is_file() for n in files):
+            break
+        time.sleep(2.0)
+    for name, data in files.items():
+        path = _instance_dir(label) / "media" / name
+        if not path.is_file() or path.read_bytes() != data:
+            raise SystemExit(f"{label} never got {name} back byte-identical")
+
+
+@_offline_step
+def cmd_gfs_direct_files() -> None:
+    """Owner 2026-11-28 routing — the direct file exchange around the host
+    of a's global space (``gfs-global-channel``): b (member, paired with a)
+    adds two pictures; a and the GFS-only follower e hold them.
+
+    1. **Fallback to the cache** (a single reader): a (the host) restarts
+       having lost picture 2 while b is offline; its archive scan asks b
+       directly — no link — and takes the file from the GFS cache. Nothing
+       re-uploaded, no on-demand ask.
+    2. **The delivering household while the host is away**: a is down, the
+       GFS cache let picture 1 go, e opens it — no link to a, so e opens a
+       link to b (signalled through the GFS relay) and gets it from b over
+       ``fed-media-v1``; the cache gains no blob, no on-demand ask.
+    3. **Fallback to v_83 stream-through**: a is back (e still holds a off
+       after its failed link), b is down, the cache let picture 2 go (and
+       its last store is past the 7-day "fresh" window), e opens it — no
+       direct link answers, so e asks the GFS on demand; a streams it
+       through and the GFS stores nothing.
+
+    Prereqs: ``gfs-direct-catchup``."""
+    step = "gfs-direct-files"
+    state = _load()
+    if not state or not _gfs_alive(state):
+        raise SystemExit("run the gfs chain through 'gfs-direct-catchup' first")
+    space_id = (state.get("gfs") or {}).get("global_channel_space_id")
+    if not space_id:
+        raise SystemExit(f"{step}: run 'gfs-global-channel' first")
+    a, b, e = (state["instances"][x] for x in ("a", "b", "e"))
+    channel = _rows("b", "SELECT gfs_channel_id FROM spaces WHERE id = ?", (space_id,))
+    past = (datetime.now(timezone.utc) - timedelta(days=15)).isoformat()
+    _db_write(
+        "b",
+        [
+            (
+                "INSERT OR REPLACE INTO instance_config(key, value) VALUES(?, ?)",
+                (
+                    f"space_items_channel_since:{space_id}:"
+                    f"{channel[0][0] if channel else ''}",
+                    past,
+                ),
+            )
+        ],
+    )
+    s, album = _request(
+        f"http://127.0.0.1:{b['port']}/api/spaces/{space_id}/gallery/albums",
+        token=b["token"],
+        method="POST",
+        body={"name": "b's pictures", "description": "direct file exchange"},
+    )
+    album_id = _must(f"{step}: b creates an album", s, album, ok=(201,))["id"]
+    p1, held1 = _gallery_picture(
+        state,
+        "b",
+        space_id,
+        album_id=album_id,
+        color=(30, 140, 200),
+        readers=("e", "a"),
+        what=step,
+    )
+    p2, held2 = _gallery_picture(
+        state,
+        "b",
+        space_id,
+        album_id=album_id,
+        color=(220, 60, 90),
+        readers=("e", "a"),
+        what=step,
+    )
+    print(f"  b's two pictures reached a and e ({len(p1) + len(p2)} files)")
+    time.sleep(10.0)  # every live fetch settles
+
+    # 1. The host's archive scan: no link to b → the GFS cache.
+    _kill_household("b", b)
+    _kill_household("a", a)
+    for name in p2:
+        (_instance_dir("a") / "media" / name).unlink(missing_ok=True)
+    blobs_before, gfs_off = _gfs_blob_count(), _gfs_log_size()
+    _respawn(state, "a")  # a fresh log.txt
+    _view_until_held("a", p2, timeout=180.0, view=False)
+    if not _log_lines_matching("a", f"no direct link to {b['instance_id']}"):
+        raise SystemExit(f"{step}: a's archive scan never tried b directly first")
+    if [
+        line
+        for line in _log_lines_matching("a", "fetched directly from")
+        if any(n in line for n in p2)
+    ]:
+        raise SystemExit(f"{step}: a's picture came directly — b was offline")
+    _direct_untouched_gfs(
+        step, [blob for _n, blob in held2], blobs_before=blobs_before, gfs_off=gfs_off
+    )
+    print(
+        "  1. a (host) lost a file while b was offline: its archive scan found no"
+        " link to b and took the file from the GFS cache — nothing re-uploaded ✓"
+    )
+    _respawn(state, "b")
+
+    # 2. The host is away: the household that delivered the item answers.
+    _kill_household("a", a)
+    for name, _blob in held1:
+        _forget_gfs_copies(name)
+        (_instance_dir("e") / "media" / name).unlink(missing_ok=True)
+    e_off, gfs_off, blobs_before = _log_size("e"), _gfs_log_size(), _gfs_blob_count()
+    _view_until_held("e", p1, timeout=240.0)
+    got = [
+        line
+        for line in _log_lines_matching("e", "fetched directly from", offset=e_off)
+        if b["instance_id"] in line
+    ]
+    if not got:
+        raise SystemExit(f"{step}: e's picture did not come directly from b")
+    if not _log_lines_matching(
+        "e", f"no direct link to {a['instance_id']}", offset=e_off
+    ):
+        raise SystemExit(f"{step}: e never tried the host a first")
+    dialled = _log_lines_matching(
+        "e",
+        f"direct link to {b['instance_id']}: dialling (signalled through the GFS relay)",
+        offset=e_off,
+    )
+    _direct_untouched_gfs(
+        step, [blob for _n, blob in held1], blobs_before=blobs_before, gfs_off=gfs_off
+    )
+    print(
+        "  2. host a away, the cache let the picture go: e got it from b (the"
+        " household that delivered it) over a direct link "
+        + (
+            "signalled through the GFS relay"
+            if dialled
+            else "already up between them (GFS-signalled earlier)"
+        )
+        + " — byte-identical, no on-demand ask, no new GFS blob ✓"
+    )
+
+    # 3. No direct link answers → v_83 on demand, streamed through.
+    _respawn(state, "a")
+    _kill_household("b", b)
+    for name, blob in held2:
+        _forget_gfs_copies(name)
+        old = int(time.time()) - 8 * 86400
+        _gfs_write(
+            "UPDATE gfs_space_media_demand SET stored_at = ? WHERE blob_id = ?",
+            (old, blob),
+        )
+        (_instance_dir("e") / "media" / name).unlink(missing_ok=True)
+    e_off, gfs_off, blobs_before = _log_size("e"), _gfs_log_size(), _gfs_blob_count()
+    _view_until_held("e", p2, timeout=240.0)
+    if [
+        line
+        for line in _log_lines_matching("e", "fetched directly from", offset=e_off)
+        if any(n in line for n in p2)
+    ]:
+        raise SystemExit(f"{step}: e's picture 2 came directly — expected v_83")
+    asked = [
+        blob
+        for _n, blob in held2
+        if [
+            line
+            for line in _gfs_log_lines_matching(blob, offset=gfs_off)
+            if "wanted" in line.lower()
+        ]
+    ]
+    if not asked:
+        raise SystemExit(f"{step}: e never asked the GFS on demand")
+    if not _log_lines_matching("a", "streamed"):
+        raise SystemExit(f"{step}: a never streamed the file through the GFS")
+    after = _gfs_blob_count()
+    if after > blobs_before:
+        raise SystemExit(
+            f"{step}: the on-demand answer was re-uploaded ({after - blobs_before}"
+            " new blob(s)) — a single reader's old file must stream through"
+        )
+    print(
+        "  3. no direct link answered (a held off, b offline): e asked the GFS on"
+        " demand, a streamed it through, the GFS stored nothing ✓"
+    )
+    _respawn(state, "b")
+    print(f"{step}: ok (cache fallback, delivering household, v_83 stream-through)")
+
+
+@_offline_step
+def cmd_gfs_direct_pieces() -> None:
+    """Coordinator 2026-11-28 (the owner's routing rule) — a file over
+    8 MiB, in pieces, over a direct link: the video of ``gfs-big-file``
+    (two 8 MiB pieces), which the host a keeps.
+
+    1. The GFS cache let every piece go and e no longer holds the file.
+    2. A person of e opens it: the cache misses piece 0, so e asks a over
+       a direct link (signalled through the GFS), one piece at a time —
+       each the sealed piece the cache would hold, with its proof, checked
+       by e as the GFS checks it.
+    3. As soon as the first piece is kept, e is cut off (SIGKILL — the
+       link drops mid-transfer). e comes back; the next view fetches only
+       the pieces still missing, then joins and checks the file.
+    4. e's file is byte-identical to a's; the GFS got no on-demand ask and
+       stores no new blob.
+
+    Prereqs: ``gfs-big-file``, ``gfs-direct-catchup``."""
+    from socialhome.domain.gfs_space_media import piece_address, piece_count
+
+    step = "gfs-direct-pieces"
+    state = _load()
+    if not state or not _gfs_alive(state):
+        raise SystemExit("run the gfs chain through 'gfs-big-file' first")
+    space_id = (state.get("gfs") or {}).get("global_channel_space_id")
+    a, e = state["instances"]["a"], state["instances"]["e"]
+    rows = _rows(
+        "e",
+        "SELECT local_name, blob_id, size FROM space_media_refs WHERE space_id = ?"
+        " AND addr_suite = 'sm1p' ORDER BY rowid DESC LIMIT 1",
+        (space_id,),
+    )
+    if not rows:
+        raise SystemExit(f"{step}: e holds no file in pieces — run 'gfs-big-file'")
+    name, file_addr, size = rows[0]
+    held_a = _instance_dir("a") / "media" / name
+    if not held_a.is_file():
+        raise SystemExit(f"{step}: the host a does not keep the big file {name}")
+    data = held_a.read_bytes()
+    count = piece_count(size)
+    pieces = [piece_address(file_addr, i) for i in range(count)]
+    for blob in pieces:
+        _gfs_write("DELETE FROM gfs_space_media WHERE blob_id = ?", (blob,))
+        (GFS_DIR / "space_media" / blob).unlink(missing_ok=True)
+    (_instance_dir("e") / "media" / name).unlink(missing_ok=True)
+    part_dir = _instance_dir("e") / "media" / ".partial" / f"pieces-{name}"
+    shutil.rmtree(part_dir, ignore_errors=True)
+    blobs_before, gfs_off, a_off = _gfs_blob_count(), _gfs_log_size(), _log_size("a")
+    print(f"  1. the cache let all {count} pieces go; e no longer holds the file")
+
+    def _open_once() -> None:
+        _http_get_bytes(
+            f"http://127.0.0.1:{e['port']}/api/media/{name}",
+            token=e["token"],
+            timeout=30.0,
+        )
+
+    threading.Thread(target=_open_once, daemon=True).start()
+    deadline = time.monotonic() + 180.0
+    while time.monotonic() < deadline:
+        if (part_dir / "000000").is_file() or (
+            _instance_dir("e") / "media" / name
+        ).is_file():
+            break
+        time.sleep(0.05)
+    else:
+        raise SystemExit(f"{step}: e never got a first piece directly")
+    _hard_kill("e", e)
+    kept = sorted(p.name for p in part_dir.glob("0*")) if part_dir.is_dir() else []
+    finished = (_instance_dir("e") / "media" / name).is_file()
+    before_cut = _all_log_lines_matching("e", "fetched directly from")
+    if not [line for line in before_cut if a["instance_id"] in line]:
+        raise SystemExit(f"{step}: e's first piece did not come from a directly")
+    print(
+        f"  2. e fetched piece(s) directly from a; cut off with {len(kept)} of"
+        f" {count} kept" + (" (the file was already whole)" if finished else "")
+    )
+    _respawn(state, "e")  # a fresh log.txt
+    _view_until_held("e", {name: data}, timeout=300.0)
+    after_cut = [
+        line
+        for line in _log_lines_matching("e", "fetched directly from", offset=0)
+        if a["instance_id"] in line and "piece" in line
+    ]
+    if not finished:
+        if len(after_cut) != count - len(kept):
+            raise SystemExit(
+                f"{step}: after the cut e fetched {len(after_cut)} piece(s)"
+                f" directly, want only the {count - len(kept)} missing"
+            )
+        if not _log_lines_matching("e", f"joined {count} pieces directly"):
+            raise SystemExit(f"{step}: e never joined the pieces it fetched directly")
+        print(
+            f"  3. back up, e fetched only the {count - len(kept)} missing"
+            " piece(s) and joined the file ✓"
+        )
+    else:
+        print("  3. (the transfer finished before the cut; no resume to show)")
+    sent = _log_lines_matching("a", "sent directly to", offset=a_off)
+    if not [line for line in sent if e["instance_id"] in line]:
+        raise SystemExit(f"{step}: a logged no piece sent directly to e")
+    _direct_untouched_gfs(step, pieces, blobs_before=blobs_before, gfs_off=gfs_off)
+    print(
+        f"  4. e holds the {len(data)}-byte video byte-identical; no on-demand"
+        " ask, no new GFS blob ✓"
+    )
+    print(f"{step}: ok (a file in pieces over a direct link, resumed after a cut)")
+
+
+@_offline_step
+def cmd_gfs_direct_admin() -> None:
+    """Owner 2026-11-28 routing — a delegated admin acting as host serves a
+    file directly, over the link paired households already hold.
+
+    In the private GFS space of ``members-parity`` (``private_gfs`` and
+    ``delegated_admin_authority`` on), d was seated by the delegated admin
+    b, so for d the hosts are a (owner) and b (the inviting admin). a adds a
+    picture; d holds it. a goes offline, the GFS cache lets the picture go,
+    d opens it: no link to a, so d asks b — its acting host — and gets the
+    file over the link the paired households d and b already use (no GFS
+    signalling); the GFS gets no on-demand ask and stores no new blob.
+
+    Prereqs: ``members-parity``."""
+    step = "gfs-direct-admin"
+    state = _load()
+    space_id = state.get("members_parity_private_space_id")
+    if not space_id:
+        raise SystemExit(f"{step}: run 'members-parity' first")
+    a, b, d = (state["instances"][x] for x in ("a", "b", "d"))
+    invited = _rows(
+        "d", "SELECT invited_by_instance FROM spaces WHERE id = ?", (space_id,)
+    )
+    if not invited or invited[0][0] != b["instance_id"]:
+        raise SystemExit(f"{step}: d's inviting admin is not b: {invited!r}")
+    s, album = _request(
+        f"http://127.0.0.1:{a['port']}/api/spaces/{space_id}/gallery/albums",
+        token=a["token"],
+        method="POST",
+        body={"name": "From the owner", "description": "served by the admin"},
+    )
+    album_id = _must(f"{step}: a creates an album", s, album, ok=(201,))["id"]
+    files, held = _gallery_picture(
+        state,
+        "a",
+        space_id,
+        album_id=album_id,
+        color=(90, 200, 120),
+        readers=("d", "b"),
+        what=step,
+    )
+    time.sleep(10.0)
+    _kill_household("a", a)
+    try:
+        for name, _blob in held:
+            _forget_gfs_copies(name)
+            (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
+        d_off, gfs_off, blobs_before = (
+            _log_size("d"),
+            _gfs_log_size(),
+            _gfs_blob_count(),
+        )
+        _view_until_held("d", files, timeout=240.0)
+        if not [
+            line
+            for line in _log_lines_matching("d", "fetched directly from", offset=d_off)
+            if b["instance_id"] in line
+        ]:
+            raise SystemExit(f"{step}: d's picture did not come from b directly")
+        relayed = _log_lines_matching(
+            "d",
+            f"direct link to {b['instance_id']}: dialling (signalled through",
+            offset=d_off,
+        )
+        if relayed:
+            raise SystemExit(f"{step}: d signalled its link to b through the GFS")
+        paired = _rows(
+            "d",
+            "SELECT source FROM remote_instances WHERE id = ?",
+            (b["instance_id"],),
+        )
+        if not paired or paired[0][0] == "space_session":
+            raise SystemExit(f"{step}: d and b are not paired households: {paired!r}")
+        _direct_untouched_gfs(
+            step,
+            [blob for _n, blob in held],
+            blobs_before=blobs_before,
+            gfs_off=gfs_off,
+        )
+    finally:
+        _respawn(state, "a")
+    print(
+        "  owner a offline, the cache let the picture go: d got it from b — the"
+        " delegated admin acting as its host — over the paired households'"
+        " own link (no GFS signalling), no on-demand ask, no new GFS blob ✓"
+    )
+    print(f"{step}: ok (a delegated admin acting as host serves a file directly)")
+
+
 def cmd_gfs_follower_comment() -> None:
     """v_96 P4 — a GFS-reached follower comments like a member, over the
     global space's opaque channel, under the switch; so does its own
@@ -28129,6 +28643,13 @@ def main() -> None:
         # reaches the GFS-only follower e straight from the host over a
         # WebRTC link signalled through the GFS; the GFS cache untouched.
         cmd_gfs_direct_catchup()
+        # ``gfs-direct-files`` (owner 2026-11-28 routing): the host's archive
+        # falls back to the cache, the delivering household answers while
+        # the host is away, and no link → v_83 streams through.
+        cmd_gfs_direct_files()
+        # ``gfs-direct-pieces``: the big video in pieces over a direct link,
+        # resumed after e is cut off mid-transfer.
+        cmd_gfs_direct_pieces()
         # ``gfs-follower-comment`` (v_96, P4): e (GFS follower) comments over
         # the channel under the switch; switch off → one rotation, refused;
         # e's own delete with the switch off reaches a and b.

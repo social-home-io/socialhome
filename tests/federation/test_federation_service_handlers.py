@@ -2856,3 +2856,20 @@ def test_direct_link_up_reads_the_media_channel_only(svc):
     svc._transport.is_media_ready = lambda iid: iid == "peer-1"
     assert svc.direct_link_up("peer-1")
     assert not svc.direct_link_up("peer-2")
+
+
+async def test_dialling_a_seats_link_says_it_is_signalled_through_the_gfs(
+    svc, monkeypatch, caplog
+):
+    """The demo tells a GFS-signalled link from a paired one by this line."""
+    monkeypatch.setattr(fed_mod, "DIRECT_LINK_POLL_S", 0.0)
+    _seat_peer(svc, monkeypatch)
+    ready = iter([False, True])
+    svc._transport = MagicMock()
+    svc._transport.is_media_ready = lambda iid: next(ready)
+    svc._transport.open_link = AsyncMock()
+    with caplog.at_level("INFO", logger=fed_mod.__name__):
+        assert await svc.open_direct_link("peer-1", timeout_s=5)
+    assert "direct link to peer-1: dialling (signalled through the GFS relay)" in (
+        caplog.text
+    )

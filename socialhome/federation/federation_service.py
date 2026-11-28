@@ -6003,6 +6003,13 @@ class FederationService:
                 await self._may_link_seat(instance_id)
             ):
                 return False
+            log.info(
+                "direct link to %s: dialling (%s)",
+                instance_id,
+                "signalled through the GFS relay"
+                if inst.source is InstanceSource.SPACE_SESSION
+                else "paired household",
+            )
             await transport.open_link(inst)
             if not transport.has_peer(instance_id):
                 return False  # suppressed after a failure: nothing to wait on
