@@ -341,7 +341,9 @@ _COUNTS: dict[str, dict[str, int]] = {
         # is closed when idle (close_seat_link) — a paired link stays.
         # +2 (Fable A3/A4, transport): an OFFER from a seat counts as a seat
         # link on the answering side, and open_direct_link counts its own.
-        "socialhome/federation/federation_service.py": 25,
+        # +1 (final review M3, transport): a seat link is tracked from the
+        # dial, so one that comes up after the wait is still capped / reaped.
+        "socialhome/federation/federation_service.py": 26,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
         "socialhome/federation/routed_envelope.py": 1,
