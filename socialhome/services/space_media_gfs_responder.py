@@ -330,7 +330,9 @@ class SpaceMediaGfsResponder:
             hint = parse_hint_wire(hint_wire)
         except InvalidSpaceMediaHint:
             return None
-        blob, _reason = await self._find_in(space_id, scope, scope_id, blob_id, hint)
+        blob, _reason = await self._find_in(
+            space_id, scope, scope_id, blob_id, hint, pieces_only=True
+        )
         proof = self._proofs.get((scope, scope_id, blob_id))
         if blob is None or proof is None:
             return None
@@ -379,12 +381,15 @@ class SpaceMediaGfsResponder:
         scope_id: str,
         blob_id: str,
         hint: SpaceMediaHint,
+        *,
+        pieces_only: bool = False,
     ) -> tuple[bytes | None, str]:
         """The file-finding rules every answer shares (owner, seat holder,
         member): open *hint* with the space media key of its epoch, look
         only at the names this household computes (:meth:`_candidates`),
         each confined to the space and live in it, reseal, and keep it only
-        at exactly *blob_id*."""
+        at exactly *blob_id*. *pieces_only* (a direct piece request, Fable
+        I2): a hint naming no piece is declined before any file is read."""
         current = await self._crypto.media_key(space_id, epoch=hint.epoch)
         if current is None:
             return None, DECLINE_BAD_HINT
@@ -402,6 +407,8 @@ class SpaceMediaGfsResponder:
             return None, DECLINE_BAD_HINT
         if not loc.fresh():
             log.info("space media request: a stale hint — declined")
+            return None, DECLINE_BAD_HINT
+        if pieces_only and split_piece_name(loc.filename) is None:
             return None, DECLINE_BAD_HINT
         sealed_key = (scope, scope_id, blob_id)
         cached = self._sealed_get(sealed_key)

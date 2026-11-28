@@ -118,7 +118,7 @@ import pathlib
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
@@ -389,6 +389,7 @@ class SpaceMediaGfsFetcher:
         "_inflight",
         "_misses",
         "_pages",
+        "_part_locks",
         "_prefetch_sem",
         "_refs",
         "_space_misses",
@@ -461,6 +462,10 @@ class SpaceMediaGfsFetcher:
         #: v_97 — part directories of the pieced fetches running now (never
         #: trimmed by the part cap).
         self._active_parts: set[pathlib.Path] = set()
+        #: Fable M2 — part directory → (its lock, fetches holding or waiting
+        #: for it): one fetch of a file in pieces at a time, whoever
+        #: delivers them (a holder, the cache).
+        self._part_locks: dict[pathlib.Path, tuple[asyncio.Lock, list[int]]] = {}
         #: v_97 — the acting host's archive queue: (local name, size,
         #: attempts so far), the bytes waiting in it and its workers.
         self._archive_queue: deque[tuple[str, int, bool]] = deque()
@@ -1482,7 +1487,9 @@ class SpaceMediaGfsFetcher:
         cache; then the whole file checked and written once. Stops at the
         first piece no holder delivers: the pieces here are kept, and the
         cache (or the next try) fetches only the rest."""
-        assert self._direct is not None
+        direct = self._direct
+        if direct is None:
+            return False
         if await aiofiles.os.path.isfile(path):
             return True
         try:
@@ -1496,8 +1503,9 @@ class SpaceMediaGfsFetcher:
             return False
         key = current[1]
         part_dir = self._part_dir(ref)
-        self._active_parts.add(part_dir)
-        try:
+        async with self._holding_parts(part_dir):
+            if await aiofiles.os.path.isfile(path):
+                return True  # another fetch joined it while we waited
             have = await present_parts(part_dir)
             for index in range(count):
                 if part_name(index) in have:
@@ -1514,7 +1522,7 @@ class SpaceMediaGfsFetcher:
                         item_id=ref.item_id, origin=ref.origin, filename=name
                     ),
                 )
-                blob = await self._direct.fetch_piece(
+                blob = await direct.fetch_piece(
                     ref, address=address, scope_id=scope_id, hint=hint
                 )
                 if blob is None or not await self._keep_piece(
@@ -1531,8 +1539,6 @@ class SpaceMediaGfsFetcher:
                 await self._assemble(ref, count, part_dir, path, source="directly")
                 == _STORED
             )
-        finally:
-            self._active_parts.discard(part_dir)
 
     async def _asks_its_gfs(self, ref: SpaceMediaRef) -> bool:
         """v_83 on-demand is the path of a household that reaches the space
@@ -1656,8 +1662,9 @@ class SpaceMediaGfsFetcher:
         except ValueError:
             return _REFUSED
         part_dir = self._part_dir(ref)
-        self._active_parts.add(part_dir)
-        try:
+        async with self._holding_parts(part_dir):
+            if await aiofiles.os.path.isfile(path):
+                return _STORED  # another fetch joined it while we waited
             have = await present_parts(part_dir)
             for index in range(count):
                 if part_name(index) in have:
@@ -1668,8 +1675,29 @@ class SpaceMediaGfsFetcher:
                 if got != _STORED:
                     return got
             return await self._assemble(ref, count, part_dir, path)
+
+    @contextlib.asynccontextmanager
+    async def _holding_parts(self, part_dir: pathlib.Path) -> AsyncIterator[None]:
+        """Hold *part_dir* for one fetch (Fable M2): another fetch of the
+        same file waits for it — never two writing, joining or dropping its
+        pieces at once — and the directory is kept from the over-cap
+        clean-up while held."""
+        entry = self._part_locks.get(part_dir)
+        if entry is None:
+            entry = self._part_locks[part_dir] = (asyncio.Lock(), [0])
+        lock, users = entry
+        users[0] += 1
+        try:
+            async with lock:
+                self._active_parts.add(part_dir)
+                try:
+                    yield
+                finally:
+                    self._active_parts.discard(part_dir)
         finally:
-            self._active_parts.discard(part_dir)
+            users[0] -= 1
+            if not users[0]:
+                self._part_locks.pop(part_dir, None)
 
     def _part_dir(self, ref: SpaceMediaRef) -> pathlib.Path:
         """Where the pieces of *ref*'s file wait — one directory whoever

@@ -292,14 +292,20 @@ class _PieceFed(_Fed):
     """A holder answers a piece request with chunks of *serve* (address →
     (blob, proof)) through the reader's ``on_piece_chunk``."""
 
-    def __init__(self, media_dir, *, links=(), serve=None, old=()):
+    def __init__(self, media_dir, *, links=(), serve=None, old=(), decline=()):
         super().__init__(media_dir, links=links)
         self.serve = serve or {}
         self.old = set(old)
+        self.decline = set(decline)
         self.reader: SpaceMediaDirect | None = None
         self.up = set(links)
         self.chunks: list[tuple[str, dict, bytes]] = []
         self.tasks: set[asyncio.Task] = set()
+        #: How many chunks the link takes before it drops (None: all).
+        self.link_takes: int | None = None
+        self.room_waits: list[float] = []
+        self.fallthrough: list = []
+        self.declines: list[tuple[str, dict]] = []
 
     async def peer_supports(self, instance_id, *, min_version):
         assert min_version == FederationCapability.MIN_FOR_DIRECT_PIECES
@@ -311,17 +317,53 @@ class _PieceFed(_Fed):
     def media_chunk_bytes(self, instance_id, *, file_size_bytes):
         return 4
 
-    async def send_media_chunk(
-        self, *, to_instance_id, event_type, payload, raw_chunk, space_id=None
+    async def send_media_on_link(
+        self,
+        *,
+        to_instance_id,
+        event_type,
+        payload,
+        raw_chunk,
+        space_id=None,
+        timeout_s,
     ):
         assert event_type is FederationEventType.SPACE_MEDIA_BLOB
+        self.room_waits.append(timeout_s)
+        if to_instance_id not in self.up or (
+            self.link_takes is not None and len(self.chunks) >= self.link_takes
+        ):
+            return False
         self.chunks.append((to_instance_id, payload, raw_chunk))
+        return True
+
+    async def send_media_chunk(self, **kw):
+        # The "always delivers" sender (relay / HTTPS / JSON): never used
+        # for a piece (Fable I1).
+        self.fallthrough.append(kw)
         return _Result(ok=True)
 
     async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
+        if event_type is FederationEventType.SPACE_MEDIA_BLOB:
+            self.declines.append((to_instance_id, payload))
+            return _Result(ok=True)
         assert event_type is FederationEventType.SPACE_MEDIA_WANTED
         self.sent.append((to_instance_id, payload))
         piece = payload.get(mod.PIECE_FIELD)
+        if piece and to_instance_id in self.decline:
+            task = asyncio.create_task(
+                self.reader.on_piece_chunk(
+                    SimpleNamespace(
+                        from_instance=to_instance_id,
+                        media_bytes=None,
+                        payload={
+                            "space_id": SPACE,
+                            mod.PIECE_FIELD: {"blob": piece["blob"], "declined": True},
+                        },
+                    )
+                )
+            )
+            self.tasks.add(task)
+            return _Result(ok=True)
         served = self.serve.get((to_instance_id, piece["blob"])) if piece else None
         if served is not None:
             blob, proof = served
@@ -495,48 +537,165 @@ async def test_a_silent_holder_costs_one_wait(tmp_path, _fast_pieces):
 
 
 class _Finder:
-    def __init__(self):
+    def __init__(self, found=(b"0123456789", "proof")):
         self.asked = []
+        self.found = found
+        self.gate: asyncio.Event | None = None
 
     async def find_piece_for_member(self, space_id, scope, scope_id, blob_id, hint):
         self.asked.append((space_id, scope, scope_id, blob_id, hint))
-        return b"0123456789", "proof"
+        if self.gate is not None:
+            await self.gate.wait()
+        return self.found
+
+
+ADDR = "a" * 64
+PIECE_REQ = {"blob": ADDR, "scope": "channel", "scope_id": CHANNEL, "hint": {"h": 1}}
+
+
+class _Budget:
+    def __init__(self, ok=True):
+        self.ok = ok
+        self.charged: list[int] = []
+
+    def __call__(self, size):
+        if self.ok:
+            self.charged.append(size)
+        return self.ok
+
+
+def _holder(tmp_path, fed, finder=None):
+    d = _direct(tmp_path, fed)
+    d.attach_finder(finder or _Finder())
+    return d
 
 
 async def test_the_holder_sends_a_found_piece_in_chunks_over_the_link(tmp_path):
     """The holder side: a piece found by the on-demand rules goes back as
     SPACE_MEDIA_BLOB chunks naming the piece and its proof — no file name
-    (the file handler ignores them)."""
+    (the file handler ignores them) — over the link only, each chunk
+    waiting for room there; charged before the find."""
     fed = _PieceFed(tmp_path, links={"reader"})
-    d = _direct(tmp_path, fed)
     finder = _Finder()
-    d.attach_finder(finder)
-    addr = "a" * 64
-    found = await d.find_piece(
-        SPACE,
-        {"blob": addr, "scope": "channel", "scope_id": CHANNEL, "hint": {"h": 1}},
-    )
-    assert found == (addr, b"0123456789", "proof")
-    assert finder.asked == [(SPACE, "channel", CHANNEL, addr, {"h": 1})]
-    assert d.has_room_to_send()
-    d.send_piece("reader", SPACE, addr, b"0123456789", "proof")
+    d = _holder(tmp_path, fed, finder)
+    budget = _Budget()
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=budget)
     await d.drain()
+    assert finder.asked == [(SPACE, "channel", CHANNEL, ADDR, {"h": 1})]
+    assert budget.charged == [mod.PIECE_CHARGE_BYTES]
     assert b"".join(raw for _to, _p, raw in fed.chunks) == b"0123456789"
     for to, payload, _raw in fed.chunks:
         assert to == "reader" and "filename" not in payload
-        assert payload["piece"] == {"blob": addr, "proof": "proof"}
+        assert payload["piece"] == {"blob": ADDR, "proof": "proof"}
     assert [p["chunk_index"] for _t, p, _r in fed.chunks] == [0, 1, 2]
+    assert fed.room_waits == [mod.PIECE_ROOM_WAIT_S] * 3
+    assert fed.fallthrough == [] and fed.declines == []
 
 
 @pytest.mark.security
-async def test_the_holder_never_sends_a_piece_without_the_link(tmp_path):
-    """Only over the direct link it was asked on — never a relay: a link
-    that is down (or drops mid-piece) stops the send."""
-    fed = _PieceFed(tmp_path, links=())
-    d = _direct(tmp_path, fed)
-    d.send_piece("reader", SPACE, "a" * 64, b"0123456789", "proof")
+async def test_a_piece_never_leaves_the_link(tmp_path):
+    """Fable I1: a link that drops (or stays full) mid-piece stops the
+    send — no chunk goes through the relay, HTTPS or JSON."""
+    fed = _PieceFed(tmp_path, links={"reader"})
+    fed.link_takes = 1
+    d = _holder(tmp_path, fed)
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=_Budget())
     await d.drain()
+    assert len(fed.chunks) == 1
+    assert fed.fallthrough == []
+
+
+@pytest.mark.security
+async def test_a_piece_asked_without_the_link_is_never_looked_for(tmp_path):
+    """M4: no direct link to the requester — dropped before any charge or
+    find (it could only go through a relay)."""
+    fed = _PieceFed(tmp_path, links=())
+    finder = _Finder()
+    d = _holder(tmp_path, fed, finder)
+    budget = _Budget()
+    assert not d.serve_piece("reader", SPACE, PIECE_REQ, charge=budget)
+    await d.drain()
+    assert finder.asked == [] and budget.charged == [] and fed.chunks == []
+
+
+@pytest.mark.security
+async def test_a_made_up_piece_is_charged_and_declined(tmp_path):
+    """Fable I2: every find is paid for before it runs, found or not; a
+    miss is declined (M1) so the reader asks the next holder at once."""
+    fed = _PieceFed(tmp_path, links={"reader"})
+    finder = _Finder(found=None)
+    d = _holder(tmp_path, fed, finder)
+    budget = _Budget()
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=budget)
+    await d.drain()
+    assert budget.charged == [mod.PIECE_CHARGE_BYTES]
     assert fed.chunks == []
+    assert fed.declines == [
+        ("reader", {"space_id": SPACE, "piece": {"blob": ADDR, "declined": True}})
+    ]
+
+
+@pytest.mark.security
+async def test_over_the_budget_nothing_is_looked_for(tmp_path):
+    fed = _PieceFed(tmp_path, links={"reader"})
+    finder = _Finder()
+    d = _holder(tmp_path, fed, finder)
+    assert not d.serve_piece("reader", SPACE, PIECE_REQ, charge=_Budget(ok=False))
+    await d.drain()
+    assert finder.asked == [] and fed.chunks == []
+    assert [pl["piece"]["declined"] for _to, pl in fed.declines] == [True]
+
+
+@pytest.mark.security
+async def test_finds_are_bounded_per_requester_and_in_all(tmp_path):
+    """Fable I2: one find / send per requester at a time, two in all —
+    past either a request is declined before any work (nothing charged)."""
+    fed = _PieceFed(tmp_path, links={"r1", "r2", "r3"})
+    finder = _Finder()
+    finder.gate = asyncio.Event()
+    d = _holder(tmp_path, fed, finder)
+    budget = _Budget()
+    assert d.serve_piece("r1", SPACE, PIECE_REQ, charge=budget)
+    assert not d.serve_piece("r1", SPACE, PIECE_REQ, charge=budget)
+    assert d.serve_piece("r2", SPACE, PIECE_REQ, charge=budget)
+    assert not d.serve_piece("r3", SPACE, PIECE_REQ, charge=budget)
+    await asyncio.sleep(0)
+    assert len(finder.asked) == 2 and len(budget.charged) == 2
+    finder.gate.set()
+    await d.drain()
+    assert sorted(to for to, _pl in fed.declines) == ["r1", "r3"]
+    # Slots are free again once the sends are done.
+    assert d.serve_piece("r3", SPACE, PIECE_REQ, charge=budget)
+    await d.drain()
+
+
+async def test_a_declined_piece_asks_the_next_holder_without_a_backoff(
+    tmp_path, _fast_pieces
+):
+    """M1: a holder that declines (busy, budget, not held) is not taken for
+    a dead one — no wait, no backoff; the next holder delivers."""
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, proofs = _pieces(*blobs)
+    fed = _PieceFed(
+        tmp_path,
+        links={HOST, AUTHOR},
+        decline={HOST},
+        serve={(AUTHOR, addrs[0]): (blobs[0], proofs[0])},
+    )
+    d = _reader(tmp_path, fed)
+    got = await d.fetch_piece(
+        _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
+    )
+    assert got == blobs[0]
+    assert [to for to, _p in fed.sent] == [HOST, AUTHOR]
+    assert d._may_ask(HOST, SPACE, 0)
+
+
+def test_both_sides_count_a_piece_the_same():
+    """Fable I3: the reader counts and the holder charges one number per
+    piece, so the reader never asks for a piece the holder would refuse."""
+    assert mod.PIECE_CHARGE_BYTES == PIECE_BYTES
+    assert mod.HOLDER_BYTES_PER_WINDOW % mod.PIECE_CHARGE_BYTES == 0
 
 
 async def test_a_malformed_piece_request_finds_nothing(tmp_path):
@@ -544,7 +703,12 @@ async def test_a_malformed_piece_request_finds_nothing(tmp_path):
         async def find_piece_for_member(self, *a):
             raise AssertionError("never asked")
 
-    d = _direct(tmp_path, _PieceFed(tmp_path))
+    fed = _PieceFed(tmp_path, links={"reader"})
+    d = _direct(tmp_path, fed)
     d.attach_finder(_Never())
     assert await d.find_piece(SPACE, {"blob": "x", "scope": "channel"}) is None
     assert await d.find_piece(SPACE, "piece") is None
+    budget = _Budget()
+    assert not d.serve_piece("reader", SPACE, {"blob": "x"}, charge=budget)
+    assert not d.serve_piece("reader", SPACE, "piece", charge=budget)
+    assert budget.charged == []

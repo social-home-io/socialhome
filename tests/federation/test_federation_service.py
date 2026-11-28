@@ -2858,6 +2858,13 @@ class _CaptureMediaTransport:
         self.json_envelopes.append(envelope_dict)
         return types.SimpleNamespace(ok=True, via="rtc", status_code=None, error=None)
 
+    async def wait_media_room(self, instance_id: str, *, timeout_s: float) -> bool:
+        self.waited = timeout_s
+        return self.media_ready and self.room
+
+    room = True
+    waited: float | None = None
+
 
 def _svc_with(own_kp, repo, km) -> FederationService:
     return FederationService(
@@ -2997,6 +3004,66 @@ async def test_send_media_chunk_uses_binary_when_peer_supports():
     assert "bytes_b64" not in meta
     assert meta["media_aead_suite"] == MEDIA_AEAD_SUITE_AESGCM_256
     assert meta["chunk_sha256"] == _b64url_encode(hashlib.sha256(raw).digest())
+
+
+_PIECE_META = {
+    "space_id": "sp",
+    "piece": {"blob": "a" * 64, "proof": "p"},
+    "chunk_index": 0,
+    "chunk_count": 1,
+    "final": True,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_on_link_is_the_media_channel_only():
+    """v_97 (Fable I1) — a piece goes only over the direct link's media
+    channel: it waits for room there and never falls through to the HTTPS
+    inbox, the GFS relay or a JSON envelope."""
+    p = _paired()
+    raw = b"sealed-piece" * 40
+    assert await p.svc_a.send_media_on_link(
+        to_instance_id=p.b_id,
+        event_type=FederationEventType.SPACE_MEDIA_BLOB,
+        payload=_PIECE_META,
+        raw_chunk=raw,
+        space_id="sp",
+        timeout_s=7.0,
+    )
+    assert p.cap.media is not None and p.cap.json_envelopes == []
+    assert p.cap.waited == 7.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("why", ["down", "full", "refused", "old", "too_big"])
+async def test_send_media_on_link_never_falls_through(why):
+    p = _paired(
+        peer_proto_version=1
+        if why == "old"
+        else FederationCapability.MIN_FOR_MEDIA_CHANNEL
+    )
+    if why == "down":
+        p.cap.media_ready = False
+    elif why == "full":
+        p.cap.room = False
+    elif why == "refused":
+        p.cap.media_returns = False
+    elif why == "too_big":
+        p.cap.max_message_size = 1024
+    ok = await p.svc_a.send_media_on_link(
+        to_instance_id=p.b_id,
+        event_type=FederationEventType.SPACE_MEDIA_BLOB,
+        payload=_PIECE_META,
+        raw_chunk=b"x" * 4096,
+        space_id="sp",
+        timeout_s=0.01,
+    )
+    assert ok is False
+    assert p.cap.json_envelopes == []
+    if why != "refused":
+        assert p.cap.media is None
 
 
 @pytest.mark.asyncio

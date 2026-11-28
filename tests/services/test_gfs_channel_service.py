@@ -903,6 +903,22 @@ async def test_the_owner_takes_its_own_seat(env):
     assert await repo.has_subscription(channel_id, owner_id)
 
 
+@pytest.mark.security
+@pytest.mark.parametrize("why", ["dissolved", "channel_off"])
+async def test_the_owner_derives_no_seat_grant_once_its_channel_is_off(env, why):
+    """Fable M3: the owner's seat grant comes from its seed — only while the
+    space may use a channel and is not dissolved, so the v_83 responder
+    answers no GFS ask for a space that is gone or off the GFS."""
+    await _channel_ready(env)
+    assert await env.owner.svc.seat_grant(SPACE_ID) is not None
+    env.owner.spaces.spaces[SPACE_ID] = (
+        replace(env.space, dissolved=True)
+        if why == "dissolved"
+        else replace(env.space, space_type=SpaceType.PUBLIC)
+    )
+    assert await env.owner.svc.seat_grant(SPACE_ID) is None
+
+
 async def test_the_owner_is_seated_when_its_channel_opens(env):
     """No rotation needed: the owner's host reads its GFS space from the
     channel as soon as the channel is created, announced and handed out."""

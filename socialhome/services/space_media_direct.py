@@ -90,6 +90,8 @@ from ..moment_public_media import MAX_BLOB_BYTES, is_blob_id
 from .inbound_media_store import media_file_path, parse_chunk_meta, remove_quietly
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
     from ..domain.federation import FederationEvent
     from ..domain.space_media_ref import SpaceMediaRef
     from ..repositories.space_remote_member_repo import AbstractSpaceRemoteMemberRepo
@@ -120,8 +122,19 @@ MAX_TRACKED_HOLDERS: int = 4096
 LINK_IDLE_S: float = 600.0
 #: A file in pieces: how long one piece may take to arrive over the link.
 DIRECT_PIECE_WAIT_S: float = 60.0
-#: Pieces this household sends at once as a holder (each ≤ 8 MiB held).
+#: Pieces this household finds and sends at once as a holder — in all, and
+#: per requester (Fable I2: each find may seal the piece, or describe the
+#: whole file once; each piece ≤ 8 MiB held). Past either, a request is
+#: declined before any work.
 MAX_PIECE_SENDS: int = 2
+MAX_PIECE_SENDS_PER_REQUESTER: int = 1
+#: What one piece request costs the (requester, space) budget — the SAME
+#: number on both sides (Fable I3): the holder charges it before any work,
+#: found or not (Fable I2), and the reader counts it per ask.
+PIECE_CHARGE_BYTES: int = PIECE_BYTES
+#: How long one chunk of a piece may wait for room on the link's media
+#: channel before the holder stops (never another path — Fable I1).
+PIECE_ROOM_WAIT_S: float = 30.0
 #: The ``SPACE_MEDIA_WANTED`` / ``SPACE_MEDIA_BLOB`` field naming a piece.
 PIECE_FIELD: str = "piece"
 _MAX_PROOF_CHARS: int = 8192
@@ -144,7 +157,7 @@ class _Federation(Protocol):
 
     def media_chunk_bytes(self, instance_id: str, *, file_size_bytes: int) -> int: ...
 
-    async def send_media_chunk(
+    async def send_media_on_link(
         self,
         *,
         to_instance_id: str,
@@ -152,7 +165,8 @@ class _Federation(Protocol):
         payload: dict,
         raw_chunk: bytes,
         space_id: str | None = None,
-    ) -> _Result: ...
+        timeout_s: float,
+    ) -> bool: ...
 
     async def send_event(
         self,
@@ -162,6 +176,10 @@ class _Federation(Protocol):
         payload: dict,
         space_id: str | None = None,
     ) -> _Result: ...
+
+
+class _Charge(Protocol):
+    def __call__(self, size: int) -> bool: ...
 
 
 class _PieceFinder(Protocol):
@@ -178,7 +196,16 @@ class _PieceFinder(Protocol):
 class _PieceWait:
     """One piece asked of one holder: its chunks as they arrive."""
 
-    __slots__ = ("blob", "chunks", "count", "done", "proof", "scope", "scope_id")
+    __slots__ = (
+        "blob",
+        "chunks",
+        "count",
+        "declined",
+        "done",
+        "proof",
+        "scope",
+        "scope_id",
+    )
 
     def __init__(self, scope: str, scope_id: str) -> None:
         self.scope = scope
@@ -189,6 +216,9 @@ class _PieceWait:
         self.done = asyncio.Event()
         #: The checked sealed piece; ``None`` when refused or not here.
         self.blob: bytes | None = None
+        #: The holder said it will not send it now (busy, its budget for us
+        #: spent, not held): no backoff, the next holder is asked (M1).
+        self.declined = False
 
 
 async def shares_a_seated_space(
@@ -225,6 +255,7 @@ class SpaceMediaDirect:
         "_seats",
         "_sem",
         "_sends",
+        "_serving",
         "_spaces",
         "_waits",
     )
@@ -252,8 +283,10 @@ class SpaceMediaDirect:
         self._waits: dict[tuple[str, str], _PieceWait] = {}
         #: Holder side: finds a piece by the on-demand rules (the responder).
         self._finder: _PieceFinder | None = None
-        #: Holder side: pieces being sent now.
+        #: Holder side: pieces being found / sent now, and declines.
         self._sends: set[asyncio.Task] = set()
+        #: Holder side: requester → pieces being found or sent for it.
+        self._serving: dict[str, int] = {}
 
     def attach_finder(self, finder: _PieceFinder) -> None:
         """The holder side's piece finder (``SpaceMediaGfsResponder``)."""
@@ -431,7 +464,7 @@ class SpaceMediaDirect:
         scope_id: str,
         hint: dict,
     ) -> bytes | None:
-        if not self._may_ask(holder, ref.space_id, PIECE_BYTES):
+        if not self._may_ask(holder, ref.space_id, PIECE_CHARGE_BYTES):
             return None
         if not await self._fed.peer_supports(
             holder, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES
@@ -445,7 +478,7 @@ class SpaceMediaDirect:
             )
             self._fail(holder)
             return None
-        self._count_ask(holder, ref.space_id, PIECE_BYTES)
+        self._count_ask(holder, ref.space_id, PIECE_CHARGE_BYTES)
         key = (holder, address)
         wait = _PieceWait(ref.scope, scope_id)
         self._waits[key] = wait
@@ -477,6 +510,14 @@ class SpaceMediaDirect:
                     )
         finally:
             self._waits.pop(key, None)
+        if wait.declined:
+            log.info(
+                "space media %s: %s declined piece %s for now — next holder",
+                ref.local_name,
+                holder,
+                address[:12],
+            )
+            return None
         if wait.blob is None:
             self._fail(holder)
             return None
@@ -510,6 +551,10 @@ class SpaceMediaDirect:
                 "space media piece from %s: not asked for — dropped",
                 event.from_instance,
             )
+            return
+        if piece.get("declined") is True and not wait.chunks:
+            wait.declined = True
+            wait.done.set()
             return
         proof = piece.get("proof")
         meta = parse_chunk_meta(payload.get("chunk_index"), payload.get("chunk_count"))
@@ -571,12 +616,81 @@ class SpaceMediaDirect:
 
     # ── A file in pieces: the holder (v_97) ──────────────────────────────
 
+    def serve_piece(
+        self, requester: str, space_id: str, piece: object, *, charge: _Charge
+    ) -> bool:
+        """Answer a ``piece`` request of *requester* — a household seated in
+        *space_id* (the provider checked the seat) — over the direct link it
+        asked on: whether the piece is being found and sent (in the
+        background). Before any work (Fable I2, M4): the link must be up,
+        a slot free (:data:`MAX_PIECE_SENDS`, one per requester) and
+        :data:`PIECE_CHARGE_BYTES` charged to the (requester, space) budget
+        by *charge* — found or not, so made-up requests are paid for. A busy
+        or over-budget holder declines at once (the reader asks the next)."""
+        address = piece.get("blob") if isinstance(piece, dict) else None
+        if self._finder is None or not is_blob_id(address):
+            log.info("space media piece from %s: malformed — dropped", requester)
+            return False
+        address = str(address)
+        if not self._fed.direct_link_up(requester):
+            log.info(
+                "space media piece %s from %s: asked without a direct link — dropped",
+                address[:12],
+                requester,
+            )
+            return False
+        if (
+            sum(self._serving.values()) >= MAX_PIECE_SENDS
+            or self._serving.get(requester, 0) >= MAX_PIECE_SENDS_PER_REQUESTER
+        ):
+            log.info(
+                "space media piece %s from %s: busy — declined", address[:12], requester
+            )
+            self._spawn(self._decline(requester, space_id, address))
+            return False
+        if not charge(PIECE_CHARGE_BYTES):
+            log.info(
+                "space media piece %s from %s: over the budget — declined",
+                address[:12],
+                requester,
+            )
+            self._spawn(self._decline(requester, space_id, address))
+            return False
+        self._serving[requester] = self._serving.get(requester, 0) + 1
+        self._spawn(self._serve(requester, space_id, address, piece))
+        return True
+
+    def _spawn(self, coro: Coroutine[object, object, None]) -> None:
+        task = asyncio.create_task(coro)
+        self._sends.add(task)
+        task.add_done_callback(self._sends.discard)
+
+    async def _serve(
+        self, requester: str, space_id: str, address: str, piece: object
+    ) -> None:
+        try:
+            found = await self.find_piece(space_id, piece)
+            if found is None:
+                log.info(
+                    "space media piece %s for %s: not held here — declined",
+                    address[:12],
+                    requester,
+                )
+                await self._decline(requester, space_id, address)
+                return
+            await self._send_piece(requester, space_id, *found)
+        finally:
+            left = self._serving.get(requester, 1) - 1
+            if left > 0:
+                self._serving[requester] = left
+            else:
+                self._serving.pop(requester, None)
+
     async def find_piece(
         self, space_id: str, piece: object
     ) -> tuple[str, bytes, str] | None:
-        """``(address, sealed piece, proof)`` for a ``piece`` request of a
-        household seated in *space_id* (the provider checked the seat), by
-        the on-demand rules — or ``None``. Never raises."""
+        """``(address, sealed piece, proof)`` for a ``piece`` request in
+        *space_id*, by the on-demand rules — or ``None``. Never raises."""
         if self._finder is None or not isinstance(piece, dict):
             return None
         address = piece.get("blob")
@@ -600,24 +714,32 @@ class SpaceMediaDirect:
             return None
         return str(address), found[0], found[1]
 
-    def has_room_to_send(self) -> bool:
-        """Whether another piece may be sent now (:data:`MAX_PIECE_SENDS`)."""
-        return len(self._sends) < MAX_PIECE_SENDS
-
-    def send_piece(
-        self, requester: str, space_id: str, address: str, blob: bytes, proof: str
-    ) -> None:
-        """Send the piece to *requester* in the background (the caller
-        checked :meth:`has_room_to_send` and charged the budget)."""
-        task = asyncio.create_task(
-            self._send_piece(requester, space_id, address, blob, proof)
-        )
-        self._sends.add(task)
-        task.add_done_callback(self._sends.discard)
+    async def _decline(self, requester: str, space_id: str, address: str) -> None:
+        """Tell *requester* this piece is not coming now (M1): a few bytes,
+        no file name, nothing of the piece — so it asks the next holder
+        instead of waiting it out and backing us off."""
+        try:
+            await self._fed.send_event(
+                to_instance_id=requester,
+                event_type=FederationEventType.SPACE_MEDIA_BLOB,
+                payload={
+                    "space_id": space_id,
+                    PIECE_FIELD: {"blob": address, "declined": True},
+                },
+                space_id=space_id,
+            )
+        except Exception:
+            log.info(
+                "space media piece decline to %s not sent", requester, exc_info=True
+            )
 
     async def _send_piece(
         self, requester: str, space_id: str, address: str, blob: bytes, proof: str
     ) -> None:
+        """The piece as ``SPACE_MEDIA_BLOB`` chunks over the link's media
+        channel ONLY (Fable I1): each chunk waits for room there
+        (:data:`PIECE_ROOM_WAIT_S`); a link that drops or stays full stops
+        the send — never the HTTPS inbox, the GFS relay or JSON."""
         try:
             common = {
                 "space_id": space_id,
@@ -626,24 +748,17 @@ class SpaceMediaDirect:
             }
             size = self._fed.media_chunk_bytes(requester, file_size_bytes=len(blob))
             for seq, raw in split_into_chunks(blob, size):
-                if not self._fed.direct_link_up(requester):
-                    # Only over the link it was asked on: never a relay.
-                    log.info(
-                        "space media piece %s: the link to %s is down — stopped",
-                        address[:12],
-                        requester,
-                    )
-                    return
-                result = await self._fed.send_media_chunk(
+                if not await self._fed.send_media_on_link(
                     to_instance_id=requester,
                     event_type=FederationEventType.SPACE_MEDIA_BLOB,
                     payload={**common, **seq},
                     raw_chunk=raw,
                     space_id=space_id,
-                )
-                if not result.ok:
+                    timeout_s=PIECE_ROOM_WAIT_S,
+                ):
                     log.info(
-                        "space media piece %s: a chunk to %s failed — stopped",
+                        "space media piece %s: the link to %s is down or full"
+                        " — stopped",
                         address[:12],
                         requester,
                     )
@@ -663,7 +778,7 @@ class SpaceMediaDirect:
             )
 
     async def drain(self) -> None:
-        """Wait for the pieces being sent (tests)."""
+        """Wait for the pieces being found / sent and the declines (tests)."""
         while self._sends:
             await asyncio.gather(*list(self._sends), return_exceptions=True)
 
@@ -741,7 +856,10 @@ __all__ = [
     "MAX_DIRECT_AT_ONCE",
     "MAX_DIRECT_HOLDERS",
     "MAX_PIECE_SENDS",
+    "MAX_PIECE_SENDS_PER_REQUESTER",
+    "PIECE_CHARGE_BYTES",
     "PIECE_FIELD",
+    "PIECE_ROOM_WAIT_S",
     "REAP_INTERVAL_S",
     "SeatLinkReaper",
     "SpaceMediaDirect",

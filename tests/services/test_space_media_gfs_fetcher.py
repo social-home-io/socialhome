@@ -2392,6 +2392,41 @@ async def test_a_direct_fetch_cut_short_resumes_with_only_the_missing_pieces(
     assert sum(b == addrs[1] for _u, b in gfs.fetches) == 1
 
 
+async def test_two_fetches_of_one_big_file_share_its_part_directory_in_turn(
+    tmp_path,
+):
+    """Fable M2: two fetches of the same file in pieces at once (a view and
+    the archive scan) take its part directory one after the other — the
+    second finds the file joined and asks for nothing (it used to fetch
+    every piece again and race the first one's join and clean-up)."""
+    data = os.urandom(BIG_SIZE)
+    wire, blobs, _addrs = _pieced("v.webm", data)
+    f = _fetcher(tmp_path, _Gfs({}), conns=[_Conn("g", "https://g")])
+    gate = asyncio.Event()
+
+    class _Slow(_DirectPieces):
+        async def fetch_piece(self, ref, *, address, scope_id, hint):
+            await gate.wait()
+            return await super().fetch_piece(
+                ref, address=address, scope_id=scope_id, hint=hint
+            )
+
+    direct = _Slow(tmp_path, blobs)
+    f.attach_direct(direct)
+    await _recv_pieced(f, wire)
+    await _settle(f)
+    name = _sc("v.webm", data)
+    ref = await f._refs.get(name)
+    path = tmp_path / name
+    first = asyncio.create_task(f._direct_pieced(ref, path))
+    second = asyncio.create_task(f._direct_pieced(ref, path))
+    await asyncio.sleep(0.01)
+    gate.set()
+    assert await first is True and await second is True
+    assert len(direct.piece_asks) == 3
+    assert path.read_bytes() == data
+
+
 async def test_a_wrong_piece_from_a_holder_is_refused_and_nothing_written(tmp_path):
     """A holder (a key holder) answers piece 1 with piece 0's bytes: it does
     not open under piece 1's name — nothing is joined from it."""

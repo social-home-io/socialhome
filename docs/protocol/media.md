@@ -685,7 +685,10 @@ address, `hint` the sealed locator a GFS on-demand ask carries (it names
 with `SPACE_MEDIA_BLOB` chunks `{space_id, piece: {blob, proof},
 chunk_index, chunk_count, final, file_size_bytes}` carrying the sealed
 piece (no `filename`: the file handler ignores them), only over the link's
-`fed-media-v1` channel — see [Files in pieces](#files-in-pieces-sm1p).
+`fed-media-v1` channel — see [Files in pieces](#files-in-pieces-sm1p). A
+holder that will not send it now (busy, the requester's budget spent, not
+held) answers `SPACE_MEDIA_BLOB {space_id, piece: {blob, declined: true}}`
+— no bytes — and the reader asks the next holder at once.
 
 **Requester** (`services/space_media_wanted.py`, `SpaceMediaWanted`).
 
@@ -1192,24 +1195,35 @@ the push.
   is not asked). The holder finds the piece by exactly the on-demand rules
   (`SpaceMediaGfsResponder.find_piece_for_member`: the hint opens under
   the space media key, only its own names, confined to the space and live
-  in it, resealed at exactly that address), charges it to the same
-  (requester, space) budget as every file, and sends the very sealed piece
-  the GFS cache would hold, with its proof, as `SPACE_MEDIA_BLOB` chunks
-  over the link's `fed-media-v1` channel — never through a relay (it stops
-  when the link is down); at most 2 pieces sent at once. The reader takes
+  in it, resealed at exactly that address — a hint naming a whole file is
+  declined before any file is read), and sends the very sealed piece the
+  GFS cache would hold, with its proof, as `SPACE_MEDIA_BLOB` chunks over
+  the link's `fed-media-v1` channel ONLY: each chunk waits up to 30 s for
+  room in the channel's send buffer, and a link that drops or stays full
+  stops the send — never the HTTPS inbox, the GFS relay or a JSON chunk
+  (`FederationService.send_media_on_link`). Before any work the holder
+  checks that the request came with the link up, takes a slot (2 finds or
+  sends at once, 1 per requester) and charges 8 MiB to the same
+  (requester, space) budget as every file — found or not, so made-up
+  requests are paid for; the reader counts the same 8 MiB per ask, so it
+  never asks for a piece the holder would refuse. A busy or over-budget
+  holder, or one that does not hold it, declines at once. The reader takes
   chunks only from the holder it asked, for the piece it asked; checks the
   joined piece as the GFS does (`check_piece`: its SHA-256 in the
   manifest, the manifest → the file address → this piece's address), opens
   it under its piece name, and keeps it in the file's part directory; the
-  joined file must hash to its content name. A piece not delivered within
-  60 s backs the holder off (15 min) and the next path takes the rest —
+  joined file must hash to its content name. A decline asks the next
+  holder with no backoff; a piece not delivered within 60 s (or one that
+  fails the check) backs the holder off (15 min) and the next path takes
+  the rest —
   only the missing pieces, whoever delivers them, so a link dropped mid-file
   or a restart resumes where it stopped. **Cost** per piece: < 2 KiB of
-  request, ≤ 8 MiB + 16 bytes once household to household, the proof
+  request, ≤ 8 MiB + 32 bytes once household to household, the proof
   (≤ 2.3 KiB) on each 512 KiB chunk; the holder reseals the piece (and,
   once per file, describes it: one pass over the file). A 200 MiB video:
-  25 pieces, paced by the 32 MiB / 30 min budget per requester and space
-  (≈ 3 h from one holder; with 3 holders up ≈ 1 h) — a background sync; a
+  25 pieces, paced by the 32 MiB / 30 min budget per requester and space —
+  4 pieces per window, taken at the 15-min archive scans (≈ 4–4.5 h from
+  one holder; with 3 holders up ≈ 1.5 h) — a background sync; a
   view that cannot wait takes the cache. Nothing stored on the GFS.
 
   **v_83 on demand** is the last resort for a view: the GFS asks a seated

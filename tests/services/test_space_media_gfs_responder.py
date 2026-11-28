@@ -873,3 +873,29 @@ async def test_a_members_piece_request_for_another_space_or_a_whole_file_finds_n
         )
         is None
     )
+
+
+@pytest.mark.security
+async def test_a_members_whole_file_hint_reads_nothing(tmp_path, monkeypatch):
+    """Fable I2: a direct piece request whose hint names a whole file is
+    declined before any file is read or sealed (it used to read and reseal
+    the whole file, then drop it for want of a proof)."""
+    up, _pieced = _pieced_here(tmp_path)
+    r = _responder(tmp_path, uploader=up)
+    data = _file(tmp_path, "a.webp")
+    _blob_bytes, address = _blob(data)
+
+    async def _no_read(self, name):
+        raise AssertionError("read")
+
+    def _no_seal(*a):
+        raise AssertionError("sealed")
+
+    monkeypatch.setattr(mod.SpaceMediaGfsResponder, "_read", _no_read)
+    monkeypatch.setattr(mod, "seal_and_address_sync", _no_seal)
+    assert (
+        await r.find_piece_for_member(
+            SPACE, "channel", CHANNEL, address, _hint_wire(address, "a.webp")
+        )
+        is None
+    )

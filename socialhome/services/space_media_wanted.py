@@ -707,15 +707,14 @@ class SpaceMediaWanted:
 class _PieceServer(Protocol):
     """v_97 — the holder side of a direct piece (``SpaceMediaDirect``)."""
 
-    async def find_piece(
-        self, space_id: str, piece: object
-    ) -> tuple[str, bytes, str] | None: ...
-
-    def has_room_to_send(self) -> bool: ...
-
-    def send_piece(
-        self, requester: str, space_id: str, address: str, blob: bytes, proof: str
-    ) -> None: ...
+    def serve_piece(
+        self,
+        requester: str,
+        space_id: str,
+        piece: object,
+        *,
+        charge: Callable[[int], bool],
+    ) -> bool: ...
 
 
 class SpaceMediaWantedProvider:
@@ -868,45 +867,17 @@ class SpaceMediaWantedProvider:
 
     async def _piece(self, requester: str, space_id: str, piece: object) -> int:
         """v_97 — one piece of a file over 8 MiB for a seated household,
-        over the direct link it asked on (``SpaceMediaDirect``): found by
-        the on-demand rules, charged to the same (requester, space) budget
-        as every file, sent in the background. 1 when sent, else 0."""
+        over the direct link it asked on (``SpaceMediaDirect.serve_piece``:
+        the link, a free slot and the charge to the same (requester, space)
+        budget as every file — before any work, found or not — then found by
+        the on-demand rules and sent in the background). 1 when taken."""
         if self._pieces is None:
             return 0
-        if not self._pieces.has_room_to_send():
-            log.info(
-                "SPACE_MEDIA_WANTED from %s: a piece of space %s — busy, dropped",
-                requester,
-                space_id,
-            )
-            return 0
-        found = await self._pieces.find_piece(space_id, piece)
-        if found is None:
-            log.info(
-                "SPACE_MEDIA_WANTED from %s: a piece of space %s not held here",
-                requester,
-                space_id,
-            )
-            return 0
-        address, blob, proof = found
-        if not self._budget.take(requester, space_id, len(blob)):
-            log.info(
-                "SPACE_MEDIA_WANTED from %s: piece %s of space %s over the budget",
-                requester,
-                address[:12],
-                space_id,
-            )
-            return 0
-        if not self._pieces.has_room_to_send():
-            return 0  # another request took the last slot while we looked
-        self._pieces.send_piece(requester, space_id, address, blob, proof)
-        log.info(
-            "SPACE_MEDIA_WANTED from %s: piece %s of space %s sent directly",
-            requester,
-            address[:12],
-            space_id,
-        )
-        return 1
+
+        def charge(size: int) -> bool:
+            return self._budget.take(requester, space_id, size)
+
+        return int(self._pieces.serve_piece(requester, space_id, piece, charge=charge))
 
     async def _match(
         self, space_id: str, item_id: str, name: str

@@ -19,6 +19,7 @@ from socialhome.domain.federation import (
 )
 from socialhome.domain.federation_capabilities import FederationCapability
 from socialhome.domain.file_hashes import space_content_media_name
+from socialhome.domain.gfs_space_media import PIECE_BYTES
 from socialhome.domain.space import (
     JoinMode,
     Space,
@@ -45,6 +46,7 @@ from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.services import space_media_wanted as mod
 from socialhome.services.inbound_media_store import space_direct_media_name
 from socialhome.services.media_file_hasher import MediaFileHasher
+from socialhome.services.space_media_direct import PIECE_CHARGE_BYTES, SpaceMediaDirect
 from socialhome.services.space_media_wanted import (
     MAX_HELPERS,
     MAX_WANTED_FILES,
@@ -1499,24 +1501,61 @@ async def test_a_gfs_space_asks_only_for_a_file_without_a_descriptor(tmp_path):
 # ── v_97: a piece of a file over 8 MiB, over a direct link ─────────────
 
 
-class _Pieces:
-    """The holder side of a direct piece (``SpaceMediaDirect``)."""
+class _LinkFed:
+    """The holder's federation: a direct link to the requester (or not)."""
 
-    def __init__(self, found=None, *, room=True):
-        self.found = found
-        self.room = room
-        self.asked: list[tuple[str, object]] = []
-        self.sent: list[tuple] = []
+    own_instance_id = SELF
 
-    async def find_piece(self, space_id, piece):
-        self.asked.append((space_id, piece))
-        return self.found
+    def __init__(self, *, up=True):
+        self.up = up
+        self.chunks: list[tuple[str, dict, bytes]] = []
+        self.declines: list[tuple[str, dict]] = []
 
-    def has_room_to_send(self):
-        return self.room
+    def direct_link_up(self, instance_id):
+        return self.up
 
-    def send_piece(self, requester, space_id, address, blob, proof):
-        self.sent.append((requester, space_id, address, blob, proof))
+    def media_chunk_bytes(self, instance_id, *, file_size_bytes):
+        return 1 << 20
+
+    async def send_media_on_link(
+        self,
+        *,
+        to_instance_id,
+        event_type,
+        payload,
+        raw_chunk,
+        space_id=None,
+        timeout_s,
+    ):
+        self.chunks.append((to_instance_id, payload, raw_chunk))
+        return True
+
+    async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
+        self.declines.append((to_instance_id, payload))
+        return SimpleNamespace(ok=True)
+
+
+class _Finder:
+    def __init__(self, blob=b"x" * 100):
+        self.blob = blob
+        self.asked: list[str] = []
+
+    async def find_piece_for_member(self, space_id, scope, scope_id, blob_id, hint):
+        self.asked.append(blob_id)
+        return (self.blob, "proof") if self.blob is not None else None
+
+
+_PIECE = {"blob": "a" * 64, "scope": "channel", "scope_id": "ch", "hint": {}}
+
+
+def _holder(tmp_path, *, up=True, blob=b"x" * 100):
+    fed = _LinkFed(up=up)
+    finder = _Finder(blob)
+    d = SpaceMediaDirect(
+        federation=fed, spaces=None, seats=None, media_dir=tmp_path / "held"
+    )
+    d.attach_finder(finder)
+    return d, fed, finder
 
 
 def _piece_event(*, sender="req"):
@@ -1526,24 +1565,64 @@ def _piece_event(*, sender="req"):
         from_instance=sender,
         to_instance=SELF,
         timestamp="2026-11-10T00:00:00+00:00",
-        payload={"space_id": SPACE, "piece": {"blob": "a" * 64}},
+        payload={"space_id": SPACE, "piece": _PIECE},
         space_id=SPACE,
     )
 
 
 async def test_a_seated_households_piece_is_found_charged_and_sent(tmp_path):
     """v_97: a ``piece`` request (no ``files``) from a seated household: the
-    piece is found by the on-demand rules, charged to the same (requester,
-    space) budget as every file, and sent back over the link."""
+    piece is charged to the same (requester, space) budget as every file,
+    found by the on-demand rules and sent back over the link."""
     budget = SpaceFileBudget(clock=lambda: 0.0)
     p, outbox = _provider(tmp_path, {}, budget=budget)
-    pieces = _Pieces(("a" * 64, b"x" * 100, "proof"))
-    p.attach_pieces(pieces)
+    d, fed, finder = _holder(tmp_path)
+    p.attach_pieces(d)
     assert await p.handle(_piece_event()) == 1
-    assert pieces.asked == [(SPACE, {"blob": "a" * 64})]
-    assert pieces.sent == [("req", SPACE, "a" * 64, b"x" * 100, "proof")]
+    await d.drain()
+    assert finder.asked == ["a" * 64]
+    assert b"".join(raw for _to, _p, raw in fed.chunks) == b"x" * 100
     assert outbox.queued == []
-    assert not budget.take("req", SPACE, BUDGET_MAX_BYTES - 99)
+    assert budget.take("req", SPACE, BUDGET_MAX_BYTES - PIECE_CHARGE_BYTES)
+    assert not budget.take("req", SPACE, 1)
+
+
+@pytest.mark.security
+async def test_every_full_window_of_pieces_the_reader_asks_for_is_sent(tmp_path):
+    """Fable I3: the reader asks for as many pieces per window as the
+    holder sends — a sealed piece is 8 MiB + 32 bytes, yet the holder
+    charges what the reader counts, so the last piece of the window is not
+    refused (the old charge, ``len(blob)``, refused the 4th)."""
+    budget = SpaceFileBudget(clock=lambda: 0.0)
+    p, _outbox = _provider(tmp_path, {}, budget=budget)
+    d, fed, _finder = _holder(tmp_path, blob=b"x" * (PIECE_BYTES + 32))
+    p.attach_pieces(d)
+    reader = SpaceMediaDirect(
+        federation=fed, spaces=None, seats=None, media_dir=tmp_path / "r"
+    )
+    sent = 0
+    while reader._may_ask(SELF, SPACE, PIECE_CHARGE_BYTES):
+        reader._count_ask(SELF, SPACE, PIECE_CHARGE_BYTES)
+        assert await p.handle(_piece_event()) == 1
+        await d.drain()
+        sent += 1
+    assert sent == BUDGET_MAX_BYTES // PIECE_CHARGE_BYTES
+    assert await p.handle(_piece_event()) == 0
+
+
+@pytest.mark.security
+async def test_made_up_piece_requests_are_paid_for_until_the_budget_ends(tmp_path):
+    """Fable I2: a find that finds nothing is charged too, so a seated
+    household naming made-up pieces gets a bounded number of finds."""
+    budget = SpaceFileBudget(clock=lambda: 0.0)
+    p, _outbox = _provider(tmp_path, {}, budget=budget)
+    d, fed, finder = _holder(tmp_path, blob=None)
+    p.attach_pieces(d)
+    for _ in range(10):
+        await p.handle(_piece_event())
+        await d.drain()
+    assert len(finder.asked) == BUDGET_MAX_BYTES // PIECE_CHARGE_BYTES
+    assert fed.chunks == []
 
 
 @pytest.mark.security
@@ -1551,31 +1630,38 @@ async def test_a_piece_for_a_household_without_a_seat_is_never_looked_for(
     tmp_path,
 ):
     p, _outbox = _provider(tmp_path, {})
-    pieces = _Pieces(("a" * 64, b"x", "proof"))
-    p.attach_pieces(pieces)
+    d, fed, finder = _holder(tmp_path)
+    p.attach_pieces(d)
     assert await p.handle(_piece_event(sender="stranger")) == 0
-    assert pieces.asked == [] and pieces.sent == []
+    await d.drain()
+    assert finder.asked == [] and fed.chunks == [] and fed.declines == []
 
 
-async def test_a_piece_over_the_budget_or_while_busy_is_not_sent(tmp_path):
+@pytest.mark.security
+async def test_a_piece_without_the_link_is_never_looked_for(tmp_path):
+    """M4: asked without a direct link — dropped before charge or find."""
+    budget = SpaceFileBudget(clock=lambda: 0.0)
+    p, _outbox = _provider(tmp_path, {}, budget=budget)
+    d, fed, finder = _holder(tmp_path, up=False)
+    p.attach_pieces(d)
+    assert await p.handle(_piece_event()) == 0
+    await d.drain()
+    assert finder.asked == [] and fed.chunks == []
+    assert budget.take("req", SPACE, BUDGET_MAX_BYTES)
+
+
+async def test_a_piece_over_the_budget_is_declined_unlooked(tmp_path):
     budget = SpaceFileBudget(clock=lambda: 0.0)
     assert budget.take("req", SPACE, BUDGET_MAX_BYTES - 10)
     p, _outbox = _provider(tmp_path, {}, budget=budget)
-    pieces = _Pieces(("a" * 64, b"x" * 100, "proof"))
-    p.attach_pieces(pieces)
+    d, fed, finder = _holder(tmp_path)
+    p.attach_pieces(d)
     assert await p.handle(_piece_event()) == 0
-    assert pieces.sent == []
-    busy = _Pieces(("a" * 64, b"x", "proof"), room=False)
-    p2, _ = _provider(tmp_path, {})
-    p2.attach_pieces(busy)
-    assert await p2.handle(_piece_event()) == 0
-    assert busy.asked == [] and busy.sent == []
+    await d.drain()
+    assert finder.asked == [] and fed.chunks == []
+    assert [pl["piece"].get("declined") for _to, pl in fed.declines] == [True]
 
 
-async def test_a_piece_not_held_or_without_a_server_answers_nothing(tmp_path):
+async def test_a_piece_without_a_server_answers_nothing(tmp_path):
     p, _outbox = _provider(tmp_path, {})
     assert await p.handle(_piece_event()) == 0  # no piece server attached
-    pieces = _Pieces(None)
-    p.attach_pieces(pieces)
-    assert await p.handle(_piece_event()) == 0
-    assert pieces.sent == []

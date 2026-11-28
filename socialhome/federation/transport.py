@@ -111,6 +111,10 @@ PING_INTERVAL_S: float = 30.0
 #: it (an HTTP request broadcasting a space event right after a restart did).
 SEND_HWM_BYTES: int = 1 << 20
 
+#: How often :meth:`_RtcPeer.wait_media_room` looks at the media channel's
+#: send buffer (polled, never the drain event — see :data:`SEND_HWM_BYTES`).
+MEDIA_ROOM_POLL_S: float = 0.05
+
 #: How long :meth:`FederationTransport.close_peer` lets a DataChannel's
 #: send buffer drain before it closes the PeerConnection. The frame left in
 #: it when a pairing ends is our own ``UNPAIR``; closing at once could drop
@@ -1484,6 +1488,23 @@ class _RtcPeer:
         ):
             await asyncio.sleep(0.05)
 
+    async def wait_media_room(self, timeout_s: float) -> bool:
+        """Wait until the media channel's send buffer is under half the
+        HWM — room for a frame :meth:`send_media` will take. ``False`` when
+        the channel is not open (or closes) or *timeout_s* passes first.
+        Polled, like :meth:`flush`: the library's drain event is not
+        reliable for small frames (:data:`SEND_HWM_BYTES`). Used by a sender
+        that must stay on the link (v_97, a piece of a big file)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while self.is_media_ready and self._media_channel is not None:
+            if self._media_channel.buffered_amount < self._send_hwm // 2:
+                return True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(MEDIA_ROOM_POLL_S)
+        return False
+
     @property
     def is_media_ready(self) -> bool:
         """Whether the binary media DataChannel is currently open."""
@@ -2669,6 +2690,15 @@ class FederationTransport:
     def is_media_ready(self, instance_id: str) -> bool:
         peer = self._peers.get(instance_id)
         return peer is not None and peer.is_media_ready
+
+    async def wait_media_room(self, instance_id: str, *, timeout_s: float) -> bool:
+        """Whether *instance_id*'s open media channel has room for a frame
+        within *timeout_s* (:meth:`_RtcPeer.wait_media_room`); ``False``
+        without one."""
+        peer = self._peers.get(instance_id)
+        if peer is None:
+            return False
+        return await peer.wait_media_room(timeout_s)
 
     def media_max_message_size(self, instance_id: str) -> int | None:
         """The negotiated message limit of *instance_id*'s open media

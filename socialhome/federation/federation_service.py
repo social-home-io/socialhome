@@ -3782,6 +3782,52 @@ class FederationService:
             space_id=space_id,
         )
 
+    async def send_media_on_link(
+        self,
+        *,
+        to_instance_id: str,
+        event_type: FederationEventType,
+        payload: dict,
+        raw_chunk: bytes,
+        space_id: str | None = None,
+        timeout_s: float,
+    ) -> bool:
+        """Ship one media chunk ONLY over the direct link's ``fed-media-v1``
+        channel — waiting up to *timeout_s* for room in its send buffer —
+        and never through another leg (HTTPS inbox, GFS relay, JSON). v_97
+        (Fable I1): a piece of a big file asked for over a direct link
+        stays on it. ``False`` when the link is down, the peer is below
+        :data:`FederationCapability.MIN_FOR_MEDIA_CHANNEL`, the chunk does
+        not fit one channel message, the buffer does not drain in time, or
+        the send fails — the caller stops; nothing else is tried."""
+        transport = self._transport
+        if transport is None or not transport.is_media_ready(to_instance_id):
+            return False
+        instance = await self._federation_repo.get_instance(to_instance_id)
+        if (
+            instance is None
+            or instance.status is not PairingStatus.CONFIRMED
+            or not fits_channel(
+                len(raw_chunk), self._media_channel_limit(to_instance_id)
+            )
+            or not await self.peer_supports(
+                to_instance_id,
+                min_version=FederationCapability.MIN_FOR_MEDIA_CHANNEL,
+            )
+            or not await transport.wait_media_room(to_instance_id, timeout_s=timeout_s)
+        ):
+            return False
+        result = await self._send_media_binary(
+            transport,
+            instance=instance,
+            event_type=event_type,
+            payload=payload,
+            raw_chunk=raw_chunk,
+            space_id=space_id,
+            via_https=False,
+        )
+        return result is not None
+
     async def _send_media_direct(
         self,
         transport: FederationTransport,

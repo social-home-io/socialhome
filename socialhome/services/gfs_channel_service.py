@@ -1953,7 +1953,13 @@ class GfsChannelService:
         if grant is not None:
             return grant
         space = await self._spaces.get(space_id)
-        if space is None or space.owner_instance_id != self._own_instance_id:
+        if (
+            space is None
+            or space.owner_instance_id != self._own_instance_id
+            # Fable M3: never a seat for a space gone or off the GFS.
+            or space.dissolved
+            or not channel_on(space)
+        ):
             return None
         epoch = await self._crypto.get_current_epoch(space_id)
         found = await self._channel_seed(space)

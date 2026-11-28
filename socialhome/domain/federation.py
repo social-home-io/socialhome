@@ -1256,8 +1256,9 @@ SPACE_READER_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
         FederationEventType.SPACE_PARTITION_GAP,
         #: v_92 — a request for the files of items the asker already holds:
         #: it lands nothing on the provider (the answer is the provider's own
-        #: ``SPACE_MEDIA_BLOB``), and the provider re-checks membership. Only
-        #: member households send it; a follower reads through the GFS.
+        #: ``SPACE_MEDIA_BLOB``), and the provider re-checks the seat. Any
+        #: seated household may send it — since v_97 a follower too, over a
+        #: direct link to a holder (a file or one piece of a big file).
         FederationEventType.SPACE_MEDIA_WANTED,
         # ── Directory + moderation ──
         FederationEventType.SPACE_DIRECTORY_SYNC,
