@@ -3831,6 +3831,30 @@ async def test_n1_an_offer_replaces_a_live_link_at_most_once_per_floor(monkeypat
     assert accepted == ["peer-1", "peer-1"]
 
 
+@pytest.mark.security
+async def test_m7_an_empty_offer_never_spends_the_floor(monkeypatch):
+    """Fable round 3, M7: an OFFER without an SDP is dropped before it can
+    stamp the replace floor — so it never blocks the real restart."""
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=_FakeSignaler(),
+    )
+    accepted: list[str] = []
+
+    async def _accept(self, *, sdp, from_instance):
+        accepted.append(from_instance)
+
+    monkeypatch.setattr(_RtcPeer, "accept_offer", _accept)
+    _live_peer(t, "peer-1")
+    await t.on_rtc_offer(from_instance="peer-1", payload={"sdp": ""})
+    assert "peer-1" not in t._last_replace_at  # type: ignore[attr-defined]
+    await t.on_rtc_offer(
+        from_instance="peer-1", payload={"sdp": _STUB_SDP, "sdp_type": "offer"}
+    )
+    assert accepted == ["peer-1"]
+
+
 async def test_n1_an_offer_with_no_live_link_is_never_held_back(monkeypatch):
     t = FederationTransport(
         own_instance_id="self-iid",

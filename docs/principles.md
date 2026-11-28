@@ -1724,14 +1724,22 @@ address. The owner changed that for feature parity with paired households:
   again and refuses it if ANY answer is private, loopback, link-local,
   CGNAT, multicast, reserved or unspecified (IPv4-mapped / NAT64 / 6to4 /
   Teredo included), so DNS rebinding and redirects onto internal names
-  fail; at most one same-host redirect; the inbox timeout and body cap; a
-  household may move its address at most once a minute; at most 1 024
-  kept. A household on a LAN or `http://` address announces nothing (its
-  answers take the relay). What the holder learns is the address it would
-  learn from a WebRTC link anyway.
+  fail; the host must be plain ASCII in the form the client connects to,
+  and the socket factory refuses any non-public address at connect time
+  (IP literals included); at most one same-host redirect; the inbox timeout
+  and body cap; a household may move its address at most once a minute; at
+  most 1 024 kept. **The address must prove it is the household's:** the
+  inbox answers each binary body with a MAC over the envelope's id under
+  the pair's session key (`web_receipt`); an address that cannot is refused
+  for that household and its media takes the relay — one unproven POST per
+  household per minute at most, so no household can aim another's media at
+  a third party. A household on a LAN or `http://` address announces
+  nothing (its answers take the relay). What the holder learns is the
+  address it would learn from a WebRTC link anyway.
 - **An operator may turn WebRTC off** (`[federation] webrtc = false`, owner
   2026-11-28): for a network that blocks it. Every direct exchange then
-  takes the web address or the relay.
+  takes the web address or the relay (the household still announces and
+  uses web addresses — only the link is off).
 - **Abuse bounds.** A household can make us open at most one
   PeerConnection; a re-dial after a closed link is accepted once per
   backoff floor, and an OFFER replaces a live link at most once per floor;

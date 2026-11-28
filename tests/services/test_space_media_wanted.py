@@ -953,6 +953,32 @@ async def test_a_file_too_big_to_ship_whole_is_declined_uncharged(tmp_path):
     assert budget.take("req", budget.requester_bytes - 10)
 
 
+@pytest.mark.security
+async def test_made_up_file_entries_count_against_the_requesters_files(
+    tmp_path, monkeypatch
+):
+    """Fable round 3, M2: an entry naming no live item (made up, stale) is
+    looked up — so it counts as one of the requester's files for the
+    window; past BUDGET_MAX_FILES nothing more is looked up."""
+    monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_FILES", 60)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    p, outbox = _provider(tmp_path, {}, budget=budget)
+    looked: list[str] = []
+    real = p._refs.live_item_files
+
+    async def _counting(space_id, item_id):
+        looked.append(item_id)
+        return await real(space_id, item_id)
+
+    p._refs.live_item_files = _counting
+    made_up = [{"item": f"p{i}", "name": _sc(f"n{i}")} for i in range(50)]
+    assert await p.handle(_event(made_up)) == 0
+    assert await p.handle(_event(made_up)) == 0
+    assert len(looked) == 60
+    assert budget.exhausted("req")
+    assert outbox.queued == []
+
+
 async def test_files_a_resume_already_sent_count_against_the_same_budget(tmp_path):
     """ONE direct upload budget across SPACE_MEDIA_WANTED and the resume's
     files: a window the resume spent drops the request."""

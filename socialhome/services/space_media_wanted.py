@@ -836,9 +836,16 @@ class SpaceMediaWantedProvider:
                 skipped += 1
                 continue
             item_id, name = parsed
+            if self._budget.exhausted(requester):
+                # M2: made-up entries spent its files for the window.
+                skipped += 1
+                continue
             try:
                 found = await self._match(space_id, item_id, name)
                 if found is None:
+                    # M2: a lookup that found nothing (made up, stale)
+                    # counts as one of the requester's files.
+                    self._budget.take(requester, 0)
                     skipped += 1
                     continue
                 url, owner = found

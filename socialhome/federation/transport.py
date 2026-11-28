@@ -3030,7 +3030,11 @@ class FederationTransport:
         N1: an OFFER on a link that is OPEN replaces it (the other side
         restarted and dials again) at most once per rebuild floor — a
         stale OFFER still queued, a reordered glare OFFER or a flood can
-        never keep tearing a live link down."""
+        never keep tearing a live link down. An OFFER without an SDP is
+        dropped first, so it never spends the floor (M7)."""
+        sdp = str(payload.get("sdp") or "")
+        if not sdp:
+            return
         live = self._peers.get(from_instance)
         if live is not None and live.is_ready and not live.is_spent:
             if self._within_floor(self._last_replace_at, from_instance):
@@ -3043,8 +3047,7 @@ class FederationTransport:
                 return
             self._last_replace_at[from_instance] = time.monotonic()
         peer = await self._answering_peer(from_instance)
-        sdp = str(payload.get("sdp") or "")
-        if peer is None or not sdp:
+        if peer is None:
             return
         await peer.accept_offer(sdp=sdp, from_instance=from_instance)
 

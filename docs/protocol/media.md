@@ -1254,7 +1254,12 @@ household, every role, in every space:
 The piece / SHA checks are the same on every leg. `[federation] webrtc =
 false` (a real operator option for networks that block WebRTC, default
 `true`) skips leg 1 everywhere: the household never dials, answers no
-OFFER and drops every candidate.
+OFFER and drops every candidate — it still announces and uses web
+addresses. Leg 3 over the GFS relay is for households met through a GFS
+(seats): a **paired** household whose inbox is unreachable and that has no
+link gets no piece over the relay (its pairing's relay fallback carries
+envelopes, not direct-exchange media) — the reader asks the next holder or
+the cache.
 
 **Web addresses of households met through a GFS** (owner 2026-11-28): a
 seat holds no inbox URL of its own, so the reader announces its own inbox
