@@ -2847,17 +2847,6 @@ async def test_a3_seat_links_are_capped_and_reaped_both_sides(svc, monkeypatch):
     assert asked == ["s3"]
 
 
-def test_direct_link_up_reads_the_media_channel_only(svc):
-    """v_97 — a holder sends a piece only while the link's media channel is
-    open (never through a relay); no transport, no link."""
-    svc._transport = None
-    assert not svc.direct_link_up("peer-1")
-    svc._transport = MagicMock()
-    svc._transport.is_media_ready = lambda iid: iid == "peer-1"
-    assert svc.direct_link_up("peer-1")
-    assert not svc.direct_link_up("peer-2")
-
-
 async def test_dialling_a_seats_link_says_it_is_signalled_through_the_gfs(
     svc, monkeypatch, caplog
 ):

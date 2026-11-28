@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from socialhome.domain.federation import FederationEventType
 from socialhome.domain.federation_retention import (
+    BEST_EFFORT,
     CAPPED_DELETE_KEY_PREFIX,
     EVICT_FIRST_KEY_PREFIXES,
     LONG_LIVED,
@@ -223,7 +224,11 @@ def test_every_call_signal_but_the_terminal_ones_is_short_lived():
     worth delivering late; everything else is negotiation."""
     calls = {t for t in FederationEventType if t.value.startswith("call_")}
     terminal = {FederationEventType.CALL_HANGUP, FederationEventType.CALL_END}
-    assert calls - terminal == set(SHORT_LIVED)
+    links = {
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+    }
+    assert calls - terminal == set(SHORT_LIVED) - links
     base = datetime(2026, 1, 1, tzinfo=UTC)
     for t in terminal:
         iso = retention_expires_at(t, now=base)
@@ -395,3 +400,15 @@ def test_a_queued_sync_page_is_replaced_by_a_newer_one():
         supersede_key(FederationEventType.SPACE_SYNC_PAGE, space_id=None, payload={})
         is None
     )
+
+
+def test_n1_a_direct_links_offer_and_answer_are_short_lived():
+    """N1: a link's OFFER / ANSWER queued past two minutes would only
+    replace a link set up since — they expire like call signals."""
+    assert FederationEventType.FEDERATION_RTC_OFFER in SHORT_LIVED
+    assert FederationEventType.FEDERATION_RTC_ANSWER in SHORT_LIVED
+
+
+def test_n2_a_trickled_candidate_is_best_effort():
+    assert BEST_EFFORT == frozenset({FederationEventType.FEDERATION_RTC_ICE})
+    assert not BEST_EFFORT & NEVER_DROP

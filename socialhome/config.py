@@ -88,6 +88,11 @@ DEFAULT_TOML_FILE = f"{DEFAULT_CONFIG_DIR}/socialhome.toml"
 # TOML sections whose keys belong to Config (flattened with optional prefix).
 # Anything NOT listed here is treated as a platform section and passed
 # through via Config.platform_options.
+#: ``[federation] direct_upload_bytes_per_s`` by default: a real uplink.
+DEFAULT_DIRECT_UPLOAD_BYTES_PER_S: int = 6 * 1024 * 1024
+#: Its floor: below it a newcomer's catch-up would take hours again.
+MIN_DIRECT_UPLOAD_BYTES_PER_S: int = 1024 * 1024
+
 _PREFIXED_SECTIONS: dict[str, str] = {
     "webrtc": "webrtc_",
     "gfs": "gfs_",
@@ -205,6 +210,18 @@ class Config:
     #: federation graph (A — B — C — D); raising it allows deeper
     #: reachability at the cost of more discovery traffic.
     max_route_hops: int = 3
+
+    #: ``[federation] webrtc`` (owner 2026-11-28): direct WebRTC links to
+    #: other households. ``false`` for a network that blocks WebRTC — every
+    #: envelope and file then goes over the other household's web address
+    #: or the GFS relay / mesh route (``docs/protocol/media.md``).
+    federation_webrtc: bool = True
+
+    #: ``[federation] direct_upload_bytes_per_s`` (owner 2026-11-28): what
+    #: this household ships to other households on request (a file or piece
+    #: asked for directly, a catch-up's old files), in bytes per second —
+    #: size it to the uplink. Never below :data:`MIN_DIRECT_UPLOAD_BYTES_PER_S`.
+    direct_upload_bytes_per_s: int = DEFAULT_DIRECT_UPLOAD_BYTES_PER_S
 
     #: URL of the Social Home Apps catalog JSON.  Operators can point this at
     #: a self-hosted mirror; the empty string disables catalog fetches.
@@ -469,6 +486,15 @@ class Config:
                 "max_route_hops",
                 "SH_MAX_ROUTE_HOPS",
                 3,
+            ),
+            federation_webrtc=_bool_opt("webrtc", "SH_FEDERATION_WEBRTC", True),
+            direct_upload_bytes_per_s=max(
+                MIN_DIRECT_UPLOAD_BYTES_PER_S,
+                _int_opt(
+                    "direct_upload_bytes_per_s",
+                    "SH_DIRECT_UPLOAD_BYTES_PER_S",
+                    DEFAULT_DIRECT_UPLOAD_BYTES_PER_S,
+                ),
             ),
             apps_catalog_url=_str_opt(
                 "apps_catalog_url",

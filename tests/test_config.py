@@ -339,3 +339,28 @@ def test_public_viewer_base_url_empty_and_env_override(tmp_path, monkeypatch):
     monkeypatch.setenv("SH_HIGHLIGHTS_PUBLIC_VIEWER_BASE_URL", "")
     # Empty: links fall back to the GFS-served page.
     assert Config.from_env().highlights_public_viewer_base_url == ""
+
+
+def test_federation_webrtc_defaults_on_and_turns_off_from_toml(tmp_path, monkeypatch):
+    """``[federation] webrtc = false`` (owner 2026-11-28, decision D): a
+    real operator switch — direct WebRTC links off, HTTPS / GFS relay only."""
+    assert Config().federation_webrtc is True
+    toml_file = tmp_path / "socialhome.toml"
+    toml_file.write_text("[federation]\nwebrtc = false\n")
+    monkeypatch.setenv("SH_CONFIG", str(toml_file))
+    assert Config.from_env().federation_webrtc is False
+    monkeypatch.setenv("SH_FEDERATION_WEBRTC", "true")
+    assert Config.from_env().federation_webrtc is True
+
+
+def test_direct_upload_rate_defaults_and_overrides(tmp_path, monkeypatch):
+    """``[federation] direct_upload_bytes_per_s`` (owner 2026-11-28, decision
+    A): what this household ships to other households on request, sized to
+    a real uplink (default 6 MiB/s); never below the 1 MiB/s floor."""
+    assert Config().direct_upload_bytes_per_s == 6 * 1024 * 1024
+    toml_file = tmp_path / "socialhome.toml"
+    toml_file.write_text("[federation]\ndirect_upload_bytes_per_s = 2097152\n")
+    monkeypatch.setenv("SH_CONFIG", str(toml_file))
+    assert Config.from_env().direct_upload_bytes_per_s == 2 * 1024 * 1024
+    monkeypatch.setenv("SH_DIRECT_UPLOAD_BYTES_PER_S", "1")
+    assert Config.from_env().direct_upload_bytes_per_s == 1024 * 1024

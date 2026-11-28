@@ -33,6 +33,7 @@ from socialhome.domain.events import (
     PeerUnpaired,
 )
 from socialhome.domain.federation import (
+    DELIVERY_ERROR_DROPPED,
     DELIVERY_ERROR_HOST_HOP,
     DELIVERY_ERROR_MESH_DEFER_FULL,
     DELIVERY_ERROR_MESH_DEFERRED,
@@ -3015,15 +3016,51 @@ _PIECE_META = {
 }
 
 
-@pytest.mark.asyncio
-@pytest.mark.security
-async def test_send_media_on_link_is_the_media_channel_only():
-    """v_97 (Fable I1) — a piece goes only over the direct link's media
-    channel: it waits for room there and never falls through to the HTTPS
-    inbox, the GFS relay or a JSON envelope."""
-    p = _paired()
-    raw = b"sealed-piece" * 40
-    assert await p.svc_a.send_media_on_link(
+class _DirectTransport(_CaptureMediaTransport):
+    """Every leg of a direct exchange, recorded: the channel, the HTTPS
+    inbox (a paired URL or an announced web address) and the GFS relay."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.https: list[tuple[str, str | None]] = []
+        self.https_ok = True
+        self.relayed: list[str] = []
+        self.relay_ok = True
+
+    async def send_media_https(
+        self, *, instance, header_dict, payload_bytes, web_address=None
+    ):
+        self.https.append((instance.remote_inbox_url, web_address))
+        return MediaPostResult(
+            ok=self.https_ok, status_code=200 if self.https_ok else 503
+        )
+
+    async def relay_media_ready(self, instance):
+        return True
+
+    async def send_media_relay(self, *, instance, header_dict, payload_bytes):
+        self.relayed.append(instance.id)
+        return self.relay_ok, 202 if self.relay_ok else 503
+
+
+def _direct_pair(*, seat=False, channel=True):
+    p = _paired(peer_proto_version=OURS)
+    cap = _DirectTransport()
+    cap.media_ready = channel
+    p.svc_a.attach_transport(cap)
+    p.cap = cap
+    if seat:
+        p.repo_a._instances[p.b_id] = dataclasses.replace(
+            p.repo_a._instances[p.b_id],
+            source=InstanceSource.SPACE_SESSION,
+            remote_inbox_url="",
+            relay_via="https://gfs.example.org",
+        )
+    return p
+
+
+async def _direct_send(p, raw=b"sealed-piece" * 40):
+    return await p.svc_a.send_media_direct(
         to_instance_id=p.b_id,
         event_type=FederationEventType.SPACE_MEDIA_BLOB,
         payload=_PIECE_META,
@@ -3031,39 +3068,129 @@ async def test_send_media_on_link_is_the_media_channel_only():
         space_id="sp",
         timeout_s=7.0,
     )
-    assert p.cap.media is not None and p.cap.json_envelopes == []
-    assert p.cap.waited == 7.0
+
+
+ANNOUNCED = "https://b.example.org/federation/inbox/seat-b"
 
 
 @pytest.mark.asyncio
 @pytest.mark.security
-@pytest.mark.parametrize("why", ["down", "full", "refused", "old", "too_big"])
-async def test_send_media_on_link_never_falls_through(why):
-    p = _paired(
-        peer_proto_version=1
-        if why == "old"
-        else FederationCapability.MIN_FOR_MEDIA_CHANNEL
-    )
-    if why == "down":
-        p.cap.media_ready = False
-    elif why == "full":
-        p.cap.room = False
-    elif why == "refused":
-        p.cap.media_returns = False
-    elif why == "too_big":
-        p.cap.max_message_size = 1024
-    ok = await p.svc_a.send_media_on_link(
-        to_instance_id=p.b_id,
-        event_type=FederationEventType.SPACE_MEDIA_BLOB,
-        payload=_PIECE_META,
-        raw_chunk=b"x" * 4096,
-        space_id="sp",
-        timeout_s=0.01,
-    )
-    assert ok is False
+async def test_send_media_direct_takes_the_link_first():
+    """Owner 2026-11-28 (decision B): (1) the direct WebRTC link — waiting
+    for room on its media channel — and nothing else when it takes it."""
+    p = _direct_pair()
+    assert await _direct_send(p)
+    assert p.cap.media is not None and p.cap.waited == 7.0
+    assert p.cap.https == [] and p.cap.relayed == [] and p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_then_a_paired_households_web_address():
+    """(2) no link: the paired household's own inbox URL, binary over HTTPS
+    — never a JSON chunk."""
+    p = _direct_pair(channel=False)
+    assert await _direct_send(p)
+    assert p.cap.https == [("http://peer.example.com/fed/inbox", None)]
+    assert p.cap.json_envelopes == [] and p.cap.relayed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_to_a_seat_takes_its_announced_address():
+    """(2) for a household met through a GFS: the web address it announced
+    for itself (decision C), before the relay."""
+    p = _direct_pair(seat=True, channel=False)
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p)
+    assert p.cap.https == [("", ANNOUNCED)]
+    assert p.cap.relayed == [] and p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_to_a_seat_without_an_address_takes_the_relay():
+    """(3) no link and no web address: one binary frame through the GFS
+    relay (v_87) — never JSON."""
+    p = _direct_pair(seat=True, channel=False)
+    assert await _direct_send(p)
+    assert p.cap.https == [] and p.cap.relayed == [p.b_id]
     assert p.cap.json_envelopes == []
-    if why != "refused":
-        assert p.cap.media is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_falls_from_a_dead_address_to_the_relay():
+    p = _direct_pair(seat=True, channel=False)
+    await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    p.cap.https_ok = False
+    assert await _direct_send(p)
+    assert p.cap.https == [("", ANNOUNCED)] and p.cap.relayed == [p.b_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_reports_a_chunk_no_leg_took():
+    """Nothing took it (relay refused): ``False`` — the caller stops; no
+    JSON chunk is ever tried."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.relay_ok = False
+    assert not await _direct_send(p)
+    assert p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_a_full_link_goes_on_to_the_next_leg():
+    p = _direct_pair()
+    p.cap.room = False
+    p.cap.media_returns = False
+    assert await _direct_send(p)
+    assert p.cap.https == [("http://peer.example.com/fed/inbox", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_a_web_address_is_kept_for_a_seat_only():
+    """Decision C: only a confirmed seat's own announcement is kept — a
+    paired household's address is its row's inbox URL, never replaced by
+    an announcement; a bad address is never kept."""
+    p = _direct_pair()
+    assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert not await p.svc_a.note_web_address("stranger", ANNOUNCED)
+    seat = _direct_pair(seat=True)
+    assert not await seat.svc_a.note_web_address(
+        seat.b_id, "https://10.0.0.2/federation/inbox/x"
+    )
+    assert not await seat.svc_a.note_web_address(seat.b_id, None)
+    assert await seat.svc_a.note_web_address(seat.b_id, ANNOUNCED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_our_web_address_goes_to_a_seat_only_and_only_a_public_https_one():
+    p = _direct_pair(seat=True)
+
+    async def _base():
+        return "https://a.example.org/federation/inbox"
+
+    assert await p.svc_a.own_web_address(p.b_id) is None  # no base wired
+    p.svc_a.attach_web_base(_base)
+    seat_inbox = p.repo_a._instances[p.b_id].local_inbox_id
+    assert (
+        await p.svc_a.own_web_address(p.b_id)
+        == f"https://a.example.org/federation/inbox/{seat_inbox}"
+    )
+    assert await p.svc_a.own_web_address("stranger") is None
+    paired = _direct_pair()
+    paired.svc_a.attach_web_base(_base)
+    assert await paired.svc_a.own_web_address(paired.b_id) is None
+
+    async def _lan():
+        return "http://192.168.1.5:8099/federation/inbox"
+
+    p.svc_a.attach_web_base(_lan)
+    assert await p.svc_a.own_web_address(p.b_id) is None
 
 
 @pytest.mark.asyncio
@@ -6643,7 +6770,9 @@ class _CaptureHttpsMediaTransport(_CaptureMediaTransport):
         self.https_media: list[tuple[dict, bytes]] = []
         self.https_result = MediaPostResult(ok=True, status_code=200)
 
-    async def send_media_https(self, *, instance, header_dict, payload_bytes):
+    async def send_media_https(
+        self, *, instance, header_dict, payload_bytes, web_address=None
+    ):
         self.https_media.append((header_dict, payload_bytes))
         return self.https_result
 
@@ -7818,3 +7947,31 @@ async def test_note_replay_id_takes_only_reserved_namespaces():
     svc = object.__new__(FederationService)
     with pytest.raises(ValueError):
         await FederationService.note_replay_id(svc, "plain-uuid-like-id")
+
+
+@pytest.mark.asyncio
+async def test_n2_a_failed_ice_candidate_is_dropped_never_queued_or_held_against():
+    """N2: a trickled ICE candidate that does not go through at once is
+    dropped — no outbox row, and the paired household is NOT marked
+    unreachable (its red dot stays off for a lost candidate)."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _session_key = _make_remote_instance(km, peer_kp=generate_identity_keypair())
+    await fed_repo.save_instance(inst)
+    mock_http = MagicMock()
+    mock_http.post = MagicMock(side_effect=Exception("connection refused"))
+    svc, _ = _make_service(
+        federation_repo=fed_repo,
+        outbox_repo=outbox_repo,
+        key_manager=km,
+        http_client=mock_http,
+    )
+    result = await svc.send_event(
+        to_instance_id=inst.id,
+        event_type=FederationEventType.FEDERATION_RTC_ICE,
+        payload={"candidate": "c", "sdp_mid": "0"},
+    )
+    assert result.ok is False and result.error == DELIVERY_ERROR_DROPPED
+    assert inst.id not in fed_repo.unreachable_calls
+    assert outbox_repo.enqueued == []

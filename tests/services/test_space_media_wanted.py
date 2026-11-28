@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -30,10 +30,8 @@ from socialhome.domain.space import (
 )
 from socialhome.federation.sync.space import file_gate as file_gate_mod
 from socialhome.federation.sync.space.file_gate import (
-    BUDGET_MAX_BYTES,
-    BUDGET_MAX_FILES,
     BUDGET_WINDOW_S,
-    SpaceFileBudget,
+    DirectUploadBudget,
 )
 from socialhome.federation.sync.space.trusted_helpers import (
     HELPER_ROLES,
@@ -46,7 +44,11 @@ from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.services import space_media_wanted as mod
 from socialhome.services.inbound_media_store import space_direct_media_name
 from socialhome.services.media_file_hasher import MediaFileHasher
-from socialhome.services.space_media_direct import PIECE_CHARGE_BYTES, SpaceMediaDirect
+from socialhome.services.space_media_direct import (
+    MAX_PIECE_MISSES,
+    PIECE_CHARGE_BYTES,
+    SpaceMediaDirect,
+)
 from socialhome.services.space_media_wanted import (
     MAX_HELPERS,
     MAX_WANTED_FILES,
@@ -166,8 +168,14 @@ class _Fed:
     #: This household reaches the host other than through a GFS (P10).
     direct: bool = True
 
+    #: Our web address as announced to a seat (decision C), or None.
+    address: str | None = None
+
     async def reaches_host_directly(self, space_id):
         return self.direct
+
+    async def own_web_address(self, instance_id):
+        return self.address
 
     async def space_member_supports(self, instance_id, *, min_version):
         return self.versions.get(instance_id, 0) >= min_version
@@ -686,7 +694,7 @@ def _provider(tmp_path, items, *, gate=None, roster=None, clock=None, budget=Non
         hasher=MediaFileHasher(tmp_path),
         media_sync=outbox,
         media_dir=tmp_path,
-        budget=budget or SpaceFileBudget(clock=clock or (lambda: 0.0)),
+        budget=budget or DirectUploadBudget(clock=clock or (lambda: 0.0)),
         own_instance_id=SELF,
     )
     return p, outbox
@@ -762,7 +770,7 @@ async def test_a_follower_only_household_is_served_like_a_member(tmp_path):
     assert outbox.queued != []
     for role in ("member", "moderator", "admin", "owner"):
         roster.seats["req"] = role
-        p._budget = SpaceFileBudget()
+        p._budget = DirectUploadBudget()
         assert await p.handle(_event([{"item": "p1", "name": a}])) == 1, role
 
 
@@ -852,9 +860,11 @@ async def test_a_helper_ships_another_persons_file_it_holds_under_a_legacy_name(
     assert await plain.handle(_event([{"item": "p1", "name": name}])) == 0
 
 
-async def test_the_budget_is_50_files_and_32_mib_per_requester_and_space(
-    tmp_path, caplog
+async def test_the_budget_bounds_files_per_requester_and_window(
+    tmp_path, caplog, monkeypatch
 ):
+    monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_FILES", 50)
+    BUDGET_MAX_FILES = 50
     now = [0.0]
     names = [_sc_n(i) for i in range(BUDGET_MAX_FILES + 1)]
     for n in names:
@@ -876,9 +886,13 @@ async def test_the_budget_is_50_files_and_32_mib_per_requester_and_space(
     assert await p.handle(_event([{"item": "p50", "name": names[50]}])) == 1
 
 
-async def test_an_exhausted_budget_drops_the_request_before_any_lookup(tmp_path):
-    """Over the (requester, space) window: the whole request is dropped
-    before a single item query or hash."""
+async def test_an_exhausted_budget_drops_the_request_before_any_lookup(
+    tmp_path, monkeypatch
+):
+    """Over the requester's window: the whole request is dropped before a
+    single item query or hash."""
+    monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_FILES", 50)
+    BUDGET_MAX_FILES = 50
     names = [_sc_n(i) for i in range(BUDGET_MAX_FILES + 1)]
     for n in names:
         (tmp_path / n).write_bytes(b"x")
@@ -900,25 +914,25 @@ async def test_an_exhausted_budget_drops_the_request_before_any_lookup(tmp_path)
     assert looked == []
 
 
-async def test_the_byte_budget_skips_a_file_that_would_pass_it(tmp_path, monkeypatch):
-    monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_BYTES", 15)
+async def test_the_byte_budget_skips_a_file_that_would_pass_it(tmp_path):
     a, b = _sc("a"), _sc("b")
     (tmp_path / a).write_bytes(b"x" * 10)
     (tmp_path / b).write_bytes(b"y" * 10)
     items = {(SPACE, "p1"): [(a, "u1")], (SPACE, "p2"): [(b, "u1")]}
-    p, _outbox = _provider(tmp_path, items)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    budget.requester_bytes = 15
+    p, _outbox = _provider(tmp_path, items, budget=budget)
     files = [{"item": "p1", "name": a}, {"item": "p2", "name": b}]
     assert await p.handle(_event(files)) == 1
 
 
 async def test_files_a_resume_already_sent_count_against_the_same_budget(tmp_path):
-    """ONE budget per (requester, space) across SPACE_MEDIA_WANTED and the
-    resume's files: a window the resume spent drops the request."""
+    """ONE direct upload budget across SPACE_MEDIA_WANTED and the resume's
+    files: a window the resume spent drops the request."""
     a = _sc("a")
     (tmp_path / a).write_bytes(b"x")
-    budget = SpaceFileBudget(clock=lambda: 0.0)
-    for _ in range(BUDGET_MAX_FILES):
-        assert budget.take("req", SPACE, 1)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    assert budget.take("req", budget.requester_bytes)
     p, outbox = _provider(tmp_path, {(SPACE, "p1"): [(a, "u1")]}, budget=budget)
     assert await p.handle(_event([{"item": "p1", "name": a}])) == 0
     assert outbox.queued == []
@@ -1235,7 +1249,7 @@ async def test_the_host_back_after_ten_minutes_gets_the_picture_without_a_view(
         hasher=MediaFileHasher(d_dir),
         media_sync=_DOutbox(),
         media_dir=d_dir,
-        budget=SpaceFileBudget(clock=lambda: 0.0),
+        budget=DirectUploadBudget(clock=lambda: 0.0),
         own_instance_id="hh-d",
     )
 
@@ -1510,14 +1524,19 @@ class _LinkFed:
         self.up = up
         self.chunks: list[tuple[str, dict, bytes]] = []
         self.declines: list[tuple[str, dict]] = []
-
-    def direct_link_up(self, instance_id):
-        return self.up
+        self.addresses: list[tuple[str, object]] = []
 
     def media_chunk_bytes(self, instance_id, *, file_size_bytes):
         return 1 << 20
 
-    async def send_media_on_link(
+    async def peer_supports(self, instance_id, *, min_version):
+        return True
+
+    async def note_web_address(self, instance_id, url):
+        self.addresses.append((instance_id, url))
+        return True
+
+    async def send_media_direct(
         self,
         *,
         to_instance_id,
@@ -1572,9 +1591,9 @@ def _piece_event(*, sender="req"):
 
 async def test_a_seated_households_piece_is_found_charged_and_sent(tmp_path):
     """v_97: a ``piece`` request (no ``files``) from a seated household: the
-    piece is charged to the same (requester, space) budget as every file,
-    found by the on-demand rules and sent back over the link."""
-    budget = SpaceFileBudget(clock=lambda: 0.0)
+    piece is charged to the same direct upload budget as every file, found
+    by the on-demand rules and sent back (link → web address → relay)."""
+    budget = DirectUploadBudget(clock=lambda: 0.0)
     p, outbox = _provider(tmp_path, {}, budget=budget)
     d, fed, finder = _holder(tmp_path)
     p.attach_pieces(d)
@@ -1583,46 +1602,43 @@ async def test_a_seated_households_piece_is_found_charged_and_sent(tmp_path):
     assert finder.asked == ["a" * 64]
     assert b"".join(raw for _to, _p, raw in fed.chunks) == b"x" * 100
     assert outbox.queued == []
-    assert budget.take("req", SPACE, BUDGET_MAX_BYTES - PIECE_CHARGE_BYTES)
-    assert not budget.take("req", SPACE, 1)
+    assert budget.take("req", budget.requester_bytes - PIECE_CHARGE_BYTES)
+    assert not budget.take("req", 1)
 
 
-@pytest.mark.security
-async def test_every_full_window_of_pieces_the_reader_asks_for_is_sent(tmp_path):
-    """Fable I3: the reader asks for as many pieces per window as the
-    holder sends — a sealed piece is 8 MiB + 32 bytes, yet the holder
-    charges what the reader counts, so the last piece of the window is not
-    refused (the old charge, ``len(blob)``, refused the 4th)."""
-    budget = SpaceFileBudget(clock=lambda: 0.0)
+async def test_a_200_mib_files_pieces_all_go_in_one_window(tmp_path):
+    """Owner 2026-11-28 (decision A): the 25 pieces of a 200 MiB file fit
+    one requester's window at the default rate — minutes, not hours (the
+    old 32 MiB / 30 min sent 4 pieces per window)."""
+    budget = DirectUploadBudget(clock=lambda: 0.0)
     p, _outbox = _provider(tmp_path, {}, budget=budget)
     d, fed, _finder = _holder(tmp_path, blob=b"x" * (PIECE_BYTES + 32))
     p.attach_pieces(d)
-    reader = SpaceMediaDirect(
-        federation=fed, spaces=None, seats=None, media_dir=tmp_path / "r"
-    )
-    sent = 0
-    while reader._may_ask(SELF, SPACE, PIECE_CHARGE_BYTES):
-        reader._count_ask(SELF, SPACE, PIECE_CHARGE_BYTES)
+    for _ in range(25):
         assert await p.handle(_piece_event()) == 1
         await d.drain()
-        sent += 1
-    assert sent == BUDGET_MAX_BYTES // PIECE_CHARGE_BYTES
-    assert await p.handle(_piece_event()) == 0
+    assert sum(len(raw) for _t, _p, raw in fed.chunks) == 25 * (PIECE_BYTES + 32)
+    assert fed.declines == []
 
 
 @pytest.mark.security
-async def test_made_up_piece_requests_are_paid_for_until_the_budget_ends(tmp_path):
-    """Fable I2: a find that finds nothing is charged too, so a seated
-    household naming made-up pieces gets a bounded number of finds."""
-    budget = SpaceFileBudget(clock=lambda: 0.0)
+async def test_made_up_piece_requests_are_paid_for_and_capped(tmp_path):
+    """Fable I2 / decision A: a find that finds nothing is charged too, and
+    a requester's misses are capped per window — a seated household naming
+    made-up pieces gets a bounded number of finds."""
+    budget = DirectUploadBudget(clock=lambda: 0.0)
     p, _outbox = _provider(tmp_path, {}, budget=budget)
     d, fed, finder = _holder(tmp_path, blob=None)
     p.attach_pieces(d)
-    for _ in range(10):
+    for _ in range(MAX_PIECE_MISSES + 10):
         await p.handle(_piece_event())
         await d.drain()
-    assert len(finder.asked) == BUDGET_MAX_BYTES // PIECE_CHARGE_BYTES
+    assert len(finder.asked) == MAX_PIECE_MISSES
     assert fed.chunks == []
+    assert budget.take(
+        "req", budget.requester_bytes - MAX_PIECE_MISSES * PIECE_CHARGE_BYTES
+    )
+    assert not budget.take("req", 1)
 
 
 @pytest.mark.security
@@ -1637,22 +1653,20 @@ async def test_a_piece_for_a_household_without_a_seat_is_never_looked_for(
     assert finder.asked == [] and fed.chunks == [] and fed.declines == []
 
 
-@pytest.mark.security
-async def test_a_piece_without_the_link_is_never_looked_for(tmp_path):
-    """M4: asked without a direct link — dropped before charge or find."""
-    budget = SpaceFileBudget(clock=lambda: 0.0)
-    p, _outbox = _provider(tmp_path, {}, budget=budget)
+async def test_a_piece_is_served_without_a_direct_link(tmp_path):
+    """Owner 2026-11-28 (decision B, replaces M4): no direct link is no
+    reason to refuse — the chunks take the web address or the relay."""
+    p, _outbox = _provider(tmp_path, {})
     d, fed, finder = _holder(tmp_path, up=False)
     p.attach_pieces(d)
-    assert await p.handle(_piece_event()) == 0
+    assert await p.handle(_piece_event()) == 1
     await d.drain()
-    assert finder.asked == [] and fed.chunks == []
-    assert budget.take("req", SPACE, BUDGET_MAX_BYTES)
+    assert finder.asked == ["a" * 64] and fed.chunks
 
 
 async def test_a_piece_over_the_budget_is_declined_unlooked(tmp_path):
-    budget = SpaceFileBudget(clock=lambda: 0.0)
-    assert budget.take("req", SPACE, BUDGET_MAX_BYTES - 10)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    assert budget.take("req", budget.requester_bytes - 10)
     p, _outbox = _provider(tmp_path, {}, budget=budget)
     d, fed, finder = _holder(tmp_path)
     p.attach_pieces(d)
@@ -1660,6 +1674,67 @@ async def test_a_piece_over_the_budget_is_declined_unlooked(tmp_path):
     await d.drain()
     assert finder.asked == [] and fed.chunks == []
     assert [pl["piece"].get("declined") for _to, pl in fed.declines] == [True]
+
+
+async def test_files_over_the_budget_are_declined_by_name(tmp_path):
+    """Decision A: a v_97 requester is told at once which asked-for files
+    are not coming now, so it asks the next holder instead of waiting."""
+    a, b = _sc("a"), _sc("b")
+    (tmp_path / a).write_bytes(b"x" * 10)
+    (tmp_path / b).write_bytes(b"y" * 10)
+    items = {(SPACE, "p1"): [(a, "u1")], (SPACE, "p2"): [(b, "u1")]}
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    budget.requester_bytes = 15
+    p, _outbox = _provider(tmp_path, items, budget=budget)
+    d, fed, _finder = _holder(tmp_path)
+    p.attach_pieces(d)
+    files = [{"item": "p1", "name": a}, {"item": "p2", "name": b}]
+    assert await p.handle(_event(files)) == 1
+    await d.drain()
+    assert fed.declines == [("req", {"space_id": SPACE, "declined_files": [b]})]
+
+
+async def test_a_spent_window_declines_every_asked_name(tmp_path):
+    a = _sc("a")
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    assert budget.take("req", budget.requester_bytes)
+    p, _outbox = _provider(tmp_path, {(SPACE, "p1"): [(a, "u1")]}, budget=budget)
+    d, fed, _finder = _holder(tmp_path)
+    p.attach_pieces(d)
+    assert await p.handle(_event([{"item": "p1", "name": a}])) == 0
+    await d.drain()
+    assert fed.declines == [("req", {"space_id": SPACE, "declined_files": [a]})]
+
+
+@pytest.mark.security
+async def test_a_requesters_web_address_is_noted_only_once_its_seat_is_proven(
+    tmp_path,
+):
+    """Decision C: the address rides the sealed request and is handed on
+    (for the federation service's seat-only, guarded store) only after the
+    seat gate — a household with nobody seated never gets it kept."""
+    p, _outbox = _provider(tmp_path, {})
+    d, fed, _finder = _holder(tmp_path)
+    p.attach_pieces(d)
+    url = "https://req.example.org/federation/inbox/x"
+    event = _event([{"item": "p1", "name": _sc("a")}])
+    event = replace(event, payload={**event.payload, "web_address": url})
+    await p.handle(event)
+    stranger = replace(event, from_instance="stranger")
+    await p.handle(stranger)
+    assert fed.addresses == [("req", url)]
+
+
+async def test_the_requester_announces_its_web_address_to_a_seat(tmp_path):
+    """Decision C: a request carries our web address when the federation
+    service has one for that household (a seat, https, public)."""
+    a = _sc("a")
+    fed = _Fed({HOST: V92})
+    fed.address = "https://me.example.org/federation/inbox/x"
+    w = _wanted(refs=_Refs({a: [(SPACE, "p1", "t")]}), fed=fed)
+    w.schedule(a)
+    await w.drain()
+    assert fed.sent and fed.sent[0][2]["web_address"] == fed.address
 
 
 async def test_a_piece_without_a_server_answers_nothing(tmp_path):

@@ -98,7 +98,7 @@ from ....services.file_hashes_sender import FileHashesMixin
 from ....services.inbound_media_store import media_basename, media_file_path
 from ....services.page_conflict_service import side_to_wire
 from ....services.space_media_names import space_own_files
-from .file_gate import SpaceFileBudget
+from .file_gate import DirectUploadBudget
 
 if TYPE_CHECKING:
     from ....domain.federation import FederationEvent
@@ -153,11 +153,12 @@ MAX_ALBUMS_REPLAYED: int = 200
 MAX_PER_RESOURCE: int = 500
 
 #: The replayed rows' files (posts, covers, gallery items newer than
-#: ``since``, in the order replayed) are charged to the ONE (requester,
-#: space) budget ``SPACE_MEDIA_WANTED`` shares (:class:`.file_gate
-#: .SpaceFileBudget`: 50 files / 32 MiB per 30 minutes). A file that would
-#: pass it is skipped (it reaches the household through its author's push,
-#: the §25.6 catch-up, or on view).
+#: ``since``, in the order replayed) are charged to the ONE direct upload
+#: budget ``SPACE_MEDIA_WANTED`` shares (:class:`.file_gate
+#: .DirectUploadBudget`: the holder's rate over a 10-minute window, one
+#: requester at most half — 1.76 GiB / 10 min at the default 6 MiB/s). A
+#: file that would pass it is skipped (it reaches the household through its
+#: author's push, the §25.6 catch-up, the next resume, or on view).
 #: One ``SPACE_SYNC_RESUME`` per (household, space) per this many seconds;
 #: a sooner one is dropped (the replay is idempotent — the first one already
 #: sent what was missed).
@@ -253,7 +254,7 @@ class SpaceSyncResumeProvider(FileHashesMixin):
         media_dir: pathlib.Path | None = None,
         clock: Callable[[], float] = time.monotonic,
         media_refs: AbstractMediaReferenceRepo | None = None,
-        budget: SpaceFileBudget | None = None,
+        budget: DirectUploadBudget | None = None,
         file_hasher: MediaFileHasher | None = None,
     ) -> None:
         self._federation = federation_service
@@ -262,8 +263,8 @@ class SpaceSyncResumeProvider(FileHashesMixin):
         self._file_hasher = file_hasher
         #: The replayed posts' reply polls. ``None``: posts only.
         self._space_poll_repo = space_poll_repo
-        #: The (requester, space) file budget shared with SPACE_MEDIA_WANTED.
-        self._budget = budget if budget is not None else SpaceFileBudget()
+        #: The direct upload budget shared with SPACE_MEDIA_WANTED.
+        self._budget = budget if budget is not None else DirectUploadBudget()
         #: v_82: only a page's files that are the space's own ship.
         self._media_refs = media_refs
         #: Where the replayed files live — their sizes bound a request.
@@ -583,7 +584,7 @@ class SpaceSyncResumeProvider(FileHashesMixin):
     ) -> None:
         """Queue the replayed rows' files for ``to``: a receiver binds a
         file to the household that delivered its row, so the bytes must
-        come from us. Charged to the shared (requester, space) budget; a
+        come from us. Charged to the shared direct upload budget; a
         file over it is skipped."""
         if self._media_sync is None or not media:
             return
@@ -592,7 +593,7 @@ class SpaceSyncResumeProvider(FileHashesMixin):
             kept: list[str] = []
             for url in urls:
                 size = await self._size(url)
-                if size is None or not self._budget.take(to, space_id, size):
+                if size is None or not self._budget.take(to, size):
                     skipped += 1
                     continue
                 kept.append(url)

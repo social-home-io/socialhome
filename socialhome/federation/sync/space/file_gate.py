@@ -20,11 +20,16 @@ only on a v_92 ``SPACE_MEDIA_WANTED`` (``services/space_media_wanted.py``),
 for one viewed file whose bytes it proved hash to the asked-for content
 name (``fills=True``).
 
-Every file a household ships on a resume or a ``SPACE_MEDIA_WANTED`` is
-charged to ONE budget per (requester, space) (:class:`SpaceFileBudget`):
-:data:`BUDGET_MAX_FILES` files / :data:`BUDGET_MAX_BYTES` bytes per
-:data:`BUDGET_WINDOW_S`. Rows are not this module's concern: a non-host
-provider streams only its own people's rows (``_OwnPeopleOnly``).
+Every file (or piece) a household ships on request — a resume, a
+``SPACE_MEDIA_WANTED``, a piece asked for directly — is charged to ONE
+direct upload budget (:class:`DirectUploadBudget`, owner 2026-11-28): the
+holder's ``[federation] direct_upload_bytes_per_s`` (default 6 MiB/s, sized
+to a real uplink) over a :data:`BUDGET_WINDOW_S` window, one requester at
+most half of it (so a second always has room), and at most
+:data:`BUDGET_MAX_FILES` files per requester per window. A 200 MiB file
+fits one requester's window at once; a newcomer's 2 GiB gallery takes two
+windows. Rows are not this module's concern: a non-host provider streams
+only its own people's rows (``_OwnPeopleOnly``).
 """
 
 from __future__ import annotations
@@ -37,16 +42,22 @@ from typing import Protocol
 
 import aiofiles.os
 
+from ....config import (
+    DEFAULT_DIRECT_UPLOAD_BYTES_PER_S,
+    MIN_DIRECT_UPLOAD_BYTES_PER_S,
+)
 from ....domain.space import CONTENT_AUTHORITY_ROLES, SpaceMember
 from ....services.inbound_media_store import media_basename, media_file_path
 
-#: Files one household is sent per space per window (resume + wanted).
-BUDGET_MAX_FILES: int = 50
-#: … and bytes.
-BUDGET_MAX_BYTES: int = 32 * 1024 * 1024
-#: The window, in seconds — the resume's once-per-30-minutes window.
-BUDGET_WINDOW_S: float = 30 * 60.0
-#: (requester, space) windows remembered (oldest dropped).
+#: The window the holder's rate is counted over, in seconds: a resume
+#: (once per 30 min) admits up to one window's share at once.
+BUDGET_WINDOW_S: float = 10 * 60.0
+#: Files one requester is sent per window (resume + wanted + pieces): the
+#: per-file work (a lookup, a hash once) stays bounded.
+BUDGET_MAX_FILES: int = 3000
+#: One requester takes at most 1 / this of the holder's bytes per window.
+REQUESTER_SHARE: int = 2
+#: Requester windows remembered (oldest dropped).
 BUDGET_TRACKED: int = 4096
 
 _CONTENT_ROLES: frozenset[str] = frozenset(r.value for r in CONTENT_AUTHORITY_ROLES)
@@ -64,45 +75,74 @@ async def local_file_size(media_dir: pathlib.Path, url: str) -> int | None:
         return None
 
 
-class SpaceFileBudget:
-    """One upload budget per (requester, space), shared by every path that
-    ships files on request (a resume's files, ``SPACE_MEDIA_WANTED``)."""
+class DirectUploadBudget:
+    """What this household ships other households on request (owner
+    2026-11-28): one window per requester (bytes + files) inside one window
+    for the holder, both of :data:`BUDGET_WINDOW_S`. Shared by every path
+    that ships files on request (a resume's files, ``SPACE_MEDIA_WANTED``,
+    a piece asked for directly) — charged before the work, so a request for
+    a made-up file still costs."""
 
-    __slots__ = ("_clock", "_windows")
+    __slots__ = ("_clock", "_holder", "_windows", "holder_bytes", "requester_bytes")
 
-    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        *,
+        bytes_per_s: int = DEFAULT_DIRECT_UPLOAD_BYTES_PER_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._clock = clock
-        #: (requester, space) → [window start, files, bytes].
-        self._windows: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+        rate = max(int(bytes_per_s), MIN_DIRECT_UPLOAD_BYTES_PER_S)
+        #: Bytes the holder ships in one window, to everyone.
+        self.holder_bytes = int(rate * BUDGET_WINDOW_S)
+        #: … and to one requester.
+        self.requester_bytes = self.holder_bytes // REQUESTER_SHARE
+        #: requester → [window start, files, bytes].
+        self._windows: OrderedDict[str, list[float]] = OrderedDict()
+        #: [window start, bytes] for the holder.
+        self._holder: list[float] = [clock(), 0.0]
 
-    def _window(self, requester: str, space_id: str) -> list[float] | None:
-        window = self._windows.get((requester, space_id))
+    def _current(self, window: list[float] | None) -> list[float] | None:
         if window is None or self._clock() - window[0] >= BUDGET_WINDOW_S:
             return None
         return window
 
-    def exhausted(self, requester: str, space_id: str) -> bool:
-        """Whether the window can take no file at all."""
-        window = self._window(requester, space_id)
+    def _holder_used(self) -> float:
+        if self._clock() - self._holder[0] >= BUDGET_WINDOW_S:
+            self._holder = [self._clock(), 0.0]
+        return self._holder[1]
+
+    def exhausted(self, requester: str) -> bool:
+        """Whether nothing more goes to *requester* in this window — its
+        share or the holder's bytes spent, or its files."""
+        if self._holder_used() >= self.holder_bytes:
+            return True
+        window = self._current(self._windows.get(requester))
         return window is not None and (
-            window[1] >= BUDGET_MAX_FILES or window[2] >= BUDGET_MAX_BYTES
+            window[1] >= BUDGET_MAX_FILES or window[2] >= self.requester_bytes
         )
 
-    def take(self, requester: str, space_id: str, size: int) -> bool:
-        """Charge one file of *size* bytes, or ``False`` when it would pass
-        the budget (nothing charged)."""
-        key = (requester, space_id)
-        window = self._window(requester, space_id)
+    def take(self, requester: str, size: int) -> bool:
+        """Charge one file of *size* bytes to *requester*, or ``False`` when
+        it would pass its share, its files or the holder's bytes (nothing
+        charged)."""
+        size = max(int(size), 0)
+        window = self._current(self._windows.get(requester))
         if window is None:
             window = [self._clock(), 0.0, 0.0]
-            self._windows[key] = window
-        self._windows.move_to_end(key)
+            self._windows[requester] = window
+        self._windows.move_to_end(requester)
         while len(self._windows) > BUDGET_TRACKED:
             self._windows.popitem(last=False)
-        if window[1] + 1 > BUDGET_MAX_FILES or window[2] + size > BUDGET_MAX_BYTES:
+        if (
+            window[1] + 1 > BUDGET_MAX_FILES
+            or window[2] + size > self.requester_bytes
+            or self._holder_used() + size > self.holder_bytes
+        ):
             return False
         window[1] += 1
         window[2] += size
+        self._holder[1] += size
         return True
 
 

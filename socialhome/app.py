@@ -129,7 +129,7 @@ from .federation.sync.dm_history import (
     DmHistoryReceiver,
     DmHistoryScheduler,
 )
-from .federation.sync.space.file_gate import CatchUpFileGates, SpaceFileBudget
+from .federation.sync.space.file_gate import CatchUpFileGates, DirectUploadBudget
 from .federation.sync.space.host_contact import HostContact
 from .federation.sync.space.page_state import PageStateHasher
 from .federation.sync.space.pages import PAGE_KEY_WAIT_MAX, SyncPageService
@@ -2511,9 +2511,10 @@ def _wire_federation_stack(
     # for events newer than ``since``; we replay individual ``SPACE_*_CREATED``
     # events for posts, comments, tasks, pages, stickies, calendar events
     # and the gallery (albums, album deletes, items).
-    # v_92 — ONE file budget per (requester, space) across a resume's files
-    # and SPACE_MEDIA_WANTED.
-    file_budget = SpaceFileBudget()
+    # ONE direct upload budget across a resume's files, SPACE_MEDIA_WANTED
+    # and pieces asked for directly — sized to this household's uplink
+    # (``[federation] direct_upload_bytes_per_s``, owner 2026-11-28).
+    file_budget = DirectUploadBudget(bytes_per_s=config.direct_upload_bytes_per_s)
     space_sync_resume_provider = SpaceSyncResumeProvider(
         federation_service=federation_service,
         space_repo=space_repo,
@@ -2855,7 +2856,7 @@ def _build_space_media_wanted(
     space_remote_member_repo: SqliteSpaceRemoteMemberRepo,
     media_reference_repo: SqliteMediaReferenceRepo,
     file_gates: CatchUpFileGates,
-    file_budget: SpaceFileBudget,
+    file_budget: DirectUploadBudget,
     host_contact: HostContact,
     space_media_sync_service: SpaceMediaSyncService,
     own_instance_id: str,
@@ -6116,8 +6117,12 @@ def create_app(config: Config | None = None) -> web.Application:
             media_inbound_handler=federation_service.handle_inbound_media_frame,
             app_inbound_handler=federation_service._app_inbound_handler,
             bus=bus,
+            rtc_enabled=config.federation_webrtc,
         )
         federation_service.attach_transport(fed_transport)
+        # Owner 2026-11-28 (decision C): a direct request to a household met
+        # through a GFS announces our own web address (https, public only).
+        federation_service.attach_web_base(platform_adapter.get_federation_base)
         # Platforms that push an ICE-server list after startup (the HA
         # adapters' ``web_rtc/ice_servers`` pull) release the transport's
         # first-handshake gate themselves when that list lands. Everyone

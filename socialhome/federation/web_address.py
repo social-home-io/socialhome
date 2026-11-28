@@ -1,0 +1,263 @@
+"""A household's web address, announced to a household met through a GFS
+(owner 2026-11-28, decision C).
+
+Two households seated in a shared space through a GFS (``space_session``
+rows) hold no address for each other by default. For a direct file
+exchange (``services/space_media_direct``) the order is WebRTC → the other
+household's own web address → the GFS relay, so the READER announces its
+inbox address inside the sealed, signed request it sends the holder
+(``SPACE_MEDIA_WANTED`` ``web_address``) — the holder then POSTs the
+answer's binary media frames (v_81) there instead of through the relay.
+
+The address comes from outside and the holder will connect to it, so it
+is held to strict rules (every one has a test, ``tests/federation/
+test_web_address.py``):
+
+* **Only from that household, only for that household.** It is read from a
+  request that passed the §24.11 pipeline as coming from that household
+  (signed, sealed under the pair's session key) and kept for that
+  household alone (:class:`WebAddresses`), in memory, for
+  :data:`WEB_ADDRESS_TTL_S` — never stored, never relayed, never used for
+  anyone else.
+* **https only**, a host name with at least one dot or a public IP literal,
+  an inbox path, no credentials, at most :data:`MAX_WEB_ADDRESS_CHARS`
+  (:func:`check_web_address`).
+* **Public addresses only.** An IP literal must be public
+  (:func:`is_public_ip`: not private, loopback, link-local, CGNAT,
+  multicast, reserved, unspecified — nor such an address embedded in an
+  IPv4-mapped, NAT64, 6to4 or Teredo IPv6 one). A name is resolved at
+  EVERY connection by :class:`PublicOnlyResolver`, which refuses the whole
+  name if ANY answer is not public — so a name that rebinds to an
+  internal address later, or a redirect onto another name, is refused at
+  connect time too. Redirects are followed at most once and only on the
+  same host (:func:`~socialhome.peer_http.post_to_peer`).
+* **Bounded.** The POST has the inbox timeout and the media body cap
+  (``HTTPS_MEDIA_MAX_BODY_BYTES``); a household may change its address at
+  most once per :data:`WEB_ADDRESS_MIN_CHANGE_S`; at most
+  :data:`MAX_WEB_ADDRESSES` are kept (the oldest goes first).
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import socket
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import urlsplit
+
+import aiohttp
+from aiohttp.abc import AbstractResolver, ResolveResult
+from aiohttp.resolver import DefaultResolver
+
+from ..peer_url import InvalidPeerUrlError, validate_peer_url
+
+log = logging.getLogger(__name__)
+
+#: The request field carrying the reader's own web address.
+WEB_ADDRESS_FIELD: str = "web_address"
+#: Longest web address taken.
+MAX_WEB_ADDRESS_CHARS: int = 512
+#: How long an announced address is used after its last announcement.
+WEB_ADDRESS_TTL_S: float = 3600.0
+#: A household may move its address at most this often.
+WEB_ADDRESS_MIN_CHANGE_S: float = 60.0
+#: Households whose address is kept (the least recently announced go).
+MAX_WEB_ADDRESSES: int = 1024
+#: One POST to an announced address may take this long.
+WEB_ADDRESS_TIMEOUT_S: float = 15.0
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _refuse(message: str) -> InvalidPeerUrlError:
+    return InvalidPeerUrlError(
+        f"web_address is not a usable household address: {message}",
+        field="web_address",
+    )
+
+
+def is_public_ip(value: str) -> bool:
+    """Whether *value* is an IP address on the public internet — never a
+    private, loopback, link-local, shared (CGNAT), multicast, reserved or
+    unspecified one, nor one of those inside an IPv4-mapped, NAT64, 6to4 or
+    Teredo IPv6 address."""
+    try:
+        addr = ipaddress.ip_address(value.strip("[]").split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        embedded: list[ipaddress.IPv4Address] = []
+        if addr.ipv4_mapped is not None:
+            embedded.append(addr.ipv4_mapped)
+        if addr.sixtofour is not None:
+            embedded.append(addr.sixtofour)
+        if addr.teredo is not None:
+            embedded.extend(addr.teredo)
+        if addr in _NAT64_LOCAL:
+            return False
+        if addr in _NAT64:
+            embedded.append(ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF))
+        if any(not _public(v4) for v4 in embedded):
+            return False
+    return _public(addr)
+
+
+def _public(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return bool(
+        addr.is_global
+        and not addr.is_private
+        and not addr.is_loopback
+        and not addr.is_link_local
+        and not addr.is_multicast
+        and not addr.is_reserved
+        and not addr.is_unspecified
+    )
+
+
+def check_web_address(url: object) -> str:
+    """*url* unchanged if it may be used as an announced web address, else
+    :class:`~socialhome.peer_url.InvalidPeerUrlError` (see the module
+    docstring)."""
+    if not isinstance(url, str) or not url:
+        raise _refuse("empty or not text")
+    if len(url) > MAX_WEB_ADDRESS_CHARS:
+        raise _refuse("too long")
+    validate_peer_url(url, field="web_address")
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "https":
+        raise _refuse("it must be https")
+    if parts.path.strip("/") == "":
+        raise _refuse("it names no inbox")
+    host = (parts.hostname or "").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host)
+        literal = True
+    except ValueError:
+        literal = False
+    if literal:
+        if not is_public_ip(host):
+            raise _refuse("not a public address")
+        return url
+    if (
+        "." not in host
+        or host == "localhost"
+        or host.endswith((".local", ".localhost"))
+    ):
+        raise _refuse("not a public name")
+    return url
+
+
+class PublicOnlyResolver(AbstractResolver):
+    """Resolve through *inner*; refuse the whole name if any answer is not
+    a public address (:func:`is_public_ip`) — at every connection."""
+
+    def __init__(self, inner: AbstractResolver | Any | None = None) -> None:
+        self._inner = inner if inner is not None else DefaultResolver()
+
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> list[ResolveResult]:
+        answers = await self._inner.resolve(host, port, family)
+        if not answers or any(not is_public_ip(str(a["host"])) for a in answers):
+            log.warning(
+                "web address %s: resolves to a non-public address — refused", host
+            )
+            raise OSError(f"{host} does not resolve to public addresses only")
+        return answers
+
+    async def close(self) -> None:
+        await self._inner.close()
+
+
+class WebAddressSession:
+    """The one HTTP client for announced web addresses: its connector
+    resolves through :class:`PublicOnlyResolver`. Built on first use."""
+
+    __slots__ = ("_session",)
+
+    def __init__(self) -> None:
+        self._session: aiohttp.ClientSession | None = None
+
+    async def get(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(resolver=PublicOnlyResolver()),
+            )
+        return self._session
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+
+
+class WebAddresses:
+    """Web addresses households announced for themselves, in memory."""
+
+    __slots__ = ("_clock", "_entries")
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        #: household → [address, announced at, last changed at].
+        self._entries: OrderedDict[str, list[Any]] = OrderedDict()
+
+    def note(self, instance_id: str, url: object) -> bool:
+        """Keep *url* as *instance_id*'s web address — the caller proved the
+        announcement came from that household. ``False`` when refused (bad
+        address, or a change sooner than :data:`WEB_ADDRESS_MIN_CHANGE_S`)."""
+        try:
+            address = check_web_address(url)
+        except InvalidPeerUrlError as exc:
+            log.info("web address from %s refused: %s", instance_id, exc)
+            return False
+        now = self._clock()
+        entry = self._entries.get(instance_id)
+        if entry is not None and entry[0] != address:
+            if now - entry[2] < WEB_ADDRESS_MIN_CHANGE_S:
+                log.info(
+                    "web address from %s: changed too soon — the old one stays",
+                    instance_id,
+                )
+                return False
+            entry = None
+        if entry is None:
+            entry = [address, now, now]
+        else:
+            entry[1] = now
+        self._entries[instance_id] = entry
+        self._entries.move_to_end(instance_id)
+        while len(self._entries) > MAX_WEB_ADDRESSES:
+            self._entries.popitem(last=False)
+        return True
+
+    def get(self, instance_id: str) -> str | None:
+        """*instance_id*'s announced web address, while it lasts."""
+        entry = self._entries.get(instance_id)
+        if entry is None:
+            return None
+        if self._clock() - entry[1] > WEB_ADDRESS_TTL_S:
+            self._entries.pop(instance_id, None)
+            return None
+        return str(entry[0])
+
+    def forget(self, instance_id: str) -> None:
+        self._entries.pop(instance_id, None)
+
+
+__all__ = [
+    "MAX_WEB_ADDRESSES",
+    "MAX_WEB_ADDRESS_CHARS",
+    "WEB_ADDRESS_FIELD",
+    "WEB_ADDRESS_MIN_CHANGE_S",
+    "WEB_ADDRESS_TIMEOUT_S",
+    "WEB_ADDRESS_TTL_S",
+    "PublicOnlyResolver",
+    "WebAddressSession",
+    "WebAddresses",
+    "check_web_address",
+    "is_public_ip",
+]

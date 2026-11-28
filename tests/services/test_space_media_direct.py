@@ -20,6 +20,7 @@ from socialhome.domain.gfs_space_media import (
     piece_address,
     pieced_file_address,
 )
+from socialhome.domain.media_chunking import HTTPS_CHUNK_BYTES
 from socialhome.domain.space_media_ref import SpaceMediaRef
 from socialhome.services.space_media_direct import (
     SpaceMediaDirect,
@@ -60,17 +61,27 @@ class _Fed:
 
     own_instance_id = OWN
 
-    def __init__(self, media_dir, *, links=(), delivers=()):
+    def __init__(self, media_dir, *, links=(), delivers=(), address=None):
         self.dir = media_dir
         self.links = set(links)
         self.delivers = set(delivers)
         self.opened: list[str] = []
         self.sent: list[tuple[str, dict]] = []
         self.closed: list[str] = []
+        #: Our own web address as announced to a seat (decision C).
+        self.address = address
+        self.noted: list[tuple[str, object]] = []
 
     async def open_direct_link(self, instance_id, *, timeout_s):
         self.opened.append(instance_id)
         return instance_id in self.links
+
+    async def own_web_address(self, instance_id):
+        return self.address
+
+    async def note_web_address(self, instance_id, url):
+        self.noted.append((instance_id, url))
+        return True
 
     async def close_seat_link(self, instance_id):
         self.closed.append(instance_id)
@@ -116,13 +127,23 @@ async def test_the_host_is_asked_first_over_a_direct_link(tmp_path):
     assert (tmp_path / NAME).read_bytes() == b"pic"
 
 
-async def test_a_holder_without_a_link_is_skipped_for_the_next(tmp_path):
-    """No link to the host (NAT, offline, older than v_97): nothing is
-    sent to it; the household that delivered the item is asked."""
-    fed = _Fed(tmp_path, links={AUTHOR}, delivers={AUTHOR})
+async def test_a_holder_without_a_link_is_still_asked(tmp_path):
+    """Owner 2026-11-28 (decision B, replaces "link only"): no link to the
+    host (NAT, WebRTC off, offline) is no reason to skip it — the request
+    goes anyway and the answer takes the web address or the GFS relay."""
+    fed = _Fed(tmp_path, links=(), delivers={HOST})
     assert await _direct(tmp_path, fed).fetch(_ref())
-    assert fed.opened == [HOST, AUTHOR]
-    assert [to for to, _p in fed.sent] == [AUTHOR]
+    assert fed.opened == [HOST]
+    assert [to for to, _p in fed.sent] == [HOST]
+
+
+async def test_the_request_announces_our_web_address(tmp_path):
+    """Decision C: to a household met through a GFS the request carries our
+    own web address (the federation service gives one only for a seat)."""
+    url = "https://me.example.org/federation/inbox/x"
+    fed = _Fed(tmp_path, delivers={HOST}, address=url)
+    assert await _direct(tmp_path, fed).fetch(_ref())
+    assert fed.sent[0][1]["web_address"] == url
 
 
 async def test_nobody_delivers_means_false_for_the_cache_to_try(tmp_path):
@@ -146,8 +167,8 @@ async def test_we_never_ask_ourselves(tmp_path):
 
 
 async def test_a_holder_that_failed_is_not_asked_again_for_a_while(tmp_path):
-    """Fable A6: a holder whose link did not come up (or that delivered
-    nothing) costs one wait — later files skip it until the backoff ends."""
+    """Fable A6: a holder that delivered nothing costs one wait — later
+    files skip it until the backoff ends."""
     fed = _Fed(tmp_path, links={AUTHOR}, delivers={AUTHOR})
     d = _direct(tmp_path, fed)
     assert await d.fetch(_ref())
@@ -169,16 +190,60 @@ async def test_a_holder_skipped_for_its_backoff_says_so(tmp_path, caplog):
     assert f"{HOST} skipped (backed off" in caplog.text
 
 
-async def test_a_holders_budget_for_us_is_never_overrun(tmp_path, monkeypatch):
-    """Fable A6: past the provider's budget (files per window) the holder
-    would drop the request unanswered — it is not asked."""
-    monkeypatch.setattr(mod, "HOLDER_FILES_PER_WINDOW", 1)
-    fed = _Fed(tmp_path, links={HOST}, delivers={HOST})
+async def test_a_declined_file_asks_the_next_holder_without_a_backoff(tmp_path):
+    """Decision A: a holder over its budget for us says so at once
+    (``declined_files``) — the next holder is asked straight away and the
+    first is not backed off (the holder's rate is its own, never mirrored)."""
+
+    class _Declines(_Fed):
+        async def send_event(
+            self, *, to_instance_id, event_type, payload, space_id=None
+        ):
+            if to_instance_id == HOST:
+                self.sent.append((to_instance_id, payload))
+                names = [f["name"] for f in payload["files"]]
+                asyncio.get_running_loop().call_soon(
+                    lambda: asyncio.ensure_future(
+                        self.reader.on_piece_chunk(
+                            SimpleNamespace(
+                                from_instance=HOST,
+                                media_bytes=None,
+                                payload={"space_id": SPACE, "declined_files": names},
+                            )
+                        )
+                    )
+                )
+                return _Result(ok=True)
+            return await super().send_event(
+                to_instance_id=to_instance_id,
+                event_type=event_type,
+                payload=payload,
+                space_id=space_id,
+            )
+
+    fed = _Declines(tmp_path, delivers={AUTHOR})
     d = _direct(tmp_path, fed)
+    fed.reader = d
     assert await d.fetch(_ref())
-    (tmp_path / NAME).unlink()
-    assert not await d.fetch(_ref())
-    assert len(fed.sent) == 1
+    assert [to for to, _p in fed.sent] == [HOST, AUTHOR]
+    assert d._may_ask(HOST)
+    assert d._file_waits == {}
+
+
+@pytest.mark.security
+async def test_a_decline_from_another_household_is_ignored(tmp_path):
+    """Only the holder asked may decline its own file for us."""
+    d = _direct(tmp_path, _Fed(tmp_path))
+    flag = asyncio.Event()
+    d._file_waits[(HOST, NAME)] = flag
+    await d.on_piece_chunk(
+        SimpleNamespace(
+            from_instance=AUTHOR,
+            media_bytes=None,
+            payload={"space_id": SPACE, "declined_files": [NAME]},
+        )
+    )
+    assert not flag.is_set()
 
 
 async def test_a_file_larger_than_its_blob_is_dropped(tmp_path):
@@ -261,7 +326,7 @@ async def test_a7_a_view_asks_the_author_after_the_acting_hosts(tmp_path):
     fed = _Fed(tmp_path, links={AUTHOR}, delivers={AUTHOR})
     assert await _direct(tmp_path, fed).fetch(_ref())
     assert fed.opened == [HOST, AUTHOR]
-    assert [to for to, _p in fed.sent] == [AUTHOR]
+    assert [to for to, _p in fed.sent] == [HOST, AUTHOR]
 
 
 @pytest.mark.security
@@ -271,7 +336,8 @@ async def test_i4_a_household_no_longer_in_the_space_is_never_asked(tmp_path):
     (still paired, or seated elsewhere) never learns who opened the file."""
     fed = _Fed(tmp_path, links={AUTHOR}, delivers={AUTHOR})
     assert not await _direct(tmp_path, fed, seated=()).fetch(_ref())
-    assert AUTHOR not in fed.opened and fed.sent == []
+    assert AUTHOR not in fed.opened
+    assert AUTHOR not in [to for to, _p in fed.sent]
 
 
 # ── v_97: a file in pieces over the direct link ──────────────────────────
@@ -307,6 +373,7 @@ class _PieceFed(_Fed):
 
     def __init__(self, media_dir, *, links=(), serve=None, old=(), decline=()):
         super().__init__(media_dir, links=links)
+        self.chunk_bytes = 4
         self.serve = serve or {}
         self.old = set(old)
         self.decline = set(decline)
@@ -324,13 +391,10 @@ class _PieceFed(_Fed):
         assert min_version == FederationCapability.MIN_FOR_DIRECT_PIECES
         return instance_id not in self.old
 
-    def direct_link_up(self, instance_id):
-        return instance_id in self.up
-
     def media_chunk_bytes(self, instance_id, *, file_size_bytes):
-        return 4
+        return self.chunk_bytes
 
-    async def send_media_on_link(
+    async def send_media_direct(
         self,
         *,
         to_instance_id,
@@ -350,8 +414,7 @@ class _PieceFed(_Fed):
         return True
 
     async def send_media_chunk(self, **kw):
-        # The "always delivers" sender (relay / HTTPS / JSON): never used
-        # for a piece (Fable I1).
+        # The JSON-capable sender: never used for a piece (binary only).
         self.fallthrough.append(kw)
         return _Result(ok=True)
 
@@ -413,7 +476,8 @@ def _reader(tmp_path, fed):
 
 @pytest.fixture
 def _fast_pieces(monkeypatch):
-    monkeypatch.setattr(mod, "DIRECT_PIECE_WAIT_S", 0.2)
+    monkeypatch.setattr(mod, "PIECE_FIRST_CHUNK_WAIT_S", 0.2)
+    monkeypatch.setattr(mod, "PIECE_IDLE_S", 0.2)
 
 
 async def test_a_piece_comes_over_the_link_and_is_checked(tmp_path, _fast_pieces):
@@ -466,7 +530,7 @@ async def test_a_piece_that_is_not_that_piece_is_refused(tmp_path, _fast_pieces)
     ref = _big_ref(file_addr)
     assert await d.fetch_piece(ref, address=addrs[0], scope_id=CHANNEL, hint={}) is None
     assert [to for to, _p in fed.sent] == [HOST, AUTHOR]
-    assert not d._may_ask(HOST, SPACE, 0)
+    assert not d._may_ask(HOST)
 
 
 @pytest.mark.security
@@ -534,7 +598,62 @@ async def test_an_older_holder_is_never_asked_for_a_piece(tmp_path, _fast_pieces
         _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
     )
     assert got == blobs[0]
-    assert HOST not in fed.opened and d._may_ask(HOST, SPACE, 0)
+    assert HOST not in fed.opened and d._may_ask(HOST)
+
+
+async def test_a_piece_is_asked_for_without_a_link(tmp_path, _fast_pieces):
+    """Decision B: no link up — the piece is still asked for; the holder's
+    chunks take its web address or the relay."""
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, proofs = _pieces(*blobs)
+    fed = _PieceFed(tmp_path, links=(), serve={(HOST, addrs[0]): (blobs[0], proofs[0])})
+    d = _reader(tmp_path, fed)
+    got = await d.fetch_piece(
+        _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
+    )
+    assert got == blobs[0]
+
+
+async def test_a_slow_but_steady_piece_is_waited_for(tmp_path, monkeypatch):
+    """N3: the wait follows progress — a piece whose chunks keep coming is
+    taken even when it takes longer than one idle period in all."""
+    monkeypatch.setattr(mod, "PIECE_FIRST_CHUNK_WAIT_S", 0.3)
+    monkeypatch.setattr(mod, "PIECE_IDLE_S", 0.1)
+    monkeypatch.setattr(mod, "PIECE_MAX_S", 5.0)
+    blobs = (b"piece-zero-bytes", b"one")
+    _file_addr, addrs, proofs = _pieces(*blobs)
+    wait = mod._PieceWait("channel", CHANNEL)
+    d = _reader(tmp_path, _PieceFed(tmp_path))
+    d._waits[(HOST, addrs[0])] = wait
+
+    async def _trickle():
+        await asyncio.sleep(0.2)  # the holder's first pass
+        count = 4
+        for i in range(count):
+            await d.on_piece_chunk(
+                SimpleNamespace(
+                    from_instance=HOST,
+                    media_bytes=blobs[0][i * 4 : (i + 1) * 4],
+                    payload={
+                        mod.PIECE_FIELD: {"blob": addrs[0], "proof": proofs[0]},
+                        "chunk_index": i,
+                        "chunk_count": count,
+                    },
+                )
+            )
+            await asyncio.sleep(0.06)
+
+    task = asyncio.create_task(_trickle())
+    assert await d._piece_arrives(wait)
+    await task
+    assert wait.blob == blobs[0]
+
+
+async def test_a_stalled_piece_gives_up_after_the_idle_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(mod, "PIECE_FIRST_CHUNK_WAIT_S", 0.2)
+    monkeypatch.setattr(mod, "PIECE_IDLE_S", 0.05)
+    wait = mod._PieceWait("channel", CHANNEL)
+    assert not await SpaceMediaDirect._piece_arrives(wait)
 
 
 async def test_a_silent_holder_costs_one_wait(tmp_path, _fast_pieces):
@@ -546,7 +665,7 @@ async def test_a_silent_holder_costs_one_wait(tmp_path, _fast_pieces):
         _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
     )
     assert got is None
-    assert d._waits == {} and not d._may_ask(HOST, SPACE, 0)
+    assert d._waits == {} and not d._may_ask(HOST)
 
 
 class _Finder:
@@ -583,11 +702,12 @@ def _holder(tmp_path, fed, finder=None):
     return d
 
 
-async def test_the_holder_sends_a_found_piece_in_chunks_over_the_link(tmp_path):
+async def test_the_holder_sends_a_found_piece_in_binary_chunks(tmp_path):
     """The holder side: a piece found by the on-demand rules goes back as
     SPACE_MEDIA_BLOB chunks naming the piece and its proof — no file name
-    (the file handler ignores them) — over the link only, each chunk
-    waiting for room there; charged before the find."""
+    (the file handler ignores them) — binary only (link → web address →
+    relay, ``send_media_direct``), each chunk waiting for room on the link;
+    charged before the find."""
     fed = _PieceFed(tmp_path, links={"reader"})
     finder = _Finder()
     d = _holder(tmp_path, fed, finder)
@@ -606,9 +726,9 @@ async def test_the_holder_sends_a_found_piece_in_chunks_over_the_link(tmp_path):
 
 
 @pytest.mark.security
-async def test_a_piece_never_leaves_the_link(tmp_path):
-    """Fable I1: a link that drops (or stays full) mid-piece stops the
-    send — no chunk goes through the relay, HTTPS or JSON."""
+async def test_a_chunk_no_path_takes_stops_the_piece_never_json(tmp_path):
+    """Decision B: when neither the link, the web address nor the relay
+    takes a chunk, the send stops — a piece never goes as a JSON chunk."""
     fed = _PieceFed(tmp_path, links={"reader"})
     fed.link_takes = 1
     d = _holder(tmp_path, fed)
@@ -618,17 +738,32 @@ async def test_a_piece_never_leaves_the_link(tmp_path):
     assert fed.fallthrough == []
 
 
-@pytest.mark.security
-async def test_a_piece_asked_without_the_link_is_never_looked_for(tmp_path):
-    """M4: no direct link to the requester — dropped before any charge or
-    find (it could only go through a relay)."""
+async def test_a_piece_is_served_without_a_link(tmp_path):
+    """Decision B (replaces M4): asked without a direct link, the piece is
+    still found and sent — over the web address or the relay."""
     fed = _PieceFed(tmp_path, links=())
+    fed.up = {"reader"}  # some path takes the chunks
     finder = _Finder()
     d = _holder(tmp_path, fed, finder)
-    budget = _Budget()
-    assert not d.serve_piece("reader", SPACE, PIECE_REQ, charge=budget)
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=_Budget())
     await d.drain()
-    assert finder.asked == [] and budget.charged == [] and fed.chunks == []
+    assert finder.asked and fed.chunks
+
+
+async def test_piece_chunks_fit_every_path(tmp_path):
+    """N7: a chunk is at most HTTPS_CHUNK_BYTES, whatever the link
+    negotiated, so the web address and the relay can take any chunk."""
+    fed = _PieceFed(tmp_path, links={"reader"})
+    fed.chunk_bytes = 4 * HTTPS_CHUNK_BYTES
+    finder = _Finder(found=(b"x" * (2 * HTTPS_CHUNK_BYTES + 1), "proof"))
+    d = _holder(tmp_path, fed, finder)
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=_Budget())
+    await d.drain()
+    assert [len(raw) for _t, _p, raw in fed.chunks] == [
+        HTTPS_CHUNK_BYTES,
+        HTTPS_CHUNK_BYTES,
+        1,
+    ]
 
 
 @pytest.mark.security
@@ -661,25 +796,55 @@ async def test_over_the_budget_nothing_is_looked_for(tmp_path):
 
 @pytest.mark.security
 async def test_finds_are_bounded_per_requester_and_in_all(tmp_path):
-    """Fable I2: one find / send per requester at a time, two in all —
-    past either a request is declined before any work (nothing charged)."""
+    """Fable I2 / N5: two finds / sends per requester at a time (a reader
+    fetches in two spaces at once), four in all — past either a request is
+    declined before any work (nothing charged)."""
     fed = _PieceFed(tmp_path, links={"r1", "r2", "r3"})
     finder = _Finder()
     finder.gate = asyncio.Event()
     d = _holder(tmp_path, fed, finder)
     budget = _Budget()
     assert d.serve_piece("r1", SPACE, PIECE_REQ, charge=budget)
+    assert d.serve_piece("r1", SPACE, PIECE_REQ, charge=budget)
     assert not d.serve_piece("r1", SPACE, PIECE_REQ, charge=budget)
+    assert d.serve_piece("r2", SPACE, PIECE_REQ, charge=budget)
     assert d.serve_piece("r2", SPACE, PIECE_REQ, charge=budget)
     assert not d.serve_piece("r3", SPACE, PIECE_REQ, charge=budget)
     await asyncio.sleep(0)
-    assert len(finder.asked) == 2 and len(budget.charged) == 2
+    assert len(finder.asked) == 4 and len(budget.charged) == 4
     finder.gate.set()
     await d.drain()
     assert sorted(to for to, _pl in fed.declines) == ["r1", "r3"]
     # Slots are free again once the sends are done.
     assert d.serve_piece("r3", SPACE, PIECE_REQ, charge=budget)
     await d.drain()
+
+
+@pytest.mark.security
+async def test_declines_are_bounded_per_requester(tmp_path):
+    """N5: at most one decline per requester per DECLINE_GAP_S — a flood of
+    refused requests never costs a send each."""
+    fed = _PieceFed(tmp_path, links={"r1"})
+    d = _holder(tmp_path, fed)
+    for _ in range(20):
+        assert not d.serve_piece("r1", SPACE, PIECE_REQ, charge=_Budget(ok=False))
+    await d.drain()
+    assert len(fed.declines) == 1
+
+
+@pytest.mark.security
+async def test_misses_are_capped_per_requester(tmp_path):
+    """Decision A: pieces this household does not hold (made-up hints) are
+    paid for and capped — past MAX_PIECE_MISSES nothing more is looked for."""
+    fed = _PieceFed(tmp_path, links={"r1"})
+    finder = _Finder(found=None)
+    d = _holder(tmp_path, fed, finder)
+    budget = _Budget()
+    for _ in range(mod.MAX_PIECE_MISSES + 5):
+        d.serve_piece("r1", SPACE, PIECE_REQ, charge=budget)
+        await d.drain()
+    assert len(finder.asked) == mod.MAX_PIECE_MISSES
+    assert len(budget.charged) == mod.MAX_PIECE_MISSES
 
 
 async def test_a_declined_piece_asks_the_next_holder_without_a_backoff(
@@ -701,14 +866,13 @@ async def test_a_declined_piece_asks_the_next_holder_without_a_backoff(
     )
     assert got == blobs[0]
     assert [to for to, _p in fed.sent] == [HOST, AUTHOR]
-    assert d._may_ask(HOST, SPACE, 0)
+    assert d._may_ask(HOST)
 
 
-def test_both_sides_count_a_piece_the_same():
-    """Fable I3: the reader counts and the holder charges one number per
-    piece, so the reader never asks for a piece the holder would refuse."""
+def test_a_piece_costs_a_whole_piece():
+    """Fable I2: what a piece request costs before any work — a made-up
+    hint costs as much as a real piece."""
     assert mod.PIECE_CHARGE_BYTES == PIECE_BYTES
-    assert mod.HOLDER_BYTES_PER_WINDOW % mod.PIECE_CHARGE_BYTES == 0
 
 
 async def test_a_malformed_piece_request_finds_nothing(tmp_path):

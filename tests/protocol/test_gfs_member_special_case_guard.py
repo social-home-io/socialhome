@@ -345,7 +345,10 @@ _COUNTS: dict[str, dict[str, int]] = {
         # dial, so one that comes up after the wait is still capped / reaped.
         # −2: open_direct_link reads the seat class once (its gate, its dial
         # log line, its cap / reap tracking).
-        "socialhome/federation/federation_service.py": 24,
+        # +1 (owner 2026-11-28 decision C, seat): a web address is exchanged
+        # only with a seat — the one row with no inbox URL of its own
+        # (``_confirmed_seat``, used to announce ours and keep theirs).
+        "socialhome/federation/federation_service.py": 25,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
         "socialhome/federation/routed_envelope.py": 1,

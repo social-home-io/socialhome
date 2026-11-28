@@ -39,7 +39,7 @@ from socialhome.domain.task import (
 from socialhome.domain.tombstone import SpaceRowTombstone
 from socialhome.federation.sync.space import file_gate as file_gate_mod
 from socialhome.federation.sync.space import resume as resume_mod
-from socialhome.federation.sync.space.file_gate import SpaceFileBudget
+from socialhome.federation.sync.space.file_gate import DirectUploadBudget
 from socialhome.federation.sync.space.resume import (
     MAX_PER_RESOURCE,
     SpaceSyncResumeProvider,
@@ -1309,7 +1309,6 @@ async def test_a_resumes_files_are_bounded_in_bytes_and_count(tmp_path, monkeypa
     """The requester picks ``since``: one request pushes at most the shared
     (requester, space) budget's files and bytes of what is here — a file
     past the budget, or not here, is skipped."""
-    monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_BYTES", 100)
     monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_FILES", 3)
     for name, size in (("a", 40), ("big", 500), ("b", 40), ("c", 10), ("d", 1)):
         (tmp_path / f"{name}.webp").write_bytes(b"x" * size)
@@ -1320,7 +1319,9 @@ async def test_a_resumes_files_are_bounded_in_bytes_and_count(tmp_path, monkeypa
         _image_post(1, at, "b.webp", "c.webp", "d.webp"),
     ]
     outbox = _FakeMediaOutbox()
-    provider = _bounded_provider(tmp_path, posts, outbox)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    budget.requester_bytes = 100
+    provider = _bounded_provider(tmp_path, posts, outbox, budget=budget)
     await provider.handle_request(
         _event("peer-a", {"space_id": "sp-1", "since": base.isoformat()})
     )
@@ -1331,13 +1332,12 @@ async def test_a_resumes_files_are_bounded_in_bytes_and_count(tmp_path, monkeypa
 
 
 async def test_a_resume_and_space_media_wanted_share_one_budget(tmp_path):
-    """ONE budget per (requester, space): files the household was already
+    """ONE direct upload budget: files the household was already
     sent on request (``SPACE_MEDIA_WANTED``) this window count against a
     resume's files too."""
     (tmp_path / "a.webp").write_bytes(b"x")
-    budget = SpaceFileBudget(clock=lambda: 0.0)
-    for _ in range(file_gate_mod.BUDGET_MAX_FILES):
-        assert budget.take("peer-a", "sp-1", 1)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    assert budget.take("peer-a", budget.requester_bytes)
     base = datetime(2026, 4, 1, tzinfo=UTC)
     outbox = _FakeMediaOutbox()
     provider = _bounded_provider(

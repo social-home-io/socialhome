@@ -64,6 +64,7 @@ from ..domain.events import (
     SpaceSyncDeferred,
 )
 from ..domain.federation import (
+    DELIVERY_ERROR_DROPPED,
     DELIVERY_ERROR_HOST_HOP,
     DELIVERY_ERROR_MESH_DEFER_FULL,
     DELIVERY_ERROR_MESH_DEFERRED,
@@ -90,7 +91,11 @@ from ..domain.federation import (
     pending_kind,
 )
 from ..domain.federation_capabilities import FederationCapability
-from ..domain.federation_retention import moment_delete_key, supersede_key
+from ..domain.federation_retention import (
+    BEST_EFFORT,
+    moment_delete_key,
+    supersede_key,
+)
 from ..domain.file_hashes import FILES_FIELD, FILES_SUITE_FIELD
 from ..domain.home_location import coarse_home_for_peer_or_none
 from ..domain.media_chunking import (
@@ -209,6 +214,7 @@ from .relay_event_body import (
     pack_event_body,
     unpack_event_body,
 )
+from .web_address import WebAddresses, check_web_address
 
 
 def _dumps(obj: dict) -> str:
@@ -564,6 +570,8 @@ class FederationService:
         "_typing_service",
         "_unpaired_at",
         "_user_repo",
+        "_web_addresses",
+        "_web_base",
     )
 
     def __init__(
@@ -632,6 +640,12 @@ class FederationService:
         #: v_97 — direct links with seats, either side opened: household
         #: → monotonic time last used (Fable A3/A4).
         self._seat_links: dict[str, float] = {}
+        #: Web addresses seats announced for themselves in a request
+        #: (owner 2026-11-28, decision C) — in memory, guarded.
+        self._web_addresses = WebAddresses()
+        #: This household's own federation inbox base (the platform's
+        #: ``get_federation_base``) — what a request to a seat announces.
+        self._web_base: Callable[[], Awaitable[str | None]] | None = None
         self._pending_seat_buffer: PendingSeatBuffer | None = None
         #: Hear writes the archived-space gate refused (v_48 pages answer a
         #: member's proposal ``refused/archived``).
@@ -2569,6 +2583,16 @@ class FederationService:
                 via="gfs_relay",
             )
 
+        if event_type in BEST_EFFORT:
+            # N2: a trickled ICE candidate — dropped, never queued, never
+            # marks the household unreachable.
+            self._settle_state_send(to_instance_id, state_key, state_ticket)
+            return DeliveryResult(
+                instance_id=to_instance_id,
+                ok=False,
+                status_code=status_code if isinstance(status_code, int) else None,
+                error=DELIVERY_ERROR_DROPPED,
+            )
         # Delivery failed — mark and enqueue for retry.
         if transport_error != DELIVERY_ERROR_RELAY_THROTTLED and status_code != 429:
             # A 429 — from the relay or from the peer's own inbox — is
@@ -3782,7 +3806,7 @@ class FederationService:
             space_id=space_id,
         )
 
-    async def send_media_on_link(
+    async def send_media_direct(
         self,
         *,
         to_instance_id: str,
@@ -3792,41 +3816,100 @@ class FederationService:
         space_id: str | None = None,
         timeout_s: float,
     ) -> bool:
-        """Ship one media chunk ONLY over the direct link's ``fed-media-v1``
-        channel — waiting up to *timeout_s* for room in its send buffer —
-        and never through another leg (HTTPS inbox, GFS relay, JSON). v_97
-        (Fable I1): a piece of a big file asked for over a direct link
-        stays on it. ``False`` when the link is down, the peer is below
-        :data:`FederationCapability.MIN_FOR_MEDIA_CHANNEL`, the chunk does
-        not fit one channel message, the buffer does not drain in time, or
-        the send fails — the caller stops; nothing else is tried."""
+        """Ship one media chunk of a DIRECT exchange as binary, in the owner's
+        order (2026-11-28, decision B): (1) the direct WebRTC link's
+        ``fed-media-v1`` channel — waiting up to *timeout_s* for room in its
+        send buffer; (2) the other household's own web address over HTTPS
+        (v_81) — a paired one's inbox URL, or the address a seat announced
+        (decision C); (3) the GFS relay as one binary frame (v_87). Never a
+        JSON chunk. ``False`` when no leg took it (the caller stops); a
+        chunk of at most :data:`HTTPS_CHUNK_BYTES` has every leg open."""
         transport = self._transport
-        if transport is None or not transport.is_media_ready(to_instance_id):
+        if transport is None:
             return False
         instance = await self._federation_repo.get_instance(to_instance_id)
-        if (
-            instance is None
-            or instance.status is not PairingStatus.CONFIRMED
-            or not fits_channel(
-                len(raw_chunk), self._media_channel_limit(to_instance_id)
-            )
-            or not await self.peer_supports(
-                to_instance_id,
-                min_version=FederationCapability.MIN_FOR_MEDIA_CHANNEL,
-            )
-            or not await transport.wait_media_room(to_instance_id, timeout_s=timeout_s)
-        ):
+        if instance is None or instance.status is not PairingStatus.CONFIRMED:
             return False
-        result = await self._send_media_binary(
+        if transport.is_media_ready(to_instance_id):
+            # A full buffer drains within the wait, or the chunk goes on to
+            # the next leg (the channel send itself refuses over the mark).
+            await transport.wait_media_room(to_instance_id, timeout_s=timeout_s)
+        result = await self._send_media_direct(
             transport,
             instance=instance,
             event_type=event_type,
             payload=payload,
             raw_chunk=raw_chunk,
             space_id=space_id,
-            via_https=False,
         )
-        return result is not None
+        if result is None or not result.ok:
+            return False
+        self.touch_seat_link(to_instance_id)
+        return True
+
+    def touch_seat_link(self, instance_id: str) -> None:
+        """A seat's link was used now (N4): a link carrying a transfer is
+        never reaped as idle mid-file. Only a link already tracked."""
+        if instance_id in self._seat_links:
+            self._seat_links.pop(instance_id, None)
+            self._seat_links[instance_id] = time.monotonic()
+
+    # ── Web addresses of households met through a GFS (decision C) ──
+
+    def attach_web_base(self, get_base: Callable[[], Awaitable[str | None]]) -> None:
+        """This household's federation inbox base (the platform adapter's
+        ``get_federation_base``)."""
+        self._web_base = get_base
+
+    async def own_web_address(self, instance_id: str) -> str | None:
+        """The web address this household announces to *instance_id* in a
+        direct request — only to a household seated with us through a GFS
+        (a paired one holds our inbox URL already), only an https one that
+        passes :func:`~socialhome.federation.web_address.check_web_address`
+        (a household on a LAN address announces nothing). Never raises."""
+        if self._web_base is None:
+            return None
+        try:
+            inst = await self._confirmed_seat(instance_id)
+            if inst is None or not inst.local_inbox_id:
+                return None
+            base = await self._web_base()
+            if not base:
+                return None
+            return check_web_address(f"{base.rstrip('/')}/{inst.local_inbox_id}")
+        except ValueError:
+            return None  # a LAN / http address: nothing is announced
+        except Exception:
+            log.info("own web address for %s: none", instance_id, exc_info=True)
+            return None
+
+    async def note_web_address(self, instance_id: str, url: object) -> bool:
+        """Keep the web address *instance_id* announced for ITSELF in a
+        request that passed the §24.11 pipeline as coming from it — only
+        for a confirmed seat (a paired household's address is its row's
+        inbox URL). Guarded (:class:`~socialhome.federation.web_address
+        .WebAddresses`). Never raises."""
+        if url is None:
+            return False
+        try:
+            inst = await self._confirmed_seat(instance_id)
+        except Exception:
+            log.info("web address of %s not kept", instance_id, exc_info=True)
+            return False
+        return inst is not None and self._web_addresses.note(instance_id, url)
+
+    async def _confirmed_seat(self, instance_id: str) -> RemoteInstance | None:
+        """*instance_id*'s row when it is a confirmed household met through
+        a GFS — the only kind with no inbox URL of its own, so the only one
+        a web address is exchanged with (decision C: a seat reason)."""
+        inst = await self._federation_repo.get_instance(instance_id)
+        if (
+            inst is None
+            or inst.status is not PairingStatus.CONFIRMED
+            or inst.source is not InstanceSource.SPACE_SESSION
+        ):
+            return None
+        return inst
 
     async def _send_media_direct(
         self,
@@ -3865,6 +3948,32 @@ class FederationService:
                 return result
             # Binary send didn't land (channel raced closed / over HWM) —
             # try the HTTPS leg so the chunk still goes as binary.
+        # Only a seat's announcement is ever kept (:meth:`note_web_address`).
+        announced = self._web_addresses.get(instance.id)
+        if (
+            # Owner 2026-11-28 (decisions B/C): a household met through a
+            # GFS that announced its own web address gets the binary HTTPS
+            # body there BEFORE the relay — guarded (``web_address``).
+            announced
+            and self._media_https_backoff.allows(instance.id)
+            and len(raw_chunk) <= HTTPS_CHUNK_BYTES
+            and await self.peer_supports(
+                instance.id,
+                min_version=FederationCapability.MIN_FOR_MEDIA_HTTPS,
+            )
+        ):
+            result = await self._send_media_binary(
+                transport,
+                instance=instance,
+                event_type=event_type,
+                payload=payload,
+                raw_chunk=raw_chunk,
+                space_id=space_id,
+                via_https=True,
+                web_address=announced,
+            )
+            if result is not None:
+                return result
         if (
             instance.source is InstanceSource.SPACE_SESSION
             and len(raw_chunk) <= HTTPS_CHUNK_BYTES
@@ -3883,10 +3992,9 @@ class FederationService:
                 space_id=space_id,
             )
         if (
-            # Defence in depth: a seat has no inbox address (the redeem
-            # stores ``""`` and ``URL_UPDATED`` from a seat is ignored), and a
-            # household met through a GFS is never POSTed to directly even
-            # if it somehow had one.
+            # Defence in depth: a seat has no inbox address on its row (the
+            # redeem stores ``""`` and ``URL_UPDATED`` from a seat is
+            # ignored) — only the guarded address it announced (above).
             instance.source is not InstanceSource.SPACE_SESSION
             and instance.remote_inbox_url
             # A peer already known to be away gets the JSON leg straight
@@ -3979,6 +4087,7 @@ class FederationService:
         raw_chunk: bytes,
         space_id: str | None,
         via_https: bool,
+        web_address: str | None = None,
     ) -> DeliveryResult | None:
         """Build + sign the media envelope and ship it as one binary frame,
         on the media channel or (``via_https``) to the peer's inbox URL.
@@ -4011,7 +4120,10 @@ class FederationService:
         )
         if via_https:
             answer = await transport.send_media_https(
-                instance=instance, header_dict=header, payload_bytes=sealed
+                instance=instance,
+                header_dict=header,
+                payload_bytes=sealed,
+                web_address=web_address,
             )
             self._media_https_backoff.record(instance.id, answer)
             sent = answer.ok
@@ -5507,6 +5619,10 @@ class FederationService:
         takes the payload as-is (the body seal covered it). Only the mailbox
         leg sets it.
         """
+        if not transport:
+            # A live frame on a seat's link keeps it from the idle close
+            # (N4), as a media frame does.
+            self.touch_seat_link(instance_id)
         ctx = await self.validate_inbound_rtc(
             instance_id,
             raw_body,
@@ -5560,11 +5676,9 @@ class FederationService:
         :class:`~socialhome.federation.media_framing.UnsupportedMediaAeadSuite`)
         on any validation failure so the transport logs + drops the frame.
         """
-        if instance_id in self._seat_links:
-            # Inbound use keeps a seat's link from the idle close (A4) and
-            # moves it to the end of the LRU (final review M4).
-            self._seat_links.pop(instance_id, None)
-            self._seat_links[instance_id] = time.monotonic()
+        # Inbound use keeps a seat's link from the idle close (A4) and
+        # moves it to the end of the LRU (final review M4).
+        self.touch_seat_link(instance_id)
         ctx = await self.validate_inbound_rtc(instance_id, header_bytes)
         return await self._finish_media_frame(ctx, payload_bytes, wire_frame_suite=None)
 
@@ -6072,13 +6186,6 @@ class FederationService:
         except Exception:
             log.warning("direct link to %s not opened", instance_id, exc_info=True)
         return False
-
-    def direct_link_up(self, instance_id: str) -> bool:
-        """Whether a direct media link (``fed-media-v1``) to *instance_id*
-        is open now — a holder sends a piece only over it, never through a
-        relay (``services/space_media_direct``)."""
-        transport = self._transport
-        return transport is not None and transport.is_media_ready(instance_id)
 
     async def _use_seat_link(self, instance_id: str) -> None:
         """A seat's link was used now; past :data:`MAX_SEAT_LINKS` the least

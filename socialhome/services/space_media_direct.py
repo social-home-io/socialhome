@@ -7,62 +7,82 @@ gallery sync, a file past the cache's lifetime, the host archive catching
 up, a missed file on view after the cache let it go — is fetched DIRECTLY
 from a household that holds it, never re-uploaded into the cache for one
 reader. Order for such a fetch (the caller, ``SpaceMediaGfsFetcher``):
-direct link → the GFS cache if it still holds it → v_83 on demand (which
+direct → the GFS cache if it still holds it → v_83 on demand (which
 streams old content through, storing nothing).
 
 **Direct.** :meth:`SpaceMediaDirect.fetch` asks the households that can
 ship the file (the ``SPACE_MEDIA_WANTED`` provider's file gate: the
 households acting as the space's host — owner first — then the household
 that delivered the item, which holds its own people's files) one at a
-time, at most :data:`MAX_DIRECT_HOLDERS`:
+time, at most :data:`MAX_DIRECT_HOLDERS`, with one ``SPACE_MEDIA_WANTED``
+for the file (v_92, unchanged) by its content name (``sc-``: the one name
+every path agrees on — a file without one is never asked for directly).
+The answer travels in the owner's order (2026-11-28, decision B):
 
-1. a direct WebRTC link to it — the one a paired household already has,
-   or one opened now (:meth:`FederationService.open_direct_link`). Since
-   owner 2026-11-28 households that met only through a GFS may hold one
-   too (both see each other's IP; standard behaviour, no setting): its
-   offer / answer / ICE travel as ordinary sealed federation events through
-   the GFS relay, and each side takes them only from a household seated
-   with it in a shared space (v_97);
-2. one ``SPACE_MEDIA_WANTED`` for the file (v_92, unchanged) over that
-   link; the holder's ``SPACE_MEDIA_BLOB`` comes back as binary frames on
-   ``fed-media-v1`` and the receiver checks the bytes against the content
-   name before storing them (``sc-``: the one name every path agrees on —
-   a file without one is never asked for);
-3. the file is waited for at most :data:`DIRECT_FILE_WAIT_S`.
+1. a direct WebRTC link — the one a paired household already has, or one
+   opened now (:meth:`FederationService.open_direct_link`, waited for at
+   most :data:`DIRECT_LINK_WAIT_S`; households met only through a GFS may
+   hold one too, signalled sealed through the GFS relay, v_97);
+2. the reader's own web address over HTTPS (binary v_81 bodies): a paired
+   household's inbox URL, or — for a household met through a GFS — the
+   address the reader announces in the request (``web_address``, decision
+   C, guarded by :mod:`socialhome.federation.web_address`);
+3. the GFS relay as binary frames (v_87) — in a mesh space, the mesh route
+   (the provider's outbox push, ``send_media_chunk(mesh_fallback=True)``).
 
-A holder whose link does not come up (NAT without TURN, offline, older than
-v_97) is skipped; when none delivers, the caller goes on to the GFS cache.
+The receiver checks the bytes against the content name before storing
+them. The file is waited for at most :data:`DIRECT_FILE_WAIT_S`; a holder
+over its budget for us says so at once (``declined_files``) and the next
+one is asked with no backoff; a holder that sends nothing backs off
+:data:`HOLDER_BACKOFF_S`.
 
-**A file in pieces** (> 8 MiB, v_97 ``MIN_FOR_DIRECT_PIECES``) comes over
-the same link one piece at a time (:meth:`SpaceMediaDirect.fetch_piece`):
-one ``SPACE_MEDIA_WANTED`` with a ``piece`` — its address, the scope and
-the sealed hint a GFS on-demand ask carries — and the holder answers with
-the very sealed piece the GFS cache would hold and its proof
+**A file in pieces** (> 8 MiB, v_97 ``MIN_FOR_DIRECT_PIECES``) comes one
+piece at a time (:meth:`SpaceMediaDirect.fetch_piece`): one
+``SPACE_MEDIA_WANTED`` with a ``piece`` — its address, the scope and the
+sealed hint a GFS on-demand ask carries — and the holder answers with the
+very sealed piece the GFS cache would hold and its proof
 (:meth:`~.space_media_gfs_responder.SpaceMediaGfsResponder
 .find_piece_for_member`: the on-demand rules), as ``SPACE_MEDIA_BLOB``
-chunks on ``fed-media-v1`` only — a holder whose link went down stops,
-it never sends a piece through a relay. The reader checks the piece as the
-GFS does (:func:`~socialhome.domain.gfs_space_media.check_piece`: its
-hash in the manifest, the manifest → the file address → this piece's
-address), then opens it under its piece name; the joined file must hash
-to its content name (``SpaceMediaGfsFetcher``). Pieces already here are
-kept, so a fetch cut short — the link dropped, the reader restarted —
-resumes with only the missing pieces, from a holder or the cache. One
-piece is held in memory while it arrives (≤ 8 MiB; at most
-:data:`MAX_DIRECT_AT_ONCE` at once).
+binary chunks of at most ``HTTPS_CHUNK_BYTES`` in the same order — the
+link, then the web address, then the GFS relay — never a JSON chunk
+(:meth:`FederationService.send_media_direct`). The reader checks the
+piece as the GFS does (:func:`~socialhome.domain.gfs_space_media
+.check_piece`: its hash in the manifest, the manifest → the file address
+→ this piece's address), whichever path it took, then opens it under its
+piece name; the joined file must hash to its content name
+(``SpaceMediaGfsFetcher``). It waits for a piece by its progress, not a
+total deadline (N3): :data:`PIECE_FIRST_CHUNK_WAIT_S` for the first chunk
+(the holder's one describe of the file comes first),
+:data:`PIECE_IDLE_S` between chunks, :data:`PIECE_MAX_S` in all. Pieces
+already here are kept, so a fetch cut short resumes with only the missing
+pieces, from a holder or the cache.
 
-**Bounds.** At most :data:`MAX_DIRECT_AT_ONCE` direct fetches at once and
-one per space; the holder's provider budget (50 files / 32 MiB per
-requester and space per 30 minutes) bounds what one household can pull. A
-link this service opened to a household met through a GFS is closed again
-once idle for :data:`LINK_IDLE_S`, and at most :data:`MAX_SEAT_LINKS` such
-links are kept (the least recently used goes first).
+**Holder bounds** (owner 2026-11-28, decision A): every file and piece
+shipped on request is charged to ONE direct upload budget
+(:class:`~socialhome.federation.sync.space.file_gate.DirectUploadBudget`:
+``[federation] direct_upload_bytes_per_s``, default 6 MiB/s, over a
+10-minute window; one requester at most half of it) BEFORE any work — a
+piece :data:`PIECE_CHARGE_BYTES`, found or not, so a made-up hint costs;
+at most :data:`MAX_PIECE_MISSES` misses (a piece not held) per requester
+per window; :data:`MAX_PIECE_SENDS` pieces found / sent at once,
+:data:`MAX_PIECE_SENDS_PER_REQUESTER` per requester; at most one decline
+per requester per :data:`DECLINE_GAP_S`.
+
+**Reader bounds.** At most :data:`MAX_DIRECT_AT_ONCE` direct fetches at
+once and one per space. A link this service opened to a household met
+through a GFS is closed again once idle for :data:`LINK_IDLE_S` (a
+transfer keeps it busy), and at most ``MAX_SEAT_LINKS`` such links are
+kept (the least recently used goes first).
 
 **Cost.** Per file: one link setup when none is up (a few relayed
-signalling envelopes, ~2–6 KiB through the GFS mailbox), a < 1 KiB request,
-and the file's bytes once, household to household — nothing stored on the
-GFS. A newcomer's 2 GiB gallery from a host: ~2 GiB once over one link,
-paced by the provider budget (32 MiB / 30 min per holder).
+signalling envelopes, ~2–6 KiB through the GFS mailbox), a < 1 KiB
+request, and the file's bytes once, household to household — nothing
+stored on the GFS. A 200 MiB file from one holder at the default rate:
+25 pieces, one requester's share is 3 MiB/s → ≈ 70 s (the link's speed
+when lower); a newcomer's 2 GiB gallery ≈ 12 min from one holder. Busy:
+a holder serves 4 pieces at once (2 per requester) within 6 MiB/s for
+everyone — the 10th requester at once is declined and asks the next
+holder or the cache.
 """
 
 from __future__ import annotations
@@ -71,6 +91,7 @@ import asyncio
 import logging
 import pathlib
 import time
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Protocol
 
 import aiofiles.os
@@ -84,8 +105,9 @@ from ..domain.gfs_space_media import (
     PieceProof,
     check_piece,
 )
-from ..domain.media_chunking import split_into_chunks
+from ..domain.media_chunking import HTTPS_CHUNK_BYTES, split_into_chunks
 from ..federation.host_equivalence import acting_hosts
+from ..federation.web_address import WEB_ADDRESS_FIELD
 from ..moment_public_media import MAX_BLOB_BYTES, is_blob_id
 from .inbound_media_store import media_file_path, parse_chunk_meta, remove_quietly
 
@@ -99,44 +121,55 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: How long a link may take to come up, and the file to arrive over it.
+#: How long a link may take to come up before the request goes anyway
+#: (the answer then takes the web address or the relay).
 DIRECT_LINK_WAIT_S: float = 20.0
+#: How long a whole file (≤ 8 MiB) may take to arrive.
 DIRECT_FILE_WAIT_S: float = 120.0
-DIRECT_POLL_S: float = 0.5
+DIRECT_POLL_S: float = 0.2
 #: Holders asked per file, direct fetches at once (one per space).
 MAX_DIRECT_HOLDERS: int = 3
 MAX_DIRECT_AT_ONCE: int = 2
 #: A holder that delivered nothing is not asked again for this long
 #: (Fable A6: a dead or silent holder costs one wait, not one per file).
 HOLDER_BACKOFF_S: float = 900.0
-#: What one holder ships one requester per space and window (the
-#: ``SPACE_MEDIA_WANTED`` provider's budget, ``SpaceFileBudget``): past it
-#: the holder drops the request unanswered, so it is not asked.
-HOLDER_FILES_PER_WINDOW: int = 50
-HOLDER_BYTES_PER_WINDOW: int = 32 * 1024 * 1024
-HOLDER_WINDOW_S: float = 1800.0
 MAX_TRACKED_HOLDERS: int = 4096
 #: A direct link with a household met through a GFS is closed once idle
 #: this long (``FederationService.reap_seat_links``; at most
 #: ``MAX_SEAT_LINKS`` kept, either side).
 LINK_IDLE_S: float = 600.0
-#: A file in pieces: how long one piece may take to arrive over the link.
-DIRECT_PIECE_WAIT_S: float = 60.0
+#: A piece: the first chunk may take this long (the holder may describe the
+#: whole file first — one pass, ≈ 2–4 s for 200 MiB on a Raspberry Pi) …
+PIECE_FIRST_CHUNK_WAIT_S: float = 60.0
+#: … then at most this long between chunks …
+PIECE_IDLE_S: float = 30.0
+#: … and this long in all (N3: progress, not a total deadline, decides).
+PIECE_MAX_S: float = 300.0
 #: Pieces this household finds and sends at once as a holder — in all, and
-#: per requester (Fable I2: each find may seal the piece, or describe the
-#: whole file once; each piece ≤ 8 MiB held). Past either, a request is
-#: declined before any work.
-MAX_PIECE_SENDS: int = 2
-MAX_PIECE_SENDS_PER_REQUESTER: int = 1
-#: What one piece request costs the (requester, space) budget — the SAME
-#: number on both sides (Fable I3): the holder charges it before any work,
-#: found or not (Fable I2), and the reader counts it per ask.
+#: per requester (a reader runs up to 2 direct fetches, in two spaces).
+#: Past either, a request is declined before any work.
+MAX_PIECE_SENDS: int = 4
+MAX_PIECE_SENDS_PER_REQUESTER: int = 2
+#: What one piece request costs the requester's direct upload budget,
+#: charged before any work, found or not (Fable I2).
 PIECE_CHARGE_BYTES: int = PIECE_BYTES
-#: How long one chunk of a piece may wait for room on the link's media
-#: channel before the holder stops (never another path — Fable I1).
+#: Pieces a requester may ask for that this household does not hold
+#: (made-up or stale hints) per :data:`MISS_WINDOW_S`; past it, declined
+#: before any work.
+MAX_PIECE_MISSES: int = 16
+MISS_WINDOW_S: float = 600.0
+#: At most one decline to a requester per this many seconds (N5): a busy
+#: holder never spends a send per refused request.
+DECLINE_GAP_S: float = 5.0
+#: How long one chunk may wait for room on the link's media channel before
+#: it goes on to the web address / the relay.
 PIECE_ROOM_WAIT_S: float = 30.0
 #: The ``SPACE_MEDIA_WANTED`` / ``SPACE_MEDIA_BLOB`` field naming a piece.
 PIECE_FIELD: str = "piece"
+#: The ``SPACE_MEDIA_BLOB`` field naming files declined for now.
+DECLINED_FILES_FIELD: str = "declined_files"
+#: Most names one decline carries (a request names at most 50).
+MAX_DECLINED_NAMES: int = 50
 _MAX_PROOF_CHARS: int = 8192
 
 
@@ -151,13 +184,11 @@ class _Federation(Protocol):
 
     async def open_direct_link(self, instance_id: str, *, timeout_s: float) -> bool: ...
 
-    def direct_link_up(self, instance_id: str) -> bool: ...
-
     async def peer_supports(self, instance_id: str, *, min_version: int) -> bool: ...
 
     def media_chunk_bytes(self, instance_id: str, *, file_size_bytes: int) -> int: ...
 
-    async def send_media_on_link(
+    async def send_media_direct(
         self,
         *,
         to_instance_id: str,
@@ -176,6 +207,10 @@ class _Federation(Protocol):
         payload: dict,
         space_id: str | None = None,
     ) -> _Result: ...
+
+    async def own_web_address(self, instance_id: str) -> str | None: ...
+
+    async def note_web_address(self, instance_id: str, url: object) -> bool: ...
 
 
 class _Charge(Protocol):
@@ -202,6 +237,7 @@ class _PieceWait:
         "count",
         "declined",
         "done",
+        "progress",
         "proof",
         "scope",
         "scope_id",
@@ -214,6 +250,8 @@ class _PieceWait:
         self.count = 0
         self.chunks: dict[int, bytes] = {}
         self.done = asyncio.Event()
+        #: Set on every accepted chunk (N3: the wait follows progress).
+        self.progress = asyncio.Event()
         #: The checked sealed piece; ``None`` when refused or not here.
         self.blob: bytes | None = None
         #: The holder said it will not send it now (busy, its budget for us
@@ -243,14 +281,17 @@ async def shares_a_seated_space(
 
 
 class SpaceMediaDirect:
-    """Fetch one file of a space from a household that holds it."""
+    """Fetch one file of a space from a household that holds it — and, as
+    a holder, answer such requests for pieces."""
 
     __slots__ = (
-        "_asked",
+        "_declined_at",
         "_dir",
         "_failed",
         "_fed",
+        "_file_waits",
         "_finder",
+        "_misses",
         "_running",
         "_seats",
         "_sem",
@@ -277,8 +318,8 @@ class SpaceMediaDirect:
         self._running: dict[str, asyncio.Lock] = {}
         #: holder → monotonic time until which it is not asked (A6).
         self._failed: dict[str, float] = {}
-        #: (holder, space) → (window start, files, bytes) asked of it.
-        self._asked: dict[tuple[str, str], tuple[float, int, int]] = {}
+        #: (holder, file name) → set when the holder declined it for now.
+        self._file_waits: dict[tuple[str, str], asyncio.Event] = {}
         #: (holder, piece address) → the piece being received from it.
         self._waits: dict[tuple[str, str], _PieceWait] = {}
         #: Holder side: finds a piece by the on-demand rules (the responder).
@@ -287,14 +328,18 @@ class SpaceMediaDirect:
         self._sends: set[asyncio.Task] = set()
         #: Holder side: requester → pieces being found or sent for it.
         self._serving: dict[str, int] = {}
+        #: Holder side: requester → [window start, pieces not held].
+        self._misses: OrderedDict[str, list[float]] = OrderedDict()
+        #: Holder side: requester → monotonic time of its last decline.
+        self._declined_at: OrderedDict[str, float] = OrderedDict()
 
     def attach_finder(self, finder: _PieceFinder) -> None:
         """The holder side's piece finder (``SpaceMediaGfsResponder``)."""
         self._finder = finder
 
     async def fetch(self, ref: SpaceMediaRef) -> bool:
-        """Whether *ref*'s file is here now, fetched from a holder over a
-        direct link. Never raises."""
+        """Whether *ref*'s file is here now, fetched directly from a
+        holder. Never raises."""
         path = media_file_path(self._dir, ref.local_name)
         if path is None or not is_space_content_media_name(ref.local_name):
             return False  # asked by its content name only
@@ -347,85 +392,92 @@ class SpaceMediaDirect:
                 out.append(iid)
         return out
 
-    def _may_ask(self, holder: str, space_id: str, size: int) -> bool:
-        """Not a holder that just failed, nor one whose budget for us in
-        this space is spent (it would drop the request unanswered)."""
-        now = time.monotonic()
-        if self._failed.get(holder, 0.0) > now:
-            return False
-        start, files, used = self._asked.get((holder, space_id), (now, 0, 0))
-        if now - start > HOLDER_WINDOW_S:
-            return True
-        return (
-            files < HOLDER_FILES_PER_WINDOW
-            and used + max(size, 0) <= HOLDER_BYTES_PER_WINDOW
-        )
-
-    def _count_ask(self, holder: str, space_id: str, size: int) -> None:
-        now = time.monotonic()
-        key = (holder, space_id)
-        start, files, used = self._asked.get(key, (now, 0, 0))
-        if now - start > HOLDER_WINDOW_S:
-            start, files, used = now, 0, 0
-        self._asked[key] = (start, files + 1, used + max(size, 0))
-        while len(self._asked) > MAX_TRACKED_HOLDERS:
-            self._asked.pop(next(iter(self._asked)))
+    def _may_ask(self, holder: str) -> bool:
+        """Not a holder that just failed. Its budget for us is the holder's
+        own (its uplink, ``direct_upload_bytes_per_s``): a holder over it
+        declines at once, so nothing is mirrored here."""
+        return self._failed.get(holder, 0.0) <= time.monotonic()
 
     def _fail(self, holder: str) -> None:
         self._failed[holder] = time.monotonic() + HOLDER_BACKOFF_S
         while len(self._failed) > MAX_TRACKED_HOLDERS:
             self._failed.pop(next(iter(self._failed)))
 
-    def _skipped(self, holder: str, ref: SpaceMediaRef, size: int) -> bool:
+    def _skipped(self, holder: str, ref: SpaceMediaRef) -> bool:
         """Whether *holder* is not asked now — logged, so a fetch that
         asked nobody can be told from one nobody answered."""
-        if self._may_ask(holder, ref.space_id, size):
+        if self._may_ask(holder):
             return False
         log.info(
-            "space media %s: %s skipped (backed off, or its budget for us is spent)",
+            "space media %s: %s skipped (backed off after delivering nothing)",
             ref.local_name,
             holder,
         )
         return True
 
-    async def _from(self, holder: str, ref: SpaceMediaRef, path: pathlib.Path) -> bool:
-        if self._skipped(holder, ref, ref.size):
-            return False
+    async def _prepare(self, holder: str, ref: SpaceMediaRef) -> dict:
+        """Before a request: a direct link if one comes up within
+        :data:`DIRECT_LINK_WAIT_S` (else the answer takes the web address
+        or the relay — never a reason to skip the holder, decision B), and
+        our own web address for a household met through a GFS (decision
+        C). The fields the request carries for it."""
         if not await self._fed.open_direct_link(holder, timeout_s=DIRECT_LINK_WAIT_S):
             log.info(
-                "space media %s: no direct link to %s — next holder",
+                "space media %s: no direct link to %s — its answer takes the "
+                "web address or the relay",
                 ref.local_name,
                 holder,
             )
-            self._fail(holder)
+        address = await self._fed.own_web_address(holder)
+        return {WEB_ADDRESS_FIELD: address} if address else {}
+
+    async def _from(self, holder: str, ref: SpaceMediaRef, path: pathlib.Path) -> bool:
+        if self._skipped(holder, ref):
             return False
-        self._count_ask(holder, ref.space_id, ref.size)
-        result = await self._fed.send_event(
-            to_instance_id=holder,
-            event_type=FederationEventType.SPACE_MEDIA_WANTED,
-            payload={
-                "space_id": ref.space_id,
-                "files": [{"item": ref.item_id, "name": ref.local_name}],
-            },
-            space_id=ref.space_id,
-        )
-        if not result.ok:
-            self._fail(holder)
-            return False
-        deadline = time.monotonic() + DIRECT_FILE_WAIT_S
-        while time.monotonic() < deadline:
-            if await aiofiles.os.path.isfile(path):
-                if not await self._fits(ref, path):
+        extra = await self._prepare(holder, ref)
+        key = (holder, ref.local_name)
+        declined = self._file_waits[key] = asyncio.Event()
+        try:
+            result = await self._fed.send_event(
+                to_instance_id=holder,
+                event_type=FederationEventType.SPACE_MEDIA_WANTED,
+                payload={
+                    "space_id": ref.space_id,
+                    "files": [{"item": ref.item_id, "name": ref.local_name}],
+                    **extra,
+                },
+                space_id=ref.space_id,
+            )
+            if not result.ok:
+                self._fail(holder)
+                return False
+            deadline = time.monotonic() + DIRECT_FILE_WAIT_S
+            while time.monotonic() < deadline:
+                if await aiofiles.os.path.isfile(path):
+                    if not await self._fits(ref, path):
+                        return False
+                    log.info(
+                        "space media %s (%s of %s): fetched directly from %s",
+                        ref.local_name,
+                        ref.filename,
+                        ref.item_id,
+                        holder,
+                    )
+                    return True
+                if declined.is_set():
+                    log.info(
+                        "space media %s: %s declined it for now — next holder",
+                        ref.local_name,
+                        holder,
+                    )
                     return False
-                log.info(
-                    "space media %s (%s of %s): fetched directly from %s",
-                    ref.local_name,
-                    ref.filename,
-                    ref.item_id,
-                    holder,
-                )
-                return True
-            await asyncio.sleep(DIRECT_POLL_S)
+                try:
+                    await asyncio.wait_for(declined.wait(), DIRECT_POLL_S)
+                except TimeoutError:
+                    pass
+        finally:
+            if self._file_waits.get(key) is declined:
+                del self._file_waits[key]
         log.info(
             "space media %s: %s did not deliver it in %.0f s",
             ref.local_name,
@@ -440,11 +492,11 @@ class SpaceMediaDirect:
     async def fetch_piece(
         self, ref: SpaceMediaRef, *, address: str, scope_id: str, hint: dict
     ) -> bytes | None:
-        """The sealed piece at *address* of *ref*'s file, from a holder over
-        a direct link and checked against the file's address — ``None`` when
-        no holder delivers it (the caller goes on to the GFS cache). *hint*
-        is the sealed locator naming the piece (as a GFS on-demand ask
-        carries). Never raises."""
+        """The sealed piece at *address* of *ref*'s file, from a holder and
+        checked against the file's address — ``None`` when no holder
+        delivers it (the caller goes on to the GFS cache). *hint* is the
+        sealed locator naming the piece (as a GFS on-demand ask carries).
+        Never raises."""
         try:
             holders = await self._holders(ref)
         except Exception:
@@ -476,21 +528,13 @@ class SpaceMediaDirect:
         scope_id: str,
         hint: dict,
     ) -> bytes | None:
-        if self._skipped(holder, ref, PIECE_CHARGE_BYTES):
+        if self._skipped(holder, ref):
             return None
         if not await self._fed.peer_supports(
             holder, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES
         ):
             return None  # an older holder answers no piece: not a failure
-        if not await self._fed.open_direct_link(holder, timeout_s=DIRECT_LINK_WAIT_S):
-            log.info(
-                "space media %s: no direct link to %s — next holder",
-                ref.local_name,
-                holder,
-            )
-            self._fail(holder)
-            return None
-        self._count_ask(holder, ref.space_id, PIECE_CHARGE_BYTES)
+        extra = await self._prepare(holder, ref)
         key = (holder, address)
         wait = _PieceWait(ref.scope, scope_id)
         self._waits[key] = wait
@@ -506,20 +550,17 @@ class SpaceMediaDirect:
                         "scope_id": scope_id,
                         "hint": hint,
                     },
+                    **extra,
                 },
                 space_id=ref.space_id,
             )
-            if result.ok:
-                try:
-                    await asyncio.wait_for(wait.done.wait(), DIRECT_PIECE_WAIT_S)
-                except TimeoutError:
-                    log.info(
-                        "space media %s: %s did not deliver piece %s in %.0f s",
-                        ref.local_name,
-                        holder,
-                        address[:12],
-                        DIRECT_PIECE_WAIT_S,
-                    )
+            if result.ok and not await self._piece_arrives(wait):
+                log.info(
+                    "space media %s: %s stopped sending piece %s",
+                    ref.local_name,
+                    holder,
+                    address[:12],
+                )
         finally:
             self._waits.pop(key, None)
         if wait.declined:
@@ -543,12 +584,50 @@ class SpaceMediaDirect:
         )
         return wait.blob
 
+    @staticmethod
+    async def _piece_arrives(wait: _PieceWait) -> bool:
+        """Wait for *wait* by its progress (N3): the first chunk within
+        :data:`PIECE_FIRST_CHUNK_WAIT_S`, every next one within
+        :data:`PIECE_IDLE_S`, all of it within :data:`PIECE_MAX_S`.
+        ``False`` when it stalled or ran out of time."""
+        end = time.monotonic() + PIECE_MAX_S
+        idle = PIECE_FIRST_CHUNK_WAIT_S
+        while not wait.done.is_set():
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            wait.progress.clear()
+            done = asyncio.ensure_future(wait.done.wait())
+            moved = asyncio.ensure_future(wait.progress.wait())
+            try:
+                finished, _pending = await asyncio.wait(
+                    {done, moved},
+                    timeout=min(idle, left),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                done.cancel()
+                moved.cancel()
+            if not finished:
+                return False
+            idle = PIECE_IDLE_S
+        return True
+
     async def on_piece_chunk(self, event: FederationEvent) -> None:
-        """A ``SPACE_MEDIA_BLOB`` chunk of a piece (registered beside the
-        file handler, which ignores it: it names no file). Taken only from
-        the holder it was asked of, for the piece asked; the joined piece
+        """A ``SPACE_MEDIA_BLOB`` answer of a direct exchange (registered
+        beside the file handler, which ignores it: it names no file) — a
+        chunk of a piece, a piece declined, or files declined. Taken only
+        from the holder it was asked of, for what was asked; a joined piece
         must pass the GFS's own check before anyone sees it."""
         payload = event.payload if isinstance(event.payload, dict) else {}
+        names = payload.get(DECLINED_FILES_FIELD)
+        if isinstance(names, list):
+            for name in names[:MAX_DECLINED_NAMES]:
+                if isinstance(name, str):
+                    flag = self._file_waits.get((event.from_instance, name))
+                    if flag is not None:
+                        flag.set()
+            return
         piece = payload.get(PIECE_FIELD)
         if not isinstance(piece, dict):
             return  # an ordinary file's chunk
@@ -602,6 +681,7 @@ class SpaceMediaDirect:
             wait.done.set()
             return
         wait.chunks[index] = raw
+        wait.progress.set()
         if len(wait.chunks) < wait.count:
             return
         blob = b"".join(wait.chunks[i] for i in range(wait.count))
@@ -626,31 +706,36 @@ class SpaceMediaDirect:
             check_piece, wait.scope, wait.scope_id, address, blob, proof
         )
 
-    # ── A file in pieces: the holder (v_97) ──────────────────────────────
+    # ── The holder (v_97) ────────────────────────────────────────────────
+
+    async def note_web_address(self, requester: str, url: object) -> None:
+        """Keep the web address *requester* announced for itself in its
+        request (decision C; the federation service keeps it for a seat
+        only, guarded). Never raises."""
+        if url is None:
+            return
+        try:
+            await self._fed.note_web_address(requester, url)
+        except Exception:
+            log.info("web address of %s not kept", requester, exc_info=True)
 
     def serve_piece(
         self, requester: str, space_id: str, piece: object, *, charge: _Charge
     ) -> bool:
         """Answer a ``piece`` request of *requester* — a household seated in
-        *space_id* (the provider checked the seat) — over the direct link it
-        asked on: whether the piece is being found and sent (in the
-        background). Before any work (Fable I2, M4): the link must be up,
-        a slot free (:data:`MAX_PIECE_SENDS`, one per requester) and
-        :data:`PIECE_CHARGE_BYTES` charged to the (requester, space) budget
-        by *charge* — found or not, so made-up requests are paid for. A busy
-        or over-budget holder declines at once (the reader asks the next)."""
+        *space_id* (the provider checked the seat): whether the piece is
+        being found and sent (in the background). Before any work (Fable
+        I2): a slot free (:data:`MAX_PIECE_SENDS`,
+        :data:`MAX_PIECE_SENDS_PER_REQUESTER`), the requester's misses
+        under :data:`MAX_PIECE_MISSES`, and :data:`PIECE_CHARGE_BYTES`
+        charged to the direct upload budget by *charge* — found or not, so
+        made-up requests are paid for. A busy or over-budget holder
+        declines at once (the reader asks the next)."""
         address = piece.get("blob") if isinstance(piece, dict) else None
         if self._finder is None or not is_blob_id(address):
             log.info("space media piece from %s: malformed — dropped", requester)
             return False
         address = str(address)
-        if not self._fed.direct_link_up(requester):
-            log.info(
-                "space media piece %s from %s: asked without a direct link — dropped",
-                address[:12],
-                requester,
-            )
-            return False
         if (
             sum(self._serving.values()) >= MAX_PIECE_SENDS
             or self._serving.get(requester, 0) >= MAX_PIECE_SENDS_PER_REQUESTER
@@ -658,19 +743,51 @@ class SpaceMediaDirect:
             log.info(
                 "space media piece %s from %s: busy — declined", address[:12], requester
             )
-            self._spawn(self._decline(requester, space_id, address))
+            self._decline(
+                requester, space_id, {PIECE_FIELD: {"blob": address, "declined": True}}
+            )
             return False
-        if not charge(PIECE_CHARGE_BYTES):
+        if self._missed_too_often(requester) or not charge(PIECE_CHARGE_BYTES):
             log.info(
                 "space media piece %s from %s: over the budget — declined",
                 address[:12],
                 requester,
             )
-            self._spawn(self._decline(requester, space_id, address))
+            self._decline(
+                requester, space_id, {PIECE_FIELD: {"blob": address, "declined": True}}
+            )
             return False
         self._serving[requester] = self._serving.get(requester, 0) + 1
         self._spawn(self._serve(requester, space_id, address, piece))
         return True
+
+    def decline_files(self, requester: str, space_id: str, names: list[str]) -> None:
+        """Tell *requester* these asked-for files are not coming now (the
+        direct upload budget for it is spent): it asks the next holder at
+        once instead of waiting out the file (decision A). v_97 requesters
+        only; at most one decline per :data:`DECLINE_GAP_S`."""
+        names = [n for n in names if isinstance(n, str)][:MAX_DECLINED_NAMES]
+        if names:
+            self._decline(
+                requester, space_id, {DECLINED_FILES_FIELD: names}, needs_v97=True
+            )
+
+    def _missed_too_often(self, requester: str) -> bool:
+        window = self._misses.get(requester)
+        if window is None or time.monotonic() - window[0] >= MISS_WINDOW_S:
+            return False
+        return window[1] >= MAX_PIECE_MISSES
+
+    def _note_miss(self, requester: str) -> None:
+        now = time.monotonic()
+        window = self._misses.get(requester)
+        if window is None or now - window[0] >= MISS_WINDOW_S:
+            window = [now, 0.0]
+        window[1] += 1
+        self._misses[requester] = window
+        self._misses.move_to_end(requester)
+        while len(self._misses) > MAX_TRACKED_HOLDERS:
+            self._misses.popitem(last=False)
 
     def _spawn(self, coro: Coroutine[object, object, None]) -> None:
         task = asyncio.create_task(coro)
@@ -688,7 +805,12 @@ class SpaceMediaDirect:
                     address[:12],
                     requester,
                 )
-                await self._decline(requester, space_id, address)
+                self._note_miss(requester)
+                self._decline(
+                    requester,
+                    space_id,
+                    {PIECE_FIELD: {"blob": address, "declined": True}},
+                )
                 return
             await self._send_piece(requester, space_id, *found)
         finally:
@@ -726,41 +848,65 @@ class SpaceMediaDirect:
             return None
         return str(address), found[0], found[1]
 
-    async def _decline(self, requester: str, space_id: str, address: str) -> None:
-        """Tell *requester* this piece is not coming now (M1): a few bytes,
-        no file name, nothing of the piece — so it asks the next holder
-        instead of waiting it out and backing us off."""
+    def _decline(
+        self,
+        requester: str,
+        space_id: str,
+        fields: dict,
+        *,
+        needs_v97: bool = False,
+    ) -> None:
+        """Tell *requester* something it asked for is not coming now (M1):
+        a few bytes, nothing of the file — at most one per
+        :data:`DECLINE_GAP_S` per requester (N5); the rest are dropped (the
+        reader's wait covers them)."""
+        now = time.monotonic()
+        if now - self._declined_at.get(requester, -DECLINE_GAP_S) < DECLINE_GAP_S:
+            return
+        self._declined_at[requester] = now
+        self._declined_at.move_to_end(requester)
+        while len(self._declined_at) > MAX_TRACKED_HOLDERS:
+            self._declined_at.popitem(last=False)
+        self._spawn(self._send_decline(requester, space_id, fields, needs_v97))
+
+    async def _send_decline(
+        self, requester: str, space_id: str, fields: dict, needs_v97: bool
+    ) -> None:
         try:
+            if needs_v97 and not await self._fed.peer_supports(
+                requester, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES
+            ):
+                return
             await self._fed.send_event(
                 to_instance_id=requester,
                 event_type=FederationEventType.SPACE_MEDIA_BLOB,
-                payload={
-                    "space_id": space_id,
-                    PIECE_FIELD: {"blob": address, "declined": True},
-                },
+                payload={"space_id": space_id, **fields},
                 space_id=space_id,
             )
         except Exception:
-            log.info(
-                "space media piece decline to %s not sent", requester, exc_info=True
-            )
+            log.info("space media decline to %s not sent", requester, exc_info=True)
 
     async def _send_piece(
         self, requester: str, space_id: str, address: str, blob: bytes, proof: str
     ) -> None:
-        """The piece as ``SPACE_MEDIA_BLOB`` chunks over the link's media
-        channel ONLY (Fable I1): each chunk waits for room there
-        (:data:`PIECE_ROOM_WAIT_S`); a link that drops or stays full stops
-        the send — never the HTTPS inbox, the GFS relay or JSON."""
+        """The piece as binary ``SPACE_MEDIA_BLOB`` chunks in the owner's
+        order — the link (waiting up to :data:`PIECE_ROOM_WAIT_S` for room),
+        the requester's web address, the GFS relay — never a JSON chunk
+        (``FederationService.send_media_direct``). Each chunk is at most
+        ``HTTPS_CHUNK_BYTES``, so every leg can carry it (N7). A chunk no
+        leg takes stops the send (the reader asks the next holder)."""
         try:
             common = {
                 "space_id": space_id,
                 PIECE_FIELD: {"blob": address, "proof": proof},
                 "file_size_bytes": len(blob),
             }
-            size = self._fed.media_chunk_bytes(requester, file_size_bytes=len(blob))
+            size = min(
+                self._fed.media_chunk_bytes(requester, file_size_bytes=len(blob)),
+                HTTPS_CHUNK_BYTES,
+            )
             for seq, raw in split_into_chunks(blob, size):
-                if not await self._fed.send_media_on_link(
+                if not await self._fed.send_media_direct(
                     to_instance_id=requester,
                     event_type=FederationEventType.SPACE_MEDIA_BLOB,
                     payload={**common, **seq},
@@ -769,8 +915,7 @@ class SpaceMediaDirect:
                     timeout_s=PIECE_ROOM_WAIT_S,
                 ):
                     log.info(
-                        "space media piece %s: the link to %s is down or full"
-                        " — stopped",
+                        "space media piece %s: no path to %s took a chunk — stopped",
                         address[:12],
                         requester,
                     )
@@ -861,16 +1006,21 @@ class SeatLinkReaper:
 
 
 __all__ = [
+    "DECLINED_FILES_FIELD",
+    "DECLINE_GAP_S",
     "DIRECT_FILE_WAIT_S",
     "DIRECT_LINK_WAIT_S",
-    "DIRECT_PIECE_WAIT_S",
     "LINK_IDLE_S",
     "MAX_DIRECT_AT_ONCE",
     "MAX_DIRECT_HOLDERS",
+    "MAX_PIECE_MISSES",
     "MAX_PIECE_SENDS",
     "MAX_PIECE_SENDS_PER_REQUESTER",
     "PIECE_CHARGE_BYTES",
     "PIECE_FIELD",
+    "PIECE_FIRST_CHUNK_WAIT_S",
+    "PIECE_IDLE_S",
+    "PIECE_MAX_S",
     "PIECE_ROOM_WAIT_S",
     "REAP_INTERVAL_S",
     "SeatLinkReaper",

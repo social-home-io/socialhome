@@ -38,7 +38,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import aiolibdatachannel as rtc
@@ -74,6 +74,7 @@ from .media_envelope import (
     encode_media_body,
 )
 from .media_https_backoff import MediaPostResult
+from .web_address import WEB_ADDRESS_TIMEOUT_S, WebAddressSession, check_web_address
 
 if TYPE_CHECKING:
     from ..infrastructure.event_bus import EventBus
@@ -1691,6 +1692,9 @@ class _RtcPeer:
         self._app_channel = None
         self._app_open.clear()
         self._app_buf.clear()
+        # N8: the link this PC carried is gone — say so, so the next open
+        # (the replacing PC's) is announced again.
+        self._announce_down()
         # Wake any coroutines parked in ``add_ice_candidate`` on the OLD
         # event before swapping in a fresh one. Without this they sit on
         # the old (never-set) event until the 30-second buffer timeout
@@ -1735,12 +1739,13 @@ class _RtcPeer:
         self._app_channel = None
         self._app_open.clear()
         self._app_buf.clear()
-        if (
-            announce
-            and self._published_open
-            and self._bus is not None
-            and self._loop is not None
-        ):
+        if announce:
+            self._announce_down()
+
+    def _announce_down(self) -> None:
+        """Publish ``PeerTransportChanged(transport='https')`` once after an
+        announced open (``close`` and ``_close_pc``)."""
+        if self._published_open and self._bus is not None and self._loop is not None:
             self._published_open = False
             # Stash the task on the instance so asyncio doesn't garbage-
             # collect it before the publish coro runs. ``create_task``
@@ -1874,6 +1879,7 @@ class FederationTransport:
         "_ice_servers",
         "_inbound_handler",
         "_inbound_tasks",
+        "_last_replace_at",
         "_last_retire_at",
         "_last_spent_rebuild_at",
         "_lock",
@@ -1882,12 +1888,15 @@ class FederationTransport:
         "_own_instance_id",
         "_peers",
         "_relay_rr",
+        "_rtc_enabled",
         "_rtc_failure_count",
         "_rtc_jitter",
         "_rtc_retry_backoff_base_s",
         "_rtc_retry_backoff_max_s",
         "_rtc_suppressed_until",
         "_signaling_send",
+        "_web_inbox",
+        "_web_session",
     )
 
     def __init__(
@@ -1911,9 +1920,26 @@ class FederationTransport:
         rtc_retry_backoff_max_s: float = RTC_RETRY_BACKOFF_MAX_S,
         ice_prime_timeout_s: float = ICE_PRIME_TIMEOUT_S,
         rng: Callable[[], float] | None = None,
+        rtc_enabled: bool = True,
     ) -> None:
         self._own_instance_id = own_instance_id
         self._https_inbox = https_inbox
+        #: ``[federation] webrtc`` (owner 2026-11-28, decision D). ``False``
+        #: — an operator behind a network that blocks WebRTC, or the
+        #: federation demo's fallback steps: never dial, never answer an
+        #: OFFER, never park an ICE candidate. Every envelope and media
+        #: chunk then goes over the HTTPS inbox or the GFS relay.
+        self._rtc_enabled = rtc_enabled
+        #: Owner 2026-11-28 (decision C): POSTs to a web address a household
+        #: met through a GFS announced go through their own client, whose
+        #: resolver refuses any non-public address at every connection.
+        self._web_session = WebAddressSession()
+        self._web_inbox = HttpsInboxTransport(
+            self._web_session.get, timeout_s=WEB_ADDRESS_TIMEOUT_S
+        )
+        #: instance → monotonic time an OFFER last replaced its open link
+        #: (N1): at most one per rebuild floor.
+        self._last_replace_at: dict[str, float] = {}
         #: Third transport tier — the connection-server envelope relay,
         #: the ONLY way to reach a household seated from an invite link
         #: (:data:`InstanceSource.SPACE_SESSION`): that pair deliberately
@@ -2555,6 +2581,7 @@ class FederationTransport:
         instance: RemoteInstance,
         header_dict: dict,
         payload_bytes: bytes,
+        web_address: str | None = None,
     ) -> MediaPostResult:
         """Deliver one binary media body to the peer's inbox URL over HTTPS
         (proto v_81) — the frame :meth:`send_media` puts on the channel (the
@@ -2569,14 +2596,29 @@ class FederationTransport:
 
         Like :meth:`send`, a peer with no PeerConnection gets the lazy
         handshake kicked (within its backoff), so media-only traffic still
-        brings up ``fed-media-v1`` for the next chunks."""
+        brings up ``fed-media-v1`` for the next chunks.
+
+        *web_address* (decision C): the address a household met through a
+        GFS announced for itself — checked again here and POSTed through
+        the guarded client (public addresses only, at every connection);
+        no handshake is kicked for it (a seat's link is opened only through
+        its gate, ``FederationService.open_direct_link``)."""
+        body = encode_media_body(header_dict, payload_bytes)
+        if len(body) > media_framing.HTTPS_MEDIA_MAX_BODY_BYTES:
+            return MediaPostResult(ok=False, status_code=413)
+        if web_address is not None:
+            try:
+                check_web_address(web_address)
+            except ValueError:
+                return MediaPostResult(ok=False, status_code=None)
+            return await self._web_inbox.send_media(
+                instance=replace(instance, remote_inbox_url=web_address),
+                body=body,
+            )
         if self._peers.get(instance.id) is None and not self._rtc_suppressed(
             instance.id
         ):
             await self._ensure_handshake(instance)
-        body = encode_media_body(header_dict, payload_bytes)
-        if len(body) > media_framing.HTTPS_MEDIA_MAX_BODY_BYTES:
-            return MediaPostResult(ok=False, status_code=413)
         return await self._https_inbox.send_media(instance=instance, body=body)
 
     async def relay_media_ready(self, instance: RemoteInstance) -> bool:
@@ -2922,7 +2964,23 @@ class FederationTransport:
         from_instance: str,
         payload: dict,
     ) -> None:
-        """Handle a ``FEDERATION_RTC_OFFER`` from a paired peer."""
+        """Handle a ``FEDERATION_RTC_OFFER`` from a paired peer.
+
+        N1: an OFFER on a link that is OPEN replaces it (the other side
+        restarted and dials again) at most once per rebuild floor — a
+        stale OFFER still queued, a reordered glare OFFER or a flood can
+        never keep tearing a live link down."""
+        live = self._peers.get(from_instance)
+        if live is not None and live.is_ready and not live.is_spent:
+            if self._within_floor(self._last_replace_at, from_instance):
+                log.info(
+                    "fed RTC peer %s: an OFFER on a live link within %.0f s of "
+                    "the last replacement — ignored",
+                    from_instance,
+                    self._rtc_retry_backoff_base_s,
+                )
+                return
+            self._last_replace_at[from_instance] = time.monotonic()
         peer = await self._answering_peer(from_instance)
         sdp = str(payload.get("sdp") or "")
         if peer is None or not sdp:
@@ -3028,7 +3086,10 @@ class FederationTransport:
         floor), so a remote that keeps opening, closing and re-offering
         cannot make us mint a PeerConnection per OFFER. Inside the floor
         this returns ``None`` and the caller drops the signal; the remote
-        dials again later."""
+        dials again later. With WebRTC off (``[federation] webrtc``) every
+        signal is dropped."""
+        if not self._rtc_enabled:
+            return None
         async with self._lock:
             peer = self._peers.get(from_instance)
             if peer is not None and not peer.is_spent:
@@ -3234,14 +3295,21 @@ class FederationTransport:
         except Exception as exc:  # noqa: BLE001 — defensive on teardown path
             log.debug("fed RTC peer %s close after retire: %s", instance_id, exc)
 
+    @property
+    def rtc_enabled(self) -> bool:
+        """Whether direct WebRTC links are on (``[federation] webrtc``)."""
+        return self._rtc_enabled
+
     def _rtc_suppressed(self, instance_id: str) -> bool:
         """Whether the RTC rebuild for ``instance_id`` is currently
-        suppressed after a FAILED PC. Side effect: prunes the entry
-        from the dict once its TTL has elapsed so the next call
-        runs the normal handshake path. Operator can clear
+        suppressed after a FAILED PC — always, with WebRTC off. Side
+        effect: prunes the entry from the dict once its TTL has elapsed so
+        the next call runs the normal handshake path. Operator can clear
         suppressions in bulk via any :meth:`set_ice_servers` push,
         whether or not the list content actually changed.
         """
+        if not self._rtc_enabled:
+            return True
         until = self._rtc_suppressed_until.get(instance_id)
         if until is None:
             return False
@@ -3297,6 +3365,7 @@ class FederationTransport:
         for peer in list(self._peers.values()):
             peer.close(announce=False)
         self._peers.clear()
+        await self._web_session.close()
         tasks = list(self._inbound_tasks)
         for task in tasks:
             task.cancel()
