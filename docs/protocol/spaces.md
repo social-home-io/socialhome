@@ -1682,7 +1682,10 @@ dropping it:
   heard the re-join yet) keeps its copy. The two times come from different
   clocks; skew only decides whether the copy is archived — the host still
   holds no live seat for the household, streams it nothing and refuses its
-  writes.
+  writes. Only the space's **owner** household answers `removed`: a member
+  asked instead (a sync helper while the host is away) drops the BEGIN
+  silently, because the requester takes a terminal answer from the owner
+  alone.
 - `reason="not_seated"` (migration 0093) — the host has no record of the
   requester at all, or its join is still in flight (a live seat whose
   `space_instances` row has not landed yet, or a merely accepted
@@ -1693,8 +1696,9 @@ dropping it:
   drop the unknown reason.
 
 The `dissolved`/`removed` split is an existence signal: a peer that asks
-about an *existing* space it isn't a member of learns the space exists
-(`removed`) rather than getting silence. That signal is gated behind a
+about an *existing* space it isn't a member of learns from its owner that
+the space exists (`removed`) rather than getting silence; any other
+household stays silent. That signal is gated behind a
 **confirmed, Ed25519-authenticated** peer, an **unguessable** `space_id`
 (`uuid4().hex`, 122-bit) the peer must already hold, and the **5/h
 per-peer+space rate limit** — so it can't be used to enumerate or

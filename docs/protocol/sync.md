@@ -1771,7 +1771,9 @@ drop, so no sync helper uses one for a possibly-unpaired counterpart.
 and `removed` (the requester held a seat that is gone — only tombstoned seat
 rows, none live; carries the newest tombstone's `removed_at`, and a requester
 whose own current join is newer keeps its copy) are terminal and archive the
-requester's copy; `not_seated`
+requester's copy (`removed` only from the space's **owner** household — any
+other household asked drops the BEGIN silently, since the requester takes a
+terminal answer from the owner alone); `not_seated`
 (migration 0093 — no record at all, e.g. a household a delegated admin invited
 before the host's roster learned of it, a restore from an older backup, or a
 join still in flight: a live seat whose household row has not landed, or a

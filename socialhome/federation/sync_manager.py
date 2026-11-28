@@ -1002,7 +1002,7 @@ def new_sync_id() -> str:
 
 
 def make_sync_reject_reason(
-    space_repo, seat_repo, *, own_instance_id: Callable[[], str] | None = None
+    space_repo, seat_repo, *, own_instance_id: Callable[[], str]
 ):
     """The S-1 classifier for a ``SPACE_SYNC_BEGIN`` from a non-member:
 
@@ -1032,10 +1032,7 @@ def make_sync_reject_reason(
             space_id, requester, include_tombstoned=True
         )
         if seats and all(seat.tombstoned for seat in seats):
-            if (
-                own_instance_id is not None
-                and space.owner_instance_id != own_instance_id()
-            ):
+            if space.owner_instance_id != own_instance_id():
                 return None
             # When the newest seat was dropped (migration 0093): a household
             # a delegated admin re-invited since — whose BEGIN beat the

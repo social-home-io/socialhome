@@ -7896,7 +7896,8 @@ class SpaceService(
         found per space. A send that is queued (the household is offline)
         counts as said. One that finds no path at all is logged and the
         removal goes on — nobody can keep a seat by being unreachable; such
-        a household is answered on its next sync (``SPACE_SYNC_REJECTED``).
+        a household is answered on its next sync BEGIN to the owner
+        (``SPACE_SYNC_REJECTED``).
         """
         assert self._federation is not None
         try:

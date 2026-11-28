@@ -488,7 +488,7 @@ async def test_an_honest_admin_with_the_owners_statement_is_trusted(joiner):
 async def test_the_owner_does_not_terminate_a_household_it_never_seated(db):
     spaces = SqliteSpaceRepo(db)
     seats = SqliteSpaceRemoteMemberRepo(db)
-    classify = make_sync_reject_reason(spaces, seats)
+    classify = make_sync_reject_reason(spaces, seats, own_instance_id=lambda: R)
     assert await classify("gone", JOINER) == "dissolved"
     await db.enqueue(
         "INSERT INTO spaces(id, name, owner_instance_id, owner_username,"
@@ -788,7 +788,7 @@ async def test_the_owner_answers_a_never_seated_household_with_its_statement(db)
     mgr = SyncSessionManager(
         MagicMock(),
         check_member=_not_a_member,
-        reject_reason=make_sync_reject_reason(spaces, seats),
+        reject_reason=make_sync_reject_reason(spaces, seats, own_instance_id=lambda: R),
         owner_statement_for=_statement_for,
     )
     decision = await mgr.begin_session(
@@ -823,7 +823,7 @@ async def test_a_join_in_flight_is_never_told_removed(db):
     )
     row = await spaces.get_invitation_by_token("t-acc")
     await spaces.update_invitation_status(row["id"], "accepted")
-    classify = make_sync_reject_reason(spaces, seats)
+    classify = make_sync_reject_reason(spaces, seats, own_instance_id=lambda: R)
     assert await classify(SPACE, JOINER) == SYNC_REJECT_NOT_SEATED
     await seats.add(
         space_id=SPACE,
