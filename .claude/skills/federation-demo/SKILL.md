@@ -817,7 +817,8 @@ space-reaction → space-poll-vote → replay →
 unpair → unpair-offline → gfs-up → gfs-pair → local-community →
 gfs-moment-profile → gfs-highlight-link → gfs-public-pages →
 gfs-moment-late-delete → gfs-join-request → gfs-space-follow →
-gfs-global-channel → gfs-big-file → gfs-follower-comment → gfs-space-bans → members-page-catchup → verify``
+gfs-global-channel → gfs-big-file → gfs-channel-flows → gfs-direct-catchup →
+gfs-direct-files → gfs-direct-pieces → gfs-follower-comment → gfs-space-bans → members-page-catchup → verify``
 in that order. The tail brings the GFS up because ``local-community``'s
 last case (a GFS-only joiner), ``gfs-moment-profile`` and
 ``gfs-highlight-link`` need it; the closing ``verify`` runs the log
@@ -2281,6 +2282,50 @@ piece uploads from the durable queue; no household logs a
 outbox drops the push to v_97 households: ``from the GFS cache — no
 push``); the GFS holds full 8 MiB pieces under the channel scope. Prereq:
 ``gfs-global-channel``. In ``all`` right after it.
+
+### The direct file exchange — one reader's file straight from a holder (owner 2026-11-28)
+
+The owner's routing rule: new content for many readers goes through the GFS
+media cache; a file only one reader wants (a catch-up's old file, the host
+archive's scan, a view the cache missed, a big file) comes over a direct
+WebRTC link from a household that holds it — the paired link, or one opened
+on demand with a household met only through the GFS (its offer / answer /
+ICE as sealed events through the relay). Every step checks the file
+byte-identical and, for each direct case, that the GFS got no on-demand ask
+for it and its media cache holds no new blob (nothing re-uploaded for one
+reader). The reader logs ``fetched directly from <holder>``; a dial logs
+``direct link to <id>: dialling (signalled through the GFS relay)`` or
+``(paired household)``.
+
+```bash
+python .claude/skills/federation-demo/harness.py gfs-direct-catchup   # after gfs-global-channel
+python .claude/skills/federation-demo/harness.py gfs-direct-files     # after gfs-direct-catchup
+python .claude/skills/federation-demo/harness.py gfs-direct-pieces    # after gfs-big-file + gfs-direct-catchup
+python .claude/skills/federation-demo/harness.py gfs-direct-admin     # after members-parity (GFS chain)
+```
+
+- ``gfs-direct-catchup`` — **(1)** a's old gallery file the cache let go
+  reaches the GFS-only follower e from the host a over a GFS-signalled link.
+- ``gfs-direct-files`` (both chains) — b adds two pictures to a's global
+  space. **(5) cache fallback**: a restarts without picture 2 while b is
+  offline; its archive scan finds no link to b and takes the file from the
+  cache. **(2) the delivering household while the host is away**: a down,
+  the cache let picture 1 go, e opens it — no link to a, so e gets it from
+  b. **(5) v_83 stream-through**: a back (still held off by e), b down, the
+  cache let picture 2 go (its last store aged past the 7-day fresh window):
+  e asks the GFS on demand, a streams it through, the GFS stores nothing.
+- ``gfs-direct-pieces`` (GFS chain, and the ``all`` command) — **(4)** the
+  ``gfs-big-file`` video (two 8 MiB pieces): the cache let every piece go,
+  e opens it and asks a for piece after piece over the link (the sealed
+  piece + its proof, checked as the GFS checks it). As soon as the first
+  piece is kept, e is SIGKILLed (the link drops mid-transfer); back up, the
+  next view fetches only the missing piece(s), joins and checks the file.
+  If the transfer already finished before the cut, the step says so.
+- ``gfs-direct-admin`` (GFS chain) — **(3) + (6)**: in the ``members-parity``
+  private space d was seated by the delegated admin b, so b acts as d's
+  host. a adds a picture, a goes offline, the cache lets it go, d opens it:
+  no link to a, so d gets it from b over the link the paired households
+  already hold — d logs no GFS-signalled dial for b.
 
 ### ``gfs-global-channel`` — a global space's members and followers on one channel (v_96, P3)
 

@@ -206,6 +206,11 @@ class _Channels:
         self.gfs_ids = gfs_ids
 
     async def current_grant(self, space_id):
+        # The owner stores no grant (v_97: its seat grant derives from its
+        # seed) — the responder must never rely on a stored one.
+        return None
+
+    async def seat_grant(self, space_id):
         if space_id != SPACE:
             return None
         return SimpleNamespace(channel_id=CHANNEL, gfs_ids=self.gfs_ids)

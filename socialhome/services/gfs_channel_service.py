@@ -1944,7 +1944,7 @@ class GfsChannelService:
 
     # ── Seats (identified, like a follower) ──────────────────────────────
 
-    async def _seat_grant(self, space_id: str) -> GfsChannelGrant | None:
+    async def seat_grant(self, space_id: str) -> GfsChannelGrant | None:
         """The grant we take our seat with: our stored one, or — the OWNER,
         which holds none (v_97, owner sign-off 3: the owner takes a seat in
         its own GFS space like every member) — the publisher grant it
@@ -1975,14 +1975,14 @@ class GfsChannelService:
 
     async def subscribe(self, space_id: str, *, only: str | None = None) -> int:
         """Take our fan-out seat on the channel's servers with the current
-        grant's pass (the owner's: :meth:`_seat_grant`). Fail-soft per
+        grant's pass (the owner's: :meth:`seat_grant`). Fail-soft per
         server. Returns how many accepted."""
         space = await self._spaces.get(space_id)
         if space is None or not channel_on(space):
             # Defence in depth: never a seat for a space whose stored option
             # is OFF (or that is no longer global), whatever grant we hold.
             return 0
-        grant = await self._seat_grant(space_id)
+        grant = await self.seat_grant(space_id)
         if grant is None or grant.channel_pass is None:
             # A publish-only member never takes a seat.
             return 0
@@ -2011,7 +2011,7 @@ class GfsChannelService:
         it is still the current one (a replay for an older grant is dropped:
         the newer grant subscribes itself)."""
         space = await self._spaces.get(space_id)
-        grant = await self._seat_grant(space_id)
+        grant = await self.seat_grant(space_id)
         if (
             space is None
             or not channel_on(space)

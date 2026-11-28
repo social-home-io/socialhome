@@ -9604,8 +9604,11 @@ def _gallery_picture(
                 f" AND filename IN ({marks}) AND local_name LIKE 'sc-%'",
                 (space_id, *names),
             )
-            if len(held) == len(names) and all(
-                (_instance_dir(reader) / "media" / n).is_file() for n, _b in held
+            if len(held) == len(names) and (
+                out is not None
+                or all(
+                    (_instance_dir(reader) / "media" / n).is_file() for n, _b in held
+                )
             ):
                 break
             time.sleep(1.0)
@@ -9613,6 +9616,11 @@ def _gallery_picture(
             raise SystemExit(
                 f"{what}: {reader} never held {label}'s picture {item['id']} ({held!r})"
             )
+        if out is not None:
+            # A person of the other reader opens it (its arrival sync may
+            # have raced the upload; the host's archive scan would take it
+            # within 15 min).
+            _view_until_held(reader, out[0], timeout=120.0)
         if out is None:
             files = {
                 n: (_instance_dir(reader) / "media" / n).read_bytes() for n, _b in held

@@ -607,8 +607,11 @@ class SpaceMediaGfsResponder:
             return None
         spaces = await self._spaces.spaces_for_gfs_channel(scope_id)
         space_id = spaces[0] if len(spaces) == 1 else ""
+        # The seat's grant — the owner's too, which stores none and takes
+        # its seat with the one its seed derives (v_97): the host keeps
+        # every file, so it must be askable like any seat.
         grant = (
-            await self._channels.current_grant(space_id)
+            await self._channels.seat_grant(space_id)
             if self._channels is not None and space_id
             else None
         )
