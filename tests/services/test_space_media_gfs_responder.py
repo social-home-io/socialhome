@@ -804,3 +804,67 @@ async def test_made_up_piece_addresses_never_reseal_the_file_again(tmp_path):
         await _ask(r, _frame(os.urandom(32).hex(), filename="v.webm#0/2"))
     assert calls["n"] == 1
     assert all(s[2] is None for s in gfs.serves)
+
+
+# ── v_97: a piece asked for by a member over a direct link ───────────────
+
+
+def _hint_wire(blob_id, filename, *, scope_id=CHANNEL):
+    return seal_space_media_hint(
+        media_key=KEY,
+        scope="channel",
+        scope_id=scope_id,
+        blob_id=blob_id,
+        epoch=4,
+        locator=SpaceMediaLocator(item_id=ITEM, origin=OWN, filename=filename),
+    )
+
+
+def _pieced_here(tmp_path):
+    _file(tmp_path, "v.webm", 2 * PIECE_BYTES + 99)
+    up = _Uploader()
+    up.media_dir = tmp_path
+    pieced = describe_pieced_sync(
+        KEY, SPACE, 4, ITEM, OWN, "v.webm", str(tmp_path / "v.webm"), "channel", CHANNEL
+    )
+    return up, pieced
+
+
+async def test_a_member_gets_a_piece_by_the_on_demand_rules(tmp_path):
+    """A seated household asks for piece 1 over a direct link: the same
+    finding rules as a GFS's ask, the same sealed bytes, and the proof the
+    reader checks it by — no GFS involved."""
+    up, pieced = _pieced_here(tmp_path)
+    gfs = _Gfs()
+    r = _responder(tmp_path, gfs=gfs, uploader=up)
+    bid = piece_address(pieced.address, 1)
+    found = await r.find_piece_for_member(
+        SPACE, "channel", CHANNEL, bid, _hint_wire(bid, "v.webm#1/3")
+    )
+    assert found is not None
+    blob, proof = found
+    assert check_piece("channel", CHANNEL, bid, blob, PieceProof.from_header(proof))
+    assert gfs.serves == []
+
+
+@pytest.mark.security
+async def test_a_members_piece_request_for_another_space_or_a_whole_file_finds_nothing(
+    tmp_path,
+):
+    """The scope must be this space's channel; the hint must open; a whole
+    file is never answered as a piece (it goes as a file)."""
+    up, pieced = _pieced_here(tmp_path)
+    r = _responder(tmp_path, uploader=up)
+    bid = piece_address(pieced.address, 1)
+    hint = _hint_wire(bid, "v.webm#1/3")
+    assert await r.find_piece_for_member("other", "channel", CHANNEL, bid, hint) is None
+    assert await r.find_piece_for_member(SPACE, "space", CHANNEL, bid, hint) is None
+    assert await r.find_piece_for_member(SPACE, "channel", CHANNEL, bid, {}) is None
+    data = _file(tmp_path, "a.webp")
+    _blob_bytes, address = _blob(data)
+    assert (
+        await r.find_piece_for_member(
+            SPACE, "channel", CHANNEL, address, _hint_wire(address, "a.webp")
+        )
+        is None
+    )

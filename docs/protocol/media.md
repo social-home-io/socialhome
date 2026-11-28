@@ -677,6 +677,16 @@ answer is ordinary `SPACE_MEDIA_BLOB` pushes (with `h`), so the receiver's
 v_86 fill rule above decides — from the host, a content authority or the
 row's author household only, bytes checked against the row's `h`.
 
+**A piece (v_97, `MIN_FOR_DIRECT_PIECES`).** Over a direct link only, a
+request may name ONE piece of a file over 8 MiB instead of files:
+`{space_id, piece: {blob, scope, scope_id, hint}}` — `blob` the piece's
+address, `hint` the sealed locator a GFS on-demand ask carries (it names
+`filename#i/N`). The holder finds it by the on-demand rules and answers
+with `SPACE_MEDIA_BLOB` chunks `{space_id, piece: {blob, proof},
+chunk_index, chunk_count, final, file_size_bytes}` carrying the sealed
+piece (no `filename`: the file handler ignores them), only over the link's
+`fed-media-v1` channel — see [Files in pieces](#files-in-pieces-sm1p).
+
 **Requester** (`services/space_media_wanted.py`, `SpaceMediaWanted`).
 
 - A view (`GET /api/media/{name}`) that misses an `sc-` file — after the
@@ -1154,7 +1164,7 @@ the push.
   | A catch-up's old file (a newcomer's gallery, upcoming covers, active listings, current pages) | **direct** from a holder → the GFS cache if it still holds it (never v_83 without a view) |
   | The host archive's scan (a file it missed) | **direct** from a holder → the GFS cache |
   | A view the GFS cache missed (it let the file go) | the cache → **direct** from an acting host, then the household that delivered the item → v_83 on demand |
-  | A big file in pieces (> 8 MiB) | the GFS cache → v_83 on demand (never direct: over the holder's budget) |
+  | A big file in pieces (> 8 MiB) | per piece, as the rows above: one reader (catch-up, archive scan) **direct** first, then the cache; a view the cache, then **direct**, then v_83 on demand — pieces already here are kept whoever delivered them |
   | A mesh space (no channel) | unchanged: pushes, `SPACE_MEDIA_WANTED` to the host / helpers |
 
   **Direct** (`services/space_media_direct.py`): the households that can
@@ -1174,6 +1184,33 @@ the push.
   delivered within 120 s → the next path. At most 2 direct fetches at once,
   one per space; links this opened to seats close after 10 min idle (at
   most 8 kept). Nothing is stored on the GFS.
+
+  **A file in pieces over the link** (v_97, `MIN_FOR_DIRECT_PIECES`;
+  coordinator 2026-11-28 under the owner's routing rule): the missing
+  pieces one at a time, each by one `SPACE_MEDIA_WANTED` `{space_id,
+  piece: {blob, scope, scope_id, hint}}` to a holder at v_97 (an older one
+  is not asked). The holder finds the piece by exactly the on-demand rules
+  (`SpaceMediaGfsResponder.find_piece_for_member`: the hint opens under
+  the space media key, only its own names, confined to the space and live
+  in it, resealed at exactly that address), charges it to the same
+  (requester, space) budget as every file, and sends the very sealed piece
+  the GFS cache would hold, with its proof, as `SPACE_MEDIA_BLOB` chunks
+  over the link's `fed-media-v1` channel — never through a relay (it stops
+  when the link is down); at most 2 pieces sent at once. The reader takes
+  chunks only from the holder it asked, for the piece it asked; checks the
+  joined piece as the GFS does (`check_piece`: its SHA-256 in the
+  manifest, the manifest → the file address → this piece's address), opens
+  it under its piece name, and keeps it in the file's part directory; the
+  joined file must hash to its content name. A piece not delivered within
+  60 s backs the holder off (15 min) and the next path takes the rest —
+  only the missing pieces, whoever delivers them, so a link dropped mid-file
+  or a restart resumes where it stopped. **Cost** per piece: < 2 KiB of
+  request, ≤ 8 MiB + 16 bytes once household to household, the proof
+  (≤ 2.3 KiB) on each 512 KiB chunk; the holder reseals the piece (and,
+  once per file, describes it: one pass over the file). A 200 MiB video:
+  25 pieces, paced by the 32 MiB / 30 min budget per requester and space
+  (≈ 3 h from one holder; with 3 holders up ≈ 1 h) — a background sync; a
+  view that cannot wait takes the cache. Nothing stored on the GFS.
 
   **v_83 on demand** is the last resort for a view: the GFS asks a seated
   holder and **streams** old content through to the waiting reader without
@@ -1304,9 +1341,11 @@ another length, or onto another file (`space_media_seal.piece_aad_name`).
   checksum; a hash map that names another hash is refused). A view fetches
   the pieces still missing, one at a time, from its GFS sources; each must
   open under its piece name and have its piece's length; it is kept in a
-  part directory, so a fetch cut short (the view's 20 s, a restart) resumes
-  with only the missing pieces. A piece no GFS holds is asked for **on
-  demand, alone** (the hint names the piece). When all are here, the joined
+  part directory, so a fetch cut short (the view's 20 s, a restart, a
+  direct link that dropped) resumes with only the missing pieces — from
+  the cache or from a holder over a direct link (above), whichever comes
+  next. A piece no GFS holds is asked for **on demand, alone** (the hint
+  names the piece). When all are here, the joined
   file must hash to its content name — else every piece is dropped and
   nothing is written. A file in pieces is fetched on view only — unless it
   is at most 50 MiB and its source is kept (above) — and always by the

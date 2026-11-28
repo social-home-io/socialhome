@@ -6021,6 +6021,13 @@ class FederationService:
             log.warning("direct link to %s not opened", instance_id, exc_info=True)
         return False
 
+    def direct_link_up(self, instance_id: str) -> bool:
+        """Whether a direct media link (``fed-media-v1``) to *instance_id*
+        is open now — a holder sends a piece only over it, never through a
+        relay (``services/space_media_direct``)."""
+        transport = self._transport
+        return transport is not None and transport.is_media_ready(instance_id)
+
     async def _use_seat_link(self, instance_id: str) -> None:
         """A seat's link was used now; past :data:`MAX_SEAT_LINKS` the least
         recently used one is closed (either side opened it)."""

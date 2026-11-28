@@ -89,6 +89,7 @@ from ..space_media_hint import (
     SpaceMediaHint,
     SpaceMediaLocator,
     open_space_media_hint,
+    parse_hint_wire,
 )
 from ..space_media_seal import MAX_SPACE_MEDIA_BYTES, split_piece_name
 from ..task_drain import wait_tasks_done
@@ -303,6 +304,37 @@ class SpaceMediaGfsResponder:
             )
         finally:
             self._leave(gfs_id)
+
+    async def find_piece_for_member(
+        self,
+        space_id: str,
+        scope: str,
+        scope_id: str,
+        blob_id: str,
+        hint_wire: object,
+    ) -> tuple[bytes, str] | None:
+        """v_97 — one piece of a file over 8 MiB that a household seated in
+        *space_id* asks for over a direct link (``services/space_media_direct``):
+        found by exactly the rules a GFS's on-demand ask runs (the hint opens
+        under the space media key, only the names this household computes,
+        confined to the space and live in it, resealed at exactly *blob_id*).
+        ``(sealed piece, its proof header)`` — the bytes the GFS cache would
+        hold, which the reader checks as the GFS does — or ``None`` (a whole
+        file is never answered here: it goes as a file). The caller checked
+        the requester's seat and budget."""
+        if scope != SCOPE_CHANNEL or await self._spaces.spaces_for_gfs_channel(
+            scope_id
+        ) != [space_id]:
+            return None
+        try:
+            hint = parse_hint_wire(hint_wire)
+        except InvalidSpaceMediaHint:
+            return None
+        blob, _reason = await self._find_in(space_id, scope, scope_id, blob_id, hint)
+        proof = self._proofs.get((scope, scope_id, blob_id))
+        if blob is None or proof is None:
+            return None
+        return blob, proof
 
     def _has_room(self, gfs_id: str) -> bool:
         return (

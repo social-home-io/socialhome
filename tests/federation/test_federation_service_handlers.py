@@ -2845,3 +2845,14 @@ async def test_a3_seat_links_are_capped_and_reaped_both_sides(svc, monkeypatch):
     assert await svc.reap_seat_links(idle_s=600) == 2
     assert svc._seat_links == {}
     assert asked == ["s3"]
+
+
+def test_direct_link_up_reads_the_media_channel_only(svc):
+    """v_97 — a holder sends a piece only while the link's media channel is
+    open (never through a relay); no transport, no link."""
+    svc._transport = None
+    assert not svc.direct_link_up("peer-1")
+    svc._transport = MagicMock()
+    svc._transport.is_media_ready = lambda iid: iid == "peer-1"
+    assert svc.direct_link_up("peer-1")
+    assert not svc.direct_link_up("peer-2")

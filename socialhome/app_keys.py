@@ -74,6 +74,8 @@ space_media_gfs_responder_key: AppKey = AppKey("space_media_gfs_responder")
 #: v_92 — asks the host (then a trusted helper) for a space file this member
 #: household misses (``GET /api/media/{name}`` miss, ``SPACE_MEDIA_WANTED``).
 space_media_wanted_key: AppKey = AppKey("space_media_wanted")
+#: v_92 — answers an inbound ``SPACE_MEDIA_WANTED`` (v_97: a piece too).
+space_media_wanted_provider_key: AppKey = AppKey("space_media_wanted_provider")
 gallery_repo_key: AppKey = AppKey("gallery_repo")
 gallery_on_this_day_service_key: AppKey = AppKey("gallery_on_this_day_service")
 gallery_favourites_service_key: AppKey = AppKey("gallery_favourites_service")

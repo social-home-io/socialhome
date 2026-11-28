@@ -704,6 +704,20 @@ class SpaceMediaWanted:
         return result.ok
 
 
+class _PieceServer(Protocol):
+    """v_97 — the holder side of a direct piece (``SpaceMediaDirect``)."""
+
+    async def find_piece(
+        self, space_id: str, piece: object
+    ) -> tuple[str, bytes, str] | None: ...
+
+    def has_room_to_send(self) -> bool: ...
+
+    def send_piece(
+        self, requester: str, space_id: str, address: str, blob: bytes, proof: str
+    ) -> None: ...
+
+
 class SpaceMediaWantedProvider:
     """Answer a member's ``SPACE_MEDIA_WANTED`` with the files we may ship."""
 
@@ -715,6 +729,7 @@ class SpaceMediaWantedProvider:
         "_member_gate",
         "_outbox",
         "_own",
+        "_pieces",
         "_refs",
     )
 
@@ -743,17 +758,24 @@ class SpaceMediaWantedProvider:
         self._dir = pathlib.Path(media_dir)
         #: The (requester, space) budget shared with the resume's files.
         self._budget = budget
+        #: v_97 — answers a request for one piece of a file over 8 MiB.
+        self._pieces: _PieceServer | None = None
+
+    def attach_pieces(self, pieces: _PieceServer) -> None:
+        """v_97 — who finds and sends a piece asked for over a direct link
+        (``SpaceMediaDirect``)."""
+        self._pieces = pieces
 
     async def handle(self, event: FederationEvent) -> int:
         """Queue the asked-for files we hold and may ship; how many."""
         payload = event.payload or {}
         space_id = str(event.space_id or payload.get("space_id") or "")
         files = payload.get("files")
+        piece = payload.get("piece")
         requester = event.from_instance
-        if (
-            not space_id
-            or not isinstance(files, list)
-            or not 1 <= len(files) <= MAX_WANTED_FILES
+        if not space_id or (
+            piece is None
+            and (not isinstance(files, list) or not 1 <= len(files) <= MAX_WANTED_FILES)
         ):
             log.info("SPACE_MEDIA_WANTED from %s: malformed — dropped", requester)
             return 0
@@ -773,6 +795,8 @@ class SpaceMediaWantedProvider:
                 space_id,
             )
             return 0
+        if piece is not None or not isinstance(files, list):
+            return await self._piece(requester, space_id, piece)
         gate = None
         seen: set[str] = set()
         queued = skipped = over = 0
@@ -841,6 +865,48 @@ class SpaceMediaWantedProvider:
             over,
         )
         return queued
+
+    async def _piece(self, requester: str, space_id: str, piece: object) -> int:
+        """v_97 — one piece of a file over 8 MiB for a seated household,
+        over the direct link it asked on (``SpaceMediaDirect``): found by
+        the on-demand rules, charged to the same (requester, space) budget
+        as every file, sent in the background. 1 when sent, else 0."""
+        if self._pieces is None:
+            return 0
+        if not self._pieces.has_room_to_send():
+            log.info(
+                "SPACE_MEDIA_WANTED from %s: a piece of space %s — busy, dropped",
+                requester,
+                space_id,
+            )
+            return 0
+        found = await self._pieces.find_piece(space_id, piece)
+        if found is None:
+            log.info(
+                "SPACE_MEDIA_WANTED from %s: a piece of space %s not held here",
+                requester,
+                space_id,
+            )
+            return 0
+        address, blob, proof = found
+        if not self._budget.take(requester, space_id, len(blob)):
+            log.info(
+                "SPACE_MEDIA_WANTED from %s: piece %s of space %s over the budget",
+                requester,
+                address[:12],
+                space_id,
+            )
+            return 0
+        if not self._pieces.has_room_to_send():
+            return 0  # another request took the last slot while we looked
+        self._pieces.send_piece(requester, space_id, address, blob, proof)
+        log.info(
+            "SPACE_MEDIA_WANTED from %s: piece %s of space %s sent directly",
+            requester,
+            address[:12],
+            space_id,
+        )
+        return 1
 
     async def _match(
         self, space_id: str, item_id: str, name: str

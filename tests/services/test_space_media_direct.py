@@ -4,14 +4,22 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import hashlib
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 import pytest
 
 import socialhome.services.space_media_direct as mod
 from socialhome.domain.federation import FederationEventType
+from socialhome.domain.federation_capabilities import FederationCapability
 from socialhome.domain.file_hashes import space_content_media_name
+from socialhome.domain.gfs_space_media import (
+    PIECE_BYTES,
+    PieceProof,
+    piece_address,
+    pieced_file_address,
+)
 from socialhome.domain.space_media_ref import SpaceMediaRef
 from socialhome.services.space_media_direct import (
     SpaceMediaDirect,
@@ -251,3 +259,292 @@ async def test_i4_a_household_no_longer_in_the_space_is_never_asked(tmp_path):
     fed = _Fed(tmp_path, links={AUTHOR}, delivers={AUTHOR})
     assert not await _direct(tmp_path, fed, seated=()).fetch(_ref())
     assert AUTHOR not in fed.opened and fed.sent == []
+
+
+# ── v_97: a file in pieces over the direct link ──────────────────────────
+
+CHANNEL = "ch-1"
+
+
+def _pieces(*blobs: bytes):
+    """``(file address, [piece addresses], proof headers)`` of sealed pieces
+    *blobs* — what an author household describes."""
+    manifest = [hashlib.sha256(b).hexdigest() for b in blobs]
+    file_addr = pieced_file_address("channel", CHANNEL, manifest)
+    addrs = [piece_address(file_addr, i) for i in range(len(blobs))]
+    proofs = [
+        PieceProof(manifest=tuple(manifest), index=i).to_header()
+        for i in range(len(blobs))
+    ]
+    return file_addr, addrs, proofs
+
+
+def _big_ref(file_addr: str) -> SpaceMediaRef:
+    return replace(
+        _ref(),
+        blob_id=file_addr,
+        size=PIECE_BYTES + 5,
+        addr_suite="sm1p",
+    )
+
+
+class _PieceFed(_Fed):
+    """A holder answers a piece request with chunks of *serve* (address →
+    (blob, proof)) through the reader's ``on_piece_chunk``."""
+
+    def __init__(self, media_dir, *, links=(), serve=None, old=()):
+        super().__init__(media_dir, links=links)
+        self.serve = serve or {}
+        self.old = set(old)
+        self.reader: SpaceMediaDirect | None = None
+        self.up = set(links)
+        self.chunks: list[tuple[str, dict, bytes]] = []
+        self.tasks: set[asyncio.Task] = set()
+
+    async def peer_supports(self, instance_id, *, min_version):
+        assert min_version == FederationCapability.MIN_FOR_DIRECT_PIECES
+        return instance_id not in self.old
+
+    def direct_link_up(self, instance_id):
+        return instance_id in self.up
+
+    def media_chunk_bytes(self, instance_id, *, file_size_bytes):
+        return 4
+
+    async def send_media_chunk(
+        self, *, to_instance_id, event_type, payload, raw_chunk, space_id=None
+    ):
+        assert event_type is FederationEventType.SPACE_MEDIA_BLOB
+        self.chunks.append((to_instance_id, payload, raw_chunk))
+        return _Result(ok=True)
+
+    async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
+        assert event_type is FederationEventType.SPACE_MEDIA_WANTED
+        self.sent.append((to_instance_id, payload))
+        piece = payload.get(mod.PIECE_FIELD)
+        served = self.serve.get((to_instance_id, piece["blob"])) if piece else None
+        if served is not None:
+            blob, proof = served
+            task = asyncio.create_task(
+                _deliver(self.reader, to_instance_id, piece["blob"], blob, proof)
+            )
+            self.tasks.add(task)
+        return _Result(ok=True)
+
+
+async def _deliver(reader, holder, address, blob, proof, *, size=4):
+    count = -(-len(blob) // size)
+    for i in range(count):
+        await reader.on_piece_chunk(
+            SimpleNamespace(
+                from_instance=holder,
+                media_bytes=blob[i * size : (i + 1) * size],
+                payload={
+                    "space_id": SPACE,
+                    mod.PIECE_FIELD: {"blob": address, "proof": proof},
+                    "chunk_index": i,
+                    "chunk_count": count,
+                    "final": i == count - 1,
+                },
+            )
+        )
+
+
+def _reader(tmp_path, fed):
+    d = _direct(tmp_path, fed)
+    fed.reader = d
+    return d
+
+
+@pytest.fixture
+def _fast_pieces(monkeypatch):
+    monkeypatch.setattr(mod, "DIRECT_PIECE_WAIT_S", 0.2)
+
+
+async def test_a_piece_comes_over_the_link_and_is_checked(tmp_path, _fast_pieces):
+    """One SPACE_MEDIA_WANTED naming the piece (address, scope, hint) over
+    the link; the holder's chunks join to the sealed piece, which passes the
+    GFS's own check (its hash in the manifest → the file address)."""
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, proofs = _pieces(*blobs)
+    fed = _PieceFed(
+        tmp_path, links={HOST}, serve={(HOST, addrs[0]): (blobs[0], proofs[0])}
+    )
+    d = _reader(tmp_path, fed)
+    hint = {"suite": "h", "epoch": 2, "ct": "x"}
+    got = await d.fetch_piece(
+        _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint=hint
+    )
+    assert got == blobs[0]
+    assert fed.sent == [
+        (
+            HOST,
+            {
+                "space_id": SPACE,
+                "piece": {
+                    "blob": addrs[0],
+                    "scope": "channel",
+                    "scope_id": CHANNEL,
+                    "hint": hint,
+                },
+            },
+        )
+    ]
+
+
+@pytest.mark.security
+async def test_a_piece_that_is_not_that_piece_is_refused(tmp_path, _fast_pieces):
+    """A holder answers piece 0 with other bytes (or with piece 1's proof):
+    the GFS's check fails, nothing is returned, the holder backs off and the
+    next one is asked."""
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, proofs = _pieces(*blobs)
+    fed = _PieceFed(
+        tmp_path,
+        links={HOST, AUTHOR},
+        serve={
+            (HOST, addrs[0]): (b"forged-bytes!!", proofs[0]),
+            (AUTHOR, addrs[0]): (blobs[0], proofs[1]),
+        },
+    )
+    d = _reader(tmp_path, fed)
+    ref = _big_ref(file_addr)
+    assert await d.fetch_piece(ref, address=addrs[0], scope_id=CHANNEL, hint={}) is None
+    assert [to for to, _p in fed.sent] == [HOST, AUTHOR]
+    assert not d._may_ask(HOST, SPACE, 0)
+
+
+@pytest.mark.security
+async def test_chunks_nobody_asked_for_are_dropped(tmp_path):
+    """A chunk for a piece not asked of that household (another holder, or
+    another piece) never reaches a wait."""
+    blobs = (b"piece-zero-bytes", b"one")
+    _file_addr, addrs, proofs = _pieces(*blobs)
+    d = _reader(tmp_path, _PieceFed(tmp_path))
+    wait = mod._PieceWait("channel", CHANNEL)
+    d._waits[(HOST, addrs[0])] = wait
+    await _deliver(d, AUTHOR, addrs[0], blobs[0], proofs[0])
+    await _deliver(d, HOST, addrs[1], blobs[1], proofs[1])
+    assert not wait.done.is_set() and wait.chunks == {}
+
+
+async def test_chunks_that_do_not_add_up_are_refused(tmp_path):
+    blobs = (b"piece-zero-bytes", b"one")
+    _file_addr, addrs, proofs = _pieces(*blobs)
+    d = _reader(tmp_path, _PieceFed(tmp_path))
+    wait = mod._PieceWait("channel", CHANNEL)
+    d._waits[(HOST, addrs[0])] = wait
+    piece = {"blob": addrs[0], "proof": proofs[0]}
+    await d.on_piece_chunk(
+        SimpleNamespace(
+            from_instance=HOST,
+            media_bytes=b"ab",
+            payload={"chunk_index": 0, "chunk_count": 3, "piece": piece},
+        )
+    )
+    # Another chunk count mid-piece: refused whole.
+    await d.on_piece_chunk(
+        SimpleNamespace(
+            from_instance=HOST,
+            media_bytes=b"cd",
+            payload={"chunk_index": 1, "chunk_count": 2, "piece": piece},
+        )
+    )
+    assert wait.done.is_set() and wait.blob is None
+
+
+async def test_an_ordinary_files_chunk_is_left_to_the_file_handler(tmp_path):
+    d = _reader(tmp_path, _PieceFed(tmp_path))
+    await d.on_piece_chunk(
+        SimpleNamespace(
+            from_instance=HOST, media_bytes=b"x", payload={"filename": "a.webp"}
+        )
+    )
+    assert d._waits == {}
+
+
+async def test_an_older_holder_is_never_asked_for_a_piece(tmp_path, _fast_pieces):
+    """Below v_97 a holder answers no piece request: not asked (and not
+    held against it)."""
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, proofs = _pieces(*blobs)
+    fed = _PieceFed(
+        tmp_path,
+        links={HOST, AUTHOR},
+        old={HOST},
+        serve={(AUTHOR, addrs[0]): (blobs[0], proofs[0])},
+    )
+    d = _reader(tmp_path, fed)
+    got = await d.fetch_piece(
+        _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
+    )
+    assert got == blobs[0]
+    assert HOST not in fed.opened and d._may_ask(HOST, SPACE, 0)
+
+
+async def test_a_silent_holder_costs_one_wait(tmp_path, _fast_pieces):
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, _proofs = _pieces(*blobs)
+    fed = _PieceFed(tmp_path, links={HOST})
+    d = _reader(tmp_path, fed)
+    got = await d.fetch_piece(
+        _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
+    )
+    assert got is None
+    assert d._waits == {} and not d._may_ask(HOST, SPACE, 0)
+
+
+class _Finder:
+    def __init__(self):
+        self.asked = []
+
+    async def find_piece_for_member(self, space_id, scope, scope_id, blob_id, hint):
+        self.asked.append((space_id, scope, scope_id, blob_id, hint))
+        return b"0123456789", "proof"
+
+
+async def test_the_holder_sends_a_found_piece_in_chunks_over_the_link(tmp_path):
+    """The holder side: a piece found by the on-demand rules goes back as
+    SPACE_MEDIA_BLOB chunks naming the piece and its proof — no file name
+    (the file handler ignores them)."""
+    fed = _PieceFed(tmp_path, links={"reader"})
+    d = _direct(tmp_path, fed)
+    finder = _Finder()
+    d.attach_finder(finder)
+    addr = "a" * 64
+    found = await d.find_piece(
+        SPACE,
+        {"blob": addr, "scope": "channel", "scope_id": CHANNEL, "hint": {"h": 1}},
+    )
+    assert found == (addr, b"0123456789", "proof")
+    assert finder.asked == [(SPACE, "channel", CHANNEL, addr, {"h": 1})]
+    assert d.has_room_to_send()
+    d.send_piece("reader", SPACE, addr, b"0123456789", "proof")
+    await d.drain()
+    assert b"".join(raw for _to, _p, raw in fed.chunks) == b"0123456789"
+    for to, payload, _raw in fed.chunks:
+        assert to == "reader" and "filename" not in payload
+        assert payload["piece"] == {"blob": addr, "proof": "proof"}
+    assert [p["chunk_index"] for _t, p, _r in fed.chunks] == [0, 1, 2]
+
+
+@pytest.mark.security
+async def test_the_holder_never_sends_a_piece_without_the_link(tmp_path):
+    """Only over the direct link it was asked on — never a relay: a link
+    that is down (or drops mid-piece) stops the send."""
+    fed = _PieceFed(tmp_path, links=())
+    d = _direct(tmp_path, fed)
+    d.send_piece("reader", SPACE, "a" * 64, b"0123456789", "proof")
+    await d.drain()
+    assert fed.chunks == []
+
+
+async def test_a_malformed_piece_request_finds_nothing(tmp_path):
+    class _Never:
+        async def find_piece_for_member(self, *a):
+            raise AssertionError("never asked")
+
+    d = _direct(tmp_path, _PieceFed(tmp_path))
+    d.attach_finder(_Never())
+    assert await d.find_piece(SPACE, {"blob": "x", "scope": "channel"}) is None
+    assert await d.find_piece(SPACE, "piece") is None

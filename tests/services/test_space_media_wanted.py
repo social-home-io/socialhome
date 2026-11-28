@@ -29,6 +29,7 @@ from socialhome.domain.space import (
 )
 from socialhome.federation.sync.space import file_gate as file_gate_mod
 from socialhome.federation.sync.space.file_gate import (
+    BUDGET_MAX_BYTES,
     BUDGET_MAX_FILES,
     BUDGET_WINDOW_S,
     SpaceFileBudget,
@@ -1493,3 +1494,88 @@ async def test_a_gfs_space_asks_only_for_a_file_without_a_descriptor(tmp_path):
     w.schedule(a)
     await w.drain()
     assert fed.sent == []
+
+
+# ── v_97: a piece of a file over 8 MiB, over a direct link ─────────────
+
+
+class _Pieces:
+    """The holder side of a direct piece (``SpaceMediaDirect``)."""
+
+    def __init__(self, found=None, *, room=True):
+        self.found = found
+        self.room = room
+        self.asked: list[tuple[str, object]] = []
+        self.sent: list[tuple] = []
+
+    async def find_piece(self, space_id, piece):
+        self.asked.append((space_id, piece))
+        return self.found
+
+    def has_room_to_send(self):
+        return self.room
+
+    def send_piece(self, requester, space_id, address, blob, proof):
+        self.sent.append((requester, space_id, address, blob, proof))
+
+
+def _piece_event(*, sender="req"):
+    return FederationEvent(
+        msg_id="m",
+        event_type=FederationEventType.SPACE_MEDIA_WANTED,
+        from_instance=sender,
+        to_instance=SELF,
+        timestamp="2026-11-10T00:00:00+00:00",
+        payload={"space_id": SPACE, "piece": {"blob": "a" * 64}},
+        space_id=SPACE,
+    )
+
+
+async def test_a_seated_households_piece_is_found_charged_and_sent(tmp_path):
+    """v_97: a ``piece`` request (no ``files``) from a seated household: the
+    piece is found by the on-demand rules, charged to the same (requester,
+    space) budget as every file, and sent back over the link."""
+    budget = SpaceFileBudget(clock=lambda: 0.0)
+    p, outbox = _provider(tmp_path, {}, budget=budget)
+    pieces = _Pieces(("a" * 64, b"x" * 100, "proof"))
+    p.attach_pieces(pieces)
+    assert await p.handle(_piece_event()) == 1
+    assert pieces.asked == [(SPACE, {"blob": "a" * 64})]
+    assert pieces.sent == [("req", SPACE, "a" * 64, b"x" * 100, "proof")]
+    assert outbox.queued == []
+    assert not budget.take("req", SPACE, BUDGET_MAX_BYTES - 99)
+
+
+@pytest.mark.security
+async def test_a_piece_for_a_household_without_a_seat_is_never_looked_for(
+    tmp_path,
+):
+    p, _outbox = _provider(tmp_path, {})
+    pieces = _Pieces(("a" * 64, b"x", "proof"))
+    p.attach_pieces(pieces)
+    assert await p.handle(_piece_event(sender="stranger")) == 0
+    assert pieces.asked == [] and pieces.sent == []
+
+
+async def test_a_piece_over_the_budget_or_while_busy_is_not_sent(tmp_path):
+    budget = SpaceFileBudget(clock=lambda: 0.0)
+    assert budget.take("req", SPACE, BUDGET_MAX_BYTES - 10)
+    p, _outbox = _provider(tmp_path, {}, budget=budget)
+    pieces = _Pieces(("a" * 64, b"x" * 100, "proof"))
+    p.attach_pieces(pieces)
+    assert await p.handle(_piece_event()) == 0
+    assert pieces.sent == []
+    busy = _Pieces(("a" * 64, b"x", "proof"), room=False)
+    p2, _ = _provider(tmp_path, {})
+    p2.attach_pieces(busy)
+    assert await p2.handle(_piece_event()) == 0
+    assert busy.asked == [] and busy.sent == []
+
+
+async def test_a_piece_not_held_or_without_a_server_answers_nothing(tmp_path):
+    p, _outbox = _provider(tmp_path, {})
+    assert await p.handle(_piece_event()) == 0  # no piece server attached
+    pieces = _Pieces(None)
+    p.attach_pieces(pieces)
+    assert await p.handle(_piece_event()) == 0
+    assert pieces.sent == []

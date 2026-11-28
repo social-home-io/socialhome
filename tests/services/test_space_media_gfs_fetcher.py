@@ -2314,3 +2314,110 @@ async def test_b3_evicted_bytes_are_free_at_once(tmp_path):
     _held(f, tmp_path, "a.webp", item_id="1", size=100)
     await f.evict_for_upload(50)
     assert storage.freed == [100]
+
+
+# ── v_97: a file in pieces over a direct link (coordinator 2026-11-28) ────
+
+
+class _DirectPieces(_Direct):
+    """A holder over a direct link that holds some pieces (by address): the
+    sealed bytes the GFS cache would hold, as ``SpaceMediaDirect`` returns
+    them once checked."""
+
+    def __init__(self, tmp_path, pieces: dict[str, bytes]):
+        super().__init__(tmp_path)
+        self.pieces = pieces
+        self.piece_asks: list[tuple[str, str, str]] = []
+
+    async def fetch_piece(self, ref, *, address, scope_id, hint):
+        loc = open_space_media_hint(
+            parse_hint_wire(hint),
+            media_key=KEY,
+            scope="channel",
+            scope_id=scope_id,
+            blob_id=address,
+        )
+        self.piece_asks.append((address, scope_id, loc.filename))
+        return self.pieces.get(address)
+
+
+async def test_a_view_the_cache_missed_takes_a_big_file_direct_piece_by_piece(
+    tmp_path,
+):
+    """A file over 8 MiB the cache let go: each piece from a holder over a
+    direct link, asked by its address with a hint naming exactly that piece
+    (``filename#i/N``), opened under its piece name, joined and checked
+    against the whole file's checksum — byte-identical."""
+    data = os.urandom(BIG_SIZE)
+    wire, blobs, addrs = _pieced("v.webm", data)
+    gfs = _Gfs({})
+    f = _fetcher(tmp_path, gfs, conns=[_Conn("g", "https://g")])
+    direct = _DirectPieces(tmp_path, blobs)
+    f.attach_direct(direct)
+    await _recv_pieced(f, wire)
+    name = _sc("v.webm", data)
+    assert await f.ensure_local(name, timeout_s=30) is True
+    assert (tmp_path / name).read_bytes() == data
+    assert direct.piece_asks == [
+        (addrs[i], CHANNEL_ID, piece_aad_name("v.webm", i, 3)) for i in range(3)
+    ]
+    assert direct.asked == []  # never asked for as one file
+    assert not (tmp_path / ".partial" / f"pieces-{name}").exists()
+
+
+async def test_a_direct_fetch_cut_short_resumes_with_only_the_missing_pieces(
+    tmp_path,
+):
+    """The holder delivers piece 0, then nothing (its link dropped): piece
+    0 is kept, and only pieces 1 and 2 come from the cache — nothing is
+    fetched twice."""
+    data = os.urandom(BIG_SIZE)
+    wire, blobs, addrs = _pieced("v.webm", data)
+    gfs = _Gfs({a: b for a, b in blobs.items() if a != addrs[0]})
+    f = _fetcher(tmp_path, gfs, conns=[_Conn("g", "https://g")])
+    direct = _DirectPieces(tmp_path, {addrs[0]: blobs[addrs[0]]})
+    await _recv_pieced(f, wire)
+    await _settle(f)  # the arrival's sync (the cache, which missed piece 0)
+    gfs.fetches.clear()
+    f._misses.clear()
+    f.attach_direct(direct)
+    name = _sc("v.webm", data)
+    assert await f.ensure_local(name, timeout_s=30) is True
+    assert (tmp_path / name).read_bytes() == data
+    assert [a for a, _s, _n in direct.piece_asks] == [addrs[0], addrs[1]]
+    # The cache: piece 0 first (missed), then — after the holder — only
+    # the two pieces still missing.
+    asked = list(dict.fromkeys(b for _u, b in gfs.fetches))
+    assert asked == [addrs[0], addrs[1], addrs[2]]
+    assert sum(b == addrs[1] for _u, b in gfs.fetches) == 1
+
+
+async def test_a_wrong_piece_from_a_holder_is_refused_and_nothing_written(tmp_path):
+    """A holder (a key holder) answers piece 1 with piece 0's bytes: it does
+    not open under piece 1's name — nothing is joined from it."""
+    data = os.urandom(BIG_SIZE)
+    wire, blobs, addrs = _pieced("v.webm", data)
+    f = _fetcher(tmp_path, _Gfs({}), conns=[_Conn("g", "https://g")])
+    forged = dict(blobs)
+    forged[addrs[1]] = blobs[addrs[0]]
+    f.attach_direct(_DirectPieces(tmp_path, forged))
+    await _recv_pieced(f, wire)
+    name = _sc("v.webm", data)
+    assert await f.ensure_local(name, timeout_s=30) is False
+    assert not (tmp_path / name).exists()
+
+
+async def test_a_catch_up_big_file_comes_direct_first(tmp_path):
+    """One reader's big file (the host archive's scan): direct from a
+    holder first, the GFS cache not asked at all."""
+    data = os.urandom(BIG_SIZE)
+    wire, blobs, _addrs = _pieced("v.webm", data)
+    gfs = _Gfs(blobs)
+    f = _fetcher(tmp_path, gfs, conns=[_Conn("g", "https://g")])
+    direct = _DirectPieces(tmp_path, blobs)
+    f.attach_direct(direct)
+    await _recv_pieced(f, wire)
+    name = _sc("v.webm", data)
+    assert await f._fetch_task(name, single=True) == "stored"
+    assert gfs.fetches == []
+    assert (tmp_path / name).read_bytes() == data

@@ -2612,7 +2612,10 @@ def _wire_federation_stack(
     )
     # v_92 — a member household that views a space file it misses asks the
     # host (then a trusted helper) for it; we answer such requests too.
-    app[K.space_media_wanted_key] = _build_space_media_wanted(
+    (
+        app[K.space_media_wanted_key],
+        app[K.space_media_wanted_provider_key],
+    ) = _build_space_media_wanted(
         federation_service=federation_service,
         space_repo=space_repo,
         space_remote_member_repo=space_remote_member_repo,
@@ -2857,7 +2860,7 @@ def _build_space_media_wanted(
     space_media_sync_service: SpaceMediaSyncService,
     own_instance_id: str,
     config: Config,
-) -> SpaceMediaWanted:
+) -> tuple[SpaceMediaWanted, SpaceMediaWantedProvider]:
     """v_92 ``SPACE_MEDIA_WANTED``: the requester the media route schedules
     on a miss (a helper only while ``host_contact`` shows the host silent),
     and the provider registered for the inbound event (the file gate
@@ -2900,7 +2903,7 @@ def _build_space_media_wanted(
     # Not only on view: every verified event of a space has the files of
     # its recent rows checked, and the ones that never arrived asked for.
     federation_service.attach_space_applied(wanted.applied)
-    return wanted
+    return wanted, provider
 
 
 def _build_page_files_reach_host(
@@ -5956,13 +5959,22 @@ def create_app(config: Config | None = None) -> web.Application:
         # archive's scan, a view the cache missed) comes straight from a
         # household that holds it, over a direct link; households met
         # through a GFS may open one when seated together in a space.
-        space_media_fetcher.attach_direct(
-            SpaceMediaDirect(
-                federation=federation_service,
-                spaces=space_repo,
-                seats=repos.space_remote_member,
-                media_dir=pathlib.Path(config.media_path),
-            )
+        space_media_direct = SpaceMediaDirect(
+            federation=federation_service,
+            spaces=space_repo,
+            seats=repos.space_remote_member,
+            media_dir=pathlib.Path(config.media_path),
+        )
+        space_media_fetcher.attach_direct(space_media_direct)
+        # v_97 — a file over 8 MiB comes piece by piece over the same link:
+        # the holder finds a piece by the on-demand rules (the responder),
+        # charges it to the SPACE_MEDIA_WANTED budget and sends it as
+        # SPACE_MEDIA_BLOB chunks, which the reader takes beside the file
+        # handler (a piece's chunk names no file, so that one ignores it).
+        space_media_direct.attach_finder(app[K.space_media_gfs_responder_key])
+        app[K.space_media_wanted_provider_key].attach_pieces(space_media_direct)
+        federation_service._event_registry.register(
+            FederationEventType.SPACE_MEDIA_BLOB, space_media_direct.on_piece_chunk
         )
 
         async def _shares_a_seated_space(instance_id: str) -> bool:

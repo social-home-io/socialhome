@@ -308,6 +308,10 @@ class _ChannelRing(Protocol):
 class _DirectSource(Protocol):
     async def fetch(self, ref: SpaceMediaRef) -> bool: ...
 
+    async def fetch_piece(
+        self, ref: SpaceMediaRef, *, address: str, scope_id: str, hint: dict
+    ) -> bytes | None: ...
+
 
 class _SyncStorage(Protocol):
     """The household's storage settings (``StorageQuotaService``)."""
@@ -1458,16 +1462,77 @@ class SpaceMediaGfsFetcher:
         """Owner 2026-11-28 — a file for one reader straight from a
         household that holds it, over a direct link (never re-uploaded
         into the GFS cache for one reader). Whether it is here now. A file
-        in pieces never goes this way (over a holder's budget)."""
+        in pieces comes piece by piece (v_97, :meth:`_direct_pieced`)."""
         if self._direct is None:
             return False
         ref = await self._refs.get(filename)
         path = media_file_path(self._dir, filename)
-        if ref is None or path is None or ref.pieced:
+        if ref is None or path is None:
             return False
+        if ref.pieced:
+            return await self._direct_pieced(ref, path)
         if await self._direct.fetch(ref):
             return await aiofiles.os.path.isfile(path)
         return False
+
+    async def _direct_pieced(self, ref: SpaceMediaRef, path: pathlib.Path) -> bool:
+        """v_97 — the pieces still missing, one at a time, from a holder
+        over a direct link (``SpaceMediaDirect.fetch_piece``: checked as the
+        GFS checks a piece), each opened and kept like a piece from the
+        cache; then the whole file checked and written once. Stops at the
+        first piece no holder delivers: the pieces here are kept, and the
+        cache (or the next try) fetches only the rest."""
+        assert self._direct is not None
+        if await aiofiles.os.path.isfile(path):
+            return True
+        try:
+            require_space_media_suite(ref.suite)
+            count = piece_count(ref.size)
+        except UnsupportedSpaceMediaSuite, ValueError:
+            return False
+        current = await self._crypto.media_key(ref.space_id, epoch=ref.epoch)
+        scope_id = await self._scope_id(ref)
+        if current is None or scope_id is None:
+            return False
+        key = current[1]
+        part_dir = self._part_dir(ref)
+        self._active_parts.add(part_dir)
+        try:
+            have = await present_parts(part_dir)
+            for index in range(count):
+                if part_name(index) in have:
+                    continue
+                address = piece_address(ref.blob_id, index)
+                name = piece_aad_name(ref.filename, index, count)
+                hint = seal_space_media_hint(
+                    media_key=key,
+                    scope=ref.scope,
+                    scope_id=scope_id,
+                    blob_id=address,
+                    epoch=ref.epoch,
+                    locator=SpaceMediaLocator(
+                        item_id=ref.item_id, origin=ref.origin, filename=name
+                    ),
+                )
+                blob = await self._direct.fetch_piece(
+                    ref, address=address, scope_id=scope_id, hint=hint
+                )
+                if blob is None or not await self._keep_piece(
+                    blob,
+                    ref,
+                    name,
+                    index,
+                    _piece_len(ref.size, index, count),
+                    key,
+                    part_dir,
+                ):
+                    return False
+            return (
+                await self._assemble(ref, count, part_dir, path, source="directly")
+                == _STORED
+            )
+        finally:
+            self._active_parts.discard(part_dir)
 
     async def _asks_its_gfs(self, ref: SpaceMediaRef) -> bool:
         """v_83 on-demand is the path of a household that reaches the space
@@ -1590,7 +1655,7 @@ class SpaceMediaGfsFetcher:
             count = piece_count(ref.size)
         except ValueError:
             return _REFUSED
-        part_dir = self._dir / _PARTIAL_DIR / f"pieces-{ref.local_name}"
+        part_dir = self._part_dir(ref)
         self._active_parts.add(part_dir)
         try:
             have = await present_parts(part_dir)
@@ -1605,6 +1670,11 @@ class SpaceMediaGfsFetcher:
             return await self._assemble(ref, count, part_dir, path)
         finally:
             self._active_parts.discard(part_dir)
+
+    def _part_dir(self, ref: SpaceMediaRef) -> pathlib.Path:
+        """Where the pieces of *ref*'s file wait — one directory whoever
+        delivers them (the cache, a holder), so either resumes the other."""
+        return self._dir / _PARTIAL_DIR / f"pieces-{ref.local_name}"
 
     async def _fetch_piece(
         self,
@@ -1622,9 +1692,7 @@ class SpaceMediaGfsFetcher:
         piece's length."""
         address = piece_address(ref.blob_id, index)
         name = piece_aad_name(ref.filename, index, count)
-        expected = (
-            PIECE_BYTES if index < count - 1 else ref.size - PIECE_BYTES * (count - 1)
-        )
+        expected = _piece_len(ref.size, index, count)
         outcome = _MISS
         for conn in sources:
             blob = await self._gfs.fetch_space_media(
@@ -1704,7 +1772,13 @@ class SpaceMediaGfsFetcher:
         return True
 
     async def _assemble(
-        self, ref: SpaceMediaRef, count: int, part_dir: pathlib.Path, path: pathlib.Path
+        self,
+        ref: SpaceMediaRef,
+        count: int,
+        part_dir: pathlib.Path,
+        path: pathlib.Path,
+        *,
+        source: str = "from the GFS",
     ) -> str:
         """Join the pieces into the file, write-once — only when the whole
         hashes to the content name its checksum gave. A mismatch drops
@@ -1725,11 +1799,12 @@ class SpaceMediaGfsFetcher:
             await remove_quietly(tmp)
         await drop_parts(part_dir)
         log.info(
-            "space media %s (%s of %s): joined %d pieces from the GFS",
+            "space media %s (%s of %s): joined %d pieces %s",
             ref.local_name,
             ref.filename,
             ref.item_id,
             count,
+            source,
         )
         return _STORED
 
@@ -1906,6 +1981,11 @@ def _join_parts_sync(part_dir: pathlib.Path, count: int, tmp: pathlib.Path) -> s
             whole.update(data)
             out.write(data)
     return whole.hexdigest()
+
+
+def _piece_len(size: int, index: int, count: int) -> int:
+    """The plaintext length of piece *index* of *count* of a *size*-byte file."""
+    return PIECE_BYTES if index < count - 1 else size - PIECE_BYTES * (count - 1)
 
 
 def _bound_to_its_origin(ref: SpaceMediaRef) -> bool:

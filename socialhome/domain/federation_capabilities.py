@@ -1690,6 +1690,10 @@ from __future__ import annotations
 #:   a shared space may open a direct WebRTC link on demand (its RTC
 #:   signalling as sealed events through the relay), used for single-reader
 #:   file fetches (``MIN_FOR_DIRECT_SEAT_LINK``); a v_96 seat keeps the GFS.
+#:   A file in pieces (> 8 MiB) may come over such a link piece by piece
+#:   (``MIN_FOR_DIRECT_PIECES``: a ``piece`` request on
+#:   ``SPACE_MEDIA_WANTED``, the sealed piece + its proof back as
+#:   ``SPACE_MEDIA_BLOB`` chunks); an older holder is not asked for one.
 OURS: int = 97
 
 
@@ -2447,6 +2451,12 @@ class FederationCapability:
     #: hold a direct WebRTC link (signalled through the GFS relay), used for
     #: single-reader file fetches (``services/space_media_direct``).
     MIN_FOR_DIRECT_SEAT_LINK = 97
+    #: v_97 (coordinator 2026-11-28, the owner's routing rule) — a holder
+    #: at or above it answers a ``piece`` request on ``SPACE_MEDIA_WANTED``
+    #: (one sealed piece of a file over 8 MiB + its proof, as
+    #: ``SPACE_MEDIA_BLOB`` chunks over the direct link). Below it the
+    #: requester takes the pieces from the GFS cache / v_83.
+    MIN_FOR_DIRECT_PIECES = 97
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
     # here. Capability exchange happens *after* pairing completes, so
