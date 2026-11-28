@@ -20,8 +20,8 @@ test_web_address.py``):
   :data:`WEB_ADDRESS_TTL_S` — never stored, never relayed, never used for
   anyone else.
 * **https only**, a host name with at least one dot or a public IP literal,
-  port 443 or an unprivileged one (≥ 1024), an inbox path, no credentials,
-  no fragment, at most :data:`MAX_WEB_ADDRESS_CHARS`
+  port 443 or an unprivileged one (≥ 1024), an inbox path (no query, no
+  dot segments), no credentials, no fragment, at most :data:`MAX_WEB_ADDRESS_CHARS`
   (:func:`check_web_address`).
 * **Canonical, ASCII host.** The host is judged in the form the client
   connects to: plain ASCII (IDNA ``xn--`` names), no numeric IPv4
@@ -42,13 +42,16 @@ test_web_address.py``):
   inbox answers a binary media body with a :func:`web_receipt` — a MAC
   over the envelope's ``msg_id`` under the pair's session key, suite
   tagged — and the holder keeps using the address only while the receipt
-  checks (:func:`check_web_receipt`). An address that cannot prove the
-  household — a 2xx without a valid receipt, or a 4xx other than 429 — is
-  refused for it (:meth:`WebAddresses.refuse`, each such address for
-  :data:`WEB_ADDRESS_TTL_S`); that chunk and the rest go over the relay,
-  and nothing marks the household reachable. A 429, 5xx or no answer is a
-  busy or down inbox: backed off (``MediaHttpsBackoff``), not refused. At
-  most one POST that proved nothing per household per minute.
+  checks (:func:`check_web_receipt`). Until an address has answered once
+  with a valid receipt (:meth:`WebAddresses.prove`), ANY other answer —
+  an error status, a timeout — refuses it (round-5 I1); a proven one is
+  refused on a 2xx without a valid receipt or a 4xx other than 429. A
+  refused address is refused for that household (:meth:`WebAddresses.refuse`,
+  each such address for :data:`WEB_ADDRESS_TTL_S`); that chunk and the rest
+  go over the relay, and nothing marks the household reachable. A proven
+  address answering 429, a 5xx or nothing is a busy or down inbox: backed
+  off (``MediaHttpsBackoff``), not refused. At most one POST that proved
+  nothing per household per minute.
 * **Bounded.** The POST has the inbox timeout and the media body cap
   (``HTTPS_MEDIA_MAX_BODY_BYTES``); a household may change its address at
   most once per :data:`WEB_ADDRESS_MIN_CHANGE_S`; at most
@@ -204,6 +207,9 @@ def _public(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         and not addr.is_multicast
         and not addr.is_reserved
         and not addr.is_unspecified
+        # Round-5 M-d: deprecated IPv6 site-local (fec0::/10) is no public
+        # address, whatever ``is_global`` says.
+        and not getattr(addr, "is_site_local", False)
     )
 
 
@@ -245,6 +251,10 @@ def check_web_address(url: object) -> str:
         raise _refuse("it must be https")
     if "#" in url:
         raise _refuse("an inbox address has no fragment")
+    if "?" in url:
+        raise _refuse("an inbox address has no query")
+    if any(seg in (".", "..") for seg in parts.path.split("/")):
+        raise _refuse("an inbox address has no dot segments")
     try:
         port = parts.port
     except ValueError as exc:
@@ -355,7 +365,8 @@ class WebAddresses:
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        #: household → [address, announced at, last changed at].
+        #: household → [address, announced at, last changed at, proven] —
+        #: proven once a receipt from that address checked (round-5 I1).
         self._entries: OrderedDict[str, list[Any]] = OrderedDict()
         #: household → {address that could not prove it: refused at} — I3;
         #: every one stays refused for its lifetime (round-4 M1).
@@ -397,7 +408,7 @@ class WebAddresses:
                 return False
             entry = None
         if entry is None:
-            entry = [address, now, now]
+            entry = [address, now, now, False]
         else:
             entry[1] = now
         self._entries[instance_id] = entry
@@ -415,6 +426,20 @@ class WebAddresses:
             self._entries.pop(instance_id, None)
             return None
         return str(entry[0])
+
+    def proven(self, instance_id: str) -> bool:
+        """Whether *instance_id*'s current address has answered with a valid
+        receipt (round-5 I1): only then is a busy or down answer backed off
+        rather than refused."""
+        entry = self._entries.get(instance_id)
+        return entry is not None and bool(entry[3])
+
+    def prove(self, instance_id: str, address: str) -> None:
+        """*address* answered with a valid receipt for *instance_id* — if it
+        is still that household's address."""
+        entry = self._entries.get(instance_id)
+        if entry is not None and entry[0] == address:
+            entry[3] = True
 
     def forget(self, instance_id: str) -> None:
         self._entries.pop(instance_id, None)

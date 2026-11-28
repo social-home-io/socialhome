@@ -265,14 +265,21 @@ def _digest_matches(expected: object, actual: str) -> bool:
     )
 
 
-def _unproven_answer(answer: MediaPostResult, session_key: bytes, msg_id: str) -> bool:
+def _unproven_answer(
+    answer: MediaPostResult, session_key: bytes, msg_id: str, *, proven: bool
+) -> bool:
     """Whether an announced web address's *answer* fails to prove it is the
     household's inbox: a 2xx without a valid ``web_receipt`` (I3), or a 4xx
     other than 429 (round-4 M2 — what an endpoint that is no inbox answers).
-    A 429, a 5xx or no answer is a busy or down inbox: backed off, kept."""
+    Until the address has *proven* itself once, ANY answer but a valid
+    receipt fails (round-5 I1: a third party answering 429 / 5xx / nothing
+    must not be POSTed again on every backoff round). A proven address
+    answering 429, a 5xx or nothing is a busy or down inbox: backed off."""
     status = answer.status_code
     if answer.ok:
         return not check_web_receipt(session_key, msg_id, answer.receipt)
+    if not proven:
+        return True
     return status is not None and 400 <= status < 500 and status != 429
 
 
@@ -4225,7 +4232,10 @@ class FederationService:
                 web_address=web_address,
             )
             if web_address is not None and _unproven_answer(
-                answer, session_key, str(header.get("msg_id", ""))
+                answer,
+                session_key,
+                str(header.get("msg_id", "")),
+                proven=self._web_addresses.proven(instance.id),
             ):
                 # I3: a 2xx proves nothing — only the inbox holding our
                 # pair key answers with a receipt; a 4xx (round-4 M2: what
@@ -4239,6 +4249,8 @@ class FederationService:
                 )
                 self._web_addresses.refuse(instance.id, web_address)
                 return None
+            if web_address is not None and answer.ok:
+                self._web_addresses.prove(instance.id, web_address)
             self._media_https_backoff.record(instance.id, answer)
             sent = answer.ok
         else:

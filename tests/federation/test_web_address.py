@@ -71,6 +71,12 @@ def test_the_https_port_or_an_unprivileged_one_is_taken(port):
         "https://home.example.org:1023/federation/inbox/x",
         "https://home.example.org/federation/inbox/x#frag",
         "https://home.example.org/federation/inbox/x#",
+        # Round-5 M-c: no query, no dot segments.
+        "https://home.example.org/federation/inbox/x?a=b",
+        "https://home.example.org/x/../../admin",
+        "https://home.example.org/federation/./inbox/x",
+        # Round-5 M-d: deprecated IPv6 site-local.
+        "https://[fec0::1]/federation/inbox/x",
         "",
         None,
         42,
@@ -403,3 +409,22 @@ def test_the_refused_addresses_of_a_household_are_bounded(monkeypatch):
     now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
     assert not store.note("seat-a", urls[1])
     assert not store.note("seat-a", urls[2])
+
+
+def test_an_address_is_proven_until_it_changes():
+    """Round-5 I1: the store remembers that an address proved the household
+    once; re-announcing it keeps that, a new address starts unproven."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    assert store.note("seat-a", GOOD)
+    assert not store.proven("seat-a")
+    store.prove("seat-a", GOOD)
+    assert store.proven("seat-a")
+    assert store.note("seat-a", GOOD) and store.proven("seat-a")
+    # A proof for an address that is no longer the household's counts nothing.
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", other)
+    assert not store.proven("seat-a")
+    store.prove("seat-a", GOOD)
+    assert not store.proven("seat-a")

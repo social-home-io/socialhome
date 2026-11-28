@@ -1217,8 +1217,8 @@ the push.
   → the file address → this piece's address), whichever leg it took; opens
   it under its piece name and keeps it in the file's part directory; the
   joined file must hash to its content name. It waits by **progress**, not
-  a deadline: 60 s for the first chunk (the holder may describe the whole
-  file first), 30 s between chunks, 5 min in all. A decline asks the next
+  a deadline: 90 s for the first chunk (the holder may describe the whole
+  file first), 75 s between chunks, 5 min in all. A decline asks the next
   holder with no backoff; a piece that stalls (or fails the check) backs the
   holder off (15 min) and the next path takes the rest — only the missing
   pieces, whoever delivers them, so a link dropped mid-file or a restart
@@ -1268,7 +1268,7 @@ address inside the sealed, signed request (`SPACE_MEDIA_WANTED`
 for an hour, and POSTs the answer there before the relay. Guards
 (`federation/web_address.py`, each tested): `https://` only, a public name
 or public IP literal, port 443 or an unprivileged one (≥ 1024), an inbox
-path, no fragment, ≤ 512 characters; the name is
+path (no query, no dot segments), no fragment, ≤ 512 characters; the name is
 resolved again at EVERY connection and refused when any answer is a
 private, loopback, link-local, CGNAT, multicast, reserved or unspecified
 address (also inside IPv4-mapped / NAT64 / 6to4 / Teredo IPv6), so
@@ -1285,14 +1285,15 @@ an HKDF subkey of the pair's session key (suite `hkdf-sha256+hmac-sha256`,
 (an answer split over several network fragments still carries its
 receipt). Home Assistant's inbox relay (`ha` / `haos` households) mirrors
 the answer back unchanged, so the receipt works through it too. The holder
-uses an announced address only while its receipts check; one that cannot
-prove the household — a 2xx without a valid receipt, or a 4xx other than
-429 (what an endpoint that is no inbox answers) — is refused for it (each
+uses an announced address only while its receipts check. Until an address
+has answered once with a valid receipt, ANY other answer (a 2xx without
+one, an error status, a timeout) refuses it; after that, a 2xx without a
+valid receipt or a 4xx other than 429 does. A refused address is refused for it (each
 such address for an hour, up to 8 per household; no other address for a
 minute), that chunk and the rest take the relay, and nothing marks the
 household reachable — at most one POST that proved nothing (≤ 528 KiB) per
-household per minute. A 429, a 5xx or no answer is a busy or down inbox:
-backed off like any HTTPS media leg, not refused. A household whose own
+household per minute. A proven address answering 429, a 5xx or nothing is
+a busy or down inbox: backed off like any HTTPS media leg, not refused. A household whose own
 address is `http://` or on a LAN announces nothing (its answers take the
 relay). Paired households keep their pairing's inbox URL.
 
@@ -1328,7 +1329,7 @@ pieces, a resume's files — is charged to ONE direct upload budget
   with no backoff;
 - **the relay leg** is paced to the GFS's media budget (1 MiB/s, under its
   64 MiB a minute per address) and a 429 is retried every 3 s, both within
-  20 s per chunk — under the reader's 30 s idle wait. A handshake's OFFER
+  20 s per chunk — under the reader's 75 s wait between chunks (90 s for a piece's first chunk, which may follow the holder's describe pass). A handshake's OFFER
   the GFS throttled is dropped (best effort, [push-relay.md](push-relay.md)):
   no link comes up that round, so the media stays on the relay leg until
   the next send dials again;

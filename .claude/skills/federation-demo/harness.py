@@ -10028,6 +10028,8 @@ def cmd_gfs_direct_fallback() -> None:
         body={"name": "The host's pictures", "description": "WebRTC off"},
     )
     album_id = _must(f"{step}: a creates an album", s, album, ok=(201,))["id"]
+    # b takes the picture live (it watches while a person has it open).
+    _view_space("b", space_id)
     pics, pic_held = _gallery_picture(
         state,
         "a",
@@ -10354,6 +10356,10 @@ def cmd_gfs_follower_comment() -> None:
     )
     post_id = _must("gfs-follower-comment: b posts", st, post, ok=(201,))["id"]
     for label in ("a", "e"):
+        # v_97: a seat that is not watching pulls the ring when a person
+        # opens the space (push to watchers only; e's last view lingered out
+        # during the steps before).
+        _view_space(label, space_id)
         _poll_rows(
             label,
             "SELECT 1 FROM space_posts WHERE id = ?",

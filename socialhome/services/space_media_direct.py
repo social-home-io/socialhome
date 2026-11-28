@@ -149,11 +149,11 @@ MAX_TRACKED_HOLDERS: int = 4096
 LINK_IDLE_S: float = 600.0
 #: A piece: the first chunk may take this long (the holder may describe the
 #: whole file first — one pass, ≈ 2–4 s for 200 MiB on a Raspberry Pi) …
-PIECE_FIRST_CHUNK_WAIT_S: float = 60.0
+PIECE_FIRST_CHUNK_WAIT_S: float = 90.0
 #: … then at most this long between chunks — over the holder's longest
-#: wait for one chunk (link room + a web-address POST + the relay's wait,
-#: one after another: round 4, I2) …
-PIECE_IDLE_S: float = 60.0
+#: wait for one chunk (link room + a web-address POST and its one redirect
+#: + the relay's wait, one after another: round 4 I2, round 5 M-e) …
+PIECE_IDLE_S: float = 75.0
 #: … and this long in all (N3: progress, not a total deadline, decides).
 PIECE_MAX_S: float = 300.0
 #: Pieces this household finds and sends at once as a holder — in all, and

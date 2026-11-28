@@ -22,6 +22,7 @@ from socialhome.domain.gfs_space_media import (
 )
 from socialhome.domain.media_chunking import HTTPS_CHUNK_BYTES
 from socialhome.domain.space_media_ref import SpaceMediaRef
+from socialhome.federation.web_address import WEB_ADDRESS_TIMEOUT_S
 from socialhome.services.space_media_direct import (
     SpaceMediaDirect,
     shares_a_seated_space,
@@ -259,10 +260,12 @@ async def test_a_decline_naming_nothing_we_wait_for_is_no_excuse(tmp_path):
 def test_a_chunks_legs_together_fit_the_readers_idle_wait():
     """Fable round 4, I2: link room + one web-address POST + the relay's
     wait run one after another — together under the reader's idle wait."""
-    assert (
-        mod.PIECE_ROOM_WAIT_S + mod.WEB_ADDRESS_TIMEOUT_S + mod.PIECE_RELAY_WAIT_S
-        < mod.PIECE_IDLE_S
-    )
+    # Round 5, M-e: the web-address POST may follow its one same-host
+    # redirect (two timeouts), and the first chunk also waits for the
+    # holder's describe pass.
+    legs = mod.PIECE_ROOM_WAIT_S + 2 * WEB_ADDRESS_TIMEOUT_S + mod.PIECE_RELAY_WAIT_S
+    assert legs < mod.PIECE_IDLE_S
+    assert legs + 10.0 < mod.PIECE_FIRST_CHUNK_WAIT_S
 
 
 @pytest.mark.security

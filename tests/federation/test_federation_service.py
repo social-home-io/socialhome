@@ -3228,14 +3228,36 @@ async def test_an_announced_address_that_refuses_the_body_is_refused(status):
 @pytest.mark.asyncio
 @pytest.mark.security
 @pytest.mark.parametrize("status", [429, 500, 503, None])
-async def test_a_busy_or_down_inbox_keeps_its_address(status):
-    """A busy (429) or down (5xx / no answer) inbox is backed off, not
-    refused: the household's own inbox says so too."""
+async def test_an_unproven_address_is_refused_on_any_answer_without_a_receipt(
+    status,
+):
+    """Round-5 I1: until an address has proven the household once, any
+    answer but a valid receipt refuses it — a third party answering 429 or
+    5xx would otherwise be POSTed again on every backoff round."""
     p = _direct_pair(seat=True, channel=False)
     p.cap.https_ok, p.cap.https_fail_status = False, status
     assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
     assert await _direct_send(p) == "gfs_relay"
+    assert p.svc_a._web_addresses.get(p.b_id) is None
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.cap.https == [("", ANNOUNCED)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("status", [429, 500, 503, None])
+async def test_a_proven_inbox_that_is_busy_or_down_keeps_its_address(status):
+    """Once its receipt checked, a busy (429) or down (5xx / no answer)
+    inbox is backed off, not refused."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = p.session
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "https"
+    p.cap.https_ok, p.cap.https_fail_status = False, status
+    assert await _direct_send(p) == "gfs_relay"
     assert p.svc_a._web_addresses.get(p.b_id) == ANNOUNCED
+    # Re-announcing the same address keeps it proven; a new one is not.
+    assert p.svc_a._web_addresses.proven(p.b_id)
 
 
 @pytest.mark.asyncio
