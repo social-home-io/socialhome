@@ -385,6 +385,11 @@ class _PieceFed(_Fed):
         #: How many chunks the link takes before it drops (None: all).
         self.link_takes: int | None = None
         self.room_waits: list[float] = []
+        self.relay_waits: list[float | None] = []
+        #: Seconds each chunk takes to go (a slow link / paced relay).
+        self.chunk_delay = 0.0
+        #: The leg every chunk takes.
+        self.leg = "rtc"
         self.fallthrough: list = []
         self.declines: list[tuple[str, dict]] = []
 
@@ -404,15 +409,19 @@ class _PieceFed(_Fed):
         raw_chunk,
         space_id=None,
         timeout_s,
+        relay_wait_s=None,
     ):
         assert event_type is FederationEventType.SPACE_MEDIA_BLOB
         self.room_waits.append(timeout_s)
+        self.relay_waits.append(relay_wait_s)
+        if self.chunk_delay:
+            await asyncio.sleep(self.chunk_delay)
         if to_instance_id not in self.up or (
             self.link_takes is not None and len(self.chunks) >= self.link_takes
         ):
             return False
         self.chunks.append((to_instance_id, payload, raw_chunk))
-        return "rtc"
+        return self.leg
 
     async def send_media_chunk(self, **kw):
         # The JSON-capable sender: never used for a piece (binary only).
@@ -723,7 +732,192 @@ async def test_the_holder_sends_a_found_piece_in_binary_chunks(tmp_path):
         assert payload["piece"] == {"blob": ADDR, "proof": "proof"}
     assert [p["chunk_index"] for _t, p, _r in fed.chunks] == [0, 1, 2]
     assert fed.room_waits == [mod.PIECE_ROOM_WAIT_S] * 3
+    # I4: the relay leg may wait (paced, a 429 waited out) — within the
+    # reader's idle time between chunks.
+    assert fed.relay_waits == [mod.PIECE_RELAY_WAIT_S] * 3
+    assert mod.PIECE_ROOM_WAIT_S < mod.PIECE_IDLE_S
+    assert mod.PIECE_RELAY_WAIT_S < mod.PIECE_IDLE_S
     assert fed.fallthrough == [] and fed.declines == []
+
+
+@pytest.mark.security
+async def test_a_slow_drain_waits_for_room_once_per_piece(tmp_path, monkeypatch):
+    """Fable round 3, I5: a reader that drains its link slowly makes the
+    holder wait for room once per piece, not once per chunk."""
+    monkeypatch.setattr(mod, "SLOW_CHUNK_S", 0.01)
+    fed = _PieceFed(tmp_path, links={"reader"})
+    fed.chunk_delay = 0.02
+    d = _holder(tmp_path, fed)
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=_Budget())
+    await d.drain()
+    assert len(fed.chunks) == 3
+    assert fed.room_waits[0] == mod.PIECE_ROOM_WAIT_S
+    assert fed.room_waits[1:] == [0.0, 0.0]
+
+
+async def test_a_chunk_off_the_link_stops_the_room_waits(tmp_path):
+    fed = _PieceFed(tmp_path, links={"reader"})
+    fed.leg = "gfs_relay"
+    d = _holder(tmp_path, fed)
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=_Budget())
+    await d.drain()
+    assert fed.room_waits == [mod.PIECE_ROOM_WAIT_S, 0.0, 0.0]
+
+
+@pytest.mark.security
+async def test_a_piece_has_a_deadline_and_says_it_stopped(tmp_path, monkeypatch):
+    """I5: a piece that takes longer than PIECE_SEND_MAX_S frees its slot —
+    and the reader is told at once (I4), even right after another decline
+    (the decline gap is for refusals that cost nothing)."""
+    monkeypatch.setattr(mod, "PIECE_SEND_MAX_S", 0.05)
+    fed = _PieceFed(tmp_path, links={"reader"})
+    fed.chunk_delay = 0.03
+    d = _holder(tmp_path, fed)
+    d._declined_at["reader"] = mod.time.monotonic()
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=_Budget())
+    await d.drain()
+    assert 0 < len(fed.chunks) < 3
+    assert d._serving == {}
+    assert fed.declines == [
+        ("reader", {"space_id": SPACE, "piece": {"blob": ADDR, "declined": True}})
+    ]
+
+
+async def test_a_piece_no_path_takes_says_it_stopped(tmp_path):
+    """I4: the relay stayed throttled (or nothing took a chunk): the reader
+    is told, so it asks the next holder without backing this one off."""
+    fed = _PieceFed(tmp_path, links={"reader"})
+    fed.link_takes = 1
+    d = _holder(tmp_path, fed)
+    assert d.serve_piece("reader", SPACE, PIECE_REQ, charge=_Budget())
+    await d.drain()
+    assert fed.declines == [
+        ("reader", {"space_id": SPACE, "piece": {"blob": ADDR, "declined": True}})
+    ]
+
+
+async def test_a_piece_stopped_after_some_chunks_asks_the_next_holder(
+    tmp_path, _fast_pieces
+):
+    """I4: a decline after chunks is taken — the partial piece is dropped,
+    the holder is not backed off, the next holder is asked."""
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, proofs = _pieces(*blobs)
+    fed = _PieceFed(
+        tmp_path,
+        links={HOST, AUTHOR},
+        serve={(AUTHOR, addrs[0]): (blobs[0], proofs[0])},
+    )
+    d = _reader(tmp_path, fed)
+    real = fed.send_event
+
+    async def _partial_then_stop(*, to_instance_id, event_type, payload, space_id=None):
+        if to_instance_id != HOST:
+            return await real(
+                to_instance_id=to_instance_id,
+                event_type=event_type,
+                payload=payload,
+                space_id=space_id,
+            )
+        fed.sent.append((HOST, payload))
+
+        async def _go():
+            await d.on_piece_chunk(
+                SimpleNamespace(
+                    from_instance=HOST,
+                    media_bytes=blobs[0][:4],
+                    payload={
+                        "space_id": SPACE,
+                        mod.PIECE_FIELD: {"blob": addrs[0], "proof": proofs[0]},
+                        "chunk_index": 0,
+                        "chunk_count": 4,
+                    },
+                )
+            )
+            await d.on_piece_chunk(
+                SimpleNamespace(
+                    from_instance=HOST,
+                    media_bytes=None,
+                    payload={
+                        "space_id": SPACE,
+                        mod.PIECE_FIELD: {"blob": addrs[0], "declined": True},
+                    },
+                )
+            )
+
+        fed.tasks.add(asyncio.create_task(_go()))
+        return _Result(ok=True)
+
+    fed.send_event = _partial_then_stop
+    got = await d.fetch_piece(
+        _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
+    )
+    assert got == blobs[0]
+    assert [to for to, _p in fed.sent] == [HOST, AUTHOR]
+    assert d._may_ask(HOST)
+
+
+@pytest.mark.security
+async def test_a_holder_that_just_declined_is_skipped_without_a_backoff(
+    tmp_path, _fast_pieces
+):
+    """Fable round 3, I6: a holder sends at most one decline per
+    DECLINE_GAP_S, so a second request within it would get no answer and
+    back the holder off for 15 minutes. The reader skips a holder that
+    declined within the gap instead — no request, no backoff."""
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, proofs = _pieces(*blobs)
+    fed = _PieceFed(
+        tmp_path,
+        links={HOST, AUTHOR},
+        decline={HOST},
+        serve={
+            (AUTHOR, addrs[0]): (blobs[0], proofs[0]),
+            (AUTHOR, addrs[1]): (blobs[1], proofs[1]),
+        },
+    )
+    d = _reader(tmp_path, fed)
+    ref = _big_ref(file_addr)
+    assert await d.fetch_piece(ref, address=addrs[0], scope_id=CHANNEL, hint={})
+    assert await d.fetch_piece(ref, address=addrs[1], scope_id=CHANNEL, hint={})
+    assert [to for to, _p in fed.sent] == [HOST, AUTHOR, AUTHOR]
+    assert d._may_ask(HOST)
+
+
+@pytest.mark.security
+async def test_a_silent_answer_right_after_a_decline_is_no_backoff(
+    tmp_path, _fast_pieces
+):
+    """I6: the holder declined something else while our request was out —
+    its silence is the decline gap, not a dead holder."""
+    blobs = (b"piece-zero-bytes", b"one")
+    file_addr, addrs, _proofs = _pieces(*blobs)
+    fed = _PieceFed(tmp_path, links={HOST})
+    d = _reader(tmp_path, fed)
+    real = fed.send_event
+
+    async def _decline_other(*, to_instance_id, event_type, payload, space_id=None):
+        result = await real(
+            to_instance_id=to_instance_id,
+            event_type=event_type,
+            payload=payload,
+            space_id=space_id,
+        )
+        await d.on_piece_chunk(
+            SimpleNamespace(
+                from_instance=HOST,
+                media_bytes=None,
+                payload={"space_id": SPACE, "declined_files": ["sc-other"]},
+            )
+        )
+        return result
+
+    fed.send_event = _decline_other
+    got = await d.fetch_piece(
+        _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
+    )
+    assert got is None
+    assert d._failed.get(HOST) is None
 
 
 @pytest.mark.security

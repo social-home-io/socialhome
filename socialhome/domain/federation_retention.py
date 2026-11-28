@@ -95,11 +95,6 @@ SHORT_LIVED: frozenset[FederationEventType] = frozenset(
         FederationEventType.CALL_ICE,
         FederationEventType.CALL_ICE_CANDIDATE,
         FederationEventType.CALL_QUALITY,
-        # A direct link's OFFER / ANSWER (N1): the dialling side gives up
-        # on a handshake within a minute — one queued for longer would only
-        # replace a link set up since (or dial a dead one).
-        FederationEventType.FEDERATION_RTC_OFFER,
-        FederationEventType.FEDERATION_RTC_ANSWER,
     }
 )
 
@@ -107,8 +102,15 @@ SHORT_LIVED: frozenset[FederationEventType] = frozenset(
 #: that did not go through at once is worthless later (the handshake moved
 #: on), and a failed one must not mark a paired household unreachable —
 #: its candidates ride whatever path is up, best effort.
+#: A link's OFFER / ANSWER too (Fable round 3, I7): one queued while its
+#: candidates were dropped would arrive without them — the side that sent
+#: it aborts the handshake instead, and the next send dials again.
 BEST_EFFORT: frozenset[FederationEventType] = frozenset(
-    {FederationEventType.FEDERATION_RTC_ICE}
+    {
+        FederationEventType.FEDERATION_RTC_ICE,
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+    }
 )
 
 #: How long a :data:`SHORT_LIVED` entry stays queued.

@@ -1021,6 +1021,70 @@ async def test_start_offer_signals_offer_before_ice_candidates(monkeypatch):
     await t.close_all()
 
 
+class _FailingSignaler(_FakeSignaler):
+    """The signalling send of *fail* event types does not go through live
+    (dropped: best effort, I7)."""
+
+    def __init__(self, fail):
+        super().__init__()
+        self.fail = set(fail)
+
+    async def __call__(self, to_instance_id, event_type, payload):
+        self.events.append((to_instance_id, event_type, payload))
+        return DeliveryResult(
+            instance_id=to_instance_id,
+            ok=event_type not in self.fail,
+            status_code=None,
+        )
+
+
+async def test_an_offer_that_did_not_go_aborts_the_handshake():
+    """Fable round 3, I7: an OFFER that did not go through live is never
+    queued (its candidates would be lost); the dialler drops the peer, so
+    the next send dials again (within the rebuild backoff)."""
+    signal = _FailingSignaler({FederationEventType.FEDERATION_RTC_OFFER})
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=signal,
+    )
+    t.mark_ice_primed()
+    await t._ensure_handshake(_fake_instance("peer-lost-offer"))
+    assert not t.has_peer("peer-lost-offer")
+    assert t._rtc_suppressed("peer-lost-offer")
+    await t.close_all()
+
+
+async def test_an_answer_that_did_not_go_aborts_the_handshake():
+    offerer_signal = _FakeSignaler()
+    offerer = FederationTransport(
+        own_instance_id="aaa-offerer",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=offerer_signal,
+    )
+    offerer.mark_ice_primed()
+    await offerer._ensure_handshake(_fake_instance("zzz-answerer"))
+    [offer] = [
+        p
+        for _to, et, p in offerer_signal.events
+        if et is FederationEventType.FEDERATION_RTC_OFFER
+    ]
+    signal = _FailingSignaler({FederationEventType.FEDERATION_RTC_ANSWER})
+    t = FederationTransport(
+        own_instance_id="zzz-answerer",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=signal,
+    )
+    t.mark_ice_primed()
+    await t.on_rtc_offer(from_instance="aaa-offerer", payload=offer)
+    assert [et for _to, et, _p in signal.events] == [
+        FederationEventType.FEDERATION_RTC_ANSWER
+    ]
+    assert not t.has_peer("aaa-offerer")
+    await t.close_all()
+    await offerer.close_all()
+
+
 # ─── Facade lifecycle ──────────────────────────────────────────────────────
 
 

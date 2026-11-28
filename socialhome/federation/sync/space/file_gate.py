@@ -25,8 +25,11 @@ Every file (or piece) a household ships on request — a resume, a
 direct upload budget (:class:`DirectUploadBudget`, owner 2026-11-28): the
 holder's ``[federation] direct_upload_bytes_per_s`` (default 6 MiB/s, sized
 to a real uplink) over a :data:`BUDGET_WINDOW_S` window, one requester at
-most half of it (so a second always has room), and at most
-:data:`BUDGET_MAX_FILES` files per requester per window. A file is shipped
+most half of it, and at most :data:`BUDGET_MAX_FILES` files per requester
+per window. A quarter of the window (:data:`RESERVE_SHARE`) is kept for
+LIGHT requesters — those that took under 1/16 of it so far
+(:data:`LIGHT_SHARE`, ≈ 225 MiB) — so two heavy requesters never starve a
+newcomer's few files (Fable round 3, I8). A file is shipped
 whole on request only up to :data:`MAX_ASKED_FILE_BYTES` (the outbox reads
 it whole); a larger one comes in pieces. A 200 MiB file
 fits one requester's window at once; a newcomer's 2 GiB gallery takes two
@@ -59,6 +62,14 @@ BUDGET_WINDOW_S: float = 10 * 60.0
 BUDGET_MAX_FILES: int = 3000
 #: One requester takes at most 1 / this of the holder's bytes per window.
 REQUESTER_SHARE: int = 2
+#: 1 / this of the holder's window is kept for LIGHT requesters (Fable
+#: round 3, I8): two heavy ones could otherwise spend it all and starve
+#: everyone else for 10 minutes.
+RESERVE_SHARE: int = 4
+#: A requester is light while its bytes this window stay within 1 / this of
+#: the holder's window (≈ 225 MiB at the default rate): a newcomer's few
+#: files, a viewed video's pieces.
+LIGHT_SHARE: int = 16
 #: Requester windows remembered (oldest dropped).
 BUDGET_TRACKED: int = 4096
 #: The largest file shipped WHOLE on request — a ``SPACE_MEDIA_WANTED``
@@ -98,7 +109,15 @@ class DirectUploadBudget:
     a piece asked for directly) — charged before the work, so a request for
     a made-up file still costs."""
 
-    __slots__ = ("_clock", "_holder", "_windows", "holder_bytes", "requester_bytes")
+    __slots__ = (
+        "_clock",
+        "_holder",
+        "_windows",
+        "holder_bytes",
+        "light_bytes",
+        "requester_bytes",
+        "reserved_bytes",
+    )
 
     def __init__(
         self,
@@ -112,6 +131,10 @@ class DirectUploadBudget:
         self.holder_bytes = int(rate * BUDGET_WINDOW_S)
         #: … and to one requester.
         self.requester_bytes = self.holder_bytes // REQUESTER_SHARE
+        #: The part of the holder's bytes only light requesters take (I8).
+        self.reserved_bytes = self.holder_bytes // RESERVE_SHARE
+        #: A requester is light up to this many bytes in the window.
+        self.light_bytes = self.holder_bytes // LIGHT_SHARE
         #: requester → [window start, files, bytes].
         self._windows: OrderedDict[str, list[float]] = OrderedDict()
         #: [window start, bytes] for the holder.
@@ -127,20 +150,30 @@ class DirectUploadBudget:
             self._holder = [self._clock(), 0.0]
         return self._holder[1]
 
+    def _holder_cap(self, requester_bytes: float) -> int:
+        """The holder bytes a requester that took *requester_bytes* this
+        window may reach: all of them while it is light, the shared part
+        (all but the reserve) once it is heavy (I8)."""
+        if requester_bytes < self.light_bytes:
+            return self.holder_bytes
+        return self.holder_bytes - self.reserved_bytes
+
     def exhausted(self, requester: str) -> bool:
         """Whether nothing more goes to *requester* in this window — its
-        share or the holder's bytes spent, or its files."""
-        if self._holder_used() >= self.holder_bytes:
-            return True
+        share or the holder's bytes it may use spent, or its files."""
         window = self._current(self._windows.get(requester))
+        used = window[2] if window is not None else 0.0
+        if self._holder_used() >= self._holder_cap(used):
+            return True
         return window is not None and (
             window[1] >= BUDGET_MAX_FILES or window[2] >= self.requester_bytes
         )
 
     def take(self, requester: str, size: int) -> bool:
         """Charge one file of *size* bytes to *requester*, or ``False`` when
-        it would pass its share, its files or the holder's bytes (nothing
-        charged)."""
+        it would pass its share, its files or the holder's bytes it may use
+        — a heavy requester never the reserve kept for light ones (I8) —
+        nothing charged then."""
         size = max(int(size), 0)
         window = self._current(self._windows.get(requester))
         if window is None:
@@ -149,10 +182,12 @@ class DirectUploadBudget:
         self._windows.move_to_end(requester)
         while len(self._windows) > BUDGET_TRACKED:
             self._windows.popitem(last=False)
+        light = window[2] + size <= self.light_bytes
+        cap = self.holder_bytes if light else self.holder_bytes - self.reserved_bytes
         if (
             window[1] + 1 > BUDGET_MAX_FILES
             or window[2] + size > self.requester_bytes
-            or self._holder_used() + size > self.holder_bytes
+            or self._holder_used() + size > cap
         ):
             return False
         window[1] += 1

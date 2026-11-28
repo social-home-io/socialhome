@@ -85,6 +85,7 @@ from socialhome.federation.media_https_backoff import (
     MediaHttpsBackoff,
     MediaPostResult,
 )
+from socialhome.federation.relay_pacer import RelayPacer
 from socialhome.federation.routed_envelope import SpaceRoutedHandler
 from socialhome.federation.transport import (
     FederationTransport,
@@ -3029,6 +3030,8 @@ class _DirectTransport(_CaptureMediaTransport):
         self.relay_ok = True
         #: The receiving household's key: the inbox's receipt (I3).
         self.prove: bytes | None = None
+        #: Relay answers in order before ``relay_ok`` (I4).
+        self.relay_answers: list[tuple[bool, int | None]] = []
 
     async def send_media_https(
         self, *, instance, header_dict, payload_bytes, web_address=None
@@ -3048,6 +3051,8 @@ class _DirectTransport(_CaptureMediaTransport):
 
     async def send_media_relay(self, *, instance, header_dict, payload_bytes):
         self.relayed.append(instance.id)
+        if self.relay_answers:
+            return self.relay_answers.pop(0)
         return self.relay_ok, 202 if self.relay_ok else 503
 
 
@@ -3067,7 +3072,7 @@ def _direct_pair(*, seat=False, channel=True):
     return p
 
 
-async def _direct_send(p, raw=b"sealed-piece" * 40):
+async def _direct_send(p, raw=b"sealed-piece" * 40, *, relay_wait_s=None):
     return await p.svc_a.send_media_direct(
         to_instance_id=p.b_id,
         event_type=FederationEventType.SPACE_MEDIA_BLOB,
@@ -3075,7 +3080,47 @@ async def _direct_send(p, raw=b"sealed-piece" * 40):
         raw_chunk=raw,
         space_id="sp",
         timeout_s=7.0,
+        relay_wait_s=relay_wait_s,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_relay_chunk_is_waited_out_within_its_budget(monkeypatch):
+    """Fable round 3, I4: a GFS 429 on the relay leg of a direct exchange
+    is waited out in short steps within the chunk's budget — the piece is
+    not cut mid-way."""
+    monkeypatch.setattr(federation_service_mod, "RELAY_THROTTLE_RETRY_S", 0.01)
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.relay_answers = [(False, 429), (False, 429)]
+    assert await _direct_send(p, relay_wait_s=1.0) == "gfs_relay"
+    assert p.cap.relayed == [p.b_id] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_relay_that_stays_throttled_gives_up_at_the_budget(monkeypatch):
+    monkeypatch.setattr(federation_service_mod, "RELAY_THROTTLE_RETRY_S", 0.01)
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.relay_ok = False
+    p.cap.relay_answers = [(False, 429)] * 1000
+    assert await _direct_send(p, relay_wait_s=0.05) is None
+    assert 1 < len(p.cap.relayed) < 1000
+    # Without a budget (the outbox's own sends) a 429 is answered at once.
+    q = _direct_pair(seat=True, channel=False)
+    q.cap.relay_answers = [(False, 429)]
+    assert await _direct_send(q) is None
+    assert q.cap.relayed == [q.b_id]
+
+
+@pytest.mark.asyncio
+async def test_the_relay_leg_is_paced_to_the_gfs_media_budget():
+    """The relay leg reserves its bytes first: a chunk that would wait
+    longer than its budget is not sent at all."""
+    p = _direct_pair(seat=True, channel=False)
+    p.svc_a._relay_pacer = RelayPacer(bytes_per_s=1024)
+    raw = b"x" * 4096
+    assert await _direct_send(p, raw=raw, relay_wait_s=0.5) == "gfs_relay"
+    assert await _direct_send(p, raw=raw, relay_wait_s=0.5) is None
+    assert p.cap.relayed == [p.b_id]
 
 
 ANNOUNCED = "https://b.example.org/federation/inbox/seat-b"
@@ -8037,4 +8082,16 @@ async def test_n2_a_failed_ice_candidate_is_dropped_never_queued_or_held_against
     )
     assert result.ok is False and result.error == DELIVERY_ERROR_DROPPED
     assert inst.id not in fed_repo.unreachable_calls
+    assert outbox_repo.enqueued == []
+    # I7: nor an OFFER / ANSWER — the dialler aborts and dials again.
+    for et in (
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+    ):
+        result = await svc.send_event(
+            to_instance_id=inst.id,
+            event_type=et,
+            payload={"sdp": "v=0", "sdp_type": "offer"},
+        )
+        assert result.ok is False and result.error == DELIVERY_ERROR_DROPPED
     assert outbox_repo.enqueued == []

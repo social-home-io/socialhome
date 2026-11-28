@@ -475,7 +475,7 @@ class _RtcPeer:
         instance_id: str,
         ice_provider: Callable[[], list[dict]] | None = None,
         ice_generation: int = 0,
-        signaling: Callable[[FederationEventType, dict], Awaitable[None]],
+        signaling: Callable[[FederationEventType, dict], Awaitable[bool | None]],
         inbound: _InboundCallback,
         send_hwm: int = SEND_HWM_BYTES,
         bus: EventBus | None = None,
@@ -676,10 +676,12 @@ class _RtcPeer:
         local = await pc.set_local_description("offer")
         if self._superseded(pc, "own OFFER"):
             return
-        await self._signaling(
+        if not await self._signal_or_abort(
+            pc,
             FederationEventType.FEDERATION_RTC_OFFER,
             {"sdp": local.sdp, "sdp_type": local.type},
-        )
+        ):
+            return
         if self._superseded(pc, "own OFFER"):
             return
         # Only now: start forwarding trickled ICE candidates. ``_drain_ice``
@@ -690,6 +692,30 @@ class _RtcPeer:
         # Gathering keeps producing candidates inside libdatachannel's queue
         # until we start consuming, so deferral is lossless.
         pc.spawn_task(self._drain_ice())
+
+    async def _signal_or_abort(
+        self, pc: rtc.PeerConnection, event_type: FederationEventType, payload: dict
+    ) -> bool:
+        """Send our OFFER / ANSWER; ``False`` — the handshake aborted — when
+        it did not go through live (Fable round 3, I7). Those signals are
+        best effort, never queued: one that arrived later than its trickled
+        candidates (dropped meanwhile) would build a link with none. The
+        peer is evicted like a FAILED one (the rebuild backoff applies), so
+        the next send dials again."""
+        delivered = await self._signaling(event_type, payload)
+        if delivered is not False:
+            return True
+        log.info(
+            "fed RTC peer %s: our %s did not go through — handshake aborted, "
+            "the next send dials again",
+            self.instance_id,
+            event_type.value,
+        )
+        if self._pc is pc and self._on_failed is not None:
+            await self._on_failed(self.instance_id, self)
+        else:
+            self.close()
+        return False
 
     async def accept_offer(self, *, sdp: str, from_instance: str) -> None:
         """Receive an SDP offer (answerer role) and reply with an answer.
@@ -779,10 +805,12 @@ class _RtcPeer:
         local = await pc.set_local_description("answer")
         if self._superseded(pc, "OFFER"):
             return
-        await self._signaling(
+        if not await self._signal_or_abort(
+            pc,
             FederationEventType.FEDERATION_RTC_ANSWER,
             {"sdp": local.sdp, "sdp_type": local.type},
-        )
+        ):
+            return
         if self._superseded(pc, "OFFER"):
             return
         # Only now: start forwarding trickled ICE candidates — see the
@@ -2937,9 +2965,10 @@ class FederationTransport:
     def _signaling_factory(
         self,
         instance_id: str,
-    ) -> Callable[[FederationEventType, dict], Awaitable[None]]:
-        async def _signal(et: FederationEventType, payload: dict) -> None:
-            await self._signaling_send(instance_id, et, payload)
+    ) -> Callable[[FederationEventType, dict], Awaitable[bool]]:
+        async def _signal(et: FederationEventType, payload: dict) -> bool:
+            result = await self._signaling_send(instance_id, et, payload)
+            return bool(getattr(result, "ok", True))
 
         return _signal
 

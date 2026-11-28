@@ -66,7 +66,11 @@ piece :data:`PIECE_CHARGE_BYTES`, found or not, so a made-up hint costs;
 at most :data:`MAX_PIECE_MISSES` misses (a piece not held) per requester
 per window; :data:`MAX_PIECE_SENDS` pieces found / sent at once,
 :data:`MAX_PIECE_SENDS_PER_REQUESTER` per requester; at most one decline
-per requester per :data:`DECLINE_GAP_S`.
+per requester per :data:`DECLINE_GAP_S` (a reader skips a holder that
+declined within it, I6). A piece's send takes at most
+:data:`PIECE_SEND_MAX_S` and waits for room on the link once (I5); its
+relay leg is paced to the GFS media budget, a 429 waited out (I4); a piece
+stopped part way is answered with a decline.
 
 **Reader bounds.** At most :data:`MAX_DIRECT_AT_ONCE` direct fetches at
 once and one per space. A link this service opened to a household met
@@ -78,11 +82,12 @@ kept (the least recently used goes first).
 signalling envelopes, ~2–6 KiB through the GFS mailbox), a < 1 KiB
 request, and the file's bytes once, household to household — nothing
 stored on the GFS. A 200 MiB file from one holder at the default rate:
-25 pieces, one requester's share is 3 MiB/s → ≈ 70 s (the link's speed
-when lower); a newcomer's 2 GiB gallery ≈ 12 min from one holder. Busy:
-a holder serves 4 pieces at once (2 per requester) within 6 MiB/s for
-everyone — the 10th requester at once is declined and asks the next
-holder or the cache.
+25 pieces in one window, as fast as the leg carries them (over the GFS
+relay ≈ 3.5 min at its 1 MiB/s pace); a newcomer's 2 GiB gallery ≈ 12 min
+from one holder. Busy: a holder serves 4 pieces at once (2 per requester)
+and its window's bytes bind — ≈ 17 copies of a 200 MiB file per 10
+minutes; past that a requester is declined and asks the next holder or the
+cache (media.md, "A busy space").
 """
 
 from __future__ import annotations
@@ -166,8 +171,18 @@ MISS_WINDOW_S: float = 600.0
 #: holder never spends a send per refused request.
 DECLINE_GAP_S: float = 5.0
 #: How long one chunk may wait for room on the link's media channel before
-#: it goes on to the web address / the relay.
-PIECE_ROOM_WAIT_S: float = 30.0
+#: it goes on to the web address / the relay — once per piece (I5): after
+#: a chunk that waited (took :data:`SLOW_CHUNK_S` or more) or went off the
+#: link, the piece's next chunks take the next leg at once. Under the
+#: reader's :data:`PIECE_IDLE_S`.
+PIECE_ROOM_WAIT_S: float = 20.0
+SLOW_CHUNK_S: float = 1.0
+#: How long one chunk's relay leg may wait — paced to the GFS's media
+#: budget, a 429 waited out (I4). Under the reader's :data:`PIECE_IDLE_S`.
+PIECE_RELAY_WAIT_S: float = 20.0
+#: A piece's whole send may take this long (I5): a slow reader never holds
+#: one of the :data:`MAX_PIECE_SENDS` slots for longer.
+PIECE_SEND_MAX_S: float = 90.0
 #: The ``SPACE_MEDIA_WANTED`` / ``SPACE_MEDIA_BLOB`` field naming a piece.
 PIECE_FIELD: str = "piece"
 #: The ``SPACE_MEDIA_BLOB`` field naming files declined for now.
@@ -201,6 +216,7 @@ class _Federation(Protocol):
         raw_chunk: bytes,
         space_id: str | None = None,
         timeout_s: float,
+        relay_wait_s: float | None = None,
     ) -> str | None: ...
 
     async def send_event(
@@ -290,6 +306,7 @@ class SpaceMediaDirect:
 
     __slots__ = (
         "_declined_at",
+        "_declined_by",
         "_dir",
         "_failed",
         "_fed",
@@ -336,6 +353,9 @@ class SpaceMediaDirect:
         self._misses: OrderedDict[str, list[float]] = OrderedDict()
         #: Holder side: requester → monotonic time of its last decline.
         self._declined_at: OrderedDict[str, float] = OrderedDict()
+        #: Reader side: holder → monotonic time it last declined anything
+        #: of ours (I6: it sends one decline per DECLINE_GAP_S at most).
+        self._declined_by: OrderedDict[str, float] = OrderedDict()
 
     def attach_finder(self, finder: _PieceFinder) -> None:
         """The holder side's piece finder (``SpaceMediaGfsResponder``)."""
@@ -410,6 +430,16 @@ class SpaceMediaDirect:
     def _skipped(self, holder: str, ref: SpaceMediaRef) -> bool:
         """Whether *holder* is not asked now — logged, so a fetch that
         asked nobody can be told from one nobody answered."""
+        if self._declined_since(holder, time.monotonic() - DECLINE_GAP_S):
+            # I6: it declined something of ours just now and would not
+            # answer another request within its decline gap — busy, not
+            # dead: the next holder, no backoff.
+            log.info(
+                "space media %s: %s skipped (it declined a request just now)",
+                ref.local_name,
+                holder,
+            )
+            return True
         if self._may_ask(holder):
             return False
         log.info(
@@ -418,6 +448,22 @@ class SpaceMediaDirect:
             holder,
         )
         return True
+
+    def _note_declined(self, holder: str) -> None:
+        self._declined_by[holder] = time.monotonic()
+        self._declined_by.move_to_end(holder)
+        while len(self._declined_by) > MAX_TRACKED_HOLDERS:
+            self._declined_by.popitem(last=False)
+
+    def _declined_since(self, holder: str, since: float) -> bool:
+        return self._declined_by.get(holder, float("-inf")) >= since
+
+    def _fail_unless_declined(self, holder: str, asked_at: float) -> None:
+        """Back *holder* off for silence — unless it declined something of
+        ours since just before we asked (I6: its decline gap swallowed the
+        answer to this request; it is busy, not dead)."""
+        if not self._declined_since(holder, asked_at - DECLINE_GAP_S):
+            self._fail(holder)
 
     async def _prepare(self, holder: str, ref: SpaceMediaRef) -> tuple[bool, dict]:
         """Before a request: whether a direct link came up within
@@ -443,6 +489,7 @@ class SpaceMediaDirect:
         wait_s = DIRECT_FILE_WAIT_S if linked else DIRECT_FILE_UNLINKED_WAIT_S
         key = (holder, ref.local_name)
         declined = self._file_waits[key] = asyncio.Event()
+        asked_at = time.monotonic()
         try:
             result = await self._fed.send_event(
                 to_instance_id=holder,
@@ -490,7 +537,7 @@ class SpaceMediaDirect:
             holder,
             wait_s,
         )
-        self._fail(holder)
+        self._fail_unless_declined(holder, asked_at)
         return False
 
     # ── A file in pieces: the reader (v_97) ──────────────────────────────
@@ -544,6 +591,7 @@ class SpaceMediaDirect:
         key = (holder, address)
         wait = _PieceWait(ref.scope, scope_id)
         self._waits[key] = wait
+        asked_at = time.monotonic()
         try:
             result = await self._fed.send_event(
                 to_instance_id=holder,
@@ -578,7 +626,7 @@ class SpaceMediaDirect:
             )
             return None
         if wait.blob is None:
-            self._fail(holder)
+            self._fail_unless_declined(holder, asked_at)
             return None
         log.info(
             "space media %s (%s of %s): piece %s fetched directly from %s",
@@ -628,6 +676,8 @@ class SpaceMediaDirect:
         payload = event.payload if isinstance(event.payload, dict) else {}
         names = payload.get(DECLINED_FILES_FIELD)
         if isinstance(names, list):
+            if self._asked_anything_of(event.from_instance):
+                self._note_declined(event.from_instance)
             for name in names[:MAX_DECLINED_NAMES]:
                 if isinstance(name, str):
                     flag = self._file_waits.get((event.from_instance, name))
@@ -649,7 +699,12 @@ class SpaceMediaDirect:
                 event.from_instance,
             )
             return
-        if piece.get("declined") is True and not wait.chunks:
+        if piece.get("declined") is True:
+            # Busy, over its budget, not held — or (I4) it stopped part way
+            # (its relay stayed throttled, its piece deadline passed): the
+            # partial piece is dropped, the next holder is asked, no backoff.
+            self._note_declined(event.from_instance)
+            wait.chunks.clear()
             wait.declined = True
             wait.done.set()
             return
@@ -701,6 +756,13 @@ class SpaceMediaDirect:
                 event.from_instance,
             )
         wait.done.set()
+
+    def _asked_anything_of(self, holder: str) -> bool:
+        """Whether a request of ours to *holder* is out now — only then does
+        a decline from it count (a stranger's declines move nothing)."""
+        return any(h == holder for h, _n in self._file_waits) or any(
+            h == holder for h, _a in self._waits
+        )
 
     @staticmethod
     async def _piece_checks(wait: _PieceWait, address: str, blob: bytes) -> bool:
@@ -861,13 +923,19 @@ class SpaceMediaDirect:
         fields: dict,
         *,
         needs_v97: bool = False,
+        force: bool = False,
     ) -> None:
         """Tell *requester* something it asked for is not coming now (M1):
         a few bytes, nothing of the file — at most one per
         :data:`DECLINE_GAP_S` per requester (N5); the rest are dropped (the
-        reader's wait covers them)."""
+        reader skips a holder that declined within the gap, I6). *force*:
+        a piece stopped part way (I4/I5) — it already cost far more than a
+        decline, and the reader must not wait it out."""
         now = time.monotonic()
-        if now - self._declined_at.get(requester, -DECLINE_GAP_S) < DECLINE_GAP_S:
+        if (
+            not force
+            and now - self._declined_at.get(requester, -DECLINE_GAP_S) < DECLINE_GAP_S
+        ):
             return
         self._declined_at[requester] = now
         self._declined_at.move_to_end(requester)
@@ -896,11 +964,26 @@ class SpaceMediaDirect:
         self, requester: str, space_id: str, address: str, blob: bytes, proof: str
     ) -> None:
         """The piece as binary ``SPACE_MEDIA_BLOB`` chunks in the owner's
-        order — the link (waiting up to :data:`PIECE_ROOM_WAIT_S` for room),
-        the requester's web address, the GFS relay — never a JSON chunk
-        (``FederationService.send_media_direct``). Each chunk is at most
-        ``HTTPS_CHUNK_BYTES``, so every leg can carry it (N7). A chunk no
-        leg takes stops the send (the reader asks the next holder)."""
+        order — the link (waiting up to :data:`PIECE_ROOM_WAIT_S` for room,
+        once per piece: I5), the requester's web address, the GFS relay
+        (paced, a 429 waited out up to :data:`PIECE_RELAY_WAIT_S`: I4) —
+        never a JSON chunk (``FederationService.send_media_direct``). Each
+        chunk is at most ``HTTPS_CHUNK_BYTES``, so every leg can carry it
+        (N7). A chunk no leg takes, or a piece past
+        :data:`PIECE_SEND_MAX_S`, stops the send and tells the reader
+        (declined), which asks the next holder at once."""
+        if not await self._send_chunks(requester, space_id, address, blob, proof):
+            self._decline(
+                requester,
+                space_id,
+                {PIECE_FIELD: {"blob": address, "declined": True}},
+                force=True,
+            )
+
+    async def _send_chunks(
+        self, requester: str, space_id: str, address: str, blob: bytes, proof: str
+    ) -> bool:
+        """Whether every chunk of the piece went (see :meth:`_send_piece`)."""
         try:
             common = {
                 "space_id": space_id,
@@ -912,14 +995,27 @@ class SpaceMediaDirect:
                 HTTPS_CHUNK_BYTES,
             )
             legs: list[str] = []
+            deadline = time.monotonic() + PIECE_SEND_MAX_S
+            room = PIECE_ROOM_WAIT_S
             for seq, raw in split_into_chunks(blob, size):
+                started = time.monotonic()
+                left = deadline - started
+                if left <= 0:
+                    log.info(
+                        "space media piece %s: %s took longer than %.0f s — stopped",
+                        address[:12],
+                        requester,
+                        PIECE_SEND_MAX_S,
+                    )
+                    return False
                 leg = await self._fed.send_media_direct(
                     to_instance_id=requester,
                     event_type=FederationEventType.SPACE_MEDIA_BLOB,
                     payload={**common, **seq},
                     raw_chunk=raw,
                     space_id=space_id,
-                    timeout_s=PIECE_ROOM_WAIT_S,
+                    timeout_s=min(room, left),
+                    relay_wait_s=min(PIECE_RELAY_WAIT_S, left),
                 )
                 if not leg:
                     log.info(
@@ -927,7 +1023,9 @@ class SpaceMediaDirect:
                         address[:12],
                         requester,
                     )
-                    return
+                    return False
+                if leg != "rtc" or time.monotonic() - started >= SLOW_CHUNK_S:
+                    room = 0.0  # I5: the link is waited for once per piece
                 if leg not in legs:
                     legs.append(str(leg))
             log.info(
@@ -937,6 +1035,7 @@ class SpaceMediaDirect:
                 len(blob),
                 " + ".join(legs),
             )
+            return True
         except Exception:
             log.warning(
                 "space media piece %s to %s failed",
@@ -944,6 +1043,7 @@ class SpaceMediaDirect:
                 requester,
                 exc_info=True,
             )
+            return False
 
     async def drain(self) -> None:
         """Wait for the pieces being found / sent and the declines (tests)."""
@@ -1033,8 +1133,11 @@ __all__ = [
     "PIECE_FIRST_CHUNK_WAIT_S",
     "PIECE_IDLE_S",
     "PIECE_MAX_S",
+    "PIECE_RELAY_WAIT_S",
     "PIECE_ROOM_WAIT_S",
+    "PIECE_SEND_MAX_S",
     "REAP_INTERVAL_S",
+    "SLOW_CHUNK_S",
     "SeatLinkReaper",
     "SpaceMediaDirect",
     "shares_a_seated_space",

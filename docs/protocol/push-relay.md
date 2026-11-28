@@ -101,12 +101,15 @@ Since v_97 (chanK review N1/N2):
   channel. They take the HTTPS inbox, the mesh or the GFS relay.
 - **An OFFER replaces a live link at most once per rebuild floor**
   (60 s): the other side restarted and dials again. A second OFFER within
-  the floor — a stale one, a reordered glare one, a flood — is ignored. An
-  OFFER / ANSWER waits in the outbox at most 2 minutes (`SHORT_LIVED`).
-- **ICE candidates are best effort** (`BEST_EFFORT`): one that does not go
-  through at once is dropped — never queued, never marking the household
-  unreachable. Cost: each is a few hundred bytes; over the GFS relay a
-  handshake costs ≈ 2–6 KiB in all.
+  the floor — a stale one, a reordered glare one, a flood — is ignored.
+- **OFFER, ANSWER and ICE candidates are best effort** (`BEST_EFFORT`):
+  one that does not go through at once is dropped — never queued, never
+  marking the household unreachable. An OFFER queued while its candidates
+  were dropped would arrive without them, so a side whose OFFER / ANSWER
+  did not go aborts the handshake (the peer is dropped like a failed one,
+  under the rebuild backoff) and the next send dials again. Cost: each is a
+  few hundred bytes; over the GFS relay a handshake costs ≈ 2–6 KiB in
+  all.
 - **`[federation] webrtc = false`** (owner 2026-11-28) turns direct links
   off for an operator behind a network that blocks WebRTC: the household
   never dials, answers no OFFER and drops every candidate; every envelope

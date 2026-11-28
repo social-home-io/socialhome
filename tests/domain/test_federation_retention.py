@@ -402,13 +402,17 @@ def test_a_queued_sync_page_is_replaced_by_a_newer_one():
     )
 
 
-def test_n1_a_direct_links_offer_and_answer_are_short_lived():
-    """N1: a link's OFFER / ANSWER queued past two minutes would only
-    replace a link set up since — they expire like call signals."""
-    assert FederationEventType.FEDERATION_RTC_OFFER in SHORT_LIVED
-    assert FederationEventType.FEDERATION_RTC_ANSWER in SHORT_LIVED
-
-
-def test_n2_a_trickled_candidate_is_best_effort():
-    assert BEST_EFFORT == frozenset({FederationEventType.FEDERATION_RTC_ICE})
+def test_a_direct_links_signals_are_best_effort_never_queued():
+    """N2 + Fable round 3, I7: a link's OFFER / ANSWER / candidates go live
+    or not at all — an OFFER queued while its candidates were dropped
+    would arrive without them. The side that sent it aborts the handshake
+    and the next send dials again."""
+    assert BEST_EFFORT == frozenset(
+        {
+            FederationEventType.FEDERATION_RTC_ICE,
+            FederationEventType.FEDERATION_RTC_OFFER,
+            FederationEventType.FEDERATION_RTC_ANSWER,
+        }
+    )
     assert not BEST_EFFORT & NEVER_DROP
+    assert not BEST_EFFORT & SHORT_LIVED

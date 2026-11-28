@@ -1247,7 +1247,7 @@ household, every role, in every space:
 
 | | GFS space | Mesh space |
 |---|---|---|
-| 1 | a direct WebRTC link (`fed-media-v1`, waiting up to 30 s for room) | the same |
+| 1 | a direct WebRTC link (`fed-media-v1`, waiting up to 20 s for room, once per piece) | the same |
 | 2 | the other household's **web address** over HTTPS, binary v_81 bodies: a paired household's inbox URL, or the address a household met through a GFS **announced** in its sealed request (`web_address`) | the same |
 | 3 | the **GFS relay**, one binary `\x00SHR` frame per chunk (v_87, `envelope_media`) | the **mesh route** (`SPACE_ROUTED`, sealed end to end through other households) |
 
@@ -1299,9 +1299,26 @@ pieces, a resume's files — is charged to ONE direct upload budget
   3.5 GiB per window in all;
 - **per requester**: at most **half** of it (1.76 GiB / 10 min), and at most
   3 000 files per window;
+- **a reserve for light requesters**: a quarter of the window (≈ 880 MiB)
+  goes only to requesters that took under 1/16 of it (≈ 225 MiB) so far —
+  two heavy requesters spend at most three quarters, and a newcomer's few
+  files still go;
 - **per piece request**: 8 MiB charged before any work, found or not; at
   most 16 misses per requester per window; 4 pieces found / sent at once,
   2 per requester;
+- **per piece send**: at most **90 s** in all; a chunk waits for room on
+  the link at most 20 s, **once per piece** (after a chunk that waited or
+  went off the link, the next ones take the next leg at once), so a reader
+  that drains slowly never holds a slot for long. A piece that stops part
+  way (no leg took a chunk, the relay stayed throttled, the 90 s passed) is
+  answered with a decline, and the reader asks the next holder at once,
+  with no backoff;
+- **the relay leg** is paced to the GFS's media budget (1 MiB/s, under its
+  64 MiB a minute per address) and a 429 is retried every 3 s, both within
+  20 s per chunk — under the reader's 30 s idle wait;
+- **declines**: a holder sends at most one per requester per 5 s; a reader
+  skips a holder that declined anything of its own within the last 5 s, and
+  never backs off a holder whose silence follows a decline;
 - **a file shipped whole** (a `files` entry, a resume's file) is at most
   **64 MiB** (`file_gate.MAX_ASKED_FILE_BYTES`, the media outbox's
   in-flight bound — it reads a file whole): a larger one is declined,
@@ -1309,19 +1326,22 @@ pieces, a resume's files — is charged to ONE direct upload budget
 
 | | Old (32 MiB / 30 min) | Now (default 6 MiB/s) |
 |---|---|---|
-| A 200 MiB file (25 pieces), one holder | ≈ 4–4.5 h | one window: ≈ 70 s at a requester's 3 MiB/s share (the link's speed when lower) |
+| A 200 MiB file (25 pieces), one holder | ≈ 4–4.5 h | one window: as fast as the link or web address carries it (≈ 35 s at the holder's full 6 MiB/s); over the GFS relay ≈ 3.5 min (1 MiB/s) |
 | A newcomer's 2 GiB gallery, one holder | ≈ 32 h | ≈ 12 min (two windows) |
 | A 2 GiB mesh resume | 32 MiB per resume | 1.76 GiB at once, the rest at the next resume or on view |
 
-**A busy space** (a 10 000-seat global space; a popular old video wanted by
-many newcomers at once; 3 holders — the host plus 2 trusted households):
-each holder serves at most 4 pieces at once and 6 MiB/s in all, so the
-three serve ≈ 18 MiB/s ≈ 2.2 pieces/s together. The 13th requester at once
-is declined (a few bytes, at most one per 5 s) and goes to the GFS cache
-or v_83 on demand — the path built for many readers. A holder's worst
-case is its configured uplink, never more; a requester's worst case is
-half of one holder's. A made-up hint costs its sender 8 MiB of its share,
-and 16 misses stop it for the window.
+**A busy space** (a 10 000-seat global space; a popular old 200 MiB video
+wanted by many newcomers at once; 3 holders — the host plus 2 trusted
+households). The **bytes** bind, not the slots: one holder's window is
+3.5 GiB, ≈ 17 copies of the video per 10 minutes (≈ 13 to heavy requesters,
+the reserve for light ones), so the three holders give ≈ 52 copies per 10
+minutes. At once, each holder serves at most 4 pieces (2 per requester),
+so the 13th requester at once is declined. Every requester past that —
+declined at once (a few bytes, at most one per 5 s) — goes to the GFS cache
+or v_83 on demand, the path built for many readers. A holder's worst case
+is its configured uplink (and the relay pace on that leg), never more; a
+requester's worst case is half of one holder's window. A made-up hint
+costs its sender 8 MiB of its share, and 16 misses stop it for the window.
 
 - **A file the cache can't take is shown, never pushed.** No GFS of the
   space keeps media (or this household holds no upload authorization):

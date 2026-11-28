@@ -214,6 +214,7 @@ from .relay_event_body import (
     pack_event_body,
     unpack_event_body,
 )
+from .relay_pacer import RelayPacer
 from .web_address import (
     WEB_RECEIPT_FIELD,
     WebAddresses,
@@ -269,6 +270,10 @@ log = logging.getLogger(__name__)
 #: How often :meth:`FederationService.open_direct_link` looks whether the
 #: link came up.
 DIRECT_LINK_POLL_S: float = 0.2
+#: A direct exchange's relay chunk the GFS throttled (429) is tried again
+#: this often, within the chunk's wait (I4). The GFS counts its media
+#: budget over a sliding minute, so room comes back in seconds.
+RELAY_THROTTLE_RETRY_S: float = 3.0
 #: v_97 — direct links with seats kept at once (either side opened them).
 MAX_SEAT_LINKS: int = 8
 
@@ -556,6 +561,7 @@ class FederationService:
         "_pending_seat_buffer",
         "_presence_service",
         "_relay_accepted_at",
+        "_relay_pacer",
         "_replay_cache",
         "_route_service",
         "_routed_handler",
@@ -650,6 +656,8 @@ class FederationService:
         #: Web addresses seats announced for themselves in a request
         #: (owner 2026-11-28, decision C) — in memory, guarded.
         self._web_addresses = WebAddresses()
+        #: I4 — the relay leg of direct exchanges, paced to the GFS budget.
+        self._relay_pacer = RelayPacer()
         #: This household's own federation inbox base (the platform's
         #: ``get_federation_base``) — what a request to a seat announces.
         self._web_base: Callable[[], Awaitable[str | None]] | None = None
@@ -3822,6 +3830,7 @@ class FederationService:
         raw_chunk: bytes,
         space_id: str | None = None,
         timeout_s: float,
+        relay_wait_s: float | None = None,
     ) -> str | None:
         """Ship one media chunk of a DIRECT exchange as binary, in the owner's
         order (2026-11-28, decision B): (1) the direct WebRTC link's
@@ -3831,7 +3840,13 @@ class FederationService:
         (decision C); (3) the GFS relay as one binary frame (v_87). Never a
         JSON chunk. The leg that took it (``"rtc"``, ``"https"``,
         ``"gfs_relay"``), or ``None`` when none did (the caller stops); a
-        chunk of at most :data:`HTTPS_CHUNK_BYTES` has every leg open."""
+        chunk of at most :data:`HTTPS_CHUNK_BYTES` has every leg open.
+
+        The relay leg (I4) is paced to the GFS's media byte budget
+        (:class:`~socialhome.federation.relay_pacer.RelayPacer`) and a 429
+        is waited out in :data:`RELAY_THROTTLE_RETRY_S` steps — both within
+        *relay_wait_s*; a chunk that cannot go within it is not sent.
+        ``None``: unpaced, a 429 answered at once."""
         transport = self._transport
         if transport is None:
             return None
@@ -3849,6 +3864,7 @@ class FederationService:
             payload=payload,
             raw_chunk=raw_chunk,
             space_id=space_id,
+            relay_wait_s=relay_wait_s,
         )
         if result is None or not result.ok:
             return None
@@ -3930,6 +3946,7 @@ class FederationService:
         payload: dict,
         raw_chunk: bytes,
         space_id: str | None,
+        relay_wait_s: float | None = None,
     ) -> DeliveryResult | None:
         """Legs 1 and 2 of :meth:`send_media_chunk` for a CONFIRMED peer:
         the media channel, then the binary inbox body. ``None`` when
@@ -3999,6 +4016,17 @@ class FederationService:
             # final: a chunk sized for the frame cannot fall back to a JSON
             # envelope on the relay (413), so a failure goes back to the
             # outbox, which retries (a 429 is marked waitable).
+            if relay_wait_s is not None:
+                # A direct exchange (I4): paced, a 429 waited out.
+                return await self._send_media_relay_paced(
+                    transport,
+                    instance=instance,
+                    event_type=event_type,
+                    payload=payload,
+                    raw_chunk=raw_chunk,
+                    space_id=space_id,
+                    wait_s=relay_wait_s,
+                )
             return await self._send_media_relay(
                 transport,
                 instance=instance,
@@ -4037,6 +4065,49 @@ class FederationService:
                 via_https=True,
             )
         return None
+
+    async def _send_media_relay_paced(
+        self,
+        transport: FederationTransport,
+        *,
+        instance: RemoteInstance,
+        event_type: FederationEventType,
+        payload: dict,
+        raw_chunk: bytes,
+        space_id: str | None,
+        wait_s: float,
+    ) -> DeliveryResult:
+        """:meth:`_send_media_relay` for a direct exchange (Fable round 3,
+        I4): the chunk's bytes are reserved on the relay pacer first (a
+        chunk that would wait past *wait_s* is not sent), and a 429 — other
+        relay traffic shares the GFS's budget — is retried every
+        :data:`RELAY_THROTTLE_RETRY_S` until *wait_s* is spent."""
+        deadline = time.monotonic() + max(wait_s, 0.0)
+        while True:
+            left = deadline - time.monotonic()
+            delay = self._relay_pacer.reserve(len(raw_chunk), max_wait_s=left)
+            if delay is None:
+                return DeliveryResult(
+                    instance_id=instance.id,
+                    ok=False,
+                    status_code=RELAY_STATUS_THROTTLED,
+                    error=DELIVERY_ERROR_RELAY_THROTTLED,
+                    via="gfs_relay",
+                )
+            if delay > 0:
+                await asyncio.sleep(delay)
+            result = await self._send_media_relay(
+                transport,
+                instance=instance,
+                event_type=event_type,
+                payload=payload,
+                raw_chunk=raw_chunk,
+                space_id=space_id,
+            )
+            left = deadline - time.monotonic()
+            if result.ok or result.error != DELIVERY_ERROR_RELAY_THROTTLED or left <= 0:
+                return result
+            await asyncio.sleep(min(RELAY_THROTTLE_RETRY_S, left))
 
     async def _send_media_relay(
         self,

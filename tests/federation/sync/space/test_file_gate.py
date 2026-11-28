@@ -126,10 +126,20 @@ def test_one_requester_never_takes_the_whole_holder():
     assert not budget.take("a", 1)
     assert budget.exhausted("a")
     assert not budget.exhausted("b")
-    assert budget.take("b", share)
-    # The holder's window is spent now: a third requester waits.
-    assert budget.exhausted("c")
-    assert not budget.take("c", 1)
+    # A second heavy one gets the shared part left (I8: a quarter of the
+    # window stays for light requesters).
+    assert not budget.take("b", share)
+    assert budget.take("b", share - budget.reserved_bytes)
+    assert budget.exhausted("b")
+    # A light requester still gets its light share from the reserve …
+    assert not budget.exhausted("c")
+    assert budget.take("c", budget.light_bytes)
+    # … and once the whole window is spent, everyone waits.
+    assert budget.take("d", budget.light_bytes)
+    assert budget.take("e", budget.light_bytes)
+    assert budget.take("f", budget.light_bytes)
+    assert budget.exhausted("g")
+    assert not budget.take("g", 1)
 
 
 def test_files_per_window_bound_the_requests_too():
@@ -206,3 +216,43 @@ def test_a_file_shipped_whole_on_request_fits_the_outbox_in_flight_bound():
     assert not fits_on_request(MAX_ASKED_FILE_BYTES + 1)
     assert not fits_on_request(200 * MIB)
     assert not fits_on_request(None)
+
+
+def _spend(budget, requester, total, step=32 * MIB):
+    """Charge *requester* up to *total* bytes in files of *step*."""
+    sent = 0
+    while sent + step <= total and budget.take(requester, step):
+        sent += step
+    return sent
+
+
+def test_two_heavy_requesters_never_starve_a_light_one():
+    """Fable round 3, I8: two fast requesters used to spend the whole
+    holder window (half each) and every other requester waited 10 minutes.
+    A slice of the window is kept for requesters that took little so far."""
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    heavy = _spend(budget, "heavy-1", budget.requester_bytes)
+    heavy += _spend(budget, "heavy-2", budget.requester_bytes)
+    assert heavy <= budget.holder_bytes - budget.reserved_bytes
+    assert not budget.take("heavy-1", 32 * MIB)
+    assert not budget.take("heavy-2", 32 * MIB)
+    # A third heavy one finds the shared part spent …
+    third = _spend(budget, "heavy-3", budget.requester_bytes)
+    assert third <= budget.light_bytes
+    # … a newcomer asking for a few files still gets them.
+    assert not budget.exhausted("light")
+    assert budget.take("light", 8 * MIB)
+    # The reserve is for light requesters only: past its light share a
+    # requester waits for the next window.
+    assert _spend(budget, "light", budget.requester_bytes) < budget.light_bytes
+    assert not budget.take("light", 32 * MIB)
+
+
+def test_the_reserve_is_a_slice_of_the_window():
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    assert 0 < budget.reserved_bytes < budget.requester_bytes
+    assert budget.light_bytes <= budget.reserved_bytes
+    # One requester alone still gets its full share at once.
+    assert _spend(budget, "only", budget.requester_bytes) > (
+        budget.requester_bytes - 32 * MIB
+    )

@@ -1572,6 +1572,7 @@ class _LinkFed:
         raw_chunk,
         space_id=None,
         timeout_s,
+        relay_wait_s=None,
     ):
         self.chunks.append((to_instance_id, payload, raw_chunk))
         return "rtc"
