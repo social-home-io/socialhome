@@ -979,6 +979,26 @@ async def test_made_up_file_entries_count_against_the_requesters_files(
     assert outbox.queued == []
 
 
+async def test_entries_past_a_spent_window_are_declined_by_name(tmp_path, monkeypatch):
+    """Fable round 4, I3: once the requester's files are spent mid-request,
+    the rest are declined (it asks the next holder at once), never left to
+    a silent wait and a backoff of an honest holder."""
+    monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_FILES", 3)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    p, _outbox = _provider(tmp_path, {}, budget=budget)
+    d, fed, _finder = _holder(tmp_path)
+    p.attach_pieces(d)
+    names = [_sc(f"n{i}") for i in range(5)]
+    assert (
+        await p.handle(
+            _event([{"item": f"p{i}", "name": n} for i, n in enumerate(names)])
+        )
+        == 0
+    )
+    await d.drain()
+    assert fed.declines == [("req", {"space_id": SPACE, "declined_files": names[3:]})]
+
+
 async def test_files_a_resume_already_sent_count_against_the_same_budget(tmp_path):
     """ONE direct upload budget across SPACE_MEDIA_WANTED and the resume's
     files: a window the resume spent drops the request."""

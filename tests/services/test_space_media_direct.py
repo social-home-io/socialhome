@@ -232,6 +232,40 @@ async def test_a_declined_file_asks_the_next_holder_without_a_backoff(tmp_path):
 
 
 @pytest.mark.security
+async def test_a_decline_naming_nothing_we_wait_for_is_no_excuse(tmp_path):
+    """Fable round 4, I1: a holder answering every request with an empty
+    or made-up ``declined_files`` must not dodge the backoff for silence."""
+    d = _direct(tmp_path, _Fed(tmp_path))
+    d._file_waits[(HOST, NAME)] = asyncio.Event()
+    for names in ([], ["sc-made-up.webp"]):
+        await d.on_piece_chunk(
+            SimpleNamespace(
+                from_instance=HOST,
+                media_bytes=None,
+                payload={"space_id": SPACE, "declined_files": names},
+            )
+        )
+    assert HOST not in d._declined_by
+    await d.on_piece_chunk(
+        SimpleNamespace(
+            from_instance=HOST,
+            media_bytes=None,
+            payload={"space_id": SPACE, "declined_files": [NAME]},
+        )
+    )
+    assert HOST in d._declined_by
+
+
+def test_a_chunks_legs_together_fit_the_readers_idle_wait():
+    """Fable round 4, I2: link room + one web-address POST + the relay's
+    wait run one after another — together under the reader's idle wait."""
+    assert (
+        mod.PIECE_ROOM_WAIT_S + mod.WEB_ADDRESS_TIMEOUT_S + mod.PIECE_RELAY_WAIT_S
+        < mod.PIECE_IDLE_S
+    )
+
+
+@pytest.mark.security
 async def test_a_decline_from_another_household_is_ignored(tmp_path):
     """Only the holder asked may decline its own file for us."""
     d = _direct(tmp_path, _Fed(tmp_path))
@@ -913,6 +947,8 @@ async def test_a_silent_answer_right_after_a_decline_is_no_backoff(
         return result
 
     fed.send_event = _decline_other
+    # Another fetch of ours waits on that holder too (a second space).
+    d._file_waits[(HOST, "sc-other")] = asyncio.Event()
     got = await d.fetch_piece(
         _big_ref(file_addr), address=addrs[0], scope_id=CHANNEL, hint={}
     )

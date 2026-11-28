@@ -837,8 +837,11 @@ class SpaceMediaWantedProvider:
                 continue
             item_id, name = parsed
             if self._budget.exhausted(requester):
-                # M2: made-up entries spent its files for the window.
-                skipped += 1
+                # M2: its files for the window are spent (made-up entries
+                # count) — declined by name (round 4, I3), never a silent
+                # wait the reader would back an honest holder off for.
+                over += 1
+                declined.append(name)
                 continue
             try:
                 found = await self._match(space_id, item_id, name)

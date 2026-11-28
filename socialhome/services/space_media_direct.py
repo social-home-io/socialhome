@@ -150,8 +150,10 @@ LINK_IDLE_S: float = 600.0
 #: A piece: the first chunk may take this long (the holder may describe the
 #: whole file first — one pass, ≈ 2–4 s for 200 MiB on a Raspberry Pi) …
 PIECE_FIRST_CHUNK_WAIT_S: float = 60.0
-#: … then at most this long between chunks …
-PIECE_IDLE_S: float = 30.0
+#: … then at most this long between chunks — over the holder's longest
+#: wait for one chunk (link room + a web-address POST + the relay's wait,
+#: one after another: round 4, I2) …
+PIECE_IDLE_S: float = 60.0
 #: … and this long in all (N3: progress, not a total deadline, decides).
 PIECE_MAX_S: float = 300.0
 #: Pieces this household finds and sends at once as a holder — in all, and
@@ -676,12 +678,14 @@ class SpaceMediaDirect:
         payload = event.payload if isinstance(event.payload, dict) else {}
         names = payload.get(DECLINED_FILES_FIELD)
         if isinstance(names, list):
-            if self._asked_anything_of(event.from_instance):
-                self._note_declined(event.from_instance)
             for name in names[:MAX_DECLINED_NAMES]:
                 if isinstance(name, str):
                     flag = self._file_waits.get((event.from_instance, name))
                     if flag is not None:
+                        # Round 4, I1: only a decline of a file we wait for
+                        # counts — an empty or made-up list never excuses
+                        # silence.
+                        self._note_declined(event.from_instance)
                         flag.set()
             return
         piece = payload.get(PIECE_FIELD)
@@ -756,13 +760,6 @@ class SpaceMediaDirect:
                 event.from_instance,
             )
         wait.done.set()
-
-    def _asked_anything_of(self, holder: str) -> bool:
-        """Whether a request of ours to *holder* is out now — only then does
-        a decline from it count (a stranger's declines move nothing)."""
-        return any(h == holder for h, _n in self._file_waits) or any(
-            h == holder for h, _a in self._waits
-        )
 
     @staticmethod
     async def _piece_checks(wait: _PieceWait, address: str, blob: bytes) -> bool:
