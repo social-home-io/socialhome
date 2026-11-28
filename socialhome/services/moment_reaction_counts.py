@@ -375,8 +375,9 @@ class MomentReactionCounts(ProtectionGateMixin):
             self._done.pop(key, None)
             self._sent.pop(key, None)
             self._gfs_retry.pop(key, None)
-        # (catch-up last, oldest first, moment, path, checkpoint index)
-        due: list[tuple[bool, float, Moment, str, int]] = []
+        # (catch-up last, oldest first, moment, path, checkpoint index,
+        # held back from the GFSs)
+        due: list[tuple[bool, float, Moment, str, int, bool]] = []
         for m in moments:
             created, expires = _epoch_s(m.created_at), _epoch_s(m.expires_at)
             if created is None or expires is None:
@@ -413,7 +414,13 @@ class MomentReactionCounts(ProtectionGateMixin):
                     first_seen
                     and (created + checkpoints[idx]) * 1000 < self._started_ms
                 )
-                if (
+                # Not re-posted to the GFSs after a restart while a later
+                # checkpoint will come: a GFS can't read the rev, so a
+                # re-post would spend one of its few posts a day for this
+                # moment, and it never queues. The moment's last checkpoint
+                # is posted: nothing after it needs the budget, and it may
+                # never have gone out.
+                hold = (
                     catch_up
                     and path == _GFS
                     and (
@@ -426,18 +433,8 @@ class MomentReactionCounts(ProtectionGateMixin):
                         or 0
                     )
                     > idx
-                ):
-                    # Not re-posted after a restart while a later checkpoint
-                    # will come: the GFS can't read the rev, so a re-post
-                    # would spend one of its few posts a day for this
-                    # moment, and it never queues. The next checkpoint posts
-                    # whatever the totals (receivers' state is unknown). The
-                    # moment's last checkpoint is posted: nothing after it
-                    # needs the budget, and it may never have gone out.
-                    self._done[key] = idx
-                    self._sent[key] = _UNKNOWN
-                    continue
-                due.append((catch_up, created, m, path, idx))
+                )
+                due.append((catch_up, created, m, path, idx, hold))
         if not due:
             return 0
         due.sort(key=lambda d: (d[0], d[1]))
@@ -446,7 +443,7 @@ class MomentReactionCounts(ProtectionGateMixin):
         )
         room = {_MESH: MESH_SENDS_PER_TICK, _GFS: GFS_SENDS_PER_TICK}
         sent = 0
-        for catch_up, made_s, m, path, idx in due:
+        for catch_up, made_s, m, path, idx, hold in due:
             counts, total = summarize_reactions(tallies.get(m.id, {}))
             state = (tuple(counts.items()), total)
             key = (m.id, path)
@@ -454,6 +451,12 @@ class MomentReactionCounts(ProtectionGateMixin):
                 # Unchanged since the last send on this path: nothing to say.
                 self._done[key] = idx
                 self._gfs_retry.pop(key, None)
+                continue
+            if hold:
+                # Held back (above): the next checkpoint posts whatever the
+                # totals are, as what followers hold is unknown.
+                self._done[key] = idx
+                self._sent[key] = _UNKNOWN
                 continue
             if room[path] <= 0:
                 continue  # paced: still due, a later tick takes it

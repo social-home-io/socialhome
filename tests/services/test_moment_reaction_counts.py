@@ -751,3 +751,17 @@ async def test_a_stale_retry_of_an_older_checkpoint_is_no_retry(svc):
     assert await counts.tick() == 1  # +3 h, taken by every GFS
     clock[0] = _ms(GFS_CHECKPOINTS_S[2] + 1)
     assert await counts.tick() == 0  # +24 h, unchanged since +3 h
+
+
+async def test_a_restart_makes_no_zero_post_for_a_moment_without_reactions(svc):
+    """Holding back a GFS catch-up marks followers' totals unknown only for
+    a moment with reactions: one without sends nothing, before or after."""
+    counts, repo, out, _bus, clock = svc
+    gfs = _Gfs()
+    counts.attach_gfs(gfs)
+    counts._started_ms = _ms(3600)
+    repo.own = [_moment(public=True)]
+    for t in (3601, GFS_CHECKPOINTS_S[1] + 1, MESH_CHECKPOINTS_S[1] + 1):
+        clock[0] = _ms(t)
+        assert await counts.tick() == 0
+    assert gfs.sent == [] and out.fanned == []
