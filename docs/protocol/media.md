@@ -1267,7 +1267,8 @@ address inside the sealed, signed request (`SPACE_MEDIA_WANTED`
 `web_address`); the holder keeps it for that household alone, in memory,
 for an hour, and POSTs the answer there before the relay. Guards
 (`federation/web_address.py`, each tested): `https://` only, a public name
-or public IP literal, an inbox path, ≤ 512 characters; the name is
+or public IP literal, port 443 or an unprivileged one (≥ 1024), an inbox
+path, no fragment, ≤ 512 characters; the name is
 resolved again at EVERY connection and refused when any answer is a
 private, loopback, link-local, CGNAT, multicast, reserved or unspecified
 address (also inside IPv4-mapped / NAT64 / 6to4 / Teredo IPv6), so
@@ -1280,13 +1281,20 @@ non-public address at connect time, IP literals included. **Ownership
 proof:** a 2xx proves nothing, so the inbox answers every validated binary
 body with a `web_receipt` — HMAC-SHA256 over the envelope's `msg_id` under
 an HKDF subkey of the pair's session key (suite `hkdf-sha256+hmac-sha256`,
-[crypto.md](../crypto.md)). The holder uses an announced address only while
-its receipts check; one that cannot prove the household is refused for it
-(an hour; no other address for a minute), that chunk and the rest take the
-relay, and nothing marks the household reachable — at most one unproven
-POST (≤ 528 KiB) per household per minute. A household whose own address
-is `http://` or on a LAN announces nothing (its answers take the relay).
-Paired households keep their pairing's inbox URL.
+[crypto.md](../crypto.md)). The answer is read to its end, at most 4 KiB
+(an answer split over several network fragments still carries its
+receipt). Home Assistant's inbox relay (`ha` / `haos` households) mirrors
+the answer back unchanged, so the receipt works through it too. The holder
+uses an announced address only while its receipts check; one that cannot
+prove the household — a 2xx without a valid receipt, or a 4xx other than
+429 (what an endpoint that is no inbox answers) — is refused for it (each
+such address for an hour, up to 8 per household; no other address for a
+minute), that chunk and the rest take the relay, and nothing marks the
+household reachable — at most one POST that proved nothing (≤ 528 KiB) per
+household per minute. A 429, a 5xx or no answer is a busy or down inbox:
+backed off like any HTTPS media leg, not refused. A household whose own
+address is `http://` or on a LAN announces nothing (its answers take the
+relay). Paired households keep their pairing's inbox URL.
 
 **Mesh-only households** (members reached only over the mesh, no pairing
 and no seat) share no session with us, so neither a link nor a web address
@@ -1320,7 +1328,10 @@ pieces, a resume's files — is charged to ONE direct upload budget
   with no backoff;
 - **the relay leg** is paced to the GFS's media budget (1 MiB/s, under its
   64 MiB a minute per address) and a 429 is retried every 3 s, both within
-  20 s per chunk — under the reader's 30 s idle wait;
+  20 s per chunk — under the reader's 30 s idle wait. A handshake's OFFER
+  the GFS throttled is dropped (best effort, [push-relay.md](push-relay.md)):
+  no link comes up that round, so the media stays on the relay leg until
+  the next send dials again;
 - **declines**: a holder sends at most one per requester per 5 s; a reader
   skips a holder that declined anything of its own within the last 5 s, and
   never backs off a holder whose silence follows a decline;

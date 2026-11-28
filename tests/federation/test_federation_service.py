@@ -3099,6 +3099,28 @@ async def test_a_throttled_relay_chunk_is_waited_out_within_its_budget(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_throttled_chunk_reserves_the_pacer_once(monkeypatch):
+    """Round-4 M7: the chunk's bytes are reserved once — its 429 retries
+    do not push every later chunk further back."""
+    monkeypatch.setattr(federation_service_mod, "RELAY_THROTTLE_RETRY_S", 0.01)
+    p = _direct_pair(seat=True, channel=False)
+    reserved: list[int] = []
+
+    class _CountingPacer(RelayPacer):
+        __slots__ = ()
+
+        def reserve(self, size: int, *, max_wait_s: float) -> float | None:
+            reserved.append(size)
+            return 0.0
+
+    p.svc_a._relay_pacer = _CountingPacer()
+    p.cap.relay_answers = [(False, 429), (False, 429)]
+    assert await _direct_send(p, relay_wait_s=1.0) == "gfs_relay"
+    assert p.cap.relayed == [p.b_id] * 3
+    assert len(reserved) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_relay_that_stays_throttled_gives_up_at_the_budget(monkeypatch):
     monkeypatch.setattr(federation_service_mod, "RELAY_THROTTLE_RETRY_S", 0.01)
     p = _direct_pair(seat=True, channel=False)

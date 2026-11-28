@@ -309,7 +309,9 @@ class ChannelRingClient:
         self._known.pop(gfs_id, None)
         await self._load(gfs_id)
         if self.cursor(gfs_id, channel_id) is None:
-            self._set_cursor(gfs_id, channel_id, ring_id, seq)
+            self._heads[(gfs_id, channel_id)] = (ring_id, seq)
+            spaces = await self._spaces_of(gfs_id, channel_id)
+            await self._start_seat(gfs_id, channel_id, ring_id, seq, spaces)
 
     # ── Frames from a GFS ────────────────────────────────────────────────
 
@@ -402,23 +404,33 @@ class ChannelRingClient:
         cur = self.cursor(gfs_id, head.channel_id)
         self._heads[key] = (head.ring_id, head.head_seq)
         if cur is None:
-            elsewhere = any(
-                g != gfs_id and ch == head.channel_id for (g, ch) in self._cursors
+            await self._start_seat(
+                gfs_id, head.channel_id, head.ring_id, head.head_seq, spaces
             )
-            start = (
-                max(0, head.head_seq - MAX_BEHIND_ITEMS) if elsewhere else head.head_seq
-            )
-            # A new seat starts at the head (F8); on failover from another
-            # GFS of the channel, the window back (item ids dedupe).
-            self._set_cursor(gfs_id, head.channel_id, head.ring_id, start)
-            if start < head.head_seq:
-                await self._behind(gfs_id, head.channel_id, spaces)
             return
         if cur[0] != head.ring_id:
             await self._gap(gfs_id, head.channel_id, head.ring_id, head.head_seq, 0)
             return
         if head.head_seq > cur[1]:
             await self._behind(gfs_id, head.channel_id, spaces)
+
+    async def _start_seat(
+        self,
+        gfs_id: str,
+        channel_id: str,
+        ring_id: str,
+        head_seq: int,
+        spaces: list[str],
+    ) -> None:
+        """The first cursor of *channel_id* at *gfs_id*: a new seat starts
+        at the head (F8); on failover from another GFS of the channel — or a
+        seat taken there while we read it elsewhere (round-4 M6) — a window
+        back (item ids dedupe)."""
+        elsewhere = any(g != gfs_id and ch == channel_id for (g, ch) in self._cursors)
+        start = max(0, head_seq - MAX_BEHIND_ITEMS) if elsewhere else head_seq
+        self._set_cursor(gfs_id, channel_id, ring_id, start)
+        if start < head_seq and spaces:
+            await self._behind(gfs_id, channel_id, spaces)
 
     async def _behind(self, gfs_id: str, channel_id: str, spaces: list[str]) -> None:
         """The ring holds items past our cursor: fetch where someone looks

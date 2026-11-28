@@ -220,6 +220,18 @@ async def test_a_subscribe_answer_without_a_head_changes_nothing(world, answer):
     assert world.client.cursor(GFS, CH) is None
 
 
+async def test_a_seat_on_a_second_gfs_starts_a_window_back(world):
+    """Round-4 M6: a seat taken at another GFS of a channel we already read
+    elsewhere (failover, a newly listed GFS) starts a window back like a
+    heads ping would — item ids dedupe — not at the head, which would skip
+    what the first GFS had not yet handed us."""
+    await world.client.on_frame(_heads(10), gfs_id=GFS)
+    world.client._known["gfs-b"] = (world.clock(), {})
+    await world.client.seated("gfs-b", CH, {"head_seq": 5000, "ring_id": RID})
+    assert world.client.cursor("gfs-b", CH) == (RID, 5000 - mod.MAX_BEHIND_ITEMS)
+    assert _badges(world) == [1]
+
+
 async def test_a_seat_again_never_moves_a_cursor_back_or_forward(world):
     await world.client.on_frame(_heads(40), gfs_id=GFS)
     await world.client.seated(GFS, CH, {"head_seq": 44, "ring_id": RID})

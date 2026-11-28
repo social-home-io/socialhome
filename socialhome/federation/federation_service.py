@@ -4092,21 +4092,22 @@ class FederationService:
         I4): the chunk's bytes are reserved on the relay pacer first (a
         chunk that would wait past *wait_s* is not sent), and a 429 — other
         relay traffic shares the GFS's budget — is retried every
-        :data:`RELAY_THROTTLE_RETRY_S` until *wait_s* is spent."""
+        :data:`RELAY_THROTTLE_RETRY_S` until *wait_s* is spent. The bytes
+        are reserved once per chunk (round-4 M7): a retry sends the same
+        bytes, so it must not push every later chunk further back."""
         deadline = time.monotonic() + max(wait_s, 0.0)
+        delay = self._relay_pacer.reserve(len(raw_chunk), max_wait_s=max(wait_s, 0.0))
+        if delay is None:
+            return DeliveryResult(
+                instance_id=instance.id,
+                ok=False,
+                status_code=RELAY_STATUS_THROTTLED,
+                error=DELIVERY_ERROR_RELAY_THROTTLED,
+                via="gfs_relay",
+            )
+        if delay > 0:
+            await asyncio.sleep(delay)
         while True:
-            left = deadline - time.monotonic()
-            delay = self._relay_pacer.reserve(len(raw_chunk), max_wait_s=left)
-            if delay is None:
-                return DeliveryResult(
-                    instance_id=instance.id,
-                    ok=False,
-                    status_code=RELAY_STATUS_THROTTLED,
-                    error=DELIVERY_ERROR_RELAY_THROTTLED,
-                    via="gfs_relay",
-                )
-            if delay > 0:
-                await asyncio.sleep(delay)
             result = await self._send_media_relay(
                 transport,
                 instance=instance,

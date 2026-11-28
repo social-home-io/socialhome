@@ -2333,18 +2333,21 @@ python .claude/skills/federation-demo/harness.py mesh-direct-fallback # after tr
 - ``gfs-direct-fallback`` (GFS chain, and the ``all`` command) — owner
   2026-11-28 decisions B + D: a, b and e restart with ``[federation] webrtc
   = false`` (the real config option, written into their ``socialhome.toml``).
-  The cache lets the big video's pieces go. The readers are the two that
-  read it in pieces (an ``sm1p`` row), so the v_92 missing-file sweep — it
-  never asks for a file read from a GFS cache — stays out of it (a reader
-  without that row, like the author b, heals a lost copy whole over the
-  outbox before any view). **(1)** a (paired with b) lost it and opens it:
-  its holder is the author b, which logs ``sent directly to <a> (… bytes,
-  over https)`` — the pieces as binary HTTPS bodies to a's own inbox;
+  The readers read through the GFS cache (a ``space_media_refs`` row), so
+  the v_92 missing-file sweep — it never asks for such a file — stays out
+  of it. **(1)** the host a adds a picture; b (paired with a, no relay peer
+  of a) reads it through the cache; the cache lets it go and b lost it: b
+  logs ``fetched directly from <a>`` — the host's answer as binary HTTPS
+  bodies to b's own inbox, the only leg left with no link and no relay;
   **(2)** e (met through the GFS; its loopback ``http://`` address is
-  refused by the web-address guard, so it announces none) opens it: its
-  first holder, the host a, logs ``over gfs_relay`` — binary relay frames. Neither
-  household opens a WebRTC link, the GFS gets no on-demand ask and stores no
-  new blob. WebRTC is switched back on at the end.
+  refused by the web-address guard, so it announces none) lost the big
+  video and opens it: its first holder, the host a, logs ``sent directly to
+  <e> (… bytes, over gfs_relay)`` — binary relay frames. Neither household
+  opens a WebRTC link, the GFS gets no on-demand ask and stores no new
+  blob. WebRTC is switched back on at the end. (The author b is not a
+  piece holder here: after a verified sync from the host its own row names
+  the content name of a file it keeps under its upload name — a known gap,
+  see the PR's follow-ups.)
 - ``mesh-direct-fallback`` (``all`` chain, after ``space-sync-catchup-media``)
   — decision B in mesh spaces: **(1)** in b's ``traffic`` space (a, b, c all
   paired) b and c run with WebRTC off; c lost b's picture and opens it — its

@@ -9980,20 +9980,22 @@ def cmd_gfs_direct_fallback() -> None:
     """Owner 2026-11-28 (decisions B + D) — the direct exchange's order
     when WebRTC is unavailable: the link → the other household's web
     address → the GFS relay. a, b and e run with ``[federation] webrtc =
-    false`` (a real config option). The big video of ``gfs-big-file`` (two
-    8 MiB pieces) that b posted and keeps; a (the paired owner) and e (met
-    through the GFS) each read it in pieces (an ``sm1p`` row — so the v_92
-    missing-file sweep, which never asks for a file read from a GFS cache,
-    stays out of it):
+    false`` (a real config option). The readers are ones that read the file
+    through the GFS cache (a ``space_media_refs`` row), so the v_92
+    missing-file sweep — it never asks for such a file — stays out of it.
 
-    1. **Web address.** The GFS cache let the pieces go; a lost the file
-       and opens it: its holder is b (the author, seated). b sends each
-       piece as binary HTTPS bodies to a's inbox (v_81) — no link, no JSON,
-       no on-demand ask, no new GFS blob.
-    2. **GFS relay.** The same for e, whose first holder is the host a (its
-       own address is a loopback http:// one, which the web-address guard
-       refuses, so it announces none): a sends each piece as binary relay
-       frames (v_87).
+    1. **Web address.** The host a adds a picture to its global space; b
+       (paired with a) reads it through the cache. The cache lets it go, b
+       lost it and opens it: b asks its acting host a directly, and a's
+       answer reaches b's own inbox over HTTPS — no link, and b is no relay
+       peer of a, so that is the only leg left — no on-demand ask, no new
+       GFS blob.
+    2. **GFS relay.** The big video of ``gfs-big-file`` (two 8 MiB pieces),
+       which e (met through the GFS; its own address is a loopback
+       ``http://`` one, which the web-address guard refuses, so it announces
+       none) reads in pieces: the cache let them go, e opens it, and its
+       first holder, the host a, sends each piece as binary relay frames
+       (v_87).
 
     WebRTC is switched back on for a, b and e afterwards.
     Prereqs: ``gfs-direct-pieces``."""
@@ -10018,57 +10020,91 @@ def cmd_gfs_direct_fallback() -> None:
         raise SystemExit(f"{step}: the host a does not keep the big file {name}")
     data = held_a.read_bytes()
     pieces = [piece_address(file_addr, i) for i in range(piece_count(size))]
+    a, b = state["instances"]["a"], state["instances"]["b"]
+    s, album = _request(
+        f"http://127.0.0.1:{a['port']}/api/spaces/{space_id}/gallery/albums",
+        token=a["token"],
+        method="POST",
+        body={"name": "The host's pictures", "description": "WebRTC off"},
+    )
+    album_id = _must(f"{step}: a creates an album", s, album, ok=(201,))["id"]
+    pics, pic_held = _gallery_picture(
+        state,
+        "a",
+        space_id,
+        album_id=album_id,
+        color=(240, 200, 40),
+        readers=("b",),
+        what=step,
+    )
+    relay_peer = _rows(
+        "a", "SELECT gfs_relay FROM remote_instances WHERE id = ?", (b["instance_id"],)
+    )
+    if not relay_peer or relay_peer[0][0]:
+        raise SystemExit(f"{step}: b is a relay peer of a ({relay_peer!r})")
+    time.sleep(5.0)  # the live fetch settles
     for label in ("a", "b", "e"):
         _restart_with_webrtc(state, label, False, plain=False)
-    a, e = state["instances"]["a"], state["instances"]["e"]
+    a, b, e = (state["instances"][x] for x in ("a", "b", "e"))
 
-    def _reader_case(
-        label: str, reader: dict, holder: str, want: str, number: int
-    ) -> None:
-        for blob in pieces:
-            _gfs_write("DELETE FROM gfs_space_media WHERE blob_id = ?", (blob,))
-            (GFS_DIR / "space_media" / blob).unlink(missing_ok=True)
-        (_instance_dir(label) / "media" / name).unlink(missing_ok=True)
-        shutil.rmtree(
-            _instance_dir(label) / "media" / ".partial" / f"pieces-{name}",
-            ignore_errors=True,
-        )
-        blobs_before, gfs_off = _gfs_blob_count(), _gfs_log_size()
-        h_off, r_off = _log_size(holder), _log_size(label)
-        h_id = state["instances"][holder]["instance_id"]
-        _view_until_held(label, {name: data}, timeout=300.0)
-        got = [
-            line
-            for line in _log_lines_matching(
-                label, "fetched directly from", offset=r_off
-            )
-            if h_id in line and "piece" in line
-        ]
-        if not got:
-            raise SystemExit(
-                f"{step}: {label}'s pieces did not come from {holder} directly"
-            )
-        sent = [
-            line
-            for line in _log_lines_matching(holder, "sent directly to", offset=h_off)
-            if reader["instance_id"] in line
-        ]
-        if not sent or any(f"over {want})" not in line for line in sent):
-            raise SystemExit(
-                f"{step}: {holder}'s pieces to {label} did not all go over"
-                f" {want}: {sent!r}"
-            )
-        _no_link_since_start(step, holder, label)
-        _direct_untouched_gfs(step, pieces, blobs_before=blobs_before, gfs_off=gfs_off)
-        where = "its web address (HTTPS)" if want == "https" else "the GFS relay"
-        print(
-            f"  {number}. WebRTC off: {label} got the {len(data)}-byte video's"
-            f" {len(pieces)} pieces from {holder} over {where} — byte-identical, no"
-            " on-demand ask, no new GFS blob ✓"
-        )
+    # 1. A paired reader: the host's answer over b's own inbox (HTTPS).
+    blobs = [blob for _n, blob in pic_held]
+    for blob in blobs:
+        _gfs_write("DELETE FROM gfs_space_media WHERE blob_id = ?", (blob,))
+        (GFS_DIR / "space_media" / blob).unlink(missing_ok=True)
+    for pic in pics:
+        (_instance_dir("b") / "media" / pic).unlink(missing_ok=True)
+    blobs_before, gfs_off, b_off = _gfs_blob_count(), _gfs_log_size(), _log_size("b")
+    _view_until_held("b", pics, timeout=240.0)
+    got = [
+        line
+        for line in _log_lines_matching("b", "fetched directly from", offset=b_off)
+        if a["instance_id"] in line
+    ]
+    if len(got) < len(pics):
+        raise SystemExit(f"{step}: b's picture did not come from a directly: {got!r}")
+    _no_link_since_start(step, "a", "b")
+    _direct_untouched_gfs(step, blobs, blobs_before=blobs_before, gfs_off=gfs_off)
+    print(
+        f"  1. WebRTC off: b lost the host's picture ({len(pics)} files) and got it"
+        " from a over its own inbox (HTTPS; no link, no relay peer) —"
+        " byte-identical, no on-demand ask, no new GFS blob ✓"
+    )
 
-    _reader_case("a", a, "b", "https", 1)
-    _reader_case("e", e, "a", "gfs_relay", 2)
+    # 2. A household met through the GFS: the video's pieces over the relay.
+    for blob in pieces:
+        _gfs_write("DELETE FROM gfs_space_media WHERE blob_id = ?", (blob,))
+        (GFS_DIR / "space_media" / blob).unlink(missing_ok=True)
+    (_instance_dir("e") / "media" / name).unlink(missing_ok=True)
+    shutil.rmtree(
+        _instance_dir("e") / "media" / ".partial" / f"pieces-{name}",
+        ignore_errors=True,
+    )
+    blobs_before, gfs_off = _gfs_blob_count(), _gfs_log_size()
+    a_off, e_off = _log_size("a"), _log_size("e")
+    _view_until_held("e", {name: data}, timeout=300.0)
+    if not [
+        line
+        for line in _log_lines_matching("e", "fetched directly from", offset=e_off)
+        if a["instance_id"] in line and "piece" in line
+    ]:
+        raise SystemExit(f"{step}: e's pieces did not come from a directly")
+    sent = [
+        line
+        for line in _log_lines_matching("a", "sent directly to", offset=a_off)
+        if e["instance_id"] in line
+    ]
+    if not sent or any("over gfs_relay)" not in line for line in sent):
+        raise SystemExit(
+            f"{step}: a's pieces to e did not all go over the relay: {sent!r}"
+        )
+    _no_link_since_start(step, "a", "e")
+    _direct_untouched_gfs(step, pieces, blobs_before=blobs_before, gfs_off=gfs_off)
+    print(
+        f"  2. WebRTC off: e got the {len(data)}-byte video's {len(pieces)} pieces"
+        " from a over the GFS relay — byte-identical, no on-demand ask, no new"
+        " GFS blob ✓"
+    )
     for label in ("a", "b", "e"):
         _restart_with_webrtc(state, label, True, plain=False)
     print(f"{step}: ok (WebRTC off → web address, then → the GFS relay)")
