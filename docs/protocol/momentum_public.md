@@ -585,7 +585,10 @@ the GFSs its followers read the moment on:
   ticks. A checkpoint counts as sent to a GFS only on a `2xx`: one that
   answered `429` or failed is posted again after 5 min — only that GFS, at
   most 3 posts a checkpoint — then left to the next checkpoint, which goes to
-  every GFS even if the totals didn't change since.
+  every GFS even if the totals didn't change since. The sealed `rev` is the
+  checkpoint's due time (made at + offset, ms — as on the mesh), so a
+  retry or a restart's re-post carries the same rev and a follower that
+  kept it keeps it.
 * **Where:** every GFS the author is registered on that proves the signed
   `encrypted_moments` **and** `moment_counts` capabilities; an older GFS gets
   nothing (its followers keep their own counts).

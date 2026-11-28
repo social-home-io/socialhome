@@ -23,6 +23,15 @@ both sides:
   checkpoint (its latest due one) — older moments wait for their next
   checkpoint, so a restart costs at most one update per recent moment.
 
+  A checkpoint's ``rev`` is when it was due (:func:`checkpoint_rev`: made at
+  + offset, ms), never the clock at send. A restart's re-send of a
+  checkpoint already sent therefore carries the same rev, which a receiver
+  that kept it drops quietly as "not newer" without spending a budget; only
+  a checkpoint it never had is a new rev. Revs grow with the checkpoints,
+  and a mesh and a GFS checkpoint of one moment order by when they were due
+  (the two +10 min ones share a rev). Nothing new is stored: the rev comes
+  from the moment's ``created_at``.
+
   **Paced** under every receiver's budget: at most
   :data:`MESH_SENDS_PER_TICK` mesh updates and :data:`GFS_SENDS_PER_TICK`
   GFS posts a tick; the rest — a restart's catch-up last — stay due for the
@@ -119,8 +128,9 @@ RESTART_CATCH_UP_S: int = 86_400
 MAX_REV_SKEW_MS: int = 300 * 1000
 
 #: Receiver budgets, charged once per (moment, rev) actually kept or
-#: relayed: per origin household a minute, and per moment a day (3
-#: checkpoints + 1 restart catch-up).
+#: relayed: per origin household a minute, and per moment a day (at most
+#: 3 checkpoint revs, plus one spare; a restart's re-send of a checkpoint
+#: repeats its rev — free).
 NEW_REVS_PER_ORIGIN_PER_MIN: int = 10
 NEW_REVS_PER_MOMENT_PER_DAY: int = 4
 
@@ -217,6 +227,14 @@ def due_checkpoint(
     return due
 
 
+def checkpoint_rev(created_s: float, checkpoints: tuple[int, ...], idx: int) -> int:
+    """The ``rev`` of checkpoint *idx* of *checkpoints* for a moment made at
+    *created_s*: when it was due, in ms. The same checkpoint always gets the
+    same rev — its re-send after a restart is not a new rev to a receiver —
+    and a later checkpoint a greater one."""
+    return round(created_s * 1000) + checkpoints[idx] * 1000
+
+
 class MomentReactionCounts(ProtectionGateMixin):
     """Send this household's moments' reaction totals at checkpoints, and
     keep the totals other households send for theirs."""
@@ -229,7 +247,6 @@ class MomentReactionCounts(ProtectionGateMixin):
         "_federation",
         "_gfs",
         "_gfs_retry",
-        "_last_rev",
         "_limiter",
         "_moments",
         "_newest_revs",
@@ -271,8 +288,6 @@ class MomentReactionCounts(ProtectionGateMixin):
         self._done: dict[tuple[str, str], int] = {}
         #: (moment id, path) → the totals last sent on that path.
         self._sent: dict[tuple[str, str], tuple[tuple[tuple[str, int], ...], int]] = {}
-        #: The last ``rev`` minted — revs only ever grow, even within a ms.
-        self._last_rev = 0
         #: (moment id, "gfs") → a checkpoint a GFS refused, to try again.
         self._gfs_retry: dict[tuple[str, str], _GfsRetry] = {}
         #: (origin, moment id, rev) taken as a receiver → when (ms).
@@ -389,7 +404,7 @@ class MomentReactionCounts(ProtectionGateMixin):
         )
         room = {_MESH: MESH_SENDS_PER_TICK, _GFS: GFS_SENDS_PER_TICK}
         sent = 0
-        for _catch_up, _created, m, path, idx in due:
+        for _catch_up, made_s, m, path, idx in due:
             counts, total = summarize_reactions(tallies.get(m.id, {}))
             state = (tuple(counts.items()), total)
             key = (m.id, path)
@@ -401,13 +416,16 @@ class MomentReactionCounts(ProtectionGateMixin):
             if room[path] <= 0:
                 continue  # paced: still due, a later tick takes it
             room[path] -= 1
+            rev = checkpoint_rev(
+                made_s, MESH_CHECKPOINTS_S if path == _MESH else GFS_CHECKPOINTS_S, idx
+            )
             if path == _MESH:
-                if not await self._send_mesh(m, counts, total):
+                if not await self._send_mesh(m, rev, counts, total):
                     continue  # not handed on: still due, tried next tick
                 went = done = complete = True
             else:
                 went, done, complete = await self._send_gfs(
-                    m, idx, counts, total, now_ms
+                    m, idx, rev, counts, total, now_ms
                 )
             if went:
                 sent += 1
@@ -424,12 +442,8 @@ class MomentReactionCounts(ProtectionGateMixin):
                     self._sent[key] = state
         return sent
 
-    def _next_rev(self) -> int:
-        self._last_rev = max(self._clock_ms(), self._last_rev + 1)
-        return self._last_rev
-
     async def _send_mesh(
-        self, moment: Moment, counts: dict[str, int], total: int
+        self, moment: Moment, rev: int, counts: dict[str, int], total: int
     ) -> bool:
         """Sign the totals and hand them to every v_69 peer (a peer offline
         gets them from the outbox). ``False`` when that failed — the
@@ -448,7 +462,7 @@ class MomentReactionCounts(ProtectionGateMixin):
                 moment_id=moment.id,
                 author_user_id=moment.author_user_id,
                 origin_instance_id=self._federation.own_instance_id,
-                rev=self._next_rev(),
+                rev=rev,
                 counts=counts,
                 total=total,
                 # v_96: reach 1 (a protected account's, §CP.R, written so
@@ -472,6 +486,7 @@ class MomentReactionCounts(ProtectionGateMixin):
         self,
         moment: Moment,
         idx: int,
+        rev: int,
         counts: dict[str, int],
         total: int,
         now_ms: int,
@@ -491,7 +506,7 @@ class MomentReactionCounts(ProtectionGateMixin):
         try:
             accepted, refused = await self._gfs.send_counts(
                 moment,
-                rev=self._next_rev(),
+                rev=rev,
                 counts=counts,
                 total=total,
                 skip=took,
@@ -726,5 +741,6 @@ __all__ = [
     "TICK_S",
     "CountsPublisher",
     "MomentReactionCounts",
+    "checkpoint_rev",
     "due_checkpoint",
 ]

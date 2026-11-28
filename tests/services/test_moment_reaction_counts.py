@@ -6,6 +6,7 @@ the GFS are in ``tests/protocol/test_moment_reaction_counts.py``."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -22,7 +23,9 @@ from socialhome.services.moment_reaction_counts import (
     GFS_RETRY_S,
     MESH_CHECKPOINTS_S,
     MESH_SENDS_PER_TICK,
+    NEW_REVS_PER_MOMENT_PER_DAY,
     MomentReactionCounts,
+    checkpoint_rev,
     due_checkpoint,
 )
 
@@ -230,8 +233,9 @@ async def test_mesh_and_gfs_checkpoints_only_on_change(svc):
     clock[0] = _ms(86_400 + 1)
     assert await counts.tick() == 1  # gfs +24 h — changed since its last send
     assert gfs.sent[-1][3] == 3
-    revs = [p["rev"] for p in out.fanned] + [s[1] for s in gfs.sent]
-    assert len(set(revs)) == len(revs)  # every rev is new
+    # Each rev is its checkpoint's due time, never the clock at send.
+    assert [p["rev"] for p in out.fanned] == [_ms(600), _ms(6 * 3600)]
+    assert [s[1] for s in gfs.sent] == [_ms(600), _ms(86_400)]
 
 
 async def test_a_private_moment_goes_over_the_mesh_only(svc):
@@ -265,9 +269,13 @@ async def test_gone_moments_are_forgotten(svc):
     assert counts._done == {} and counts._sent == {}
 
 
-async def test_revs_grow_within_one_millisecond(svc):
-    counts, *_ = svc
-    assert counts._next_rev() < counts._next_rev()
+@pytest.mark.parametrize("checkpoints", [MESH_CHECKPOINTS_S, GFS_CHECKPOINTS_S])
+def test_checkpoint_revs_are_fixed_and_grow(checkpoints):
+    made = T0.timestamp() + 0.4567  # sub-ms made-at: still one rev
+    revs = [checkpoint_rev(made, checkpoints, i) for i in range(len(checkpoints))]
+    assert revs == sorted(set(revs))
+    assert revs == [checkpoint_rev(made, checkpoints, i) for i in range(len(revs))]
+    assert revs[0] == _ms(0.457 + checkpoints[0])
 
 
 async def test_start_and_stop_run_the_loop(svc):
@@ -395,6 +403,9 @@ async def test_mesh_sends_are_paced_and_a_restarts_catch_up_goes_last(svc):
     assert out.fanned[0]["moment_id"] == "m-new"  # a live checkpoint first
     assert await counts.tick() == 13 - MESH_SENDS_PER_TICK
     assert await counts.tick() == 0
+    # Each moment's rev is its own checkpoint's, in one tick as in many.
+    assert out.fanned[0]["rev"] == _ms(2 * 3600 + 600)
+    assert {p["rev"] for p in out.fanned[1:]} == {_ms(600)}
 
 
 async def test_a_failed_mesh_send_stays_due(svc):
@@ -509,3 +520,64 @@ async def test_a_held_moment_passes_totals_on_only_within_its_reach(
     assert repo.summaries["m-far"].total == 1  # kept either way
     # Held within its reach ⇒ the reach is passed; otherwise not held.
     assert out.relayed[0]["held_reach"] == (reach if holds else None)
+
+
+# ── Restarts: the rev is the checkpoint's, not the clock's ───────────────
+
+
+class _PeerFed(_Fed):
+    """A receiving household — not the origin of ``OWN``'s moments."""
+
+    own_instance_id = ORIGIN
+
+
+class _NoLocalUsers:
+    async def get_by_user_id(self, user_id):
+        return None
+
+
+async def test_a_restarted_origin_resends_its_checkpoint_under_the_same_rev(caplog):
+    """Regression: what was sent lives in memory only, so every restart
+    re-sends a recent moment's latest checkpoint. Under a clock-based rev
+    each re-send was a new rev to its receivers, and an origin restarting
+    more than :data:`NEW_REVS_PER_MOMENT_PER_DAY` times a day had its honest
+    totals refused (``over the totals budget``, a WARNING). The rev is the
+    checkpoint's own, so a re-send is "already kept": quiet and free."""
+    clock = [_ms(601)]
+    own, sent = _Repo(), _Outbound()
+    own.own = [_moment()]
+    own.tallies["m-1"] = {"🔥": 1}
+    peer = _Repo()
+    peer.held["m-1"] = replace(_moment(via="household"), origin_instance_id=OWN)
+    receiver = MomentReactionCounts(
+        bus=_Bus(),
+        federation_service=_PeerFed(),
+        moment_repo=peer,
+        user_repo=_NoLocalUsers(),
+        outbound=_Outbound(),
+        clock_ms=lambda: clock[0],
+    )
+    caplog.set_level(logging.DEBUG, logger="socialhome.services.moment_reaction_counts")
+    for restart in range(NEW_REVS_PER_MOMENT_PER_DAY + 2):
+        clock[0] = _ms(601 + restart * 600)
+        origin = MomentReactionCounts(  # a fresh process: nothing remembered
+            bus=_Bus(),
+            federation_service=_Fed(),
+            moment_repo=own,
+            user_repo=_Users(),
+            outbound=sent,
+            clock_ms=lambda: clock[0],
+        )
+        assert await origin.tick() == 1  # the restart's catch-up
+        await receiver._on_counted(_event(sent.fanned[-1], from_instance=OWN))
+    assert {p["rev"] for p in sent.fanned} == {_ms(MESH_CHECKPOINTS_S[0])}
+    assert peer.summaries["m-1"].total == 1
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings == []
+    # The next checkpoint is a new rev: kept, the budget still has room.
+    own.tallies["m-1"] = {"🔥": 2}
+    clock[0] = _ms(MESH_CHECKPOINTS_S[1] + 1)
+    assert await origin.tick() == 1
+    await receiver._on_counted(_event(sent.fanned[-1], from_instance=OWN))
+    assert peer.summaries["m-1"].rev == _ms(MESH_CHECKPOINTS_S[1])
+    assert peer.summaries["m-1"].total == 2
