@@ -613,8 +613,10 @@ class GfsChannelService:
 
     # ── Seats ────────────────────────────────────────────────────────────
 
-    async def subscribe(self, req: ChannelSubscribeRequest) -> None:
-        """Seat a member household that proves membership with its pass."""
+    async def subscribe(self, req: ChannelSubscribeRequest) -> dict:
+        """Seat a member household that proves membership with its pass.
+        Returns the ring head the seat starts at (v_97 ``channel_ring``:
+        ``head_seq`` / ``ring_id``; ``{}`` without a ring)."""
         inst = await self._federation.verify_signed_request(
             req.instance_id, req.signing_payload(), signature=req.signature
         )
@@ -669,6 +671,9 @@ class GfsChannelService:
             # defeat the cache by re-subscribing; an epoch move shows
             # within the TTL, inside the epoch's grace anyway).
             self._seats_changed(req.channel_id)
+        if self._ring is None:
+            return {}
+        return await self._ring.seat_head(req.channel_id)
 
     async def unsubscribe(self, req: ChannelUnsubscribeRequest) -> None:
         await self._federation.verify_signed_request(

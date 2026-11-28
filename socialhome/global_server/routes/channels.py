@@ -123,12 +123,13 @@ class ChannelSubscribeView(_ChannelView):
         svc = self.svc(K.gfs_channel_service_key)
         req = await self._parse(ChannelSubscribeRequest)
         try:
-            await svc.subscribe(req)
+            head = await svc.subscribe(req)
         except ChannelEpochTooSoon as exc:
             return self._limited(exc.retry_after_s)
         except PermissionError as exc:
             return self._refused("subscribe", req.channel_id, exc)
-        return web.json_response({"status": "subscribed"})
+        # v_97: the ring head the new seat starts at (owner F8).
+        return web.json_response({"status": "subscribed", **head})
 
 
 class ChannelUnsubscribeView(_ChannelView):

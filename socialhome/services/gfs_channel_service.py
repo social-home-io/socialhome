@@ -191,6 +191,8 @@ class _SyncScheduler(Protocol):
 
 
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
+#: The most of a GFS answer read for its JSON (a subscribe answer's ring head).
+_ANSWER_MAX_BYTES: int = 4096
 
 #: First wait before a pending unregister is sent again to a server that
 #: just failed it — unreachable or refusing alike; doubles per failure up to
@@ -299,6 +301,7 @@ class GfsChannelService:
         "_remote_members",
         "_retire_tried",
         "_retry",
+        "_seat_listener",
         "_seated",
         "_space_service",
         "_spaces",
@@ -368,6 +371,8 @@ class GfsChannelService:
         #: Told each connection's capability once a reconnect read it
         #: (:meth:`GfsServerSelectionService.capability_known`).
         self._capability_hook: Callable[..., Awaitable[object]] | None = None
+        #: v_97 — told the ring head a seat starts at (the ring client).
+        self._seat_listener: Callable[[str, str, dict], Awaitable[None]] | None = None
         self._stopping = False
         self._stop = asyncio.Event()
 
@@ -381,6 +386,14 @@ class GfsChannelService:
         """The roster-snapshot sender that distributes a new channel's
         grants (``send_roster_snapshot``)."""
         self._space_service = space_service
+
+    def attach_seat_listener(
+        self, listener: Callable[[str, str, dict], Awaitable[None]]
+    ) -> None:
+        """v_97 — ``(gfs_id, channel_id, subscribe answer)`` after every seat
+        taken: the ring client starts the seat's cursor at the head the GFS
+        names there (``ChannelRingClient.seated``)."""
+        self._seat_listener = listener
 
     def attach_capability_hook(self, hook: Callable[..., Awaitable[object]]) -> None:
         """Wire the settling of provisionally adopted channel servers."""
@@ -2039,6 +2052,7 @@ class GfsChannelService:
             channel_pass=grant.channel_pass,
         )
         sig = sign_ed25519(self._own_seed, canonical(req.signing_payload()))
+        answers: list[dict] = []
         outcome = await self._post(
             self._gfs.client(),
             f"{conn.inbox_url}{CHANNEL_SUBSCRIBE_ROUTE}",
@@ -2046,9 +2060,15 @@ class GfsChannelService:
             conn,
             queued=True,
             log_refusal=False,  # judged below: superseded or a fault
+            answer=answers,
         )
         if outcome.kind == "delivered":
             self._seated.add((space_id, grant.channel_id, grant.epoch))
+            if self._seat_listener is not None and answers:
+                try:
+                    await self._seat_listener(conn.id, grant.channel_id, answers[0])
+                except Exception:
+                    log.warning("gfs.channel: seat listener failed", exc_info=True)
         elif outcome.kind == "permanent":
             now = await self.current_grant(space_id)
             if now is None or (now.channel_id, now.epoch) != (
@@ -2413,10 +2433,13 @@ class GfsChannelService:
         *,
         queued: bool = False,
         log_refusal: bool = True,
+        answer: list[dict] | None = None,
     ) -> PublishOutcome:
         """One POST. *queued*: the caller's retry queue honours a 429 (it is
         backpressure, logged at INFO; the queue's give-up is the WARNING) —
-        every other failure, and any 429 nobody retries, is a WARNING."""
+        every other failure, and any 429 nobody retries, is a WARNING.
+        *answer*: a delivered POST's JSON object answer is appended to it
+        (at most :data:`_ANSWER_MAX_BYTES` read)."""
         try:
             async with client.post(
                 url, json=body, allow_redirects=False, timeout=_HTTP_TIMEOUT
@@ -2438,6 +2461,13 @@ class GfsChannelService:
                         outcome.kind,
                         url.rsplit("/", 1)[-1],
                     )
+                if answer is not None and outcome.kind == "delivered":
+                    try:
+                        data = orjson.loads(await resp.content.read(_ANSWER_MAX_BYTES))
+                    except orjson.JSONDecodeError:
+                        data = None
+                    if isinstance(data, dict):
+                        answer.append(data)
                 return outcome
         except (TimeoutError, aiohttp.ClientError) as exc:
             log.warning(

@@ -6456,6 +6456,8 @@ def create_app(config: Config | None = None) -> web.Application:
             ring_client.attach_sender(gfs_ws_supervisor.send)
             ring_client.attach_sync_scheduler(app[K.space_sync_scheduler_key])
             gfs_ws_supervisor.attach_ring_handler(ring_client.on_frame)
+            # A seat's cursor starts at the head its subscribe answer names.
+            gfs_channels.attach_seat_listener(ring_client.seated)
             await ring_client.start()
             app[K.channel_ring_client_key] = ring_client
         await gfs_ws_supervisor.start()

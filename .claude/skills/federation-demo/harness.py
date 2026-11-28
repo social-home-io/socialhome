@@ -10031,7 +10031,9 @@ def cmd_gfs_direct_fallback() -> None:
         _view_until_held(label, {name: data}, timeout=300.0)
         got = [
             line
-            for line in _log_lines_matching(label, "fetched directly from", offset=r_off)
+            for line in _log_lines_matching(
+                label, "fetched directly from", offset=r_off
+            )
             if a["instance_id"] in line and "piece" in line
         ]
         if not got:
@@ -10366,9 +10368,13 @@ def cmd_gfs_private_channel() -> None:
        ``channel_id`` and a channel key registered anonymously at the GFS.
        e (link-joined) AND b (paired, on the GFS) get grants with a pass
        and both take a seat; the owner takes one too (v_97).
-    4. Stop **a**. b posts over the channel; e receives it decrypted while
-       the host is offline. Then e posts: b receives it live over the
-       channel (its envelope to a waits at the GFS).
+    4. Stop **a**. b posts over the channel; e — not looking at the space
+       (v_97: only a watched channel gets items live) — opens it and pulls
+       the post from the channel ring, decrypted, while the host is
+       offline. Its cursor starts where it took its seat (the subscribe
+       answer's ring head), so the post is not skipped as history. Then e
+       posts and b opens the space: it pulls e's post the same way (e's
+       envelope to a waits at the GFS).
     5. The GFS log and its whole database never contain the private space's
        id, its name or its authority public key (hex or base64url) — only
        the channel id.
@@ -10487,6 +10493,9 @@ def cmd_gfs_private_channel() -> None:
     )
     b_post = _must("b posts with the host offline", st, b_post, ok=(201,))
     b_post_id = b_post["id"]
+    # e opens the space (nobody there watched the channel): it pulls the
+    # post from the ring from the cursor it took its seat at.
+    _view_space("e", space_id)
     _poll_rows(
         "e",
         "SELECT content FROM space_posts WHERE id = ?",
@@ -10501,7 +10510,7 @@ def cmd_gfs_private_channel() -> None:
             "gfs-private-channel: e logged no channel frame — b's post reached "
             "it some other way."
         )
-    print("  e received b's post over the channel with the host offline ✓")
+    print("  e opened the space and pulled b's post from the channel ring ✓")
     # e posts too: its envelope to a waits at the GFS, and b — seated now —
     # gets it live over the channel while a is still down.
     b_off = _log_size("b")
@@ -10514,6 +10523,7 @@ def cmd_gfs_private_channel() -> None:
     )
     post = _must("e posts with the host offline", st, post, ok=(201,))
     post_id = post["id"]
+    _view_space("b", space_id)
     _poll_rows(
         "b",
         "SELECT content FROM space_posts WHERE id = ?",
@@ -10528,7 +10538,7 @@ def cmd_gfs_private_channel() -> None:
             "gfs-private-channel: b logged no channel frame — e's post reached "
             "it some other way."
         )
-    print("  b received e's post live over the channel with the host offline ✓")
+    print("  b opened the space and pulled e's post from the channel ring ✓")
 
     # 5. What the GFS knows.
     leaks = (space_id, space_name, space_pk_hex, space_pk_b64)

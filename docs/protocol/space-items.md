@@ -304,7 +304,13 @@ table below.
   socket's watches when it drops, so they go again on every connect.
 - **Cursors** per `(gfs_id, channel_id)`: `(ring_id, seq)`, kept in
   `instance_config` (coalesced, every 10 s). A new seat starts at the head;
-  history comes from the join catch-up (owner F8).
+  history comes from the join catch-up (owner F8). The head is the one the
+  GFS names in its **subscribe answer** (`{"status": "subscribed",
+  "head_seq", "ring_id"}` — it mints the ring id of a ring with no item
+  yet), so an item posted after the seat was taken is never skipped as
+  history — even on a channel created after the socket's hello, which got
+  no heads for it. An older GFS names no head: the cursor then starts at
+  the first ring frame, as before.
 - **Only channels it reads there.** Ring frames for a channel that is not a
   space's channel on that very GFS connection are ignored: no GFS can grow
   the household's state, raise badges or force catch-ups for a channel it

@@ -1191,9 +1191,13 @@ the space's opaque channel (a random ``channel_id``, a channel key derived
 from the space seed, registered anonymously). With the option ON, e
 (link-joined) AND b (paired, on the GFS) get grants with a pass — the step
 asserts the GFS seats exactly e and b, never the owner a. Then **a** is
-stopped: b posts over the channel and e receives it decrypted (its log shows
-``gfs.relay.received: channel=…``); e posts and b receives it **live** over
-the channel while a is still down (b's log shows the frame). Asserts the
+stopped: b posts over the channel; e — not watching it (v_97 sends items
+live only to a watched channel) — opens the space and pulls the post from
+the channel ring, decrypted (its log shows ``gfs.relay.received:
+channel=…``). This proves a seat's cursor starts at the ring head the
+subscribe answer named, not at the next frame (which skipped the post
+before). e posts and b opens the space and pulls it the same way while a is
+still down (b's log shows the frame). Asserts the
 WHOLE GFS log and its database files (``gfs.db*``) never contain the private
 space's id, its name or its authority public key (hex or base64url), nor
 either post's text — only the channel id. a restarts (bookmarked first) and

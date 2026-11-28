@@ -187,6 +187,45 @@ async def test_a_new_seat_starts_at_the_head(world):
     assert world.bus.events == []
 
 
+async def test_a_seat_starts_at_the_head_it_took_it_at(world):
+    """gfs-private-channel root cause: a seat taken on a channel created
+    after the socket's hello had no cursor, so opening the space pulled
+    nothing and the next ring frame set the cursor PAST what was posted
+    since. The subscribe answer's head seeds the cursor (owner F8), and a
+    view then pulls everything after it."""
+    # Learned "which channels we read there" before the seat existed.
+    world.client._known[GFS] = (world.clock(), {})
+    await world.client.seated(GFS, CH, {"head_seq": 0, "ring_id": RID})
+    assert world.client.cursor(GFS, CH) == (RID, 0)
+    # The next heads ping names the post made since: a viewer pulls it.
+    await world.client.on_frame(_heads(1), gfs_id=GFS)
+    await world.client.viewing("sp-1")
+    assert [f["since_seq"] for f in _fetches(world)] == [0]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"status": "subscribed"},
+        {"head_seq": -1, "ring_id": RID},
+        {"head_seq": 3, "ring_id": "not hex!"},
+        {"head_seq": "3", "ring_id": None},
+    ],
+)
+async def test_a_subscribe_answer_without_a_head_changes_nothing(world, answer):
+    """An older GFS names no head: the seat starts at the next frame, as
+    before."""
+    await world.client.seated(GFS, CH, answer)
+    assert world.client.cursor(GFS, CH) is None
+
+
+async def test_a_seat_again_never_moves_a_cursor_back_or_forward(world):
+    await world.client.on_frame(_heads(40), gfs_id=GFS)
+    await world.client.seated(GFS, CH, {"head_seq": 44, "ring_id": RID})
+    assert world.client.cursor(GFS, CH) == (RID, 40)
+
+
 async def test_frames_for_channels_we_do_not_read_there_are_ignored(world):
     """No GFS grows our state or raises badges for a channel it doesn't
     serve us."""

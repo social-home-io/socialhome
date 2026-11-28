@@ -46,6 +46,7 @@ from tests.global_server.test_channels import (  # noqa: F401 — the fixture
     _queued,
     _ready,
     _seat,
+    _subscribe_body,
     _wait_connected,
     gfs,
 )
@@ -262,6 +263,33 @@ async def _ring_socket(gfs, ws, h) -> None:
             await asyncio.wait_for(ws.receive_json(), timeout=0.2)
         except TimeoutError:
             return
+
+
+async def test_a_seat_learns_the_ring_head_it_starts_at(gfs) -> None:
+    """gfs-private-channel root cause: a household seated on a channel
+    created after its socket's hello got no heads for it, so its first
+    view had no cursor to fetch from and the next ring frame set the cursor
+    PAST the items posted since it took the seat. The subscribe answer
+    names the head at that moment (minting the ring id of a ring with no
+    item yet), so a new seat starts exactly there (owner F8)."""
+    await _ready(gfs)
+    resp = await gfs.post(
+        "/gfs/channels/subscribe", json=_subscribe_body(gfs.ch, gfs.member, 3)
+    )
+    assert resp.status == 200
+    first = await resp.json()
+    assert first["status"] == "subscribed"
+    assert first["head_seq"] == 0 and isinstance(first["ring_id"], str)
+    await _publish(gfs)
+    await _publish(gfs)
+    # The ring keeps the id the seat was told; a later seat starts at 2.
+    state = await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)
+    assert state.ring_id == first["ring_id"] and state.head_seq == 2
+    resp = await gfs.post(
+        "/gfs/channels/subscribe", json=_subscribe_body(gfs.ch, gfs.other, 3)
+    )
+    later = await resp.json()
+    assert (later["head_seq"], later["ring_id"]) == (2, first["ring_id"])
 
 
 async def test_fetch_returns_what_followed_the_cursor(gfs) -> None:

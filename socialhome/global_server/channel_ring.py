@@ -156,6 +156,15 @@ class GfsChannelRing:
 
     # ── Seats ────────────────────────────────────────────────────────────
 
+    async def seat_head(self, channel_id: str) -> dict:
+        """What a subscribe answer tells the new seat: the ring head it
+        starts at (owner F8 — at the moment it took the seat, not at the
+        next frame it happens to get), ``{}`` when the channel is gone."""
+        pos = await self._ring.seat_head(channel_id)
+        if pos is None:
+            return {}
+        return {"head_seq": pos[0], "ring_id": pos[1]}
+
     async def seated(self, channel_id: str, instance_id: str) -> bool:
         """A live seat of ``instance_id`` on ``channel_id`` at an open
         epoch — exactly what a push to it needs."""

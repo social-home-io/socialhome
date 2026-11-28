@@ -11,7 +11,9 @@ A GFS proving ``channel_ring`` keeps one ring of recent items per channel
   drops, so they go again on every connect;
 * keeps a **cursor** ``(ring_id, seq)`` per ``(gfs, channel)``, persisted
   (coalesced) in ``instance_config`` — no table of its own. A new seat
-  starts at the head (owner F8: history comes from the join catch-up);
+  starts at the head (owner F8: history comes from the join catch-up) — the
+  head the GFS names in its subscribe answer, so what is posted after the
+  seat is taken is never skipped (:meth:`ChannelRingClient.seated`);
 * takes a **heads ping**: a head above the cursor raises the space's badge
   (:class:`~socialhome.domain.events.SpaceChannelActivity`, only on the
   change "nothing new" → "something new" — owner F6), or — the host, or a
@@ -284,6 +286,30 @@ class ChannelRingClient:
 
     def cursor(self, gfs_id: str, channel_id: str) -> tuple[str, int] | None:
         return self._cursors.get((gfs_id, channel_id))
+
+    async def seated(self, gfs_id: str, channel_id: str, answer: dict) -> None:
+        """We took a seat on *channel_id* at *gfs_id*: its subscribe answer
+        names the ring head at that moment (``head_seq`` / ``ring_id``) —
+        where a new seat starts (owner F8). Without it, a seat taken on a
+        channel created after the socket's hello had no cursor until the
+        next ring frame, which then skipped what was posted meanwhile (the
+        gfs-private-channel failure). An existing cursor is kept; an answer
+        without a head (an older GFS) changes nothing. Never raises."""
+        try:
+            channel_id = valid_channel_id(channel_id)
+            ring_id = valid_ring_id(answer.get("ring_id"))
+            seq = answer.get("head_seq")
+            if not isinstance(seq, int) or isinstance(seq, bool):
+                return
+            seq = _seq(seq)
+        except InvalidChannelWire, ValueError, TypeError, AttributeError:
+            return
+        # A channel new on that GFS: "which channels do we read there"
+        # changed now, not at its next expiry.
+        self._known.pop(gfs_id, None)
+        await self._load(gfs_id)
+        if self.cursor(gfs_id, channel_id) is None:
+            self._set_cursor(gfs_id, channel_id, ring_id, seq)
 
     # ── Frames from a GFS ────────────────────────────────────────────────
 

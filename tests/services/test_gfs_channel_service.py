@@ -903,6 +903,23 @@ async def test_the_owner_takes_its_own_seat(env):
     assert await repo.has_subscription(channel_id, owner_id)
 
 
+async def test_a_seat_tells_the_ring_client_where_it_starts(env):
+    """gfs-private-channel: the subscribe answer's ring head goes to the
+    ring client, so the new seat's cursor starts at the moment it was
+    taken — nothing posted after it is skipped."""
+    channel_id = await _channel_ready(env)
+    told: list[tuple[str, str, dict]] = []
+
+    async def _seated(gfs_id, ch, answer):
+        told.append((gfs_id, ch, answer))
+
+    env.owner.svc.attach_seat_listener(_seated)
+    assert await env.owner.svc.subscribe(SPACE_ID) == 1
+    [(gfs_id, ch, answer)] = told
+    assert (gfs_id, ch) == ("conn-1", channel_id)
+    assert answer["head_seq"] == 0 and isinstance(answer["ring_id"], str)
+
+
 @pytest.mark.security
 @pytest.mark.parametrize("why", ["dissolved", "channel_off"])
 async def test_the_owner_derives_no_seat_grant_once_its_channel_is_off(env, why):

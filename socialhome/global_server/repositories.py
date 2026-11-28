@@ -4658,6 +4658,8 @@ class AbstractGfsChannelRingRepo(Protocol):
 
     async def state(self, channel_id: str) -> RingState | None: ...
 
+    async def seat_head(self, channel_id: str) -> tuple[int, str] | None: ...
+
     async def fetch(
         self, channel_id: str, *, after_seq: int, max_items: int, max_bytes: int
     ) -> list[RingItem]: ...
@@ -4773,6 +4775,27 @@ class SqliteGfsChannelRingRepo:
 
         return await self._db.transact(_run)
 
+    async def seat_head(self, channel_id: str) -> tuple[int, str] | None:
+        """``(head_seq, ring_id)`` a new seat starts at — minting the ring
+        id of a ring that holds no item yet (``append`` keeps it), so the
+        seat's cursor and the items that follow name one ring. ``None``
+        when the channel is gone."""
+
+        def _run(conn) -> tuple[int, str] | None:
+            conn.execute(
+                "UPDATE gfs_channels SET ring_id=? WHERE channel_id=? AND ring_id IS NULL",
+                (secrets.token_hex(8), channel_id),
+            )
+            row = conn.execute(
+                "SELECT head_seq, ring_id FROM gfs_channels WHERE channel_id=?",
+                (channel_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return int(row[0] or 0), str(row[1])
+
+        return await self._db.transact(_run)
+
     async def state(self, channel_id: str) -> RingState | None:
         row = _as_dict(
             await self._db.fetchone(
@@ -4845,7 +4868,8 @@ class SqliteGfsChannelRingRepo:
             "SELECT c.channel_id, c.head_seq, c.ring_id, cs.pass_epoch"
             " FROM gfs_channel_subscribers cs JOIN gfs_channels c USING (channel_id)"
             " JOIN client_instances ci ON ci.instance_id = cs.instance_id"
-            " WHERE cs.instance_id=? AND c.ring_id IS NOT NULL AND ci.status='active'",
+            " WHERE cs.instance_id=? AND c.ring_id IS NOT NULL AND c.head_seq > 0"
+            " AND ci.status='active'",
             (instance_id,),
         )
         return [
