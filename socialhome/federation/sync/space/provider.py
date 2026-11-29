@@ -155,8 +155,9 @@ def _wait_budget(error: str) -> tuple[int, float] | None:
     return None
 
 
-#: Resources a plain member household (not the host, nor a host-equivalent
-#: seed holder) streams only for its own people
+#: Resources a plain member household (not the host, nor a delegated admin
+#: serving as host — ``host_equivalence.serves_as_host``) streams only for
+#: its own people
 #: (:meth:`SpaceSyncService.attach_roster_authority`). Every receiver takes
 #: the roster and the moderation list only from the roster authority
 #: (``receiver._admit``), so ``bans`` goes not at all; ``members`` goes for
@@ -783,8 +784,9 @@ class SpaceSyncService:
         #: alike). ``None`` strips it for everyone (fail closed).
         self._admin_gate: Callable[[str, str], Awaitable[bool]] | None = None
         #: Whether this household may speak for a space's roster:
-        #: ``space_id -> bool`` (the host, or a seed-holding delegated admin
-        #: that may be a member's trusted inviter). ``None``: every session
+        #: ``space_id -> bool`` (``serves_as_host``: the owner, or a delegated
+        #: admin — live admin seat, the pinned key's seed — that may be a
+        #: member's trusted inviter). ``None``: every session
         #: streams the roster, as before.
         self._roster_authority: Callable[[str], Awaitable[bool]] | None = None
         #: ``space_id -> this household's own people`` — the only pictures

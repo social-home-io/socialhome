@@ -1038,8 +1038,10 @@ receiver refuses `members` and `bans` outright and keeps only the
 `member_pictures` of members seated on that household, and its content
 rows only add what the receiver lacks (`receiver.py` `_admit`). So a
 household that may not speak for the roster — neither the space's owner
-nor a seed-holding delegated admin (a possible trusted inviter, see
-`host_equivalence`) — **does not stream `bans` at all**, and streams
+nor a delegated admin serving as host (a possible trusted inviter:
+`host_equivalence.serves_as_host` — delegation on, a live `admin` seat,
+the seed of the pinned key; a held seed alone, such as a demoted admin's
+or a retired key's, is no host) — **does not stream `bans` at all**, and streams
 `members` and `member_pictures` for **its own people only**
 (`SpaceSyncService.attach_roster_authority`): its `space_members` also
 mirrors the host's members (a host stream lands there), whose rows and
@@ -1085,8 +1087,8 @@ and bazaar listings by seller. A record that names no maker is kept, and
 the receiver judges it as before. Removals (`*_deleted`), zones,
 timetables, schedules and the chat are not narrowed, because their own
 rules (a moderator household may remove anyone's row, zones are an admin
-household's) are the receiver's to apply. The host and a seed-holding
-delegated admin still stream every row. No record shape changes, so the
+household's) are the receiver's to apply. The host and a delegated
+admin serving as host (`serves_as_host`) still stream every row. No record shape changes, so the
 watermark shape is unchanged.
 
 A `member_pictures` record's bytes are never stored as sent: the receiver

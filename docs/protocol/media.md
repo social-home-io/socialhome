@@ -639,9 +639,21 @@ resync, `resume.replay_space_to`) ships the files of the rows it replays:
 
 | Provider | Full §25.6 catch-up (v_92: items of the last 30 days, ≤ 200 files, every transport) | Replay (resume / resync, v_92: ≤ 30 days back) | `SPACE_MEDIA_WANTED` |
 |---|---|---|---|
-| Host / delegated admin | every file of those rows | every file of the replayed rows | every asked-for file |
+| Host: the owner, or a delegated admin serving as host (`serves_as_host`) | every file of those rows | the owner: every file of the replayed rows (a delegated admin replays like an admin household, next row) | every asked-for file |
 | Admin / moderator household | its own people's files only | its own people's rows and their files only (the fallback while the host is silent, [sync.md](./sync.md#host-offline-trusted-helpers-v_92)) | other people's files too — the bytes proven to hash to the asked-for content name |
 | Any other household | its own people's files only | its own people's rows and their files | its own people's files only |
+
+"Host" here is the roster authority, `host_equivalence.serves_as_host`
+(the owner, or delegation on + one of our people in a live `admin` seat +
+the seed of the key the space pins) — the sending side of every receiver's
+`acts_as_host`. A held space seed alone is no host: a demoted admin keeps
+its old seed until the owner's rotation, a rotation leaves it a retired
+key's. Such a household streams and ships like any non-host: its own
+people's rows and files, and other people's hashed files on a
+`SPACE_MEDIA_WANTED` only while it still holds a live `admin` / `moderator`
+seat (a v_97 piece is served by blob address to any seated household, as
+before — the reader checks its hash). A page's files stay the owner's to
+ship on a catch-up (`_hosts_space`, v_82).
 
 Replays, `SPACE_MEDIA_WANTED` and pieces share ONE budget: the direct upload budget (owner 2026-11-28: the holder's `direct_upload_bytes_per_s`, default 6 MiB/s, over 10 min; one requester ≤ half — 1.76 GiB / 10 min — and ≤ 3 000 files)
 (`DirectUploadBudget`).
