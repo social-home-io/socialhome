@@ -914,15 +914,19 @@ def _inline(net) -> None:
     def make(fed):
         async def send_event(*, to_instance_id, event_type, payload, **_kw):
             net.sent.append((fed.own_instance_id, to_instance_id, payload))
-            await net.homes[to_instance_id].app_fed.on_inbound_event(
-                FederationEvent(
-                    msg_id=uuid4().hex,
-                    event_type=event_type,
-                    from_instance=fed.own_instance_id,
-                    to_instance=to_instance_id,
-                    timestamp="2026-10-31T12:00:00+00:00",
-                    payload=dict(payload),
-                )
+            # Each hop has the HTTPS inbox's 10 s budget.
+            await asyncio.wait_for(
+                net.homes[to_instance_id].app_fed.on_inbound_event(
+                    FederationEvent(
+                        msg_id=uuid4().hex,
+                        event_type=event_type,
+                        from_instance=fed.own_instance_id,
+                        to_instance=to_instance_id,
+                        timestamp="2026-10-31T12:00:00+00:00",
+                        payload=dict(payload),
+                    )
+                ),
+                timeout=10,
             )
 
         return send_event
@@ -942,6 +946,9 @@ async def test_a_draw_over_an_inline_transport_does_not_deadlock(net):
 
     async def run() -> None:
         await hub.draw.start(app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"))
+        # "Draw names" answers at once: the round runs on its own, not
+        # nested inside the organiser's request.
+        assert sent_steps(net, "key") == []
         await settle(net)
 
     await asyncio.wait_for(run(), timeout=30)
@@ -966,13 +973,18 @@ async def test_steps_leave_in_order_after_the_lock_is_released(net, monkeypatch)
         await draw._send(table, "c", "mix", {"n": 2})
         await draw._send(table, "d", "list", {"n": 3})
         assert sent == []
-    assert sent == [("b", "mixers"), ("c", "mix"), ("d", "list")]
+    async with draw._locked(sid):
+        await draw._send(table, "b", "reveals", {"n": 4})
+    await draw.stop()
+    # In order, one section's after the other's.
+    assert sent == [("b", "mixers"), ("c", "mix"), ("d", "list"), ("b", "reveals")]
     # A step that fails part-way still sends what it queued (as before).
     sent.clear()
     with pytest.raises(DrawWireError):
         async with draw._locked(sid):
             await draw._send(table, "b", "reveals", {})
             raise DrawWireError("late refusal")
+    await draw.stop()
     assert sent == [("b", "reveals")]
     # Outside a locked section a step goes out at once.
     await draw._send(table, "c", "commits", {})
@@ -995,4 +1007,5 @@ async def test_a_queued_step_is_a_snapshot(net, monkeypatch):
     async with hub.draw._locked(sid):
         await hub.draw._send(table, "b", "mixers", body)
         body["keys"][0]["pub"] = "changed"
+    await hub.draw.stop()
     assert sent[0]["keys"] == [{"pub": "x"}]

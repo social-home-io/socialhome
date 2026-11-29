@@ -79,13 +79,12 @@ from __future__ import annotations
 
 import asyncio
 import binascii
-import contextvars
 import itertools
 import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
@@ -1011,14 +1010,14 @@ class AppDrawService:
 
     @asynccontextmanager
     async def _locked(self, session_id: str) -> AsyncIterator[None]:
-        """The session's lock — every draw step sent inside it waits and
-        leaves, in order, once the lock is released (also when the section
-        fails part-way: what it said before stands, as each step is saved
-        first). A send can wait for the receiver to handle it (the HTTPS
-        inbox dispatches before it answers), and that handler takes the
-        receiver's own lock — held by a step of its own that waits to send
-        back here. Never sending under the lock keeps two households from
-        waiting on each other."""
+        """The session's lock. The draw steps a section sends leave once it
+        is released, from a task of their own (also when the section fails
+        part-way: each step is saved before it is sent): a send can wait
+        for the receiver to handle it — the HTTPS inbox dispatches before it
+        answers — and that handler takes the receiver's own lock, held by a
+        step of its own that waits to send back here. So no lock is held
+        across a send, and no handler or request waits for the steps it set
+        off. Never nested."""
         outbox: list[tuple[GroupSession, str, dict]] = []
         token = _OUTBOX.set(outbox)
         flush = True
@@ -1030,14 +1029,25 @@ class AppDrawService:
             raise
         finally:
             _OUTBOX.reset(token)
-            if flush:
+            if flush and outbox:
+                self._spawn(self._flush(session_id, outbox))
+
+    async def _flush(
+        self, session_id: str, outbox: list[tuple[GroupSession, str, dict]]
+    ) -> None:
+        """A section's steps, in order — one section's after another's
+        (the send lock is taken in the order the sections ended)."""
+        try:
+            async with self._lock(f"out:{session_id}"):
                 for table, to_instance, payload in outbox:
                     await self._deliver(table, to_instance, payload)
+        except Exception:
+            log.exception("app_draw: steps for %s not sent", session_id)
 
     def _spawn(self, coro: Any) -> None:
         # Never inside a caller's locked section: a task's own sends go out
         # at once (or in its own section), not into an outbox already sent.
-        ctx = contextvars.copy_context()
+        ctx = copy_context()
         ctx.run(_OUTBOX.set, None)
         task = asyncio.get_running_loop().create_task(coro, context=ctx)
         self._tasks.add(task)
