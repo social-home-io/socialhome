@@ -72,8 +72,15 @@ class _Fed:
         #: Our own web address as announced to a seat (decision C).
         self.address = address
         self.noted: list[tuple[str, object]] = []
+        #: Every step in order (v_98: the seat comes before the link).
+        self.steps: list[tuple[str, str]] = []
+
+    async def ensure_mesh_seat(self, holder, space_id):
+        self.steps.append(("seat", holder))
+        return True
 
     async def open_direct_link(self, instance_id, *, timeout_s):
+        self.steps.append(("link", instance_id))
         self.opened.append(instance_id)
         return instance_id in self.links
 
@@ -146,6 +153,15 @@ async def test_the_request_announces_our_web_address(tmp_path):
     fed = _Fed(tmp_path, delivers={HOST}, address=url)
     assert await _direct(tmp_path, fed).fetch(_ref())
     assert fed.sent[0][1]["web_address"] == url
+
+
+async def test_a_holder_reached_only_over_the_mesh_is_seated_first(tmp_path):
+    """v_98: before the link is dialled and our web address announced, a
+    holder we hold no row for is seated over the mesh (the federation
+    service decides whether it may be — a row already there is kept)."""
+    fed = _Fed(tmp_path, links={HOST}, delivers={HOST})
+    assert await _direct(tmp_path, fed).fetch(_ref())
+    assert fed.steps[:2] == [("seat", HOST), ("link", HOST)]
 
 
 async def test_nobody_delivers_means_false_for_the_cache_to_try(tmp_path):

@@ -171,9 +171,15 @@ class _Fed:
 
     #: Our web address as announced to a seat (decision C), or None.
     address: str | None = None
+    #: v_98 — holders seated over the mesh before a request, in order.
+    seated: list[tuple[str, str]] = field(default_factory=list)
 
     async def reaches_host_directly(self, space_id):
         return self.direct
+
+    async def ensure_mesh_seat(self, holder, space_id):
+        self.seated.append((holder, space_id))
+        return True
 
     async def own_web_address(self, instance_id):
         return self.address
@@ -1809,6 +1815,18 @@ async def test_the_requester_announces_its_web_address_to_a_seat(tmp_path):
     w.schedule(a)
     await w.drain()
     assert fed.sent and fed.sent[0][2]["web_address"] == fed.address
+
+
+async def test_a_holder_is_seated_over_the_mesh_before_the_request(tmp_path):
+    """v_98: a host we reach only over the mesh is seated first, so its
+    answer may come over a direct link or our web address."""
+    a = _sc("a")
+    fed = _Fed({HOST: V92})
+    w = _wanted(refs=_Refs({a: [(SPACE, "p1", "t")]}), fed=fed)
+    w.schedule(a)
+    await w.drain()
+    assert fed.seated == [(HOST, SPACE)]
+    assert fed.sent and fed.sent[0][0] == HOST
 
 
 async def test_a_piece_without_a_server_answers_nothing(tmp_path):

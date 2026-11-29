@@ -136,7 +136,14 @@ async def _set(stack, actor: str, *, on: bool):
     )
 
 
-def _seat(stack, instance_id: str, user_id: str, *, source: InstanceSource):
+def _seat(
+    stack,
+    instance_id: str,
+    user_id: str,
+    *,
+    source: InstanceSource,
+    seat_via_mesh: bool = False,
+):
     stack.remote.seats.append(
         SpaceRemoteMember(
             space_id=stack.space.id,
@@ -146,7 +153,9 @@ def _seat(stack, instance_id: str, user_id: str, *, source: InstanceSource):
         )
     )
     stack.fed_repo.rows[instance_id] = SimpleNamespace(
-        source=source, effective_display_name=f"Home {instance_id}"
+        source=source,
+        effective_display_name=f"Home {instance_id}",
+        seat_via_mesh=seat_via_mesh,
     )
 
 
@@ -444,3 +453,20 @@ async def test_turning_it_off_also_drops_grandfathered_links(stack):
         r["token"] for r in await stack.spaces.list_live_invite_tokens(stack.space.id)
     ]
     assert legacy not in live
+
+
+@pytest.mark.security
+async def test_a_mesh_seat_never_holds_the_gfs_channel_on(stack):
+    """v_98 — a household seated over the mesh reaches the host without any
+    GFS: it strands nothing when the owner turns the GFS channel off."""
+    await _set(stack, "anna", on=True)
+    _seat(
+        stack,
+        "mesh-hh",
+        "u-m",
+        source=InstanceSource.SPACE_SESSION,
+        seat_via_mesh=True,
+    )
+    await _set(stack, "anna", on=False)
+    space = await stack.spaces.get(stack.space.id)
+    assert space.features.private_gfs is False

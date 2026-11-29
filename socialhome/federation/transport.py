@@ -3427,6 +3427,14 @@ class FederationTransport:
         peer = self._peers.get(instance_id)
         return peer is not None and peer.is_ready
 
+    def link_carries(self, instance_id: str, event_type: str) -> bool:
+        """Whether an event of *event_type* to *instance_id* rides its
+        direct link now: the link is up and the event is not one that skips
+        it (:data:`OFF_CHANNEL_EVENT_TYPES` — a receipt-needing event, the
+        link's own signalling). v_98: a mesh seat takes every other event
+        over the mesh (``FederationService.send_event``)."""
+        return self.is_ready(instance_id) and event_type not in OFF_CHANNEL_EVENT_TYPES
+
     def peer_count(self) -> int:
         return len(self._peers)
 

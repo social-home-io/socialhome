@@ -74,6 +74,7 @@ class _Instance:
     id: str
     source: InstanceSource
     relay_via: str | None = None
+    seat_via_mesh: bool = False
 
 
 class _Gfs:
@@ -329,6 +330,14 @@ async def test_relay_reader_needs_a_link_seat_at_v80(tmp_path):
     assert await u.is_relay_reader("b") is False
     assert await u.is_relay_reader("old") is False
     assert await u.is_relay_reader("nobody") is False
+
+
+async def test_a_mesh_seat_is_no_relay_reader(tmp_path):
+    """v_98 — a household seated over the mesh reads nothing through a GFS:
+    it gets every media push, over the mesh or its link."""
+    mesh = _Instance("m", InstanceSource.SPACE_SESSION, seat_via_mesh=True)
+    u = _uploader(tmp_path, gfs=_Gfs([]), instances=[mesh], versions={"m": V})
+    assert await u.is_relay_reader("m") is False
 
 
 async def test_takes_relay_frames_asks_the_federation_for_the_seat_row(tmp_path):

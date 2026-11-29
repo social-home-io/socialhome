@@ -36,6 +36,7 @@ import orjson as _orjson
 
 if TYPE_CHECKING:
     from .host_hop import HostHop
+    from .mesh_seat import MeshSeats
     from .pending_seat_buffer import PendingSeatBuffer
     from .route_discovery import RouteDiscoveryService
     from .routed_envelope import SpaceRoutedHandler
@@ -557,6 +558,7 @@ class FederationService:
         "_mesh_cap_offsets",
         "_mesh_claim_answer",
         "_mesh_claim_answer_tasks",
+        "_mesh_seats",
         "_moment_looks",
         "_online_status_service",
         "_outbox_payload_key",
@@ -723,6 +725,8 @@ class FederationService:
         #: our GFS mailbox (``make_check_mailbox_sender``). Unwired → no host
         #: hop, and every mailbox frame with a space is refused.
         self._host_hop: HostHop | None = None
+        #: v_98 — the on-demand mesh seat handshake (:meth:`ensure_mesh_seat`).
+        self._mesh_seats: MeshSeats | None = None
         self._mailbox_sender_check: Callable[[str, str], Awaitable[bool]] | None = None
         #: v_91 — ``OutboxProcessor.wake``: a queued multi payload goes up
         #: on a pass now, not at the next poll (:meth:`attach_outbox_wake`).
@@ -1676,6 +1680,52 @@ class FederationService:
         self._host_hop = host_hop
         self._mailbox_sender_check = mailbox_sender_check
 
+    def attach_mesh_seats(self, seats: MeshSeats) -> None:
+        """Wire the v_98 mesh seat handshake (:meth:`ensure_mesh_seat`)."""
+        self._mesh_seats = seats
+
+    async def ensure_mesh_seat(self, holder: str, space_id: str) -> bool:
+        """v_98 — before a direct fetch asks *holder* for a file of
+        *space_id*: when we hold no row for it (a member household reached
+        only over the mesh), seat it over the mesh first
+        (:class:`~socialhome.federation.mesh_seat.MeshSeats`), so the file
+        may come over a direct link or our web address. Whether we hold a
+        confirmed row for it now. Never raises."""
+        if self._mesh_seats is None:
+            return False
+        return await self._mesh_seats.ensure(holder, space_id)
+
+    async def direct_reachable(self) -> bool:
+        """Whether another household could reach us directly — WebRTC on
+        (``[federation] webrtc``), or a public https web address
+        (:func:`~socialhome.federation.web_address.check_web_address`). A
+        mesh seat is asked for only then: without either it would bring
+        nothing the mesh route does not."""
+        if self._transport is not None and self._transport.rtc_enabled:
+            return True
+        if self._web_base is None:
+            return False
+        try:
+            base = await self._web_base()
+            if not base:
+                return False
+            check_web_address(canonical_web_address(f"{base.rstrip('/')}/inbox"))
+        except ValueError:
+            return False
+        except Exception:
+            log.info("direct reachability not read", exc_info=True)
+            return False
+        return True
+
+    def _mesh_seat_link_carries(
+        self, instance: RemoteInstance, event_type: FederationEventType
+    ) -> bool:
+        """Whether *instance* — a mesh seat — takes *event_type* over its
+        live direct link (one that is up, and an event that rides it)."""
+        return self._transport is not None and self._transport.link_carries(
+            instance.id, event_type.value
+        )
+
     def attach_outbox_wake(
         self,
         wake: Callable[[], None],
@@ -1915,7 +1965,13 @@ class FederationService:
         a CONFIRMED peer keeps the direct size. Same status check as
         :meth:`send_with_mesh_fallback`, so the size matches the path."""
         instance = await self._federation_repo.get_instance(instance_id)
-        if instance is None or instance.status is not PairingStatus.CONFIRMED:
+        if (
+            instance is None
+            or instance.status is not PairingStatus.CONFIRMED
+            # v_98 — a mesh seat with no live link is sent to as SPACE_ROUTED
+            # (a chunk cut for the route fits the link too).
+            or instance.seat_via_mesh
+        ):
             return routed_media_chunk_bytes(file_size_bytes=file_size_bytes)
         if instance.source is InstanceSource.SPACE_SESSION:
             # A relay seat: full 512 KiB chunks when they go as binary relay
@@ -1935,6 +1991,7 @@ class FederationService:
         return (
             self._transport is not None
             and instance.source is InstanceSource.SPACE_SESSION
+            and not instance.seat_via_mesh
             and await self.peer_supports(
                 instance.id, min_version=FederationCapability.MIN_FOR_RELAY_MEDIA
             )
@@ -2507,7 +2564,26 @@ class FederationService:
 
         status_code: int | None = None
         transport_error: str | None = None
-        if self._transport is not None:
+        if instance.seat_via_mesh and not self._mesh_seat_link_carries(
+            instance, event_type
+        ):
+            # v_98 — the one rule for a mesh seat: with no live direct link
+            # (or an event that never rides one, its signalling included)
+            # it is reached over the mesh, as SPACE_ROUTED — the route it
+            # took before it was seated. Never the GFS relay it has none of.
+            routed = await self._send_routed(
+                to_instance_id,
+                event_type=event_type,
+                payload=payload,
+                routed_raw_body=False,
+            )
+            if routed.ok:
+                await self._settle_delivered_state(
+                    to_instance_id, state_key, state_ticket
+                )
+                return DeliveryResult(instance_id=to_instance_id, ok=True, via="mesh")
+            transport_error = routed.error
+        elif self._transport is not None:
             # v_87 — too large for a JSON envelope on the GFS relay: one
             # binary relay frame instead. ``None``: the ordinary send.
             result = await self.relay_event_frame(
@@ -2818,7 +2894,12 @@ class FederationService:
         through a GFS can fail this (:meth:`relay_event_frames_ok`); every
         other path carries large events as ever."""
         instance = await self._federation_repo.get_instance(instance_id)
-        if instance is None or instance.source is not InstanceSource.SPACE_SESSION:
+        if (
+            instance is None
+            or instance.source is not InstanceSource.SPACE_SESSION
+            # v_98 — a mesh seat is reached over the mesh or its link.
+            or instance.seat_via_mesh
+        ):
             return True
         return await self.relay_event_frames_ok(instance, space_id=space_id)
 
@@ -2849,6 +2930,7 @@ class FederationService:
         if (
             self._transport is None
             or instance.source is not InstanceSource.SPACE_SESSION
+            or instance.seat_via_mesh
             or relay_envelope_fits(envelope_dict)
             or not await self.relay_event_frames_ok(
                 instance, event_type=event_type, space_id=space_id
@@ -3273,6 +3355,34 @@ class FederationService:
             space_id=stored.space_id,
         )
 
+    async def redeliver_to_mesh_seat(
+        self, entry: OutboxEntry, instance: RemoteInstance, body: bytes | str
+    ) -> DeliveryOutcome:
+        """v_98 — redeliver a queued row to a mesh seat by the same rule as
+        a live send: over its direct link while one is up and the event
+        rides it (*body*, the row sealed for it), else over the mesh as
+        ``SPACE_ROUTED`` (the stored payload). SUCCESS once either took
+        it, TRANSIENT otherwise (the outbox retries). Raises
+        :class:`ValueError` for a stored payload that is gone or does not
+        unwrap."""
+        if self._mesh_seat_link_carries(instance, entry.event_type):
+            assert self._transport is not None
+            sent = await self._transport.send(
+                instance=instance, envelope_dict=_loads(body)
+            )
+            if sent.ok:
+                return DeliveryOutcome.SUCCESS
+        if entry.payload_id is None:
+            return DeliveryOutcome.TRANSIENT
+        stored, payload_json = await self._outbox_payload_json(entry.payload_id)
+        result = await self._send_routed(
+            instance.id,
+            event_type=stored.event_type,
+            payload=_loads(payload_json),
+            routed_raw_body=False,
+        )
+        return DeliveryOutcome.SUCCESS if result.ok else DeliveryOutcome.TRANSIENT
+
     async def host_hop_outbox_entry(
         self, entry: OutboxEntry, instance: RemoteInstance
     ) -> DeliveryOutcome | None:
@@ -3438,6 +3548,8 @@ class FederationService:
             if (
                 instance.source is InstanceSource.SPACE_SESSION
                 and not instance.relay_via
+                # v_98 — a mesh seat is reached over the mesh (send_event).
+                and not instance.seat_via_mesh
                 and space_id
                 and self._host_hop is not None
                 and (
@@ -3480,6 +3592,7 @@ class FederationService:
                 result.error == DELIVERY_ERROR_RELAY_TOO_LARGE
                 and instance.source is InstanceSource.SPACE_SESSION
                 and not instance.relay_via
+                and not instance.seat_via_mesh
                 and space_id
                 and self._host_hop is not None
             ):
@@ -3500,6 +3613,27 @@ class FederationService:
                     space_id=space_id,
                 )
             return result
+        return await self._send_routed(
+            to_instance_id,
+            event_type=event_type,
+            payload=payload,
+            routed_raw_body=routed_raw_body,
+        )
+
+    async def _send_routed(
+        self,
+        to_instance_id: str,
+        *,
+        event_type: FederationEventType,
+        payload: dict,
+        routed_raw_body: bool,
+    ) -> DeliveryResult:
+        """Ship *payload* to *to_instance_id* over the mesh as
+        ``SPACE_ROUTED``: a discovered route (cache-first), sealed end to
+        end to the target and origin-signed. One forced re-discovery and
+        retry on a failed ship. A household we hold no confirmed row for
+        (:meth:`send_with_mesh_fallback`), and a mesh seat with no live
+        link (v_98, :meth:`send_event`)."""
         if self._route_service is None or self._routed_handler is None:
             return DeliveryResult(
                 instance_id=to_instance_id,
@@ -3798,6 +3932,8 @@ class FederationService:
         if (
             instance is not None
             and instance.source is InstanceSource.SPACE_SESSION
+            # v_98 — a mesh seat's chunk goes over the mesh, never the relay.
+            and not instance.seat_via_mesh
             and len(raw_chunk) > RELAY_JSON_CHUNK_BYTES
         ):
             # Cut for a binary relay frame, but the relay path no longer
@@ -3900,8 +4036,8 @@ class FederationService:
 
     async def own_web_address(self, instance_id: str) -> str | None:
         """The web address this household announces to *instance_id* in a
-        direct request — only to a household seated with us through a GFS
-        (a paired one holds our inbox URL already), only an https one that
+        direct request — only to a household seated with us (through a GFS
+        or over the mesh, v_98; a paired one holds our inbox URL already), only an https one that
         passes :func:`~socialhome.federation.web_address.check_web_address`
         (a household on a LAN address announces nothing). Never raises."""
         if self._web_base is None:
@@ -3938,9 +4074,10 @@ class FederationService:
         return inst is not None and self._web_addresses.note(instance_id, url)
 
     async def _confirmed_seat(self, instance_id: str) -> RemoteInstance | None:
-        """*instance_id*'s row when it is a confirmed household met through
-        a GFS — the only kind with no inbox URL of its own, so the only one
-        a web address is exchanged with (decision C: a seat reason)."""
+        """*instance_id*'s row when it is a confirmed seat (met through a
+        GFS, or seated over the mesh, v_98) — the only kind with no inbox URL
+        of its own, so the only one a web address is exchanged with
+        (decision C: a seat reason)."""
         inst = await self._federation_repo.get_instance(instance_id)
         if (
             inst is None

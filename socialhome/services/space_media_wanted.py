@@ -205,6 +205,8 @@ class _HostContact(Protocol):
 class _Federation(Protocol):
     async def reaches_host_directly(self, space_id: str) -> bool: ...
 
+    async def ensure_mesh_seat(self, holder: str, space_id: str) -> bool: ...
+
     async def own_web_address(self, instance_id: str) -> str | None: ...
 
     async def space_member_supports(
@@ -702,6 +704,9 @@ class SpaceMediaWanted:
         ]
 
     async def _send(self, to: str, space_id: str, payload: dict) -> bool:
+        # v_98 — a host we reach only over the mesh is seated first, so its
+        # answer may come over a direct link or our web address.
+        await self._federation.ensure_mesh_seat(to, space_id)
         address = await self._federation.own_web_address(to)
         if address:
             # Decision C: a household met through a GFS may answer to our

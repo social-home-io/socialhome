@@ -1733,3 +1733,49 @@ async def test_a_live_send_too_large_for_a_seat_s_mailbox_goes_through_the_host(
     assert host_hop.calls == [
         (peer.id, FederationEventType.SPACE_POST_CREATED, payload, "space-1")
     ]
+
+
+async def test_redeliver_to_a_mesh_seat_never_takes_the_relay(env, monkeypatch):
+    """v_98 — a mesh seat has no relay: its row goes by the mesh-seat rule
+    (``FederationService.redeliver_to_mesh_seat``), never the GFS relay."""
+    svc, fed_repo, kek = env
+    peer = await _seat_link_joined_peer(fed_repo, kek)
+    await fed_repo.save_instance(
+        dataclasses.replace(peer, relay_via=None, seat_via_mesh=True)
+    )
+    relay = _RelayOnlyTransport(_TransportSendResult(ok=True, via="gfs_relay"))
+    svc.attach_transport(relay)
+    entry = _OutboxEntry(
+        id="e-mesh",
+        instance_id=peer.id,
+        payload_json=_stored_envelope_json(svc, to_instance=peer.id),
+    )
+    seen: list = []
+
+    async def _mesh(self, e, inst, body):
+        seen.append((e.id, inst.id, inst.seat_via_mesh))
+        return DeliveryOutcome.SUCCESS
+
+    monkeypatch.setattr(type(svc), "redeliver_to_mesh_seat", _mesh)
+    assert await _redeliver_envelope(svc, fed_repo, entry) is DeliveryOutcome.SUCCESS
+    assert seen == [("e-mesh", peer.id, True)]
+    assert relay.calls == 0
+
+
+async def test_redeliver_to_a_mesh_seat_drops_an_unusable_row(env, monkeypatch):
+    svc, fed_repo, kek = env
+    peer = await _seat_link_joined_peer(fed_repo, kek)
+    await fed_repo.save_instance(
+        dataclasses.replace(peer, relay_via=None, seat_via_mesh=True)
+    )
+    entry = _OutboxEntry(
+        id="e-gone",
+        instance_id=peer.id,
+        payload_json=_stored_envelope_json(svc, to_instance=peer.id),
+    )
+
+    async def _gone(self, e, inst, body):
+        raise ValueError("stored payload gone")
+
+    monkeypatch.setattr(type(svc), "redeliver_to_mesh_seat", _gone)
+    assert await _redeliver_envelope(svc, fed_repo, entry) is DeliveryOutcome.PERMANENT

@@ -558,3 +558,25 @@ async def test_capabilities_sends_are_latest_only_per_peer():
     await out.refresh_moment_look()
     keys = {c.kwargs.get("outbox_key") for c in fed.send_event.await_args_list}
     assert keys == {CAPABILITIES_OUTBOX_KEY} == {"capabilities"}
+
+
+@pytest.mark.asyncio
+async def test_capabilities_reach_a_mesh_seat():
+    """v_98 — a mesh seat learns our version from this fan-out (over the
+    mesh): no host directory passes our card on to it."""
+    mesh_seat = dataclasses.replace(
+        _peer("inst-mesh"),
+        source=InstanceSource.SPACE_SESSION,
+        remote_inbox_url="",
+        relay_via=None,
+        seat_via_mesh=True,
+    )
+    repo = SimpleNamespace(
+        list_instances=AsyncMock(return_value=[mesh_seat]),
+        list_social_instances=AsyncMock(return_value=[]),
+        get_local_identity=AsyncMock(return_value={"display_name": "My Home"}),
+    )
+    fed = SimpleNamespace(_own_instance_id="inst-self", send_event=AsyncMock())
+    out = CapabilitiesOutbound(federation_service=fed, federation_repo=repo)
+    assert await out.publish() == 1
+    assert fed.send_event.await_args.kwargs["to_instance_id"] == "inst-mesh"

@@ -79,6 +79,7 @@ from .federation.host_hop import HostHop
 from .federation.inbox_reply import inbox_holds_envelope
 from .federation.invite_link_forward import InviteLinkForwardCoordinator
 from .federation.invite_token_redeem import SpaceInviteTokenRedeemCoordinator
+from .federation.mesh_seat import MeshSeats, seated_together
 from .federation.pairing_gfs_reach import PairingGfsReach
 from .federation.peer_directory_handler import PeerDirectoryHandler
 from .federation.pending_parent_buffer import PendingParentBuffer
@@ -764,6 +765,18 @@ async def _redeliver_envelope(
         )
         return DeliveryOutcome.PERMANENT
 
+    if instance.seat_via_mesh:
+        # v_98 — a seat made over the mesh has no relay and no inbox: the
+        # same rule as its live send (its link while one is up, else
+        # SPACE_ROUTED over the mesh).
+        try:
+            return await federation_service.redeliver_to_mesh_seat(
+                entry, instance, body
+            )
+        except ValueError as exc:
+            log.warning("outbox: unusable entry %s — dropping: %s", entry.id, exc)
+            return DeliveryOutcome.PERMANENT
+
     if instance.source is InstanceSource.SPACE_SESSION or (
         instance.gfs_relay and not instance.remote_inbox_url
     ):
@@ -1056,6 +1069,52 @@ async def _redeliver_via_gfs_relay(
         # size, so this drop is not silent.
         return DeliveryOutcome.PERMANENT
     return DeliveryOutcome.TRANSIENT
+
+
+def _wire_mesh_seats(
+    *,
+    federation_service: FederationService,
+    routed_handler: SpaceRoutedHandler,
+    coordinator: SpaceInviteTokenRedeemCoordinator,
+    member_directory,
+    space_repo,
+    seats,
+    instances: AbstractFederationRepo,
+) -> MeshSeats:
+    """v_98 — the mesh seat handshake (:class:`MeshSeats`): seated from the
+    member card (``seat_directory_member(via_mesh=True)``), answered on the
+    request's own route, registered for ``SPACE_SEAT_CARD`` and attached to
+    :meth:`FederationService.ensure_mesh_seat`."""
+
+    async def _together(space_id: str, instance_id: str) -> bool:
+        return await seated_together(space_repo, seats, space_id, instance_id)
+
+    async def _own_card(space_id: str):
+        return await member_directory.own_card(space_id)
+
+    async def _seat(card) -> None:
+        await coordinator.seat_directory_member(card, via_mesh=True)
+
+    async def _reply(route_id: str, payload: dict) -> None:
+        await routed_handler.send_routed_reply(
+            route_id=route_id,
+            inner_event_type=FederationEventType.SPACE_SEAT_CARD,
+            inner_payload=payload,
+        )
+
+    mesh_seats = MeshSeats(
+        federation=federation_service,
+        instances=instances,
+        seated_together=_together,
+        own_card=_own_card,
+        seat=_seat,
+        reply=_reply,
+    )
+    federation_service._event_registry.register(
+        FederationEventType.SPACE_SEAT_CARD, mesh_seats.on_seat_card
+    )
+    federation_service.attach_mesh_seats(mesh_seats)
+    return mesh_seats
 
 
 def _build_gfs_route_resolver(
@@ -5993,6 +6052,17 @@ def create_app(config: Config | None = None) -> web.Application:
             )
 
         federation_service.attach_direct_link_gate(_shares_a_seated_space)
+        # v_98 — a holder we reach only over the mesh is seated on demand
+        # before a direct fetch asks it (SPACE_SEAT_CARD, routed only).
+        _wire_mesh_seats(
+            federation_service=federation_service,
+            routed_handler=routed_handler,
+            coordinator=invite_redeem_coordinator,
+            member_directory=member_directory,
+            space_repo=space_repo,
+            seats=repos.space_remote_member,
+            instances=repos.federation,
+        )
         # Idle direct links with seats close after 10 min (either side).
         seat_link_reaper = SeatLinkReaper(federation_service)
         app[K.seat_link_reaper_key] = seat_link_reaper

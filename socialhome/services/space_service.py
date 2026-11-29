@@ -4270,7 +4270,12 @@ class SpaceService(
         out: list[dict] = []
         for instance_id in sorted(by_instance):
             inst = await self._federation_repo.get_instance(instance_id)
-            if inst is None or inst.source is not InstanceSource.SPACE_SESSION:
+            if (
+                inst is None
+                or inst.source is not InstanceSource.SPACE_SESSION
+                # v_98 — a mesh seat reaches the host without any GFS.
+                or getattr(inst, "seat_via_mesh", False)
+            ):
                 continue
             out.append(
                 {

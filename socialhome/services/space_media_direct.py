@@ -112,6 +112,7 @@ from ..domain.gfs_space_media import (
 )
 from ..domain.media_chunking import HTTPS_CHUNK_BYTES, split_into_chunks
 from ..federation.host_equivalence import acting_hosts
+from ..federation.mesh_seat import seated_together
 from ..federation.web_address import WEB_ADDRESS_FIELD
 from ..moment_public_media import MAX_BLOB_BYTES, is_blob_id
 from .inbound_media_store import media_file_path, parse_chunk_meta, remove_quietly
@@ -203,6 +204,8 @@ class _Federation(Protocol):
     @property
     def own_instance_id(self) -> str: ...
 
+    async def ensure_mesh_seat(self, holder: str, space_id: str) -> bool: ...
+
     async def open_direct_link(self, instance_id: str, *, timeout_s: float) -> bool: ...
 
     async def peer_supports(self, instance_id: str, *, min_version: int) -> bool: ...
@@ -287,15 +290,13 @@ async def shares_a_seated_space(
     instance_id: str,
 ) -> bool:
     """Whether household *instance_id* holds a live seat in a space a local
-    person holds a seat in — the one condition for a direct link between
-    households met through a GFS (v_97). Fail closed."""
+    person holds a seat in (:func:`~socialhome.federation.mesh_seat
+    .seated_together`, per space) — the one condition for a direct link
+    between seated households, however they met (v_97 / v_98). Fail
+    closed."""
     try:
         for space in await spaces.list_all():
-            if not await seats.list_for_instance(
-                space.id, instance_id, include_tombstoned=False
-            ):
-                continue
-            if await spaces.list_local_member_user_ids(space.id):
+            if await seated_together(spaces, seats, space.id, instance_id):
                 return True
     except Exception:
         log.warning("seats shared with %s not read", instance_id, exc_info=True)
@@ -472,7 +473,10 @@ class SpaceMediaDirect:
         :data:`DIRECT_LINK_WAIT_S` (without one the answer takes the web
         address or the relay — never a reason to skip the holder, decision
         B), and the fields the request carries: our own web address for a
-        household met through a GFS (decision C)."""
+        household seated with us (decision C). A holder we reach only over
+        the mesh is seated first (v_98, ``ensure_mesh_seat``), so a link or
+        our web address may carry its answer."""
+        await self._fed.ensure_mesh_seat(holder, ref.space_id)
         linked = await self._fed.open_direct_link(holder, timeout_s=DIRECT_LINK_WAIT_S)
         if not linked:
             log.info(

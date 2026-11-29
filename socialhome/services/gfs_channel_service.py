@@ -516,6 +516,8 @@ class GfsChannelService:
         return (
             inst is not None
             and inst.source is InstanceSource.SPACE_SESSION
+            # v_98 — a mesh seat reaches the host without any GFS.
+            and not getattr(inst, "seat_via_mesh", False)
             and await self._live_seat(space_id, instance_id)
         )
 

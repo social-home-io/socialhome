@@ -584,7 +584,12 @@ class SpaceMediaGfsUploader:
         if self._federation is None:
             return False
         inst = await self._federation_repo.get_instance(instance_id)
-        if inst is None or inst.source is not InstanceSource.SPACE_SESSION:
+        if (
+            inst is None
+            or inst.source is not InstanceSource.SPACE_SESSION
+            # v_98 — a mesh seat reads nothing through a GFS.
+            or inst.seat_via_mesh
+        ):
             return False
         if not await self._federation.peer_supports(
             instance_id, min_version=FederationCapability.MIN_FOR_SPACE_MEDIA_REFS

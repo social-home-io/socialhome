@@ -178,9 +178,12 @@ class CapabilitiesOutbound(ConfirmedPeerBroadcaster):
             # v_89 — a member seated from a host's directory learns our
             # version from our member card (the host passes it on), not
             # from a fan-out to every such seat on every start.
+            # v_98 — a mesh seat has no host directory passing our card on:
+            # it hears our version here, over the mesh.
             and not (
                 getattr(p, "source", None) is InstanceSource.SPACE_SESSION
                 and not getattr(p, "relay_via", None)
+                and not getattr(p, "seat_via_mesh", False)
             )
         ]
 
