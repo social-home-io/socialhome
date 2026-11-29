@@ -1476,10 +1476,6 @@ class _Outbox:
         self.sent: list[tuple[str, object, dict, str | None]] = []
         self.broadcast_to_space_members = AsyncMock()
         self.fail = fail
-        self.greeted: list[str] = []
-
-    def greet_mesh_member(self, instance_id: str) -> None:
-        self.greeted.append(instance_id)
 
     async def send_with_mesh_fallback(
         self, *, to_instance_id, event_type, payload, space_id=None
@@ -1950,48 +1946,46 @@ async def test_a_stale_joined_never_makes_a_removed_household_a_target(tmp_dir):
 # ── A new member household learns our version now, not at the sweep ──
 
 
-class _Greeter:
-    """Records the households the handler greets with our mesh claim."""
-
-    def __init__(self) -> None:
-        self.greeted: list[str] = []
-
-    def greet_mesh_member(self, instance_id: str) -> None:
-        self.greeted.append(instance_id)
+def _nudges(h) -> list[int]:
+    """Count the nudges the handler gives the mesh announcement pass."""
+    calls: list[int] = []
+    h.attach_member_household_added(lambda: calls.append(1))
+    return calls
 
 
-async def test_a_household_new_to_every_space_here_is_greeted(tmp_dir):
+async def test_a_household_new_to_every_space_here_nudges_the_announcement(
+    tmp_dir,
+):
     """Roster gossip naming a household that holds no ``space_instances``
-    row here at all — a co-member we may reach only over the mesh — greets
-    it with our claim once its row exists, so its version gate lets a direct
-    link in now rather than after the next 30-minute mesh sweep. A repeat
-    of the seat (the row is there) greets nobody."""
+    row here at all — a co-member we may reach only over the mesh — nudges
+    the scheduler's mesh announcement pass once its row exists, so it takes
+    our claim (and a v_98 direct link) now rather than after the next
+    30-minute sweep. A repeat of the seat, or another seat of the same
+    household, nudges nothing."""
     h, spaces, _remote, db, seed = await _make_handler(tmp_dir)
-    greeter = _Greeter()
-    h._federation = greeter
+    calls = _nudges(h)
     j = FederationEventType.SPACE_MEMBER_JOINED
     payload = _signed_payload(j, seed=seed, member_version=1)
     await h._on_space_member_joined(_event(j, payload))
-    assert greeter.greeted == [MEMBER_INSTANCE]
+    assert calls == [1]
     assert MEMBER_INSTANCE in await spaces.list_member_instances(SPACE_ID)
     await h._on_space_member_joined(_event(j, payload))
     await h._on_space_member_joined(
         _event(j, _signed_payload(j, seed=seed, member_version=2, user_id="ru2"))
     )
-    assert greeter.greeted == [MEMBER_INSTANCE]
+    assert calls == [1]
     await db.shutdown()
 
 
-async def test_the_hosts_snapshot_greets_a_household_its_join_seat_left_rowless(
+async def test_the_hosts_snapshot_nudges_for_a_household_its_join_seat_left_rowless(
     tmp_dir,
 ):
     """On the joiner the invitation's roster seats the other members without
     a ``space_instances`` row; the host's snapshot then makes the row for an
     equal-version seat (no seat goes live, no ``SpaceRemoteSeatLive``). That
-    is the moment we can take the household's claim, so it is greeted then."""
+    is when the household can take our claim, so the pass is nudged then."""
     h, _spaces, remote, db, seed = await _make_handler(tmp_dir)
-    greeter = _Greeter()
-    h._federation = greeter
+    calls = _nudges(h)
     await remote.add(
         space_id=SPACE_ID,
         instance_id=MEMBER_INSTANCE,
@@ -2004,20 +1998,28 @@ async def test_the_hosts_snapshot_greets_a_household_its_join_seat_left_rowless(
     await h._on_space_roster_snapshot(
         _snapshot([_entry(j, _signed_payload(j, seed=seed, member_version=1))])
     )
-    assert greeter.greeted == [MEMBER_INSTANCE]
+    assert calls == [1]
     await db.shutdown()
 
 
-async def test_a_household_already_in_another_space_here_is_not_greeted(tmp_dir):
-    """Its version is held on the rows it already has (or the exchange is
-    under way): a second shared space greets nobody."""
+async def test_no_nudge_for_a_household_already_in_another_space_or_a_tombstone(
+    tmp_dir,
+):
+    """A household already a member household of another space here has
+    had its chance at our claim; a removal makes no row at all."""
     h, spaces, _remote, db, seed = await _make_handler(tmp_dir)
-    greeter = _Greeter()
-    h._federation = greeter
+    calls = _nudges(h)
+    left = FederationEventType.SPACE_MEMBER_LEFT
+    await h._on_space_member_left(
+        _event(
+            left,
+            _signed_payload(left, seed=seed, member_version=3, instance_id="p-gone"),
+        )
+    )
     await spaces.add_space_instance("sp-other", MEMBER_INSTANCE)
     j = FederationEventType.SPACE_MEMBER_JOINED
     await h._on_space_member_joined(
         _event(j, _signed_payload(j, seed=seed, member_version=1))
     )
-    assert greeter.greeted == []
+    assert calls == []
     await db.shutdown()

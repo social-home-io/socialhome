@@ -2422,6 +2422,11 @@ def _wire_federation_stack(
     # version (migration 0078), and a household whose own claim just raised
     # its version here is answered right away.
     space_sync_scheduler.attach_mesh_announce(capabilities_outbound.announce_over_mesh)
+    # ... and a household that joins mid-run is told at once: the first seat
+    # that gives it a member row here runs that pass now.
+    private_invite_handler.attach_member_household_added(
+        space_sync_scheduler.nudge_mesh_announce
+    )
     federation_service.attach_mesh_claim_answer(
         capabilities_outbound.announce_over_mesh
     )

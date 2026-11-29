@@ -129,17 +129,33 @@ and periodic tick, retried until delivered) — and answers right away a
 household whose claim just **raised** its version here (a first claim on
 an accept / redeem / announcement, or an upgrade). Only a rise is answered,
 so two households stop after one exchange. **A household that joins
-mid-run** is greeted at once, not at the next sweep (up to 30 minutes, which
+mid-run** is told at once, not at the next sweep (up to 30 minutes, which
 kept a v_98 direct link refused meanwhile): when roster gossip or the
-host's snapshot gives a household its **first** `space_instances` row here
-(`FederationService.greet_mesh_member`) and we hold no version of it, we
-send it our claim. A claim only counts on a household that holds a row for
-the sender, so whichever side gets its row last greets, the other answers
-(a rise), and both know each other's version. No timer, targeted: per join
-of a household with M co-member households reached only over the mesh,
-at most 2·M greetings + 2·M answers (≈ 0.3 KiB routed envelope each), once
-— a later seat of a known household greets nobody, and a household already
-in another space with us has nothing to learn. (Earlier only the member
+host's snapshot gives a household its **first** `space_instances` row here,
+the handler nudges the scheduler (`SpaceSyncScheduler.nudge_mesh_announce`),
+which runs the sweep's own announcement pass right away — the same
+sequential pass, so the households told this process are skipped, one
+discovery at a time, a household no route reaches slows down as before,
+and nudges during a pass coalesce into one more. A claim only counts on a
+household that holds a row for the sender, so whichever side gets its row
+last tells the other and that one answers (a rise): both know each other's
+version. No timer, nothing new on the wire. Cost per join of a household
+with M co-member households reached only over the mesh: each of them sends
+it one claim and it sends each of them one (≤ 2·M claims + ≤ 2·M answers,
+≈ 0.3 KiB routed envelope each). Each claim to a household with no cached
+route first costs one route discovery (`SPACE_FIND_ROUTE` to each of the
+sender's P mesh-capable peers, forwarded up to 3 hops: ≈ P·P′ small
+envelopes; a miss arms the 30 s negative cooldown, and after 3 misses the
+household is tried only every 8th sweep). So a join costs ≤ 2·M discoveries
+spread over M + 1 households, each running them one at a time — exactly
+what their next sweep did before, now and once, never more: a household
+told this process is skipped, a later seat of a known household or one
+already in another space with us nudges nothing, and a forged roster
+entry (only a seed holder can sign one) costs what the 30-minute sweep
+already spends on it. *Residual:* a household that left a space hosted
+elsewhere keeps its stale member rows (and the versions on them); if it
+rejoins with a co-member while both keep running, that co-member learns
+its version again only when the rejoiner restarts (its startup sweep). (Earlier only the member
 announced, and only to the host: the host's version stayed unknown to a
 mesh-only member, whose gated broadcasts — a `SPACE_POST_REACTION`, a
 bazaar listing — therefore skipped the host.) Cost: one ~0.3 KiB routed

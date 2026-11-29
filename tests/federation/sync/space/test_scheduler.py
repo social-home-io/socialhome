@@ -1638,6 +1638,79 @@ async def test_tick_announces_our_version_to_mesh_only_member_households(
     assert len(announced) == 3
 
 
+async def test_a_nudge_announces_to_a_household_that_joined_mid_run(
+    bus, queue, sync_manager
+):
+    """A household that joins after the startup sweep took our claim only
+    at the next 30-minute sweep, so a v_98 direct link to it stayed refused
+    meanwhile. A nudge (a seat gave it its first member row here) runs the
+    same sequential pass now — only the new household is told, households
+    told before are not told again. Nudges while a pass runs coalesce into
+    one more pass; after ``stop`` a nudge does nothing."""
+    fed = _FakeFederation()
+    sched = _mesh_sched(
+        bus, queue, sync_manager, fed, [_space("sp-ours", owner_instance_id="self")]
+    )
+    sched._space_repo._members.update({"sp-ours": ["self", "old"]})
+    announced: list[str] = []
+    gate = asyncio.Event()
+    gate.set()
+
+    async def _announce(instance_id: str) -> bool:
+        await gate.wait()
+        announced.append(instance_id)
+        return True
+
+    sched.attach_mesh_announce(_announce)
+    await sched._tick_mesh_announce()
+    assert announced == ["old"]
+
+    sched._space_repo._members["sp-ours"].append("new-1")
+    gate.clear()
+    sched.nudge_mesh_announce()
+    await asyncio.sleep(0)
+    # A pass is under way (held at the gate): more nudges coalesce.
+    sched._space_repo._members["sp-ours"].append("new-2")
+    sched.nudge_mesh_announce()
+    sched.nudge_mesh_announce()
+    gate.set()
+    await sched.drain_mesh_announce()
+    assert announced == ["old", "new-1", "new-2"]
+
+    await sched.stop()
+    sched._space_repo._members["sp-ours"].append("new-3")
+    sched.nudge_mesh_announce()
+    await sched.drain_mesh_announce()
+    assert announced == ["old", "new-1", "new-2"]
+
+
+async def test_stop_waits_for_a_nudged_pass(bus, queue, sync_manager):
+    """``stop`` ends a nudged pass still on its way (one announcement in
+    flight is let finish; no further household is told)."""
+    fed = _FakeFederation()
+    sched = _mesh_sched(
+        bus, queue, sync_manager, fed, [_space("sp-ours", owner_instance_id="self")]
+    )
+    sched._space_repo._members.update({"sp-ours": ["self", "a1", "a2"]})
+    started, release = asyncio.Event(), asyncio.Event()
+    announced: list[str] = []
+
+    async def _announce(instance_id: str) -> bool:
+        started.set()
+        await release.wait()
+        announced.append(instance_id)
+        return True
+
+    sched.attach_mesh_announce(_announce)
+    sched.nudge_mesh_announce()
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    stopping = asyncio.create_task(sched.stop())
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait_for(stopping, timeout=2.0)
+    assert announced == ["a1"]
+
+
 async def test_mesh_announce_tries_every_seated_household_follower_or_not(
     bus, queue, sync_manager
 ):

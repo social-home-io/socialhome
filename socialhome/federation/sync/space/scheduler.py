@@ -39,6 +39,8 @@ Triggers:
    0078), and any member household's version-gated broadcast reaches us.
    A household no route reaches after :data:`MAX_MESH_ANNOUNCE_ATTEMPTS`
    attempts is tried only every :data:`MESH_ANNOUNCE_SLOW_EVERY` sweeps.
+   When a seat gives a household its first member row here (it joined
+   mid-run), :meth:`nudge_mesh_announce` runs this pass at once.
 8. **Per-provider slots** — every BEGIN this scheduler sends holds one of
    the provider's :data:`MAX_ACTIVE_SESSIONS_PER_INSTANCE` slots until its
    ``SpaceSyncComplete`` (or deferral, or :data:`INFLIGHT_BEGIN_TTL_S`). A
@@ -313,7 +315,10 @@ class SpaceSyncScheduler:
         "_inflight",
         "_interval",
         "_mesh_announce",
+        "_mesh_announce_again",
         "_mesh_announce_failed",
+        "_mesh_announce_lock",
+        "_mesh_announce_task",
         "_mesh_announced",
         "_mesh_catchup_attempts",
         "_mesh_catchup_done",
@@ -409,6 +414,13 @@ class SpaceSyncScheduler:
         #: household → announcements that failed, then sweeps skipped since
         #: (:data:`MAX_MESH_ANNOUNCE_ATTEMPTS`).
         self._mesh_announce_failed: dict[str, int] = {}
+        #: One announcement pass at a time (the tick's, the startup sweep's
+        #: or a nudged one), so no household is told twice by two passes.
+        self._mesh_announce_lock = asyncio.Lock()
+        #: The pass :meth:`nudge_mesh_announce` started, and whether another
+        #: nudge came while it ran (one more pass then, not one per nudge).
+        self._mesh_announce_task: asyncio.Task[None] | None = None
+        self._mesh_announce_again = False
         #: provider → {sync_id: (space_id, monotonic sent-at)} — the BEGINs
         #: we sent it that have not ended yet. A provider serves at most
         #: :data:`MAX_ACTIVE_SESSIONS_PER_INSTANCE` of ours at once and
@@ -733,6 +745,39 @@ class SpaceSyncScheduler:
         channel grant for us (migration 0078); any member household: its
         version-gated broadcasts (a reaction, a bazaar listing) skip us."""
         self._mesh_announce = announce
+
+    def nudge_mesh_announce(self) -> None:
+        """A seat just gave a household its first ``space_instances`` row
+        here (``PrivateSpaceInviteHandler``): run the announcement pass of
+        the mesh sweep now, so a household that joined mid-run gets our
+        version claim — and a v_98 direct link is let in — without waiting
+        for the next 30-minute tick. The same pass, not a new path: one
+        household at a time, those told this process skipped, the
+        slow-down for households no route reaches kept. Nudges while a
+        pass runs coalesce into one more pass. Sync: only starts it."""
+        if self._mesh_announce is None or self._stop.is_set():
+            return
+        task = self._mesh_announce_task
+        if task is not None and not task.done():
+            self._mesh_announce_again = True
+            return
+        self._mesh_announce_again = False
+        self._mesh_announce_task = asyncio.create_task(
+            self._nudged_mesh_announce(), name="SpaceSyncScheduler-mesh-announce"
+        )
+
+    async def _nudged_mesh_announce(self) -> None:
+        while not self._stop.is_set():
+            await self._tick_mesh_announce()
+            if not self._mesh_announce_again:
+                return
+            self._mesh_announce_again = False
+
+    async def drain_mesh_announce(self) -> None:
+        """Wait for a nudged pass (tests)."""
+        task = self._mesh_announce_task
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
 
     def wire(self) -> None:
         """Subscribe to the bus events we act on. Idempotent."""
@@ -1069,6 +1114,11 @@ class SpaceSyncScheduler:
             # Same: each host-answer wait ends on ``_stop`` without a send.
             await asyncio.gather(*self._helper_checks.values(), return_exceptions=True)
             self._helper_checks.clear()
+        if self._mesh_announce_task is not None:
+            # Checks ``_stop`` before each household: at most the one
+            # announcement under way finishes.
+            await asyncio.gather(self._mesh_announce_task, return_exceptions=True)
+            self._mesh_announce_task = None
         if self._startup_task is not None:
             # Waits on ``self._stop`` internally, so setting the event above
             # is enough for it to return on its own.
@@ -1667,6 +1717,12 @@ class SpaceSyncScheduler:
         of. Returns how many are still pending. Never raises."""
         if self._mesh_announce is None:
             return 0
+        async with self._mesh_announce_lock:
+            return await self._mesh_announce_pass()
+
+    async def _mesh_announce_pass(self) -> int:
+        """:meth:`_tick_mesh_announce` under its lock."""
+        assert self._mesh_announce is not None
         pending = 0
         try:
             targets: set[str] = set()
@@ -1689,6 +1745,8 @@ class SpaceSyncScheduler:
             )
             return 0
         for household in households:
+            if self._stop.is_set():
+                break
             if household in self._mesh_announced:
                 continue
             failed = self._mesh_announce_failed.get(household, 0)

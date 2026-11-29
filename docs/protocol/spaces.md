@@ -657,7 +657,7 @@ member seat). Cost: one roster gossip per step up, like a promotion.
   follower in that position alike (P10, owner 2026-11-27). Households with a
   row go first; at most `MAX_MESH_DISCOVERIES_PER_BROADCAST` = 32 row-less
   households are tried over the mesh per broadcast, the rest wait in their
-  deferred queue; the window moves on each broadcast so no household is always past it. A new mesh-only household is tried once its mesh claim lands (the greeting both sides send when it first gets a member row — [capabilities](./capabilities.md#sender-side-gating) — else the startup announce or the 30-minute sweep); until then the host and its catch-up reach it. **Known gap:** what no catch-up carries — a live location
+  deferred queue; the window moves on each broadcast so no household is always past it. A new mesh-only household is tried once its mesh claim lands (at once when either side first gets the other's member row — [capabilities](./capabilities.md#sender-side-gating) — else the startup announce or the 30-minute sweep); until then the host and its catch-up reach it. **Known gap:** what no catch-up carries — a live location
   pin — reaches such a household only from the host's own people. The
   follow-up is one general path: every space item type rides the channel like
   posts. A delegated admin's rekey also

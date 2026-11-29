@@ -2287,41 +2287,14 @@ class FederationService:
             )
         return True
 
-    def greet_mesh_member(self, instance_id: str) -> None:
-        """*instance_id* just became a member household here — its first
-        ``space_instances`` row (roster gossip or the host's snapshot named
-        its seat): tell it our version now, unless we already know its own.
-
-        Without this a household that joins mid-run learns our claim only at
-        the scheduler's next mesh sweep (up to 30 minutes), and until then
-        its version gates skip us (a v_98 direct link is refused, files take
-        the mesh route). Targeted: one claim to that household, sent by each
-        member household that reaches it only over the mesh. Whose version
-        we know already has ours — we answered the claim that raised it
-        (:meth:`record_mesh_member_claim`), or it is paired (the
-        confirmed-peer fan-out); a household we hold a row for is left to
-        that fan-out by the announcer itself. Converges whichever side gets
-        its row first: a claim that reaches a household holding no row for
-        us yet is ignored there, and that household greets us in turn once
-        its row lands — we answer, since its claim raises its version here.
-        Never raises; a failed send is the mesh sweep's to retry."""
-        if not instance_id or instance_id == self._own_instance_id:
-            return
-        self._spawn_mesh_claim_answer(instance_id, unless_known=True)
-
-    def _spawn_mesh_claim_answer(
-        self, instance_id: str, *, unless_known: bool = False
-    ) -> None:
+    def _spawn_mesh_claim_answer(self, instance_id: str) -> None:
         """Answer *instance_id*'s claim in a tracked task: the answer is a
         send over the mesh and must not hold up the inbound event that
-        carried the claim. :meth:`stop` ends the ones still on their way.
-        ``unless_known``: nothing is sent once we hold its version
-        (:meth:`greet_mesh_member`)."""
+        carried the claim. :meth:`stop` ends the ones still on their way."""
         if self._mesh_claim_answer is None or self._stopping:
             return
         task = asyncio.create_task(
-            self._answer_mesh_claim(instance_id, unless_known=unless_known),
-            name="mesh-claim-answer",
+            self._answer_mesh_claim(instance_id), name="mesh-claim-answer"
         )
         self._mesh_claim_answer_tasks.add(task)
         task.add_done_callback(self._mesh_claim_answer_tasks.discard)
@@ -2330,16 +2303,12 @@ class FederationService:
         """Wait until every answer started so far is done (tests)."""
         await wait_tasks_done(lambda: self._mesh_claim_answer_tasks)
 
-    async def _answer_mesh_claim(
-        self, instance_id: str, *, unless_known: bool = False
-    ) -> None:
+    async def _answer_mesh_claim(self, instance_id: str) -> None:
         """Tell *instance_id* our version over the mesh. Never raises: a
         failed answer is retried by the scheduler's mesh sweep."""
         if self._mesh_claim_answer is None:
             return
         try:
-            if unless_known and await self.space_member_version(instance_id) > 0:
-                return
             await self._mesh_claim_answer(instance_id)
         except Exception:
             log.warning(
