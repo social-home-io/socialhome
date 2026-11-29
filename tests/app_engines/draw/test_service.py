@@ -1009,3 +1009,45 @@ async def test_a_queued_step_is_a_snapshot(net, monkeypatch):
         body["keys"][0]["pub"] = "changed"
     await hub.draw.stop()
     assert sent[0]["keys"] == [{"pub": "x"}]
+
+
+async def test_a_redo_over_an_inline_transport_keeps_rounds_in_order(net, monkeypatch):
+    """A complaint answered inside the hub's ``reveals`` send redraws the
+    round: its ``start`` must not reach anyone before ``reveals`` did (a
+    household checks the complaint on its own copy of the round, and an
+    early ``start`` is dropped — the round stalled for good)."""
+
+    def hit_then_fit(names, i):
+        if i % 2:
+            return place(names, ["anna", None, "olaf", "ben", None, "bea"])
+        return place(names, ["anna", "olaf", None, "ben", "bea"])
+
+    force_circle(monkeypatch, hit_then_fit)
+    sid = await draw_table(net, PEOPLE)
+    hub = net.homes["hub"]
+    await hub.draw.configure(
+        app_id=APP,
+        session_id=sid,
+        actor_user_id=hub.uid("anna"),
+        settings={"pairs": [[3, 4]]},
+    )
+    _inline(net)
+
+    async def run() -> None:
+        await hub.draw.start(app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"))
+        await settle(net)
+
+    await asyncio.wait_for(run(), timeout=60)
+    assert {(p["gen"], p["round"]) for p in sent_steps(net, "redo")} == {(1, 1)}
+    results = await _results(net, sid)
+    _circle_ok(results)
+    assert results[("b", "ben")][0] != "Bea"
+    # Per household: round 1's ``reveals`` before round 2's ``start`` (the
+    # hub's own steps don't cross the network).
+    for inst in ("b", "c", "d"):
+        seen = [
+            (p["step"], p["round"])
+            for _s, t, p in net.sent
+            if t == inst and p.get("step") in ("reveals", "start")
+        ]
+        assert seen.index(("reveals", 1)) < seen.index(("start", 2)), (inst, seen)
