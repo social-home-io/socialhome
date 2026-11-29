@@ -4236,7 +4236,8 @@ class FederationService:
         relay_wait_s: float | None = None,
         answer: AnswerKey | None = None,
     ) -> DeliveryResult | None:
-        """Legs 1 and 2 of :meth:`send_media_chunk` for a CONFIRMED peer:
+        """Legs 1 and 2 of :meth:`send_media_chunk` for a CONFIRMED peer (or,
+        v_98, the transient row of a reply key — ``answer``):
         the media channel, then the binary inbox body. ``None`` when
         neither applies or lands (the caller sends the JSON chunk).
 
@@ -6687,9 +6688,10 @@ class FederationService:
 
     async def open_direct_link(self, instance_id: str, *, timeout_s: float) -> bool:
         """Whether a direct media link to *instance_id* is up — opened now
-        if needed and allowed (a confirmed peer; one met through a GFS
-        only at v_97 and through the gate), waiting at most *timeout_s*.
-        Never raises."""
+        if needed and allowed (a confirmed peer; one met through a GFS only
+        at v_97 and through the gate; v_98 — a member household we hold no
+        row for at v_98 by its mesh claim, through the same gate, signalled
+        as routed inners), waiting at most *timeout_s*. Never raises."""
         transport = self._transport
         if transport is None:
             return False

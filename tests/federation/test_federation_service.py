@@ -8461,3 +8461,51 @@ async def test_an_address_that_cannot_prove_the_reply_key_gets_no_media():
     p.cap.prove = p.session  # a receipt under some other key
     assert await _direct_send(p) is None
     assert p.cap.https == []
+
+
+@pytest.mark.asyncio
+async def test_a_whole_file_push_to_a_rowless_reader_takes_the_link_first():
+    """The outbox push (``send_media_chunk(mesh_fallback=True)``) to a member
+    we hold no row for that asked with a reply key: the link, not the
+    JSON mesh chunk."""
+    p = _rowless_media_pair()
+    await _noted(p)
+    result = await p.svc_a.send_media_chunk(
+        to_instance_id=p.b_id,
+        event_type=FederationEventType.SPACE_MEDIA_BLOB,
+        payload={"space_id": "sp", "filename": "f.webp", "post_id": "p1"},
+        raw_chunk=b"whole" * 50,
+        mesh_fallback=True,
+        space_id="sp",
+    )
+    assert result.ok and p.cap.media is not None
+    assert p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+async def test_a_full_reply_key_table_sends_the_request_without_one(monkeypatch):
+    p = _rowless_media_pair()
+
+    async def supports(self, iid, *, min_version):
+        return True
+
+    monkeypatch.setattr(FederationService, "space_member_supports", supports)
+    monkeypatch.setattr(reply_keys_mod, "MAX_PENDING", 1)
+    assert await p.svc_b.direct_request_fields("another-holder") == {}
+
+
+@pytest.mark.asyncio
+async def test_a_lan_address_is_never_announced_with_a_reply_key(monkeypatch):
+    p = _rowless_media_pair()
+
+    async def supports(self, iid, *, min_version):
+        return True
+
+    monkeypatch.setattr(FederationService, "space_member_supports", supports)
+
+    async def _lan():
+        return "http://192.168.1.5:8099/federation/inbox"
+
+    p.svc_b.attach_web_base(_lan)
+    fields = await p.svc_b.direct_request_fields(p.a_id)
+    assert "reply_key" in fields and "web_address" not in fields

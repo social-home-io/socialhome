@@ -2356,9 +2356,10 @@ python .claude/skills/federation-demo/harness.py mesh-direct          # v_98: af
   paired) b and c run with WebRTC off; c lost b's picture and opens it — its
   ``SPACE_MEDIA_WANTED`` reaches b and the answer comes as binary HTTPS bodies
   to c's inbox, no link. **(2)** in c's ``remote-invite-routed`` space d is
-  mesh-only (no pairing, no seat — no session, so no link and no web address
-  yet; the sealed mesh handshake is a follow-up): d lost c's picture and
-  opens it — request and answer travel as ``SPACE_ROUTED`` through b.
+  mesh-only (no pairing, no seat) and runs with WebRTC off (no link; a LAN
+  address is never announced): d lost c's picture and opens it — request and
+  answer travel as ``SPACE_ROUTED`` through b. (With WebRTC on, v_98 opens a
+  direct link — ``mesh-direct``.)
 - ``mesh-direct`` (``all`` chain, after ``mesh-direct-fallback``; v_98) — a creates a private space with c and d (unpaired: they hold no row for each other). With a down, d adds a picture, c loses it and opens it: c dials d (offer / answer / ICE as routed inners over the mesh), the link opens and d answers under the reply key c's request carried — asserts the dial line, the open link, the reply-key answer, byte-identical bytes and no `remote_instances` row on either side. Then WebRTC off on c: no link, the mesh route delivers and relay b never sees the inner event.
 - ``gfs-direct-admin`` (GFS chain) — **(3) + (6)**: in the ``members-parity``
   private space d was seated by the delegated admin b, so b acts as d's

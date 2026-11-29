@@ -94,6 +94,10 @@ REPLY_KEY_EVENT_TYPES: frozenset[str] = frozenset(
 #: How long a request's key lives: the longest a direct answer runs (a
 #: piece's send is capped at 10 min) plus a margin.
 REPLY_KEY_TTL_S: float = 15 * 60.0
+#: The reader keeps its half this much longer than the holder keeps its
+#: own (final review I4): a holder that noted the key a little later (the
+#: request's transit) never seals a frame the reader can no longer open.
+REPLY_KEY_GRACE_S: float = 120.0
 MAX_PENDING: int = 256
 MAX_ANSWER_KEYS: int = 512
 
@@ -295,6 +299,9 @@ class ReplyKeys:
         }
 
     def _prune(self, now: float) -> None:
-        for table in (self._pending, self._answers):
-            for k in [k for k, v in table.items() if v.expires <= now]:
-                del table[k]
+        for k in [
+            k for k, v in self._pending.items() if v.expires + REPLY_KEY_GRACE_S <= now
+        ]:
+            del self._pending[k]
+        for k in [k for k, v in self._answers.items() if v.expires <= now]:
+            del self._answers[k]

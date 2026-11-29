@@ -1006,9 +1006,14 @@ class SpaceRoutedHandler:
                 )
             )
             if require:
-                log.info(
-                    "SPACE_ROUTED route_id=%s: no sent_at where one is due; dropping",
+                # WARNING (final review I3): on a static-key host hop this
+                # is an origin that does not know we are at v_98 yet (our
+                # new card has not reached it) — visible, never silent.
+                log.warning(
+                    "SPACE_ROUTED route_id=%s from %s: no sent_at where one is"
+                    " due; dropping",
                     route_id[:8],
+                    origin,
                 )
             return not require
         window = RELAY_TIMESTAMP_SKEW_SECONDS if static else TIMESTAMP_SKEW_SECONDS

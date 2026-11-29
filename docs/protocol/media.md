@@ -1512,7 +1512,7 @@ the same direct exchange as everyone else, without any row being made.
 | RTC signalling | its own sealed events (seat: through the GFS relay) | `SPACE_ROUTED` inners over the mesh (sealed to it, origin-signed) |
 | Who may open a link | paired, or a seat at v_97 seated with us | a household at v_98 (by its mesh claim) seated with us in a shared space — the same gate |
 | What the link carries | §24.11 envelopes, media and app frames | one-hop `SPACE_ROUTED` envelopes (`[origin, target]`, judged like any routed one) and the media frames of its direct answers |
-| A direct answer's key | the pair's session key | a **reply key** the request carried (`x25519-hkdf-sha256-v1`, one per request) |
+| A direct answer's key | the pair's session key | a **reply key** the request carried (`x25519-hkdf-sha256-v1`; the reader's half one per holder, the holder's ephemeral fresh per request) |
 | Leg order | link → web address → GFS relay | link → web address (`<base>/<inbox>` of that request) → the mesh route |
 | Receipt / prove-before-bulk | `web_receipt` under the session key | the same `web_receipt`, under the reply key |
 | Budget | `DirectUploadBudget` | the same |
@@ -1523,7 +1523,7 @@ X25519 key and a random 32-hex inbox id (one live pair per holder) — and, when
 address, `web_address: <base>/<inbox>`. The holder keeps it (only for a
 household it holds no row for, after the seat gate) and seals each answer
 frame exactly as #1439 does, under `HKDF-SHA256(X25519(holder ephemeral,
-reader key), salt = inbox)` as the session key, adding three plaintext
+reader key), salt = inbox)` as the session key, adding four plaintext
 routing fields: `reply_key_suite`, `reply_to` (the inbox id), `reply_eph_pk`,
 `identity_pk`.
 The reader resolves the frame — on the HTTPS inbox by the inbox id, on a
@@ -1537,6 +1537,26 @@ the holder's ephemeral is fresh per request; the reader's key lives at most
 request — so its address stays the same and stays proven), 512 holder
 keys (one per requester), each for 15 min after its last request; a full table refuses a new key (the fetch keeps the mesh
 route), it never evicts a live one.
+
+```mermaid
+sequenceDiagram
+    participant C as c (reader)
+    participant B as b (relay, not a member)
+    participant D as d (holder)
+    Note over C,D: c and d are members of one space and hold no row for each other
+    C->>B: SPACE_ROUTED{FEDERATION_RTC_OFFER} (sealed to d, origin-signed)
+    B->>D: forwards the ciphertext
+    D->>B: SPACE_ROUTED{FEDERATION_RTC_ANSWER / ICE}
+    B->>C: forwards the ciphertext
+    Note over C,D: DataChannel up (DTLS fingerprints rode the signed seals)
+    C->>D: one-hop SPACE_ROUTED{SPACE_MEDIA_WANTED + reply_key + web_address}
+    D-->>C: fed-media-v1 frames under HKDF(X25519(d_eph, reply_key))
+    Note over C: transient row of its own request, then the unchanged §24.11 chain
+```
+
+The one-hop shortcut is taken once a route to the household was
+discovered (its ephemeral key seals the envelope): a route cooldown on the
+mesh also holds back the link's first envelope.
 
 **Replay.** Every routed leg to a v_98 target carries `sealed.sent_at`,
 bound into the AEAD (a relay can neither change nor strip it): the target

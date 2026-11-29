@@ -13163,12 +13163,6 @@ def cmd_verify() -> None:
         )
     else:
         print("  v_96 moment reach gate in place ✓")
-    # v_97 — every space change travels as one space item: between v_97
-    # households a mesh space's changes go as SPACE_ITEM, applied by the one
-    # receiver, which claims each item id in the durable replay table
-    # (``space-item:<origin>:<item_id>``). The space steps above (calendar,
-    # RSVP, chat, tasks) ran between v_97 households, so some household
-    # must hold such a claim — proof the items crossed the real wire.
     # v_98 — direct links between members that hold no row for each other
     # and the routed sent_at (the replay fix): both go only to a household
     # at >= v_98, so the OURS round-trip above proves every pair takes them;
@@ -13184,6 +13178,12 @@ def cmd_verify() -> None:
         )
     else:
         print("  v_98 direct links without a seat + routed sent_at gate in place ✓")
+    # v_97 — every space change travels as one space item: between v_97
+    # households a mesh space's changes go as SPACE_ITEM, applied by the one
+    # receiver, which claims each item id in the durable replay table
+    # (``space-item:<origin>:<item_id>``). The space steps above (calendar,
+    # RSVP, chat, tasks) ran between v_97 households, so some household
+    # must hold such a claim — proof the items crossed the real wire.
     if int(_Cap.MIN_FOR_SPACE_ITEMS) != 97 or _OURS < 97:
         failures.append(
             "MIN_FOR_SPACE_ITEMS moved off v_97 (or OURS fell below it) — "

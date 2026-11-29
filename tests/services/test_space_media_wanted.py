@@ -1632,6 +1632,21 @@ class _LinkFed:
         self.chunks.append((to_instance_id, payload, raw_chunk))
         return "rtc"
 
+    async def send_with_mesh_fallback(
+        self, *, to_instance_id, event_type, payload, space_id=None
+    ):
+        # v_98 — every request and decline is sent the one way a member
+        # household is reached (direct with a row, routed without one).
+        return await self.send_event(
+            to_instance_id=to_instance_id,
+            event_type=event_type,
+            payload=payload,
+            space_id=space_id,
+        )
+
+    async def space_member_supports(self, instance_id, *, min_version):
+        return await self.peer_supports(instance_id, min_version=min_version)
+
     async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
         self.declines.append((to_instance_id, payload))
         return SimpleNamespace(ok=True)

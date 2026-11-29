@@ -141,8 +141,12 @@ def test_keys_lapse_after_their_ttl(monkeypatch):
     holder = rk.ReplyKeys(_km())
     holder.note("reader", field)
     now[0] += rk.REPLY_KEY_TTL_S + 1
-    assert reader.instance_for(field["inbox"], env) is None
+    # The holder's half lapses first; the reader keeps its own a grace
+    # longer (final review I4), so a frame sealed late still opens.
     assert holder.answer_key("reader") is None
+    assert reader.instance_for(field["inbox"], env) is not None
+    now[0] += rk.REPLY_KEY_GRACE_S
+    assert reader.instance_for(field["inbox"], env) is None
 
 
 def test_the_holder_table_is_bounded(monkeypatch):

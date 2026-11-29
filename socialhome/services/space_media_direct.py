@@ -204,7 +204,9 @@ class _Federation(Protocol):
 
     async def open_direct_link(self, instance_id: str, *, timeout_s: float) -> bool: ...
 
-    async def peer_supports(self, instance_id: str, *, min_version: int) -> bool: ...
+    async def space_member_supports(
+        self, instance_id: str, *, min_version: int
+    ) -> bool: ...
 
     def media_chunk_bytes(self, instance_id: str, *, file_size_bytes: int) -> int: ...
 
@@ -220,7 +222,7 @@ class _Federation(Protocol):
         relay_wait_s: float | None = None,
     ) -> str | None: ...
 
-    async def send_event(
+    async def send_with_mesh_fallback(
         self,
         *,
         to_instance_id: str,
@@ -495,7 +497,7 @@ class SpaceMediaDirect:
         declined = self._file_waits[key] = asyncio.Event()
         asked_at = time.monotonic()
         try:
-            result = await self._fed.send_event(
+            result = await self._fed.send_with_mesh_fallback(
                 to_instance_id=holder,
                 event_type=FederationEventType.SPACE_MEDIA_WANTED,
                 payload={
@@ -587,7 +589,7 @@ class SpaceMediaDirect:
     ) -> bytes | None:
         if self._skipped(holder, ref):
             return None
-        if not await self._fed.peer_supports(
+        if not await self._fed.space_member_supports(
             holder, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES
         ):
             return None  # an older holder answers no piece: not a failure
@@ -597,7 +599,7 @@ class SpaceMediaDirect:
         self._waits[key] = wait
         asked_at = time.monotonic()
         try:
-            result = await self._fed.send_event(
+            result = await self._fed.send_with_mesh_fallback(
                 to_instance_id=holder,
                 event_type=FederationEventType.SPACE_MEDIA_WANTED,
                 payload={
@@ -956,11 +958,11 @@ class SpaceMediaDirect:
         self, requester: str, space_id: str, fields: dict, needs_v97: bool
     ) -> None:
         try:
-            if needs_v97 and not await self._fed.peer_supports(
+            if needs_v97 and not await self._fed.space_member_supports(
                 requester, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES
             ):
                 return
-            await self._fed.send_event(
+            await self._fed.send_with_mesh_fallback(
                 to_instance_id=requester,
                 event_type=FederationEventType.SPACE_MEDIA_BLOB,
                 payload={"space_id": space_id, **fields},

@@ -1701,7 +1701,8 @@ from __future__ import annotations
 #:   offer / answer / ICE travel as ordinary ``SPACE_ROUTED`` inners (sealed
 #:   to the target's ephemeral key, origin-signed), and the link carries
 #:   only one-hop ``SPACE_ROUTED`` envelopes (``[origin, target]``). Every
-#:   routed inner carries a signed ``sent_at`` (±300 s, the replay fix).
+#:   routed leg to a v_98 target carries ``sent_at`` bound into its AEAD
+#:   (±300 s, the replay fix).
 #:   Answers to a direct file request are sealed under a per-request reply
 #:   key (``reply_key_suite``) when the holder holds no row for the reader.
 #:   **Fallback**: a household below v_98 (by its mesh claim) is never

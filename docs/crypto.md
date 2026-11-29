@@ -496,8 +496,8 @@ X25519 public key and a random 128-bit inbox id (one pair per holder, renewed by
 "socialhome/direct-reply/v1")` (32 bytes) and uses it exactly as a session
 key: the envelope's `encrypted_payload` and the AES-256-GCM chunk
 (`aesgcm-256`, fresh 96-bit random nonce per seal), and the `web_receipt`
-MAC. The header stays the Ed25519-signed §24.11 envelope; three plaintext
-routing fields name the request (`reply_to`), the holder's ephemeral
+MAC. The header stays the Ed25519-signed §24.11 envelope; four plaintext
+routing fields name the suite (`reply_key_suite`), the request (`reply_to`), the holder's ephemeral
 (`reply_eph_pk`) and its identity key (`identity_pk`, which must derive to
 `from_instance`). Each is unsigned and needs not be: a changed one selects
 another request or derives another key, so nothing opens. Receivers check
