@@ -9979,11 +9979,27 @@ def _set_webrtc(label: str, on: bool) -> None:
     path.write_text(text)
 
 
-def _restart_with_webrtc(state: dict, label: str, on: bool, *, plain: bool) -> None:
-    """Restart *label* with WebRTC on / off."""
+def _respawn_http(state: dict, label: str) -> None:
+    """Start a killed household again and wait until it answers HTTP only —
+    for a step of the ``all`` chain, which runs before any GFS is up (so
+    :func:`_respawn`'s wait for the GFS socket would never end)."""
+    info = state["instances"][label]
+    info["pid"] = _spawn(label, info["port"])
+    _save(state)
+    _wait_ready(info["port"])
+    print(f"  {label} back: pid={info['pid']}")
+
+
+def _restart_with_webrtc(
+    state: dict, label: str, on: bool, *, plain: bool, http_only: bool = False
+) -> None:
+    """Restart *label* with WebRTC on / off (*http_only*: no GFS wait)."""
     _set_webrtc(label, on)
     _kill_household(label, state["instances"][label])
-    (_respawn_plain if plain else _respawn)(state, label)
+    if http_only:
+        _respawn_http(state, label)
+    else:
+        (_respawn_plain if plain else _respawn)(state, label)
     print(f"  {label}: [federation] webrtc = {'true' if on else 'false'}")
 
 
@@ -10230,7 +10246,7 @@ def cmd_mesh_direct_fallback() -> None:
         _restart_with_webrtc(state, label, True, plain=True)
 
     # 2. A mesh-only member, WebRTC off → the mesh route.
-    _restart_with_webrtc(state, "d", False, plain=True)
+    _restart_with_webrtc(state, "d", False, plain=True, http_only=True)
     name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
     (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
     b_off, d_off = _log_size("b"), _log_size("d")
@@ -10244,7 +10260,7 @@ def cmd_mesh_direct_fallback() -> None:
         if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
             raise SystemExit(f"{step}: relay b saw the inner {inner}")
     _no_link_since_start(step, "d")
-    _restart_with_webrtc(state, "d", True, plain=True)
+    _restart_with_webrtc(state, "d", True, plain=True, http_only=True)
     print(
         "  2. d (mesh-only, WebRTC off: no link, no web address) lost c's"
         " picture: request and answer went over the mesh route through b,"
@@ -10404,7 +10420,7 @@ def cmd_mesh_direct() -> None:
         )
 
         # 2. WebRTC off on c → the mesh route.
-        _restart_with_webrtc(state, "c", False, plain=True)
+        _restart_with_webrtc(state, "c", False, plain=True, http_only=True)
         (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
         b_off = _log_size("b")
         _view_until_held("c", {name: data}, timeout=240.0)
@@ -10418,8 +10434,8 @@ def cmd_mesh_direct() -> None:
             " through b, sealed end to end ✓"
         )
     finally:
-        _restart_with_webrtc(state, "c", True, plain=True)
-        _respawn_plain(state, "a")
+        _restart_with_webrtc(state, "c", True, plain=True, http_only=True)
+        _respawn_http(state, "a")
     print(f"{step}: ok (a direct link and file between members with no row)")
 
 
