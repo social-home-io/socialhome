@@ -2360,7 +2360,7 @@ python .claude/skills/federation-demo/harness.py mesh-direct          # v_98: af
   address is never announced): d lost c's picture and opens it — request and
   answer travel as ``SPACE_ROUTED`` through b. (With WebRTC on, v_98 opens a
   direct link — ``mesh-direct``.)
-- ``mesh-direct`` (``all`` chain, after ``mesh-direct-fallback``; v_98) — a creates a private space with c and d (unpaired: they hold no row for each other). With a down, d adds a picture, c loses it and opens it: c dials d (offer / answer / ICE as routed inners over the mesh), the link opens and d answers under the reply key c's request carried — asserts the dial line, the open link, the reply-key answer, byte-identical bytes and no `remote_instances` row on either side. Then WebRTC off on c: no link, the mesh route delivers and relay b never sees the inner event.
+- ``mesh-direct`` (``all`` chain, after ``mesh-direct-fallback``; v_98) — a creates a private space with c and d (unpaired: they hold no row for each other). d adds a picture (c gets it); with a down, c loses it and opens it: c dials d (offer / answer / ICE as routed inners over the mesh), the link opens and d answers under the reply key c's request carried — asserts the dial line, the open link, the reply-key answer, byte-identical bytes and no `remote_instances` row on either side. Then WebRTC off on c: no link, the mesh route delivers and relay b never sees the inner event.
 - ``gfs-direct-admin`` (GFS chain) — **(3) + (6)**: in the ``members-parity``
   private space d was seated by the delegated admin b, so b acts as d's
   host. a adds a picture, a goes offline, the cache lets it go, d opens it:

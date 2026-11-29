@@ -10358,8 +10358,9 @@ def cmd_mesh_direct() -> None:
     """v_98 (owner 2026-11-29, design D2) — two members of a's space that
     hold NO row for each other (c ↔ d unpaired) exchange a file directly.
 
-    1. a (the host) is stopped. d adds a picture; c gets it; c loses it and
-       opens it: a is down, so c asks d, the household that delivered it —
+    1. d adds a picture; c gets it. a (the host) is stopped; c loses the
+       file and opens it: a is down, so c asks d, the household that
+       delivered it —
        c dials d (its offer / answer / ICE travel as routed inners over the
        mesh, through b), the link comes up and d's answer comes over it
        under the reply key c's request carried. No row is made on either
@@ -10383,10 +10384,12 @@ def cmd_mesh_direct() -> None:
         ):
             raise SystemExit(f"{step}: {label} holds a row for its counterpart")
 
+    # d adds a picture while the host is up (the item reaches c through it);
+    # then the host goes down, so the file can only come from d.
+    name, data = _mesh_picture(state, "d", "c", space_id, what=step)
     _kill_household("a", a)
     try:
         # 1. A direct link without a row.
-        name, data = _mesh_picture(state, "d", "c", space_id, what=step)
         (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
         c_off = _log_size("c")
         _view_until_held("c", {name: data}, timeout=240.0)
