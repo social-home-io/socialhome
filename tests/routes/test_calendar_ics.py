@@ -55,5 +55,10 @@ def test_a_remote_title_cannot_name_another_file(summary):
     assert header.count("filename*=") == 1
 
 
+def test_joiners_are_content_not_controls():
+    assert ics_filename("👨\u200d👩\u200d👧 Fest") == "👨\u200d👩\u200d👧 Fest.ics"
+    assert ics_filename("a\u2028b") == "a b.ics"
+
+
 def test_a_long_title_is_capped():
     assert ics_filename("x" * 500) == "x" * 80 + ".ics"

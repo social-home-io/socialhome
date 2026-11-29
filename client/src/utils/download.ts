@@ -10,12 +10,24 @@
  */
 import { api } from '@/api'
 
-/** *name* made safe to save: no path separator, control or bidi
- *  character (a remote title could flip ``exe.ics`` into ``sci.exe``). */
+/** The longest name a saved file gets (the server caps titles at 80). */
+const MAX_NAME_CHARS = 120
+
+/** *name* made safe to save: no path separator, control character or
+ *  bidi override (a remote title could flip ``exe.ics`` into ``sci.exe``)
+ *  — joiners stay, so "👨‍👩‍👧" and Persian words keep their shape. Windows'
+ *  reserved names (``CON.ics``) are renamed by the browser itself. */
 export function safeFileName(name: string): string {
-  // eslint-disable-next-line no-control-regex
-  const cleaned = name.replace(/[\u0000-\u001f\u007f/\\:*?"<>|\p{Cf}]+/gu, ' ')
-  return cleaned.replace(/\s+/g, ' ').replace(/^[\s.]+|[\s.]+$/g, '')
+  const cleaned = name.replace(
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u001f\u007f/\\:*?"<>|\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g,
+    ' ',
+  )
+  const trim = (s: string) => s.replace(/\s+/g, ' ').replace(/^[\s.]+|[\s.]+$/g, '')
+  const whole = trim(cleaned)
+  if (whole.length <= MAX_NAME_CHARS) return whole
+  const ext = /\.[A-Za-z0-9]{1,8}$/.exec(whole)?.[0] ?? ''
+  return trim(whole.slice(0, MAX_NAME_CHARS - ext.length)) + ext
 }
 
 /** Hand a blob to the browser as a saved file. */

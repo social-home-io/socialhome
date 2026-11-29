@@ -39,19 +39,22 @@ from .base import BaseView
 from .calendar import event_access
 
 #: Characters a ``Content-Disposition`` parser reads as syntax
-#: (``filename*=UTF-8''…;``) — never left in a remote-chosen title.
-_HEADER_SYNTAX = re.compile(r"[=';%]")
+#: (``filename*=UTF-8''…;``), control characters and bidi overrides (a
+#: title could flip ``exe.ics`` into ``sci.exe``) — never left in a
+#: remote-chosen title. Joiners stay ("👨‍👩‍👧", Persian words).
+_UNSAFE_IN_NAME = re.compile(
+    "[=';%\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]"
+)
 
 
 def ics_filename(summary: str) -> str:
     """The file name an event downloads as. The title is chosen by any
     member of the space, on any household: it keeps no control or bidi
-    character (``isprintable``), no header syntax, and — through the
+    character or bidi override, no header syntax, and — through the
     gallery's ``safe_label`` — no path separator or reserved character,
     at most 80 characters, ``event`` when nothing is left. Always
     ``.ics``."""
-    printable = "".join(ch if ch.isprintable() else " " for ch in summary)
-    return f"{safe_label(_HEADER_SYNTAX.sub(' ', printable), 'event')}.ics"
+    return f"{safe_label(_UNSAFE_IN_NAME.sub(' ', summary), 'event')}.ics"
 
 
 def _ics_response(

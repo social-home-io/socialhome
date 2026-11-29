@@ -39,6 +39,13 @@ describe('safeFileName', () => {
     expect(safeFileName('a\u202Esci.exe')).toBe('a sci.exe')
     expect(safeFileName('x\r\ny\t.ics')).toBe('x y .ics')
     expect(safeFileName('Café à Zürich.ics')).toBe('Café à Zürich.ics')
+    // Joiners are not bidi controls: family emoji and Persian stay whole.
+    expect(safeFileName('👨\u200d👩\u200d👧 Familie.zip')).toBe('👨\u200d👩\u200d👧 Familie.zip')
+    expect(safeFileName('می\u200cخواهم.ics')).toBe('می\u200cخواهم.ics')
+    // A very long name is cut, keeping its type.
+    const long = safeFileName('x'.repeat(5000) + '.ics')
+    expect(long.length).toBe(120)
+    expect(long.endsWith('.ics')).toBe(true)
   })
 })
 

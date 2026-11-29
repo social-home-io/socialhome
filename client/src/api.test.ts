@@ -399,6 +399,8 @@ describe('api.download — attachments with their file name', () => {
     expect(dispositionName('attachment; filename="x\\"y.ics"')).toBe('x"y.ics')
     expect(dispositionName('attachment; filename=plain.ics')).toBe('plain.ics')
     expect(dispositionName("attachment; filename*=UTF-8''%ZZ; filename=\"ok.ics\"")).toBe('ok.ics')
+    // An unterminated quote never yields a later parameter.
+    expect(dispositionName("attachment; filename=\"x; filename*=UTF-8''pwn.html")).toBeNull()
   })
 
   it('POSTs the body relative to <base href> and returns blob + name', async () => {

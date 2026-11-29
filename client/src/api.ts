@@ -154,6 +154,9 @@ export function dispositionName(header: string | null): string | null {
   const params = new Map<string, string>()
   const re = /;\s*([^\s=;]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/g
   for (let m = re.exec(header); m; m = re.exec(header)) {
+    // An unterminated quote: everything after it is that one value — stop
+    // rather than read a ``filename*=`` out of it.
+    if (m[2] === undefined && m[3].trimStart().startsWith('"')) break
     const key = m[1].toLowerCase()
     if (!params.has(key)) {
       params.set(key, m[2] !== undefined ? m[2].replace(/\\(.)/g, '$1') : m[3].trim())
