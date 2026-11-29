@@ -10416,8 +10416,10 @@ def cmd_mesh_direct() -> None:
     # c and d also reach each other through a (both are paired with it): a
     # route cached through a, now down, would swallow the request until the
     # route cache lapses (~5 min). Restarting them drops those routes; the
-    # claims they learned are kept (stored on the space roster).
-    for label in ("c", "d"):
+    # claims they learned are kept (stored on the space roster). d first: a
+    # route c discovers to the d of before a restart would seal to keys d
+    # no longer holds.
+    for label in ("d", "c"):
         _restart_with_webrtc(state, label, True, plain=True, http_only=True)
     try:
         # 1. A direct link without a row.
