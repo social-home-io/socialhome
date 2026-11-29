@@ -1313,7 +1313,7 @@ HKDF subkey of the pair's session key (suite `hkdf-sha256+hmac-sha256`,
 (an answer split over several network fragments still carries its
 receipt). Home Assistant's inbox relay (`ha` / `haos` households) mirrors
 the answer (status, body, Content-Type) back unchanged, so the receipt
-works through it too. **Proof before any media byte** (round 6): no media
+works through it too. **Proof before any media byte**: no media
 goes to an announced address until it proved the household. The first
 contact is ONE probe — an ordinary sealed, signed
 `INSTANCE_CAPABILITIES_UPDATED` JSON envelope carrying only our version
@@ -1336,14 +1336,16 @@ probed for any other unproven household for an hour (a household already
 proven there keeps working; two households refused at one host can so
 keep it unprobed for others — availability only, their media takes the
 relay). The probe is an ordinary capabilities announcement at the
-receiver (it records our version). So what a household can aim at a third party
+receiver: it records our version and raises the "household is back" event
+(a users snapshot if changed, a channel catch-up where the prober hosts one
+of its spaces) — at most 4 times an hour per household. So what a household can aim at a third party
 is one ~1.5 KiB probe per host, never media:
 
-| Case | Before (round 5) | Now |
-|---|---|---|
-| One reader aiming at a victim | ≤ 528 KiB per minute plus the sends in flight | one ~1.5 KiB probe per host per hour (8 hosts, then closed) |
-| 200 holders, one victim | ≈ 103 MiB per minute | ≈ 0.5 MiB per hour (each holder: 2 probes, then the host is refused) |
-| Worst case, 200 holders (Sybil households + a wildcard domain) | — | ≈ 0.5 MiB per minute (each holder at most 60 probes an hour) |
+| Case | Bytes a victim gets |
+|---|---|
+| One reader aiming at a victim | one ~1.5 KiB probe per host per hour (at most 4 an hour, 8 hosts, then closed) |
+| 200 holders, one victim | ≈ 0.5 MiB per hour (each holder: 2 probes, then the host is refused) |
+| Worst case, 200 holders (Sybil households + a wildcard domain) | ≈ 0.3 MiB per minute (each holder at most 60 probes an hour) |
 
 A household whose own
 address is `http://` or on a LAN announces nothing (its answers take the

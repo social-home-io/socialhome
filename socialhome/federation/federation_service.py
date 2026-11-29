@@ -266,7 +266,7 @@ def _digest_matches(expected: object, actual: str) -> bool:
     )
 
 
-def _unproven_answer(answer: MediaPostResult, session_key: bytes, msg_id: str) -> bool:
+def _answer_disproves(answer: MediaPostResult, session_key: bytes, msg_id: str) -> bool:
     """Whether a PROVEN web address's media *answer* no longer proves it is
     the household's inbox: a 2xx without a valid ``web_receipt`` (I3), or a
     4xx other than 429 (round-4 M2 — what an endpoint that is no inbox
@@ -4193,12 +4193,19 @@ class FederationService:
     ) -> bool | None:
         """Whether *address* proves it is *instance*'s inbox (round 6): POST
         it one ordinary sealed ``INSTANCE_CAPABILITIES_UPDATED`` envelope
-        (~1.5 KiB, our version only) and require the JSON inbox's answer to
+        (our version only: ~0.5 KiB, ~1.5 KiB on the wire) and require the JSON inbox's answer to
         carry a valid ``web_receipt`` over its ``msg_id`` — which only the
         household holding our pair key can make; ``None`` when nothing could
         be sealed (nothing was sent, so the address is not judged). The
         policy (single flight, timeout, refusals, caps) is
-        :meth:`~socialhome.federation.web_address.WebAddresses.ensure_proven`."""
+        :meth:`~socialhome.federation.web_address.WebAddresses.ensure_proven`.
+
+        The receiver takes it as any capabilities announcement: it records
+        our version and raises ``PeerCapabilitiesAdvertised`` (a users
+        snapshot if changed, a channel catch-up where we host one of its
+        spaces) — at most 4 times an hour per household. (The session key
+        is unwrapped here for the receipt check; ``_seal_envelope`` unwraps
+        its own copy.)"""
         try:
             session_key = self._key_manager.decrypt(instance.key_self_to_remote)
         except Exception:
@@ -4271,7 +4278,7 @@ class FederationService:
                 payload_bytes=sealed,
                 web_address=web_address,
             )
-            if web_address is not None and _unproven_answer(
+            if web_address is not None and _answer_disproves(
                 answer, session_key, str(header.get("msg_id", ""))
             ):
                 # I3: a 2xx proves nothing — only the inbox holding our
@@ -5723,9 +5730,14 @@ class FederationService:
             # Dispatch the validated event.
             await self._dispatch_event(ctx.event)
 
-        if getattr(ctx.instance, "source", None) is InstanceSource.SPACE_SESSION:
-            # Round 6: a household met through a GFS proves the web address
-            # it announced with one small envelope before any media goes
+        if (
+            # Only once the payload opened under the pair key (the decrypt
+            # step builds ``ctx.event``) — whatever drops a step may add.
+            ctx.event is not None
+            and getattr(ctx.instance, "source", None) is InstanceSource.SPACE_SESSION
+        ):
+            # A household met through a GFS proves the web address it
+            # announced with one small envelope before any media goes
             # there — the same receipt a media body gets, for every
             # validated envelope whatever the gates after decrypt decided
             # (a dropped one must answer like a dispatched one).
@@ -5908,7 +5920,8 @@ class FederationService:
         except Exception:
             log.warning(
                 "web receipt for %s not made: session key unreadable",
-                getattr(ctx.instance, "from_instance", "?"),
+                getattr(ctx.instance, "from_instance", None)
+                or getattr(ctx.instance, "id", "?"),
                 exc_info=True,
             )
             return {}

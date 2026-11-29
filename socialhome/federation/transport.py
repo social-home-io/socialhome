@@ -222,7 +222,8 @@ class HttpsInboxTransport:
     ) -> MediaPostResult:
         """POST one JSON envelope and read the 2xx answer's ``web_receipt``
         (round 6: the probe that proves an announced web address before any
-        media goes there). Never raises; ``ok`` only on a 2xx."""
+        media goes there). Never raises; ``ok`` only on a 2xx — never on the
+        "already held" answer, which carries no receipt."""
         ok, status, _retry_after, receipt = await self._post(
             instance, want_receipt=True, json=envelope_dict
         )

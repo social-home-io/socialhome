@@ -1729,7 +1729,7 @@ address. The owner changed that for feature parity with paired households:
   (IP literals included); at most one same-host redirect; the inbox timeout
   and body cap; a household may move its address at most once a minute; at
   most 1 024 kept. **The address must prove it is the household's
-  before it gets any file:** the first contact is one ~1.5 KiB probe (an
+  before it gets any file:** the first contact is one small probe (~1.5 KiB on the wire, an
   ordinary sealed envelope), and the inbox answers it — like each binary
   body — with a MAC over the envelope's id under the pair's session key
   (`web_receipt`). Only a valid receipt within 10 s proves the address;

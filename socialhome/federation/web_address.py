@@ -109,7 +109,10 @@ MAX_REFUSED_PER_HOUSEHOLD: int = 8
 WEB_ADDRESS_TIMEOUT_S: float = 15.0
 #: The probe that proves an address must answer within this (round 6).
 WEB_PROBE_TIMEOUT_S: float = 10.0
-#: Unproven probes this household sends in an hour, across every household.
+#: The window the probe caps count over.
+PROBE_WINDOW_S: float = 3600.0
+#: Unproven probes this household sends per :data:`PROBE_WINDOW_S`, across
+#: every household…
 MAX_PROBES_PER_HOUR: int = 60
 #: …and for any one household (an address change starts a new probe).
 MAX_PROBES_PER_HOUSEHOLD_HOUR: int = 4
@@ -142,8 +145,8 @@ def _receipt_mac(session_key: bytes, msg_id: str) -> bytes:
 
 
 def web_receipt(session_key: bytes, msg_id: str) -> dict[str, str]:
-    """What an inbox answers a binary media body with once it validated
-    and opened it (Fable round 3, I3): a MAC over the envelope's *msg_id*
+    """What an inbox answers a binary media body — and a JSON envelope from
+    a household met through a GFS — with once it validated and opened it (Fable round 3, I3): a MAC over the envelope's *msg_id*
     under the pair's session key — which only the household the envelope
     was sealed for holds. The sender requires it before it trusts an
     announced web address (:func:`check_web_receipt`)."""
@@ -531,7 +534,8 @@ class WebAddresses:
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._probes[key] = future
         self._probing_hosts.add(host)
-        self._probe_times.append((self._clock(), instance_id))
+        slot = (self._clock(), instance_id)
+        self._probe_times.append(slot)
         ok = False
         settled = False
         try:
@@ -539,6 +543,9 @@ class WebAddresses:
                 outcome = await probe()
             ok = outcome is True
             settled = outcome is not None
+            if not settled:
+                # Never sent: it spent nothing anyone would count.
+                self._probe_times.remove(slot)
         except TimeoutError:
             settled = True
             log.info("web address of %s: the probe timed out", instance_id)
@@ -571,7 +578,7 @@ class WebAddresses:
         host that could not prove :data:`HOST_REFUSED_HOUSEHOLDS` households
         within :data:`WEB_ADDRESS_TTL_S`."""
         now = self._clock()
-        while self._probe_times and now - self._probe_times[0][0] > 3600.0:
+        while self._probe_times and now - self._probe_times[0][0] > PROBE_WINDOW_S:
             self._probe_times.popleft()
         if host in self._probing_hosts:
             reason = "a probe to that host is in flight"
@@ -661,6 +668,7 @@ __all__ = [
     "MAX_REFUSED_PER_HOUSEHOLD",
     "MAX_WEB_ADDRESSES",
     "MAX_WEB_ADDRESS_CHARS",
+    "PROBE_WINDOW_S",
     "RECEIPT_SUITE_HMAC_SHA256",
     "SUPPORTED_RECEIPT_SUITES",
     "WEB_ADDRESS_FIELD",

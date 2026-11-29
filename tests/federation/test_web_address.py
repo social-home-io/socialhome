@@ -550,7 +550,7 @@ async def test_one_unproven_probe_in_flight_per_host():
     assert await first
 
 
-async def test_at_most_sixty_unproven_probes_an_hour(monkeypatch):
+async def test_the_hourly_probe_budget_is_holder_wide(monkeypatch):
     monkeypatch.setattr(mod, "MAX_PROBES_PER_HOUR", 3)
     now = [0.0]
     store = _probe_store(now)
@@ -736,3 +736,45 @@ async def test_a_probe_that_was_never_sent_refuses_nothing():
 
     assert not await store.ensure_proven("seat-a", GOOD, unsent)
     assert store.get("seat-a") == GOOD
+
+
+async def test_a_cancelled_probe_refuses_nothing_and_frees_its_waiters():
+    """Shutdown cancels the task running the probe: its waiters get
+    ``False``, the address stays, and the next chunk probes again."""
+    store = _probe_store([0.0])
+    assert store.note("seat-a", GOOD)
+    gate = asyncio.Event()
+
+    async def held() -> bool:
+        await gate.wait()
+        return True
+
+    running = asyncio.create_task(store.ensure_proven("seat-a", GOOD, held))
+    await asyncio.sleep(0)
+    waiter = asyncio.create_task(store.ensure_proven("seat-a", GOOD, held))
+    await asyncio.sleep(0)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert await waiter is False
+    assert store.get("seat-a") == GOOD
+
+    async def yes() -> bool:
+        return True
+
+    assert await store.ensure_proven("seat-a", GOOD, yes)
+
+
+async def test_a_probe_never_sent_spends_no_budget(monkeypatch):
+    monkeypatch.setattr(mod, "MAX_PROBES_PER_HOUSEHOLD_HOUR", 1)
+    store = _probe_store([0.0])
+    assert store.note("seat-a", GOOD)
+
+    async def unsent() -> None:
+        return None
+
+    async def yes() -> bool:
+        return True
+
+    assert not await store.ensure_proven("seat-a", GOOD, unsent)
+    assert await store.ensure_proven("seat-a", GOOD, yes)
