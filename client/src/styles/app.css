@@ -20516,6 +20516,8 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   border: 0;
   cursor: pointer;
   min-height: 36px;
+  min-width: 36px;
+  justify-content: center;
   margin-inline-start: auto;
 }
 .sh-event-card-ics:hover,
