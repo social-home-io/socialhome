@@ -16,7 +16,8 @@
  *   subscriber, or an archived space).
  * * Status pill — "You're going" / "Pending approval" / "On waitlist
  *   (#3)" — so the user always knows where they stand.
- * * "Add to my calendar" link to ``/api/calendars/events/{id}/export.ics``.
+ * * "Add to my calendar" button: saves ``/api/calendars/events/{id}/export.ics``
+ *   through the api client (``downloadEventIcs``).
  *
  * The component is intentionally read-mostly: capacity edits, host
  * approval, and reminder configuration live in the calendar event

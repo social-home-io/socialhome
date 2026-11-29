@@ -796,6 +796,8 @@ async def test_event_ics_is_an_authenticated_download_named_after_the_event(clie
     disposition = r2.headers["Content-Disposition"]
     assert disposition.startswith("attachment;")
     assert 'filename="Grillfest im Garten.ics"' in disposition
+    # The caller's own reminders ride in it: revalidated every time.
+    assert r2.headers["Cache-Control"] == "private, no-cache"
     # A conditional GET still answers 304 with no body.
     etag = r2.headers["ETag"]
     r3 = await client.get(url, headers={**_auth(client._tok), "If-None-Match": etag})

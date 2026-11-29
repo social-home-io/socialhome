@@ -3218,7 +3218,7 @@
   "event.starts": "Début :",
   "event.ends": "Fin :",
   "event.add_to_calendar": "Ajouter à mon calendrier",
-  "event.add_to_calendar_failed": "Impossible de télécharger le fichier de calendrier. Veuillez réessayer.",
+  "event.add_to_calendar_failed": "Impossible de télécharger le fichier de calendrier. Réessayez.",
   "event.recurring_chip": "Se répète {freq}",
   "event.span.until": "jusqu'à {time}",
   "event.host_hint_capped": "Les participations confirmées par les membres doivent être approuvées par vous.",

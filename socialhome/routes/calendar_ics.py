@@ -67,6 +67,10 @@ def _ics_response(
         "Cache-Control": "private, max-age=900",
     }
     if filename is not None:
+        # One person's download (their reminders ride as VALARMs): always
+        # revalidated (the ETag still answers 304), never handed from the
+        # browser cache to whoever signs in next on the same browser.
+        headers["Cache-Control"] = "private, no-cache"
         headers["Content-Disposition"] = content_disposition(filename)
     return web.Response(
         body=payload,

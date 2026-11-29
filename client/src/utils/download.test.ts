@@ -58,28 +58,53 @@ describe('downloadFile', () => {
 // Guard: a plain ``<a href=…/api/…>`` download is an unauthenticated
 // navigation — no bearer token goes with it, so standalone / ha answer
 // 401 (only haos' ingress headers made it work). Authenticated files go
-// through ``downloadFile`` (the api client + a Blob).
-describe('no SPA link points at an authenticated API download', () => {
+// through ``downloadFile`` (the api client + a Blob). The same goes for a
+// hand-rolled ``fetch`` with its own ``Authorization`` header: the admin
+// page's read a token key that never existed (``sh-token``).
+const ICS_HREF = /href=.*api\/calendars?\/.*export\.ics/
+const OWN_BEARER = /Authorization:\s*`Bearer/
+const TOKEN_READ = /localStorage\.getItem\(\s*['"]sh[-_]token/
+
+describe('no SPA code downloads an API file without the api client', () => {
   const root = join(__dirname, '..')
   const files: string[] = []
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name)
       if (statSync(p).isDirectory()) walk(p)
-      else if (/\.tsx$/.test(p) && !/\.test\.tsx$/.test(p)) files.push(p)
+      else if (/\.tsx?$/.test(p) && !/\.test\.tsx?$/.test(p)) files.push(p)
     }
   }
   walk(root)
+  // The api client and the token store are the only places that may.
+  const allowed = new Set(['api.ts', 'store/token.ts', 'store/auth.ts'])
 
-  it('has no href to an export.ics API route', () => {
+  const scan = (re: RegExp) => {
     const offenders: string[] = []
     for (const f of files) {
+      const rel = relative(root, f)
+      if (allowed.has(rel)) continue
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
-        if (/href=\{?[^}]*api\/calendars?\/[^}]*export\.ics/.test(line)) {
-          offenders.push(`${relative(root, f)}:${i + 1}`)
-        }
+        if (re.test(line)) offenders.push(`${rel}:${i + 1}`)
       })
     }
-    expect(offenders).toEqual([])
+    return offenders
+  }
+
+  it('catches the shapes the .ics bug had', () => {
+    expect(ICS_HREF.test('href={`api/calendars/events/${eventId}/export.ics`}')).toBe(true)
+    expect(ICS_HREF.test('href={addBase(`/api/calendars/events/${event.id}/export.ics`)}')).toBe(true)
+    expect(ICS_HREF.test("href={'/api/calendar/' + id + '/export.ics'}")).toBe(true)
+    expect(OWN_BEARER.test("Authorization: `Bearer ${localStorage.getItem('sh-token') || ''}`,")).toBe(true)
+    expect(TOKEN_READ.test("localStorage.getItem('sh-token')")).toBe(true)
+  })
+
+  it('has no href to an export.ics API route', () => {
+    expect(scan(ICS_HREF)).toEqual([])
+  })
+
+  it('sets no Authorization header and reads no token outside the api client', () => {
+    expect(scan(OWN_BEARER)).toEqual([])
+    expect(scan(TOKEN_READ)).toEqual([])
   })
 })
