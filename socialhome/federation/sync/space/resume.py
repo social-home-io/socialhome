@@ -1127,8 +1127,8 @@ class SpaceSyncResumeProvider(FileHashesMixin):
         described_of: Callable[[Any], list[str]] | None = None,
     ) -> int:
         """Send each row as ``event_type``, collecting its files for
-        :meth:`_ship_media`. With *own* (a household that is not the roster
-        authority) only the rows whose person (*owner_of*, default
+        :meth:`_ship_media`. With *own* (a household that does not own the
+        space) only the rows whose person (*owner_of*, default
         :func:`_owner_of`) is one of ours go out, with their files only —
         other people's files come on view (``SPACE_MEDIA_WANTED``).
 

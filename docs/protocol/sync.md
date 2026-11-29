@@ -244,7 +244,7 @@ within ONE direct upload budget that `SPACE_MEDIA_WANTED` shares
 (`file_gate.DirectUploadBudget`, owner 2026-11-28: the holder's
 `direct_upload_bytes_per_s`, default 6 MiB/s, over 10 min, one requester
 at most half; [media.md](./media.md#direct-exchange-transport-order-and-limits-owner-2026-11-28)). A household
-that is not the roster authority ships only the files of the rows it
+that does not own the space ships only the files of the rows it
 replays — its own people's.
 
 ### Host offline: trusted helpers (v_92)
