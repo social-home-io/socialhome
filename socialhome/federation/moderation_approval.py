@@ -23,8 +23,10 @@ The check is **complete over what the receiver applies**:
   Layout fields (a task's or a sticky's position) are free: a layout move
   never needs review.
 
-Pure functions over plain dicts. :func:`approval_target` answers which row
-a content event writes, so the receiver can look for an item about it.
+Pure functions over plain dicts. Which row a content event writes is
+:func:`~socialhome.domain.content_row_id.content_row_id` — the one answer
+the inbound handlers that write the row read too, so a release judged for
+item X can never write row Y.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from typing import Any
 
 from ..canonical_json import legacy_json_dumps
 from ..domain.calendar import coerce_capacity
+from ..domain.content_row_id import content_row_id
 from ..domain.errors import WrongTypeError
 from ..domain.federation import FederationEventType
 from ..domain.file_hashes import FILES_FIELD, FILES_SUITE_FIELD
@@ -131,34 +134,6 @@ FREE_KEYS: Mapping[FederationEventType, frozenset[str]] = {
     FET.SPACE_CALENDAR_EVENT_DELETED: _ROUTING | frozenset({"id", "event_id"}),
 }
 
-#: Events whose row id is the wrapper post's (``post_id``).
-_POST_ID_EVENTS = frozenset(
-    {
-        FET.SPACE_POLL_CREATED,
-        FET.SPACE_SCHEDULE_CREATED,
-        FET.BAZAAR_LISTING_CREATED,
-    }
-)
-
-
-def approval_target(event_type: FederationEventType, payload: Mapping) -> str:
-    """The id of the row a content event writes ("" when it names none)."""
-    if event_type in _POST_ID_EVENTS:
-        keys: tuple[str, ...] = ("post_id",)
-    elif event_type in (
-        FET.SPACE_CALENDAR_EVENT_CREATED,
-        FET.SPACE_CALENDAR_EVENT_UPDATED,
-        FET.SPACE_CALENDAR_EVENT_DELETED,
-    ):
-        keys = ("event_id", "id")
-    else:
-        keys = ("id", "post_id", "page_id", "task_id", "list_id", "sticky_id")
-    for key in keys:
-        value = payload.get(key)
-        if isinstance(value, str) and value:
-            return value
-    return ""
-
 
 def needs_held_row(item: SpaceModerationItem) -> bool:
     """Does checking a release of ``item`` need the receiver's own copy of
@@ -186,7 +161,8 @@ def item_matches_event(
         return False
     if FEATURE_OF_EVENT.get(event_type) != item.feature:
         return False
-    if approval_target(event_type, payload) != target:
+    # The row the handler writes, read the one way every reader reads it.
+    if content_row_id(event_type, payload) != target:
         return False
     if needs_held_row(item) and held is None:
         return False

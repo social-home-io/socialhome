@@ -35,6 +35,7 @@ from ..crypto import (
     verify_user_identity_assertion,
 )
 from ..domain.bazaar_thread import is_listing_thread_id
+from ..domain.content_row_id import POST_KEYS, content_row_id, row_id_of
 from ..domain.conversation import (
     MESSAGE_TYPES,
     Conversation,
@@ -3060,7 +3061,7 @@ class FederationInboundService(ProtectionGateMixin):
     async def _on_space_comment_added(self, event: FederationEvent) -> None:
         p = event.payload
         post_id = str(p.get("post_id") or "")
-        comment_id = str(p.get("comment_id") or p.get("id") or "")
+        comment_id = content_row_id(event.event_type, p)
         author = str(p.get("author") or "")
         if not post_id or not comment_id or not author:
             return
@@ -3198,7 +3199,7 @@ class FederationInboundService(ProtectionGateMixin):
 
     async def _on_space_comment_updated(self, event: FederationEvent) -> None:
         p = event.payload
-        comment_id = str(p.get("id") or p.get("comment_id") or "")
+        comment_id = content_row_id(event.event_type, p)
         content = p.get("content")
         if not comment_id or content is None:
             return
@@ -3255,7 +3256,7 @@ class FederationInboundService(ProtectionGateMixin):
 
     async def _on_space_comment_deleted(self, event: FederationEvent) -> None:
         p = event.payload
-        comment_id = str(p.get("comment_id") or p.get("id") or "")
+        comment_id = content_row_id(event.event_type, p)
         post_id = str(p.get("post_id") or "")
         if not comment_id or not post_id:
             return
@@ -5924,7 +5925,7 @@ class FederationInboundService(ProtectionGateMixin):
         )
 
     def _post_from_payload(self, payload: dict) -> Post | None:
-        post_id = str(payload.get("id") or payload.get("post_id") or "")
+        post_id = row_id_of(payload, POST_KEYS)
         author = str(payload.get("author") or "")
         if not post_id or not author:
             return None

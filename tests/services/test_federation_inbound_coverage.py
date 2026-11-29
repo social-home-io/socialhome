@@ -20,6 +20,7 @@ from socialhome.domain.events import (
     SpaceMemberProfileUpdated,
     UserStatusChanged,
 )
+from socialhome.domain.federation import FederationEventType
 from socialhome.domain.post import Comment, CommentType, Post, PostType
 from socialhome.domain.space import SpaceFeatures, SpaceMember
 from socialhome.services.federation_inbound_service import FederationInboundService
@@ -231,7 +232,9 @@ async def test_space_post_deleted_happy_path(svc):
 
 
 async def test_space_comment_added_missing_fields(svc):
-    await svc.svc._on_space_comment_added(_evt("SPACE_COMMENT_CREATED", {}))
+    await svc.svc._on_space_comment_added(
+        _evt(FederationEventType.SPACE_COMMENT_CREATED, {})
+    )
     svc.sp_post.add_comment.assert_not_awaited()
 
 
@@ -239,7 +242,7 @@ async def test_space_comment_added_bad_type_falls_back(svc):
     svc.sp_post.get_comment.return_value = None  # not held yet
     await svc.svc._on_space_comment_added(
         _evt(
-            "SPACE_COMMENT_CREATED",
+            FederationEventType.SPACE_COMMENT_CREATED,
             {
                 "post_id": "p",
                 "comment_id": "c",
@@ -254,7 +257,9 @@ async def test_space_comment_added_bad_type_falls_back(svc):
 
 
 async def test_space_comment_updated_missing_fields(svc):
-    await svc.svc._on_space_comment_updated(_evt("SPACE_COMMENT_UPDATED", {}))
+    await svc.svc._on_space_comment_updated(
+        _evt(FederationEventType.SPACE_COMMENT_UPDATED, {})
+    )
     svc.sp_post.edit_comment.assert_not_awaited()
 
 
@@ -272,7 +277,7 @@ async def test_space_comment_updated_happy_path(svc):
     svc.sp_post.get_comment.return_value = fake_comment
     await svc.svc._on_space_comment_updated(
         _evt(
-            "SPACE_COMMENT_UPDATED",
+            FederationEventType.SPACE_COMMENT_UPDATED,
             {"comment_id": "c", "content": "new"},
             space_id="sp",
         ),
@@ -287,7 +292,7 @@ async def test_space_comment_updated_missing_refreshed_noops(svc):
     svc.sp_post.get_comment.return_value = None
     await svc.svc._on_space_comment_updated(
         _evt(
-            "SPACE_COMMENT_UPDATED",
+            FederationEventType.SPACE_COMMENT_UPDATED,
             {"comment_id": "c", "content": "x"},
         ),
     )
@@ -295,14 +300,16 @@ async def test_space_comment_updated_missing_refreshed_noops(svc):
 
 
 async def test_space_comment_deleted_missing_fields(svc):
-    await svc.svc._on_space_comment_deleted(_evt("SPACE_COMMENT_DELETED", {}))
+    await svc.svc._on_space_comment_deleted(
+        _evt(FederationEventType.SPACE_COMMENT_DELETED, {})
+    )
     svc.sp_post.soft_delete_comment.assert_not_awaited()
 
 
 async def test_space_comment_deleted_happy_path(svc):
     await svc.svc._on_space_comment_deleted(
         _evt(
-            "SPACE_COMMENT_DELETED",
+            FederationEventType.SPACE_COMMENT_DELETED,
             {"post_id": "p", "comment_id": "c"},
             space_id="sp",
         ),

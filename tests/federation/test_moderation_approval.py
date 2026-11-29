@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from socialhome.domain.content_row_id import content_row_id
 from socialhome.domain.events import StickyCreated
 from socialhome.domain.federation import FederationEventType
 from socialhome.domain.space import ModerationStatus, SpaceModerationItem
@@ -21,7 +22,6 @@ from socialhome.domain.task import (
 from socialhome.federation.moderation_approval import (
     FEATURE_OF_EVENT,
     FREE_KEYS,
-    approval_target,
     item_matches_event,
 )
 
@@ -133,130 +133,108 @@ POST_WIRE = {
 }
 
 
-@pytest.mark.parametrize(
-    ("item", "event_type", "wire", "held"),
-    [
-        (
-            _item("tasks", "create", TASK_CREATE),
-            FET.SPACE_TASK_CREATED,
-            TASK_WIRE,
-            None,
+_RELEASES = [
+    (
+        _item("tasks", "create", TASK_CREATE),
+        FET.SPACE_TASK_CREATED,
+        TASK_WIRE,
+        None,
+    ),
+    (
+        _item(
+            "tasks",
+            "edit",
+            {"entity": "task", "target_id": "t-1", "patch": {"title": "Oat"}},
         ),
-        (
-            _item(
-                "tasks",
-                "edit",
-                {"entity": "task", "target_id": "t-1", "patch": {"title": "Oat"}},
-            ),
-            FET.SPACE_TASK_UPDATED,
-            {**TASK_WIRE, "title": "Oat"},
-            HELD_TASK,
+        FET.SPACE_TASK_UPDATED,
+        {**TASK_WIRE, "title": "Oat"},
+        HELD_TASK,
+    ),
+    (
+        _item(
+            "tasks",
+            "delete",
+            {"entity": "task", "target_id": "t-1", "op": "archive"},
         ),
-        (
-            _item(
-                "tasks",
-                "delete",
-                {"entity": "task", "target_id": "t-1", "op": "archive"},
-            ),
-            FET.SPACE_TASK_UPDATED,
-            {**TASK_WIRE, "archived_at": "2026-06-02T00:00:00+00:00"},
-            HELD_TASK,
+        FET.SPACE_TASK_UPDATED,
+        {**TASK_WIRE, "archived_at": "2026-06-02T00:00:00+00:00"},
+        HELD_TASK,
+    ),
+    (
+        _item(
+            "tasks",
+            "delete",
+            {"entity": "task", "target_id": "t-1", "op": "delete"},
         ),
-        (
-            _item(
-                "tasks",
-                "delete",
-                {"entity": "task", "target_id": "t-1", "op": "delete"},
-            ),
-            FET.SPACE_TASK_DELETED,
-            {"id": "t-1", "list_id": "l-1", "space_id": "sp"},
-            None,
-        ),
-        (
-            _item(
-                "tasks", "create", {"entity": "list", "target_id": "l-9", "name": "N"}
-            ),
-            FET.SPACE_TASK_LIST_CREATED,
-            {"id": "l-9", "space_id": "sp", "name": "N", "created_by": "u-a"},
-            None,
-        ),
-        (
-            _item("posts", "create", POST_CREATE),
-            FET.SPACE_POST_CREATED,
-            POST_WIRE,
-            None,
-        ),
-        (
-            _item("posts", "create", POST_CREATE),
-            FET.SPACE_SCHEDULE_CREATED,
+        FET.SPACE_TASK_DELETED,
+        {"id": "t-1", "list_id": "l-1", "space_id": "sp"},
+        None,
+    ),
+    (
+        _item("tasks", "create", {"entity": "list", "target_id": "l-9", "name": "N"}),
+        FET.SPACE_TASK_LIST_CREATED,
+        {"id": "l-9", "space_id": "sp", "name": "N", "created_by": "u-a"},
+        None,
+    ),
+    (
+        _item("posts", "create", POST_CREATE),
+        FET.SPACE_POST_CREATED,
+        POST_WIRE,
+        None,
+    ),
+    (
+        _item("posts", "create", POST_CREATE),
+        FET.SPACE_SCHEDULE_CREATED,
+        {
+            "post_id": "p-1",
+            "space_id": "sp",
+            "title": "When?",
+            "deadline": None,
+            "slots": [
+                {
+                    "id": "s-x",
+                    "slot_date": "2026-07-01",
+                    "start_time": "10:00",
+                    "end_time": None,
+                    "position": 0,
+                }
+            ],
+        },
+        None,
+    ),
+    (
+        _item(
+            "pages",
+            "create",
             {
-                "post_id": "p-1",
-                "space_id": "sp",
-                "title": "When?",
-                "deadline": None,
-                "slots": [
-                    {
-                        "id": "s-x",
-                        "slot_date": "2026-07-01",
-                        "start_time": "10:00",
-                        "end_time": None,
-                        "position": 0,
-                    }
-                ],
+                "entity": "page",
+                "target_id": "pg-1",
+                "title": "Wiki",
+                "content": "body",
+                "cover_image_url": None,
             },
-            None,
         ),
-        (
-            _item(
-                "pages",
-                "create",
-                {
-                    "entity": "page",
-                    "target_id": "pg-1",
-                    "title": "Wiki",
-                    "content": "body",
-                    "cover_image_url": None,
-                },
-            ),
-            FET.SPACE_PAGE_CREATED,
-            {"id": "pg-1", "title": "Wiki", "content": "body", "created_by": "u-a"},
-            None,
+        FET.SPACE_PAGE_CREATED,
+        {"id": "pg-1", "title": "Wiki", "content": "body", "created_by": "u-a"},
+        None,
+    ),
+    (
+        _item(
+            "stickies",
+            "edit",
+            {"entity": "sticky", "target_id": "s-1", "patch": {"color": "#FFFFFF"}},
         ),
-        (
-            _item(
-                "stickies",
-                "edit",
-                {"entity": "sticky", "target_id": "s-1", "patch": {"color": "#FFFFFF"}},
-            ),
-            FET.SPACE_STICKY_UPDATED,
-            {"id": "s-1", "content": "x", "color": "#FFFFFF", "position_x": 1.0},
-            {"content": "x", "color": "#FFF9B1", "author": "u-h"},
-        ),
-        (
-            _item(
-                "calendar",
-                "create",
-                {
-                    "entity": "event",
-                    "target_id": "ev-1",
-                    "summary": "Picnic",
-                    "start": "2026-06-10T18:00:00+00:00",
-                    "end": "2026-06-10T19:00:00+00:00",
-                    "description": None,
-                    "all_day": False,
-                    "attendees": [],
-                    "rrule": None,
-                    "capacity": None,
-                    "cover_url": None,
-                    "location": "Park",
-                    "tz": None,
-                    "announce_in_feed": False,
-                },
-            ),
-            FET.SPACE_CALENDAR_EVENT_CREATED,
+        FET.SPACE_STICKY_UPDATED,
+        {"id": "s-1", "content": "x", "color": "#FFFFFF", "position_x": 1.0},
+        {"content": "x", "color": "#FFF9B1", "author": "u-h"},
+    ),
+    (
+        _item(
+            "calendar",
+            "create",
             {
-                "event_id": "ev-1",
-                "calendar_id": "sp",
+                "entity": "event",
+                "target_id": "ev-1",
                 "summary": "Picnic",
                 "start": "2026-06-10T18:00:00+00:00",
                 "end": "2026-06-10T19:00:00+00:00",
@@ -264,17 +242,83 @@ POST_WIRE = {
                 "all_day": False,
                 "attendees": [],
                 "rrule": None,
+                "capacity": None,
                 "cover_url": None,
                 "location": "Park",
-                "tz": "Europe/Zurich",
-                "created_by": "u-a",
+                "tz": None,
+                "announce_in_feed": False,
             },
-            None,
         ),
-    ],
-)
+        FET.SPACE_CALENDAR_EVENT_CREATED,
+        {
+            "event_id": "ev-1",
+            "calendar_id": "sp",
+            "summary": "Picnic",
+            "start": "2026-06-10T18:00:00+00:00",
+            "end": "2026-06-10T19:00:00+00:00",
+            "description": None,
+            "all_day": False,
+            "attendees": [],
+            "rrule": None,
+            "cover_url": None,
+            "location": "Park",
+            "tz": "Europe/Zurich",
+            "created_by": "u-a",
+        },
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize(("item", "event_type", "wire", "held"), _RELEASES)
 def test_the_release_of_an_item_matches_it(item, event_type, wire, held):
     assert item_matches_event(item, event_type, wire, held=held)
+
+
+#: The keys an inbound handler reads a row id from, per event (the contract
+#: ``content_row_id`` keeps — spelled out here so the test states it).
+_ROW_KEYS = {
+    FET.SPACE_POST_CREATED: ("id", "post_id"),
+    FET.SPACE_SCHEDULE_CREATED: ("post_id",),
+    FET.SPACE_PAGE_CREATED: ("id", "page_id"),
+    FET.SPACE_TASK_CREATED: ("id", "task_id"),
+    FET.SPACE_TASK_UPDATED: ("id", "task_id"),
+    FET.SPACE_TASK_DELETED: ("id", "task_id"),
+    FET.SPACE_TASK_LIST_CREATED: ("id", "list_id"),
+    FET.SPACE_STICKY_UPDATED: ("id", "sticky_id"),
+    FET.SPACE_CALENDAR_EVENT_CREATED: ("id", "event_id"),
+}
+
+
+@pytest.mark.parametrize(("item", "event_type", "wire", "held"), _RELEASES)
+def test_a_release_that_writes_another_row_matches_nothing(
+    item, event_type, wire, held
+):
+    """A host releasing item X while its event writes row Y: the release
+    check and the handler read the row from the same keys, so a second key
+    naming another row — or a row named by a non-string the handler would
+    coerce — is no release at all (it used to match on the key the check
+    read first while the handler wrote the other)."""
+    assert item_matches_event(item, event_type, wire, held=held)
+    for key in _ROW_KEYS[event_type]:
+        for value in ("row-Y", 7, 7.0, ["row-Y"], True):
+            if wire.get(key) == item.payload["target_id"] and value == "row-Y":
+                continue  # the key naming X, set to Y: covered below
+            forged = {**wire, key: value}
+            assert not item_matches_event(item, event_type, forged, held=held), (
+                key,
+                value,
+            )
+
+
+def test_a_calendar_release_naming_x_under_event_id_and_y_under_id_is_refused():
+    """The calendar handler writes ``id`` when both keys are present; the
+    release check read ``event_id`` first."""
+    item = _item("calendar", "create", _CAP_CREATE)
+    created = FET.SPACE_CALENDAR_EVENT_CREATED
+    assert item_matches_event(item, created, _CAP_WIRE)
+    assert not item_matches_event(item, created, {**_CAP_WIRE, "id": "ev-other"})
+    assert item_matches_event(item, created, {**_CAP_WIRE, "id": "ev-1"})
 
 
 def test_tampered_content_does_not_match():
@@ -329,13 +373,13 @@ def test_a_purged_item_matches_nothing():
     assert not item_matches_event(item, FET.SPACE_TASK_CREATED, TASK_WIRE)
 
 
-def test_approval_target_reads_the_row_id_per_event_shape():
-    assert approval_target(FET.SPACE_SCHEDULE_CREATED, {"post_id": "p"}) == "p"
-    assert approval_target(FET.BAZAAR_LISTING_CREATED, {"post_id": "p"}) == "p"
-    assert approval_target(FET.SPACE_CALENDAR_EVENT_DELETED, {"event_id": "e"}) == "e"
-    assert approval_target(FET.SPACE_TASK_CREATED, {"id": "t"}) == "t"
-    assert approval_target(FET.SPACE_PAGE_DELETED, {"page_id": "g"}) == "g"
-    assert approval_target(FET.SPACE_TASK_CREATED, {}) == ""
+def test_the_release_check_reads_the_row_id_per_event_shape():
+    assert content_row_id(FET.SPACE_SCHEDULE_CREATED, {"post_id": "p"}) == "p"
+    assert content_row_id(FET.BAZAAR_LISTING_CREATED, {"post_id": "p"}) == "p"
+    assert content_row_id(FET.SPACE_CALENDAR_EVENT_DELETED, {"event_id": "e"}) == "e"
+    assert content_row_id(FET.SPACE_TASK_CREATED, {"id": "t"}) == "t"
+    assert content_row_id(FET.SPACE_PAGE_DELETED, {"page_id": "g"}) == "g"
+    assert content_row_id(FET.SPACE_TASK_CREATED, {}) == ""
 
 
 def test_only_reviewable_content_events_can_carry_a_release():
@@ -816,7 +860,7 @@ def _poll_wire(**over) -> dict:
 def test_a_released_poll_matches_the_queued_one() -> None:
     item = _item("posts", "create", _POLL_ITEM)
     assert FEATURE_OF_EVENT[FET.SPACE_POLL_CREATED] == "posts"
-    assert approval_target(FET.SPACE_POLL_CREATED, {"post_id": "p"}) == "p"
+    assert content_row_id(FET.SPACE_POLL_CREATED, {"post_id": "p"}) == "p"
     assert item_matches_event(item, FET.SPACE_POLL_CREATED, _poll_wire())
 
 
