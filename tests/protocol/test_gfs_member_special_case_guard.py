@@ -351,7 +351,10 @@ _COUNTS: dict[str, dict[str, int]] = {
         # +1 (Fable round 3, M3, transport): a kept web address is used only
         # while the household is still a seat — one that paired since takes
         # its pairing's inbox URL (``_send_media_direct``).
-        "socialhome/federation/federation_service.py": 26,
+        # +1 (round 6, seat): the JSON inbox answers a seat's envelope with
+        # the web receipt — the probe that proves the address it announced
+        # (``handle_inbound_envelope``); a paired household announces none.
+        "socialhome/federation/federation_service.py": 27,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
         "socialhome/federation/routed_envelope.py": 1,

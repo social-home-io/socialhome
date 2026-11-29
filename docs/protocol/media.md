@@ -1334,8 +1334,8 @@ an hour across all households and 4 for any one household (an address
 change starts a new probe), and a host refused for 2 households is not
 probed for any other unproven household for an hour (a household already
 proven there keeps working; two households refused at one host can so
-keep it unprobed for others — availability only, their media takes the
-relay). The probe is an ordinary capabilities announcement at the
+keep it unprobed for others, and ~15 households at their 4 an hour can
+spend a holder's 60 — availability only, their media takes the relay). The probe is an ordinary capabilities announcement at the
 receiver: it records our version and raises the "household is back" event
 (a users snapshot if changed, a channel catch-up where the prober hosts one
 of its spaces) — at most 4 times an hour per household. So what a household can aim at a third party
@@ -1344,7 +1344,7 @@ is one ~1.5 KiB probe per host, never media:
 | Case | Bytes a victim gets |
 |---|---|
 | One reader aiming at a victim | one ~1.5 KiB probe per host per hour (at most 4 an hour, 8 hosts, then closed) |
-| 200 holders, one victim | ≈ 0.5 MiB per hour (each holder: 2 probes, then the host is refused) |
+| 200 holders, one victim | ≈ 0.6 MiB per hour (each holder: 2 probes, then the host is refused) |
 | Worst case, 200 holders (Sybil households + a wildcard domain) | ≈ 0.3 MiB per minute (each holder at most 60 probes an hour) |
 
 A household whose own
