@@ -153,14 +153,18 @@ async def seated_together(
 
 
 class _InFlight:
-    __slots__ = ("answer", "nonce", "space_id")
+    """One handshake of ours with one holder: the nonce asked under, the
+    holder's verified card once it answers, and the outcome every caller
+    waiting on this holder reads."""
+
+    __slots__ = ("answer", "nonce", "outcome", "space_id")
 
     def __init__(self, nonce: str, space_id: str) -> None:
+        loop = asyncio.get_running_loop()
         self.nonce = nonce
         self.space_id = space_id
-        self.answer: asyncio.Future[MemberCard] = (
-            asyncio.get_running_loop().create_future()
-        )
+        self.answer: asyncio.Future[MemberCard] = loop.create_future()
+        self.outcome: asyncio.Future[bool] = loop.create_future()
 
 
 class MeshSeats:
@@ -218,7 +222,10 @@ class MeshSeats:
 
     async def ensure(self, holder: str, space_id: str) -> bool:
         """Whether we hold a confirmed row for *holder* now — a mesh seat
-        made just now if we held none and it may be made. Never raises."""
+        made just now if we held none and it may be made. A caller that
+        finds a handshake with *holder* already in flight waits for it
+        (several files from one holder start one handshake). Never
+        raises."""
         try:
             return await self._ensure(holder, space_id)
         except Exception:
@@ -228,57 +235,35 @@ class MeshSeats:
     async def _ensure(self, holder: str, space_id: str) -> bool:
         if not holder or not space_id or holder == self._fed.own_instance_id:
             return False
+        running = self._in_flight.get(holder)
+        if running is not None:
+            return await asyncio.shield(running.outcome)
         row = await self._instances.get_instance(holder, include_unpairing=True)
         if row is not None:
             return row.status is PairingStatus.CONFIRMED
-        if not await self._may_ask(holder, space_id):
+        running = self._in_flight.get(holder)
+        if running is not None:  # started while we read the row
+            return await asyncio.shield(running.outcome)
+        # Reserved before any further await (Fable review I1): the bounds
+        # are checked and taken in one step.
+        if not self._reserve_slot(holder):
             return False
-        now = self._clock()
-        self._started.append(now)
         flight = self._in_flight[holder] = _InFlight(
             secrets.token_urlsafe(16), space_id
         )
+        ok = False
         try:
-            card = await self._own_card(space_id)
-            result = await self._fed.send_with_mesh_fallback(
-                to_instance_id=holder,
-                event_type=FederationEventType.SPACE_SEAT_CARD,
-                payload={
-                    "space_id": space_id,
-                    "card": card.to_wire(),
-                    "nonce": flight.nonce,
-                },
-                space_id=space_id,
-            )
-            if not result.ok:
-                log.info("mesh seat: request to %s not sent (%s)", holder, result.error)
-                self._back_off(holder)
-                return False
-            try:
-                theirs = await asyncio.wait_for(
-                    asyncio.shield(flight.answer), ANSWER_WAIT_S
-                )
-            except TimeoutError:
-                log.info("mesh seat: %s did not answer — backing off", holder)
-                self._back_off(holder)
-                return False
+            ok = await self._handshake(holder, space_id, flight)
         finally:
             if self._in_flight.get(holder) is flight:
                 del self._in_flight[holder]
-        # Seated together still (the wait may have outlived the seat), and
-        # still no row of another kind.
-        if not await self._together(space_id, holder):
-            log.info("mesh seat: %s no longer seated with us in %s", holder, space_id)
-            return False
-        if await self._instances.get_instance(holder, include_unpairing=True) is None:
-            await self._seat(theirs)
-        log.info("mesh seat: seated %s over the mesh (space %s)", holder, space_id)
-        row = await self._instances.get_instance(holder)
-        return row is not None and row.status is PairingStatus.CONFIRMED
+            if not flight.outcome.done():
+                flight.outcome.set_result(ok)
+        return ok
 
-    async def _may_ask(self, holder: str, space_id: str) -> bool:
-        if holder in self._in_flight:
-            return False
+    def _reserve_slot(self, holder: str) -> bool:
+        """Synchronous: *holder* not backed off and a handshake left this
+        minute — then one is counted."""
         now = self._clock()
         if self._backoff.get(holder, float("-inf")) > now:
             return False
@@ -291,13 +276,51 @@ class MeshSeats:
                 READER_PER_MINUTE,
             )
             return False
-        return (
+        self._started.append(now)
+        return True
+
+    async def _handshake(self, holder: str, space_id: str, flight: _InFlight) -> bool:
+        if not (
             await self._fed.space_member_supports(
                 holder, min_version=FederationCapability.MIN_FOR_MESH_SEAT
             )
             and await self._fed.direct_reachable()
             and await self._together(space_id, holder)
+        ):
+            return False
+        card = await self._own_card(space_id)
+        result = await self._fed.send_with_mesh_fallback(
+            to_instance_id=holder,
+            event_type=FederationEventType.SPACE_SEAT_CARD,
+            payload={
+                "space_id": space_id,
+                "card": card.to_wire(),
+                "nonce": flight.nonce,
+            },
+            space_id=space_id,
         )
+        if not result.ok:
+            log.info("mesh seat: request to %s not sent (%s)", holder, result.error)
+            self._back_off(holder)
+            return False
+        try:
+            theirs = await asyncio.wait_for(
+                asyncio.shield(flight.answer), ANSWER_WAIT_S
+            )
+        except TimeoutError:
+            log.info("mesh seat: %s did not answer — backing off", holder)
+            self._back_off(holder)
+            return False
+        # Seated together still (the wait may have outlived the seat), and
+        # still no row of another kind.
+        if not await self._together(space_id, holder):
+            log.info("mesh seat: %s no longer seated with us in %s", holder, space_id)
+            return False
+        if await self._instances.get_instance(holder, include_unpairing=True) is None:
+            await self._seat(theirs)
+        log.info("mesh seat: seated %s over the mesh (space %s)", holder, space_id)
+        row = await self._instances.get_instance(holder)
+        return row is not None and row.status is PairingStatus.CONFIRMED
 
     def _back_off(self, holder: str) -> None:
         self._backoff[holder] = self._clock() + READER_BACKOFF_S
@@ -309,7 +332,18 @@ class MeshSeats:
 
     async def on_seat_card(self, event: FederationEvent) -> None:
         """``SPACE_SEAT_CARD`` — a request (we hold the file) or the answer
-        to our own request. Taken only as a ``SPACE_ROUTED`` inner."""
+        to our own request. Taken only as a ``SPACE_ROUTED`` inner. Never
+        raises (a failure is logged, never re-run by the dispatcher)."""
+        try:
+            await self._on_seat_card(event)
+        except Exception:
+            log.warning(
+                "mesh seat: card from %s not handled",
+                event.from_instance,
+                exc_info=True,
+            )
+
+    async def _on_seat_card(self, event: FederationEvent) -> None:
         if not event.routed_path:
             log.warning(
                 "mesh seat: %s sent a seat card outside a routed envelope — dropped",
@@ -328,7 +362,21 @@ class MeshSeats:
         if p.get("answer") is True:
             self._on_answer(event, space_id, nonce, p.get("card"))
         else:
-            await self._on_request(event, space_id, p.get("card"))
+            await self._on_request(event, space_id, nonce, p.get("card"))
+
+    @staticmethod
+    def _card_of(raw: object, origin: str) -> MemberCard | None:
+        """*raw* as *origin*'s own card at v_98 or above, else ``None``."""
+        try:
+            card = verify_card(raw, expected_instance_id=origin)
+        except InvalidMemberCard as exc:
+            log.warning("mesh seat: bad card from %s (%s)", origin, exc)
+            return None
+        if card.proto_version < FederationCapability.MIN_FOR_MESH_SEAT:
+            # Fable M7: never a seat row below the version that made it.
+            log.warning("mesh seat: %s sent a card below v_98", origin)
+            return None
+        return card
 
     def _on_answer(
         self, event: FederationEvent, space_id: str, nonce: str, raw: object
@@ -347,26 +395,32 @@ class MeshSeats:
                 event.from_instance,
             )
             return
-        try:
-            card = verify_card(raw, expected_instance_id=event.from_instance)
-        except InvalidMemberCard as exc:
-            log.warning(
-                "mesh seat: %s answered with a bad card (%s)", event.from_instance, exc
-            )
-            return
-        flight.answer.set_result(card)
+        card = self._card_of(raw, event.from_instance)
+        if card is not None:
+            flight.answer.set_result(card)
 
     async def _on_request(
-        self, event: FederationEvent, space_id: str, raw: object
+        self, event: FederationEvent, space_id: str, nonce: str, raw: object
     ) -> None:
         requester = event.from_instance
-        if event.routed_route_id is None:
+        route_id = event.routed_route_id
+        if route_id is None:
             return  # a request opens a route; only its reply leg has none
-        try:
-            card = verify_card(raw, expected_instance_id=requester)
-        except InvalidMemberCard as exc:
-            log.warning("mesh seat: %s sent a bad card (%s) — refused", requester, exc)
+        card = self._card_of(raw, requester)
+        if card is None:
             return
+        # Checked and taken in one step, before any await (Fable review I2):
+        # parallel requests from one household get one answer at most.
+        now = self._clock()
+        if self._answered.get(requester, float("-inf")) > now - ANSWER_GAP_S:
+            log.info(
+                "mesh seat: %s answered within the last 10 min — dropped", requester
+            )
+            return
+        self._answered[requester] = now
+        self._answered.move_to_end(requester)
+        while len(self._answered) > MAX_TRACKED:
+            self._answered.popitem(last=False)
         row = await self._instances.get_instance(requester, include_unpairing=True)
         if row is not None and not (
             row.status is PairingStatus.CONFIRMED
@@ -384,12 +438,6 @@ class MeshSeats:
                 space_id,
             )
             return
-        now = self._clock()
-        if self._answered.get(requester, float("-inf")) > now - ANSWER_GAP_S:
-            log.info(
-                "mesh seat: %s answered within the last 10 min — dropped", requester
-            )
-            return
         if row is None:
             while self._new_seats and self._new_seats[0] <= now - 3600.0:
                 self._new_seats.popleft()
@@ -400,19 +448,15 @@ class MeshSeats:
                     requester,
                 )
                 return
-            self._new_seats.append(now)
             await self._seat(card)
-        self._answered[requester] = now
-        self._answered.move_to_end(requester)
-        while len(self._answered) > MAX_TRACKED:
-            self._answered.popitem(last=False)
+            self._new_seats.append(now)
         ours = await self._own_card(space_id)
         await self._reply(
-            event.routed_route_id,
+            route_id,
             {
                 "space_id": space_id,
                 "card": ours.to_wire(),
-                "nonce": event.payload["nonce"],
+                "nonce": nonce,
                 "answer": True,
             },
         )

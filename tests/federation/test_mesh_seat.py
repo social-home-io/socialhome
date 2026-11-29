@@ -545,3 +545,62 @@ def _event_fields(event: FederationEvent) -> dict:
         "payload": event.payload,
         "routed_path": event.routed_path,
     }
+
+
+# ── review regressions (Fable round 1) ────────────────────────────────────
+
+
+async def test_parallel_fetches_from_one_holder_share_one_handshake():
+    """I1: twelve files from one holder start ONE handshake; every caller
+    gets its outcome (no overwritten nonce, no back-off)."""
+    reader, holder = _pair()
+    results = await asyncio.gather(
+        *(reader.seats.ensure(holder.me.id, SPACE) for _ in range(12))
+    )
+    assert results == [True] * 12
+    assert len(reader.sent) == 1
+    assert len(holder.seated) == 1
+
+
+async def test_parallel_requests_from_one_household_get_one_answer():
+    """I2: the answer gap is taken before any await."""
+    reader, holder = _pair()
+    await asyncio.gather(
+        *(
+            holder.seats.on_seat_card(_request(reader, holder, nonce=f"n{i}"))
+            for i in range(20)
+        )
+    )
+    assert len(holder.replies) == 1
+    assert len(holder.seated) == 1
+
+
+async def test_a_failed_seat_spends_no_new_seat_budget():
+    holder = _side()
+    r = _side(clock=holder.clock)
+    holder.together.add((SPACE, r.me.id))
+
+    async def _boom(card):
+        raise RuntimeError("db")
+
+    holder.seats._seat = _boom
+    await holder.seats.on_seat_card(_request(r, holder))  # never raises
+    assert holder.replies == []
+    assert len(holder.seats._new_seats) == 0
+
+
+async def test_a_card_below_v98_is_refused():
+    reader, holder = _pair()
+    h = reader.me
+    old = build_card(
+        instance_id=h.id,
+        identity_seed=h.seed,
+        identity_pk=h.pk,
+        keywrap_pk=h.kw_pub,
+        keywrap_sig=h.kw_sig,
+        proto_version=FederationCapability.MIN_FOR_MESH_SEAT - 1,
+        rev=1,
+        mailbox=None,
+    )
+    await holder.seats.on_seat_card(_request(reader, holder, card=old.to_wire()))
+    assert holder.seated == [] and holder.replies == []
