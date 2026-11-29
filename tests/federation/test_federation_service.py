@@ -6,6 +6,7 @@ All tests use in-memory stubs — no network, no real disk.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import inspect
 import json
@@ -63,6 +64,8 @@ from socialhome.domain.space_item import LEGACY_TWIN_FIELD, SealedItem
 from socialhome.federation import FederationService, routed_crypto
 from socialhome.federation import federation_service as federation_service_mod
 from socialhome.federation import media_framing as _mf
+from socialhome.federation import reply_keys as reply_keys_mod
+from socialhome.federation import routed_crypto as routed_crypto_mod
 from socialhome.federation.encoder import FederationEncoder
 from socialhome.federation.federation_service import (
     UNPAIR_SEND_RACE_S,
@@ -91,7 +94,11 @@ from socialhome.federation.transport import (
     FederationTransport,
     _TransportSendResult,
 )
-from socialhome.federation.web_address import check_web_receipt, web_receipt
+from socialhome.federation.web_address import (
+    WEB_RECEIPT_FIELD,
+    check_web_receipt,
+    web_receipt,
+)
 from socialhome.hardening import DEFAULT_JSON_MAX_BYTES
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
@@ -2849,6 +2856,9 @@ class _CaptureMediaTransport:
 
     def is_media_ready(self, instance_id: str) -> bool:
         return self.media_ready
+
+    def is_ready(self, instance_id: str) -> bool:
+        return False  # no direct link to a rowless household here
 
     def media_max_message_size(self, instance_id: str) -> int | None:
         return self.max_message_size
@@ -8238,3 +8248,264 @@ async def test_n2_a_failed_ice_candidate_is_dropped_never_queued_or_held_against
         )
         assert result.ok is False and result.error == DELIVERY_ERROR_DROPPED
     assert outbox_repo.enqueued == []
+
+
+# ── v_98: a direct answer to a household we hold no row for (reply key) ──
+
+
+def _rowless_media_pair():
+    """Holder A and reader B, members that hold NO row for each other: B's
+    request carried a reply key A noted. A's transport is a capture stub."""
+    p = _paired()
+    p.svc_a._federation_repo._instances.clear()
+    p.svc_b._federation_repo._instances.clear()
+    field = p.svc_b._reply_keys.mint(p.a_id)
+    assert field is not None
+    p.field = field
+    return p
+
+
+async def _noted(p) -> None:
+    assert await p.svc_a.note_reply_key(p.b_id, p.field)
+
+
+@pytest.mark.asyncio
+async def test_a_rowless_reader_gets_its_file_over_the_link_under_its_reply_key():
+    """One path, two key sources: the same binary frame on the same leg,
+    sealed under the reader's per-request reply key; the reader's §24.11
+    chain takes it through the transient row of its own request."""
+    p = _rowless_media_pair()
+    await _noted(p)
+    raw = b"rowless-bytes" * 64
+    leg = await p.svc_a.send_media_direct(
+        to_instance_id=p.b_id,
+        event_type=FederationEventType.SPACE_MEDIA_BLOB,
+        payload={"space_id": "sp", "filename": "f.webp", "post_id": "p1"},
+        raw_chunk=raw,
+        timeout_s=0.0,
+    )
+    assert leg == "rtc"
+    header, sealed = p.cap.media
+    assert header["reply_to"] == p.field["inbox"]
+    assert header["identity_pk"] == p.a_kp.public_key.hex()
+    res = await p.svc_b.handle_inbound_media_frame(p.a_id, orjson.dumps(header), sealed)
+    assert res == {"status": "ok"}
+    assert [e.media_bytes for e in p.received] == [raw]
+    # The same frame again is a replay (the persisted msg_id cache).
+    with pytest.raises(ValueError, match="Replay"):
+        await p.svc_b.handle_inbound_media_frame(p.a_id, orjson.dumps(header), sealed)
+    assert len(p.received) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_reply_key_means_no_direct_answer_to_a_rowless_reader():
+    p = _rowless_media_pair()
+    leg = await p.svc_a.send_media_direct(
+        to_instance_id=p.b_id,
+        event_type=FederationEventType.SPACE_MEDIA_BLOB,
+        payload={"space_id": "sp"},
+        raw_chunk=b"x",
+        timeout_s=0.0,
+    )
+    assert leg is None and p.cap.media is None
+
+
+@pytest.mark.parametrize(
+    "forge",
+    ["reply_to", "identity_pk", "other_holder", "event_type", "expired", "eph"],
+)
+@pytest.mark.asyncio
+async def test_a_forged_reply_key_answer_opens_nothing(forge, monkeypatch):
+    """Fable focus: a forged reply_to, an identity key that does not derive
+    to the sender, a holder we did not ask, another event type, a request
+    that lapsed, another ephemeral key — each is refused before dispatch."""
+    p = _rowless_media_pair()
+    await _noted(p)
+    await p.svc_a.send_media_direct(
+        to_instance_id=p.b_id,
+        event_type=FederationEventType.SPACE_MEDIA_BLOB,
+        payload={"space_id": "sp"},
+        raw_chunk=b"x" * 32,
+        timeout_s=0.0,
+    )
+    header, sealed = p.cap.media
+    header = dict(header)
+    link = p.a_id
+    if forge == "reply_to":
+        header["reply_to"] = "0" * 32
+    elif forge == "identity_pk":
+        header["identity_pk"] = generate_identity_keypair().public_key.hex()
+    elif forge == "other_holder":
+        link = "someone-else"
+        header["from_instance"] = link
+    elif forge == "event_type":
+        header["event_type"] = FederationEventType.DM_MEDIA_BLOB.value
+    elif forge == "expired":
+        monkeypatch.setattr(
+            reply_keys_mod.time,
+            "monotonic",
+            lambda: 10**9,
+        )
+    else:
+        _priv, other = routed_crypto_mod.generate_ephemeral_keypair()
+        header["reply_eph_pk"] = other
+    with contextlib.suppress(Exception):
+        await p.svc_b.handle_inbound_media_frame(link, orjson.dumps(header), sealed)
+    assert p.received == []
+
+
+@pytest.mark.asyncio
+async def test_a_reply_key_from_a_household_we_hold_a_row_for_is_ignored():
+    """A paired or seated household answers under its pair key: a reply key
+    from it is never kept (no second key source for it)."""
+    p = _paired()
+    field = {"suite": "x25519-hkdf-sha256-v1", "pk": "A" * 43, "inbox": "a" * 32}
+    assert not await p.svc_a.note_reply_key(p.b_id, field)
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_reply_key_suite_is_refused_never_defaulted():
+    p = _rowless_media_pair()
+    bad = {**p.field, "suite": "x25519-hkdf-sha512-v9"}
+    assert not await p.svc_a.note_reply_key(p.b_id, bad)
+    assert p.svc_a._reply_keys.answer_key(p.b_id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_rowless_holder_at_v98_is_sent_a_reply_key_and_our_address(
+    monkeypatch,
+):
+    p = _rowless_media_pair()
+
+    async def supports(self, iid, *, min_version):
+        return True
+
+    monkeypatch.setattr(FederationService, "space_member_supports", supports)
+
+    async def _base():
+        return "https://home.example.org/federation/inbox"
+
+    p.svc_b.attach_web_base(_base)
+    fields = await p.svc_b.direct_request_fields(p.a_id)
+    inbox = fields["reply_key"]["inbox"]
+    assert fields["reply_key"]["suite"] == "x25519-hkdf-sha256-v1"
+    assert fields["web_address"] == f"https://home.example.org/federation/inbox/{inbox}"
+
+
+@pytest.mark.asyncio
+async def test_an_older_rowless_holder_gets_no_reply_key(monkeypatch):
+    p = _rowless_media_pair()
+
+    async def supports(self, iid, *, min_version):
+        return False
+
+    monkeypatch.setattr(FederationService, "space_member_supports", supports)
+    assert await p.svc_b.direct_request_fields(p.a_id) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_a_rowless_readers_web_address_proves_itself_then_gets_the_file():
+    """#1441 on the reply-key path: the holder sends one small probe to the
+    address the reader announced for this request; the reader's inbox
+    answers with a receipt under the reply key (only it can make one);
+    only then does the media go there — and the reader takes it."""
+    p = _direct_pair(channel=False)
+    p.repo_a._instances.clear()
+    p.repo_b._instances.clear()
+    field = p.svc_b._reply_keys.mint(p.a_id)
+    inbox = field["inbox"]
+    address = f"https://b.example.org/federation/inbox/{inbox}"
+    assert await p.svc_a.note_reply_key(p.b_id, field)
+    assert await p.svc_a.note_web_address(p.b_id, address)
+
+    async def probe(*, instance, envelope_dict, web_address):
+        p.cap.probes.append(web_address)
+        answer = await p.svc_b.handle_inbound_envelope(
+            inbox, orjson.dumps(envelope_dict)
+        )
+        return MediaPostResult(
+            ok=True, status_code=200, receipt=answer.get(WEB_RECEIPT_FIELD)
+        )
+
+    async def media_post(*, instance, header_dict, payload_bytes, web_address=None):
+        p.cap.https.append(("", web_address))
+        answer = await p.svc_b.handle_inbound_media_https(
+            inbox, _encode_media_body(header_dict, payload_bytes)
+        )
+        return MediaPostResult(
+            ok=True, status_code=200, receipt=answer.get(WEB_RECEIPT_FIELD)
+        )
+
+    p.cap.send_web_probe = probe
+    p.cap.send_media_https = media_post
+    raw = b"over-https" * 40
+    assert await _direct_send(p, raw=raw) == "https"
+    assert p.cap.probes == [address]
+    # The media body went to the proven address and the reader opened it
+    # (its receipt, under the reply key, kept the address proven).
+    assert p.cap.https == [("", address)]
+    assert [e.media_bytes for e in p.received] == [raw]
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_an_address_that_cannot_prove_the_reply_key_gets_no_media():
+    """A web address that answers without a receipt under the reply key —
+    any server, or the wrong household — is refused before any media."""
+    p = _direct_pair(channel=False)
+    p.repo_a._instances.clear()
+    field = {**p.svc_b._reply_keys.mint(p.a_id)}
+    assert await p.svc_a.note_reply_key(p.b_id, field)
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    p.cap.prove = p.session  # a receipt under some other key
+    assert await _direct_send(p) is None
+    assert p.cap.https == []
+
+
+@pytest.mark.asyncio
+async def test_a_whole_file_push_to_a_rowless_reader_takes_the_link_first():
+    """The outbox push (``send_media_chunk(mesh_fallback=True)``) to a member
+    we hold no row for that asked with a reply key: the link, not the
+    JSON mesh chunk."""
+    p = _rowless_media_pair()
+    await _noted(p)
+    result = await p.svc_a.send_media_chunk(
+        to_instance_id=p.b_id,
+        event_type=FederationEventType.SPACE_MEDIA_BLOB,
+        payload={"space_id": "sp", "filename": "f.webp", "post_id": "p1"},
+        raw_chunk=b"whole" * 50,
+        mesh_fallback=True,
+        space_id="sp",
+    )
+    assert result.ok and p.cap.media is not None
+    assert p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+async def test_a_full_reply_key_table_sends_the_request_without_one(monkeypatch):
+    p = _rowless_media_pair()
+
+    async def supports(self, iid, *, min_version):
+        return True
+
+    monkeypatch.setattr(FederationService, "space_member_supports", supports)
+    monkeypatch.setattr(reply_keys_mod, "MAX_PENDING", 1)
+    assert await p.svc_b.direct_request_fields("another-holder") == {}
+
+
+@pytest.mark.asyncio
+async def test_a_lan_address_is_never_announced_with_a_reply_key(monkeypatch):
+    p = _rowless_media_pair()
+
+    async def supports(self, iid, *, min_version):
+        return True
+
+    monkeypatch.setattr(FederationService, "space_member_supports", supports)
+
+    async def _lan():
+        return "http://192.168.1.5:8099/federation/inbox"
+
+    p.svc_b.attach_web_base(_lan)
+    fields = await p.svc_b.direct_request_fields(p.a_id)
+    assert "reply_key" in fields and "web_address" not in fields

@@ -1311,6 +1311,14 @@ class _StubPipelineOwner:
     async def note_replay_id(self, msg_id: str) -> bool:
         return False
 
+    async def claim_routed(self, route_id: str) -> bool:
+        # v_98 replay fix: the durable claim, in memory for the test.
+        claimed = self.__dict__.setdefault("_claimed_routes", set())
+        if route_id in claimed:
+            return False
+        claimed.add(route_id)
+        return True
+
     def space_write_gates(self, *, hold_for_seat: bool = True) -> list:
         # The real composition, so a change to it is seen here.
         from socialhome.federation.federation_service import FederationService

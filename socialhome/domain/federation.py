@@ -1663,6 +1663,12 @@ DELIVERY_ERROR_NO_ROUTE: str = "no_route"
 #: probed one". Deferred and retried like :data:`DELIVERY_ERROR_NO_ROUTE`.
 DELIVERY_ERROR_ROUTED_SEND_FAILED: str = "routed_send_failed"
 
+#: :attr:`DeliveryResult.error` value meaning "no direct link to this member
+#: household we hold no row for is up (v_98)": a one-hop ``SPACE_ROUTED``
+#: envelope rides only a live link, never a queue — the caller takes the
+#: mesh route instead.
+DELIVERY_ERROR_NO_DIRECT_LINK: str = "no_direct_link"
+
 #: :attr:`DeliveryResult.error` value meaning "the connection-server relay
 #: answered 429". Like :data:`DELIVERY_ERROR_ROUTE_COOLDOWN` this is a
 #: *waitable* window, not a broken path: the relay is up, the envelope is

@@ -112,7 +112,6 @@ from ..domain.gfs_space_media import (
 )
 from ..domain.media_chunking import HTTPS_CHUNK_BYTES, split_into_chunks
 from ..federation.host_equivalence import acting_hosts
-from ..federation.web_address import WEB_ADDRESS_FIELD
 from ..moment_public_media import MAX_BLOB_BYTES, is_blob_id
 from .inbound_media_store import media_file_path, parse_chunk_meta, remove_quietly
 
@@ -205,7 +204,9 @@ class _Federation(Protocol):
 
     async def open_direct_link(self, instance_id: str, *, timeout_s: float) -> bool: ...
 
-    async def peer_supports(self, instance_id: str, *, min_version: int) -> bool: ...
+    async def space_member_supports(
+        self, instance_id: str, *, min_version: int
+    ) -> bool: ...
 
     def media_chunk_bytes(self, instance_id: str, *, file_size_bytes: int) -> int: ...
 
@@ -221,7 +222,7 @@ class _Federation(Protocol):
         relay_wait_s: float | None = None,
     ) -> str | None: ...
 
-    async def send_event(
+    async def send_with_mesh_fallback(
         self,
         *,
         to_instance_id: str,
@@ -230,9 +231,13 @@ class _Federation(Protocol):
         space_id: str | None = None,
     ) -> _Result: ...
 
-    async def own_web_address(self, instance_id: str) -> str | None: ...
+    async def direct_request_fields(
+        self, holder: str, *, dial_s: float = 0.0
+    ) -> dict: ...
 
     async def note_web_address(self, instance_id: str, url: object) -> bool: ...
+
+    async def note_reply_key(self, requester: str, field: object) -> bool: ...
 
 
 class _Charge(Protocol):
@@ -481,8 +486,9 @@ class SpaceMediaDirect:
                 ref.local_name,
                 holder,
             )
-        address = await self._fed.own_web_address(holder)
-        return linked, ({WEB_ADDRESS_FIELD: address} if address else {})
+        # Decision C / v_98 (one path, two key sources): our web address
+        # for a seat; for a holder we hold no row for, a reply key too.
+        return linked, await self._fed.direct_request_fields(holder)
 
     async def _from(self, holder: str, ref: SpaceMediaRef, path: pathlib.Path) -> bool:
         if self._skipped(holder, ref):
@@ -493,7 +499,7 @@ class SpaceMediaDirect:
         declined = self._file_waits[key] = asyncio.Event()
         asked_at = time.monotonic()
         try:
-            result = await self._fed.send_event(
+            result = await self._fed.send_with_mesh_fallback(
                 to_instance_id=holder,
                 event_type=FederationEventType.SPACE_MEDIA_WANTED,
                 payload={
@@ -585,7 +591,7 @@ class SpaceMediaDirect:
     ) -> bytes | None:
         if self._skipped(holder, ref):
             return None
-        if not await self._fed.peer_supports(
+        if not await self._fed.space_member_supports(
             holder, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES
         ):
             return None  # an older holder answers no piece: not a failure
@@ -595,7 +601,7 @@ class SpaceMediaDirect:
         self._waits[key] = wait
         asked_at = time.monotonic()
         try:
-            result = await self._fed.send_event(
+            result = await self._fed.send_with_mesh_fallback(
                 to_instance_id=holder,
                 event_type=FederationEventType.SPACE_MEDIA_WANTED,
                 payload={
@@ -784,6 +790,16 @@ class SpaceMediaDirect:
         except Exception:
             log.info("web address of %s not kept", requester, exc_info=True)
 
+    async def note_reply_key(self, requester: str, field: object) -> None:
+        """v_98 — keep the reply key *requester* (a member household we
+        hold no row for) sent in its request: its direct answer is sealed
+        under it (the federation service keeps it, bounded). Never
+        raises."""
+        try:
+            await self._fed.note_reply_key(requester, field)
+        except Exception:
+            log.info("reply key of %s not kept", requester, exc_info=True)
+
     def serve_piece(
         self, requester: str, space_id: str, piece: object, *, charge: _Charge
     ) -> bool:
@@ -944,11 +960,11 @@ class SpaceMediaDirect:
         self, requester: str, space_id: str, fields: dict, needs_v97: bool
     ) -> None:
         try:
-            if needs_v97 and not await self._fed.peer_supports(
+            if needs_v97 and not await self._fed.space_member_supports(
                 requester, min_version=FederationCapability.MIN_FOR_DIRECT_PIECES
             ):
                 return
-            await self._fed.send_event(
+            await self._fed.send_with_mesh_fallback(
                 to_instance_id=requester,
                 event_type=FederationEventType.SPACE_MEDIA_BLOB,
                 payload={"space_id": space_id, **fields},

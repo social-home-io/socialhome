@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import socialhome.federation.federation_service as fed_mod
+from socialhome.crypto import ReplayCache
 from socialhome.domain.events import (
     PairingIntroRelayReceived,
     SpaceSyncComplete,
@@ -26,6 +27,7 @@ from socialhome.domain.federation import (
     MULTI_EVENT_TYPES,
     MULTI_SEND_EXCLUDED_EVENT_TYPES,
     RTC_SIGNAL_EVENT_TYPES,
+    DeliveryResult,
     FederationEventType,
     InstanceSource,
     PairingStatus,
@@ -2862,3 +2864,366 @@ async def test_dialling_a_seats_link_says_it_is_signalled_through_the_gfs(
     assert "direct link to peer-1: dialling (signalled through the GFS relay)" in (
         caplog.text
     )
+
+
+# ── v_98: a direct link to a member household we hold no row for ──
+
+
+def _rowless_member(
+    svc, monkeypatch, *, version: int = 98, shares: bool = True
+) -> list[str]:
+    """The counterpart is a member household we reach only over the mesh
+    (no row); its mesh claim says *version*. Returns the gate's calls."""
+    _unpair(svc)
+    asked: list[str] = []
+
+    async def gate(iid):
+        asked.append(iid)
+        return shares
+
+    svc._direct_link_gate = gate
+    svc._seat_links = {}
+
+    async def member_supports(self, iid, *, min_version):
+        return version >= min_version
+
+    async def supports(self, iid, *, min_version):
+        return False  # no row: never judged as a paired peer
+
+    monkeypatch.setattr(FederationService, "space_member_supports", member_supports)
+    monkeypatch.setattr(FederationService, "peer_supports", supports)
+    return asked
+
+
+def _routed_rtc(kind: FederationEventType, payload: dict, *, routed: bool = True):
+    ev = _event(kind, payload)
+    ev.event_type = kind
+    ev.routed_path = [ev.from_instance, "self-iid"] if routed else None
+    return ev
+
+
+@pytest.mark.parametrize(
+    ("version", "shares", "routed", "taken"),
+    [
+        (98, True, True, True),
+        (98, False, True, False),
+        (97, True, True, False),
+        (98, True, False, False),
+    ],
+    ids=["seated together", "no shared seat", "older than v_98", "not routed"],
+)
+async def test_a_rowless_members_offer_is_taken_only_routed_and_through_the_gate(
+    svc, monkeypatch, version, shares, routed, taken
+):
+    """A member household we hold no row for may open a direct link only by
+    a routed inner (origin-signed, sealed to us), at v_98 by its mesh claim,
+    and seated with us in a shared space — the gate a seat passes."""
+    _rowless_member(svc, monkeypatch, version=version, shares=shares)
+    svc._transport = MagicMock()
+    svc._transport.on_rtc_offer = AsyncMock()
+    ev = _routed_rtc(
+        FederationEventType.FEDERATION_RTC_OFFER, {"sdp": "x"}, routed=routed
+    )
+    await svc._handle_transport_event(ev)
+    assert svc._transport.on_rtc_offer.await_count == (1 if taken else 0)
+    assert list(svc._seat_links) == (["peer-1"] if taken else [])
+
+
+async def test_an_unpairing_household_is_never_taken_as_rowless(svc, monkeypatch):
+    """A tombstoned row is not "no row": its RTC stays refused."""
+    _rowless_member(svc, monkeypatch)
+    svc._federation_repo.get_instance = AsyncMock(
+        return_value=SimpleNamespace(
+            status=PairingStatus.UNPAIRING, source=InstanceSource.MANUAL
+        )
+    )
+    svc._transport = MagicMock()
+    svc._transport.on_rtc_ice = AsyncMock()
+    await svc._handle_transport_event(
+        _routed_rtc(FederationEventType.FEDERATION_RTC_ICE, {"candidate": "c"})
+    )
+    svc._transport.on_rtc_ice.assert_not_awaited()
+
+
+async def test_dialling_a_rowless_member_is_signalled_over_the_mesh(
+    svc, monkeypatch, caplog
+):
+    monkeypatch.setattr(fed_mod, "DIRECT_LINK_POLL_S", 0.0)
+    _rowless_member(svc, monkeypatch)
+    ready = iter([False, True])
+    svc._transport = MagicMock()
+    svc._transport.is_media_ready = lambda iid: next(ready)
+    svc._transport.open_link = AsyncMock()
+    svc._transport.has_peer = lambda iid: True
+    with caplog.at_level("INFO", logger=fed_mod.__name__):
+        assert await svc.open_direct_link("peer-1", timeout_s=5)
+    svc._transport.open_link.assert_awaited_once_with("peer-1")
+    assert "direct link to peer-1: dialling (signalled over the mesh)" in caplog.text
+    assert list(svc._seat_links) == ["peer-1"]
+
+
+@pytest.mark.parametrize(
+    ("version", "shares"), [(97, True), (98, False)], ids=["older", "not seated"]
+)
+async def test_a_rowless_member_outside_the_gate_is_never_dialled(
+    svc, monkeypatch, version, shares
+):
+    _rowless_member(svc, monkeypatch, version=version, shares=shares)
+    svc._transport = MagicMock()
+    svc._transport.is_media_ready = lambda iid: False
+    svc._transport.open_link = AsyncMock()
+    assert not await svc.open_direct_link("peer-1", timeout_s=0.01)
+    svc._transport.open_link.assert_not_awaited()
+
+
+async def test_a_rowless_link_is_closed_when_idle_or_no_longer_seated(svc, monkeypatch):
+    _rowless_member(svc, monkeypatch, shares=False)
+    svc._seat_links = {"r1": fed_mod.time.monotonic()}
+    svc._transport = MagicMock()
+    svc._transport.close_peer = AsyncMock()
+    assert await svc.reap_seat_links(idle_s=600) == 1
+    svc._transport.close_peer.assert_awaited_once_with("r1")
+
+
+async def test_a_one_hop_routed_envelope_rides_the_rowless_link(svc):
+    """send_event to a household we hold no row for: a one-hop SPACE_ROUTED
+    goes over the link as a frame; nothing else does, and nothing queues."""
+    _unpair(svc)
+    svc._transport = MagicMock()
+    svc._transport.send_frame = AsyncMock(return_value=True)
+    svc._seat_links = {}
+    hop = {"path": ["self-iid", "peer-1"], "position": 0, "sealed": {}}
+    result = await svc.send_event(
+        to_instance_id="peer-1",
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload=hop,
+        space_id="sp",
+    )
+    assert result.ok and result.via == "rtc"
+    to, frame = svc._transport.send_frame.await_args.args
+    assert to == "peer-1"
+    assert frame["event_type"] == "space_routed"
+    assert frame["from_instance"] == "self-iid"
+    assert frame["to_instance"] == "peer-1"
+    assert frame["payload"] is hop
+    svc._transport.send_frame.return_value = False
+    down = await svc.send_event(
+        to_instance_id="peer-1",
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload=hop,
+    )
+    assert not down.ok and down.error == fed_mod.DELIVERY_ERROR_NO_DIRECT_LINK
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload"),
+    [
+        (
+            FederationEventType.DM_MESSAGE,
+            {"path": ["self-iid", "peer-1"], "position": 0},
+        ),
+        (
+            FederationEventType.SPACE_ROUTED,
+            {"path": ["self-iid", "relay", "peer-1"], "position": 0},
+        ),
+        (FederationEventType.SPACE_ROUTED, {"path": ["x", "peer-1"], "position": 0}),
+    ],
+    ids=["not routed", "not one hop", "not ours"],
+)
+async def test_nothing_but_our_one_hop_route_rides_a_rowless_link(
+    svc, monkeypatch, event_type, payload
+):
+    _unpair(svc)
+    monkeypatch.setattr(
+        FederationService, "_unpaired_recently", lambda self, iid: False
+    )
+    svc._transport = MagicMock()
+    svc._transport.send_frame = AsyncMock(return_value=True)
+    result = await svc.send_event(
+        to_instance_id="peer-1", event_type=event_type, payload=payload
+    )
+    assert not result.ok and result.error == "unknown_instance"
+    svc._transport.send_frame.assert_not_awaited()
+
+
+async def test_mesh_fallback_takes_the_rowless_link_as_a_one_hop_route(svc):
+    _unpair(svc)
+    send_routed = _attach_mesh(svc, target="peer-1")
+
+    async def took(**kw):
+        kw["first_leg"].append(DeliveryResult(instance_id="peer-1", ok=True))
+        return "rid"
+
+    send_routed.side_effect = took
+    svc._transport = MagicMock()
+    svc._transport.is_ready = lambda iid: True
+    result = await svc.send_with_mesh_fallback(
+        to_instance_id="peer-1",
+        event_type=FederationEventType.SPACE_MEDIA_WANTED,
+        payload={"space_id": "sp"},
+    )
+    assert result.ok and result.via == "rtc"
+    assert send_routed.await_count == 1
+    assert send_routed.await_args.kwargs["path"] == ["self-iid", "peer-1"]
+    assert send_routed.await_args.kwargs["target_eph_pk_b64"] == "eph-pk"
+
+
+async def test_mesh_fallback_keeps_the_mesh_route_when_the_link_drops(svc):
+    _unpair(svc)
+    send_routed = _attach_mesh(svc, target="peer-1")
+
+    async def dropped(**kw):
+        if "first_leg" in kw:
+            kw["first_leg"].append(
+                DeliveryResult(instance_id="peer-1", ok=False, error="no_direct_link")
+            )
+        return "rid"
+
+    send_routed.side_effect = dropped
+    svc._transport = MagicMock()
+    svc._transport.is_ready = lambda iid: True
+    result = await svc.send_with_mesh_fallback(
+        to_instance_id="peer-1",
+        event_type=FederationEventType.SPACE_MEDIA_WANTED,
+        payload={"space_id": "sp"},
+    )
+    assert result.ok and result.via != "rtc"
+    paths = [c.kwargs["path"] for c in send_routed.await_args_list]
+    assert paths == [["self-iid", "peer-1"], ["self-iid", "relay", "peer-1"]]
+
+
+async def test_a_paired_household_never_takes_the_one_hop_shortcut(svc, monkeypatch):
+    """With a row, send_with_mesh_fallback is send_event as ever."""
+    svc_send_event = AsyncMock(return_value=DeliveryResult(instance_id="p", ok=True))
+    monkeypatch.setattr(FederationService, "send_event", svc_send_event)
+    send_routed = _attach_mesh(svc, target="p")
+    svc._transport = MagicMock()
+    svc._transport.is_ready = lambda iid: True
+    await svc.send_with_mesh_fallback(
+        to_instance_id="p",
+        event_type=FederationEventType.SPACE_MEDIA_WANTED,
+        payload={},
+    )
+    svc_send_event.assert_awaited_once()
+    send_routed.assert_not_awaited()
+
+
+async def test_link_signals_go_routed_to_a_rowless_member_else_as_events(
+    svc, monkeypatch
+):
+    svc_send_event = AsyncMock(return_value=DeliveryResult(instance_id="p", ok=True))
+    monkeypatch.setattr(FederationService, "send_event", svc_send_event)
+    svc_send_with_mesh_fallback = AsyncMock(
+        return_value=DeliveryResult(instance_id="p", ok=True)
+    )
+    monkeypatch.setattr(
+        FederationService, "send_with_mesh_fallback", svc_send_with_mesh_fallback
+    )
+    await svc.send_link_signal(
+        "p", FederationEventType.FEDERATION_RTC_OFFER, {"sdp": "s"}
+    )
+    svc_send_event.assert_awaited_once()
+    svc_send_with_mesh_fallback.assert_not_awaited()
+    _unpair(svc)
+    await svc.send_link_signal("p", FederationEventType.FEDERATION_RTC_ICE, {"c": 1})
+    svc_send_with_mesh_fallback.assert_awaited_once_with(
+        to_instance_id="p",
+        event_type=FederationEventType.FEDERATION_RTC_ICE,
+        payload={"c": 1},
+    )
+
+
+async def test_a_rowless_links_frames_go_to_the_routed_handler_not_the_pipeline(
+    svc, monkeypatch
+):
+    _unpair(svc)
+    svc._seat_links = {}
+    svc._routed_handler = MagicMock()
+    svc._routed_handler.receive_direct = AsyncMock(return_value=True)
+    svc_validate_inbound_rtc = AsyncMock()
+    monkeypatch.setattr(
+        FederationService, "validate_inbound_rtc", svc_validate_inbound_rtc
+    )
+    out = await svc.handle_inbound_rtc("peer-1", b'{"event_type": "space_routed"}')
+    assert out == {"status": "ok"}
+    svc._routed_handler.receive_direct.assert_awaited_once_with(
+        "peer-1", {"event_type": "space_routed"}
+    )
+    svc_validate_inbound_rtc.assert_not_awaited()
+    await svc.handle_inbound_rtc("peer-1", b"not json")
+    assert svc._routed_handler.receive_direct.await_args.args == ("peer-1", None)
+
+
+async def test_a_paired_links_frames_keep_the_full_pipeline(svc, monkeypatch):
+    svc._seat_links = {}
+    svc._routed_handler = MagicMock()
+    svc._routed_handler.receive_direct = AsyncMock()
+    svc_validate_inbound_rtc = AsyncMock(
+        return_value=SimpleNamespace(early_response={"status": "dup"}, event=None)
+    )
+    monkeypatch.setattr(
+        FederationService, "validate_inbound_rtc", svc_validate_inbound_rtc
+    )
+    assert await svc.handle_inbound_rtc("peer-1", b"{}") == {"status": "dup"}
+    svc._routed_handler.receive_direct.assert_not_awaited()
+
+
+async def test_a_routed_forward_leg_is_claimed_once_durably(svc):
+    """The replay fix keeps a taken route id in the §24.11 replay cache
+    (25 h, persisted), not in a per-process dict."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert await svc.claim_routed("route-1")
+    assert not await svc.claim_routed("route-1")
+    svc._federation_repo.insert_replay_id.assert_awaited_once_with("routed:route-1")
+
+
+def test_the_routed_claim_namespace_is_reserved():
+    """Round 2 I3: an envelope msg_id ``routed:<id>`` is refused at parse,
+    so no signed sender can pre-claim a route id it saw relayed."""
+    assert fed_mod.ROUTED_REPLAY_PREFIX in fed_mod.RESERVED_REPLAY_PREFIXES
+
+
+@pytest.mark.parametrize(
+    ("transport", "multi"),
+    [("gfs_relay", False), ("", True)],
+    ids=["relay", "multi"],
+)
+def test_the_reply_key_fallback_is_only_for_a_live_link(svc, transport, multi):
+    """Round 2 I2: never the GFS relay, a mailbox or a multi frame."""
+    svc._reply_keys = MagicMock()
+    ctx = SimpleNamespace(
+        transport=transport,
+        multi_frame=multi,
+        instance_id="peer-1",
+        envelope={"reply_to": "a" * 32},
+    )
+    assert svc._reply_key_frame_instance(ctx) is None
+    svc._reply_keys.inbox_for_frame.assert_not_called()
+
+
+async def test_m2_a_candidate_from_a_rowless_member_counts_as_a_link(svc, monkeypatch):
+    """An ICE candidate may mint the peer on its own: it is counted (cap,
+    reaper) like an OFFER."""
+    _rowless_member(svc, monkeypatch)
+    svc._transport = MagicMock()
+    svc._transport.on_rtc_ice = AsyncMock()
+    await svc._handle_transport_event(
+        _routed_rtc(FederationEventType.FEDERATION_RTC_ICE, {"candidate": "c"})
+    )
+    assert list(svc._seat_links) == ["peer-1"]
+
+
+async def test_m1_a_frame_a_rowless_link_does_not_carry_closes_it(svc, monkeypatch):
+    _unpair(svc)
+    svc._seat_links = {"peer-1": 0.0}
+    svc._transport = MagicMock()
+    svc._transport.close_peer = AsyncMock()
+    svc._routed_handler = MagicMock()
+    svc._routed_handler.receive_direct = AsyncMock(return_value=False)
+    await svc.handle_inbound_rtc("peer-1", b"{}")
+    svc._transport.close_peer.assert_awaited_once_with("peer-1")
+    assert svc._seat_links == {"peer-1": 0.0}  # junk never keeps it alive
+    svc._routed_handler.receive_direct.return_value = True
+    await svc.handle_inbound_rtc("peer-1", b"{}")
+    assert svc._seat_links["peer-1"] > 0.0

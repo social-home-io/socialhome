@@ -77,8 +77,10 @@ class _Fed:
         self.opened.append(instance_id)
         return instance_id in self.links
 
-    async def own_web_address(self, instance_id):
-        return self.address
+    async def direct_request_fields(self, holder, *, dial_s=0.0):
+        # Decision C (a seat): our web address; a rowless holder's reply
+        # key is FederationService's (tested there).
+        return {"web_address": self.address} if self.address else {}
 
     async def note_web_address(self, instance_id, url):
         self.noted.append((instance_id, url))
@@ -86,6 +88,21 @@ class _Fed:
 
     async def close_seat_link(self, instance_id):
         self.closed.append(instance_id)
+
+    async def send_with_mesh_fallback(
+        self, *, to_instance_id, event_type, payload, space_id=None
+    ):
+        # v_98 — every request and decline is sent the one way a member
+        # household is reached (direct with a row, routed without one).
+        return await self.send_event(
+            to_instance_id=to_instance_id,
+            event_type=event_type,
+            payload=payload,
+            space_id=space_id,
+        )
+
+    async def space_member_supports(self, instance_id, *, min_version):
+        return await self.peer_supports(instance_id, min_version=min_version)
 
     async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
         assert event_type is FederationEventType.SPACE_MEDIA_WANTED
@@ -1135,3 +1152,31 @@ async def test_a_holder_without_a_link_gets_the_short_wait(tmp_path, monkeypatch
     assert await _direct(tmp_path, fed).fetch(_ref())
     assert asyncio.get_running_loop().time() - started < 2.0
     assert [to for to, _p in fed.sent] == [HOST, AUTHOR]
+
+
+async def test_a_request_goes_the_way_its_holder_is_reached(tmp_path, monkeypatch):
+    """v_98 (final review I2): the request and a decline go through
+    ``send_with_mesh_fallback`` — direct with a row, routed (or one hop over
+    the link just dialled) to a member we hold no row for — never a bare
+    ``send_event`` that a rowless holder can't take."""
+    fed = _Fed(tmp_path, links={HOST}, delivers={HOST})
+    plain = []
+
+    async def no_plain_send(**kw):
+        plain.append(kw)
+        raise AssertionError("send_event to a holder")
+
+    monkeypatch.setattr(fed, "send_event", no_plain_send, raising=False)
+    routed = []
+
+    async def via_mesh_fallback(*, to_instance_id, event_type, payload, space_id=None):
+        routed.append(to_instance_id)
+        if to_instance_id in fed.delivers:
+            (tmp_path / payload["files"][0]["name"]).write_bytes(b"pic")
+        return _Result(True)
+
+    monkeypatch.setattr(
+        fed, "send_with_mesh_fallback", via_mesh_fallback, raising=False
+    )
+    assert await _direct(tmp_path, fed).fetch(_ref())
+    assert routed == [HOST] and plain == []

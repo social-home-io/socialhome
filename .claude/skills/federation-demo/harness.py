@@ -9979,11 +9979,27 @@ def _set_webrtc(label: str, on: bool) -> None:
     path.write_text(text)
 
 
-def _restart_with_webrtc(state: dict, label: str, on: bool, *, plain: bool) -> None:
-    """Restart *label* with WebRTC on / off."""
+def _respawn_http(state: dict, label: str) -> None:
+    """Start a killed household again and wait until it answers HTTP only —
+    for a step of the ``all`` chain, which runs before any GFS is up (so
+    :func:`_respawn`'s wait for the GFS socket would never end)."""
+    info = state["instances"][label]
+    info["pid"] = _spawn(label, info["port"])
+    _save(state)
+    _wait_ready(info["port"])
+    print(f"  {label} back: pid={info['pid']}")
+
+
+def _restart_with_webrtc(
+    state: dict, label: str, on: bool, *, plain: bool, http_only: bool = False
+) -> None:
+    """Restart *label* with WebRTC on / off (*http_only*: no GFS wait)."""
     _set_webrtc(label, on)
     _kill_household(label, state["instances"][label])
-    (_respawn_plain if plain else _respawn)(state, label)
+    if http_only:
+        _respawn_http(state, label)
+    else:
+        (_respawn_plain if plain else _respawn)(state, label)
     print(f"  {label}: [federation] webrtc = {'true' if on else 'false'}")
 
 
@@ -10194,11 +10210,11 @@ def cmd_mesh_direct_fallback() -> None:
        reaches b and b's answer comes as binary HTTPS bodies to c's inbox —
        no link.
     2. **Mesh route.** In c's mesh space (``remote-invite-routed``) d is a
-       member reached only over the mesh (no pairing, no seat — no session,
-       so no link and no web address yet: a follow-up adds a sealed mesh
-       handshake, owner option 2). c adds a picture; d lost it and opens
-       it: request and answer travel as ``SPACE_ROUTED`` through b, which
-       never sees the inner event.
+       member reached only over the mesh (no pairing, no seat). With WebRTC
+       off on d there is no link (v_98 would open one otherwise — see
+       ``mesh-direct``) and no web address (a LAN one is never announced):
+       c adds a picture; d lost it and opens it: request and answer travel
+       as ``SPACE_ROUTED`` through b, which never sees the inner event.
 
     WebRTC is switched back on afterwards. Prereqs: ``traffic``,
     ``remote-invite-routed``."""
@@ -10229,7 +10245,8 @@ def cmd_mesh_direct_fallback() -> None:
     for label in ("b", "c"):
         _restart_with_webrtc(state, label, True, plain=True)
 
-    # 2. A mesh-only member → the mesh route.
+    # 2. A mesh-only member, WebRTC off → the mesh route.
+    _restart_with_webrtc(state, "d", False, plain=True, http_only=True)
     name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
     (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
     b_off, d_off = _log_size("b"), _log_size("d")
@@ -10242,12 +10259,241 @@ def cmd_mesh_direct_fallback() -> None:
     for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
         if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
             raise SystemExit(f"{step}: relay b saw the inner {inner}")
+    _no_link_since_start(step, "d")
+    _restart_with_webrtc(state, "d", True, plain=True, http_only=True)
     print(
-        "  2. d (mesh-only: no session, so no link and no web address) lost c's"
+        "  2. d (mesh-only, WebRTC off: no link, no web address) lost c's"
         " picture: request and answer went over the mesh route through b,"
         " sealed end to end ✓"
     )
     print(f"{step}: ok (web address for paired members, the mesh route for mesh-only)")
+
+
+def _mesh_direct_space(state: dict, step: str) -> str:
+    """a's private space with c and d — two members that hold no row for
+    each other (c ↔ d unpaired; c↔b↔d is their mesh). Made once."""
+    space_id = state.get("mesh_direct_space_id")
+    if space_id:
+        return space_id
+    a = state["instances"]["a"]
+    s, space = _request(
+        f"http://127.0.0.1:{a['port']}/api/spaces",
+        token=a["token"],
+        method="POST",
+        body={
+            "name": "Alice's mesh garden",
+            "space_type": "private",
+            "join_mode": "invite_only",
+            "emoji": "🌱",
+        },
+    )
+    space_id = _must(f"{step}: a creates a space", s, space, ok=(201,))["id"]
+    for label in ("c", "d"):
+        guest = state["instances"][label]
+        s, inv = _request(
+            f"http://127.0.0.1:{a['port']}/api/spaces/{space_id}/remote-invites",
+            token=a["token"],
+            method="POST",
+            body={
+                "invitee_instance_id": guest["instance_id"],
+                "invitee_user_id": guest["user_id"],
+            },
+        )
+        _must(f"{step}: a invites {label}", s, inv, ok=(201,))
+        token = None
+        deadline = time.monotonic() + 60.0
+        while token is None and time.monotonic() < deadline:
+            s, invites = _request(
+                f"http://127.0.0.1:{guest['port']}/api/remote_invites",
+                token=guest["token"],
+            )
+            items = (
+                invites
+                if isinstance(invites, list)
+                else (invites or {}).get("items") or (invites or {}).get("invites") or []
+            )
+            token = next(
+                (
+                    i.get("invite_token") or i.get("token")
+                    for i in items
+                    if i.get("space_id") == space_id
+                ),
+                None,
+            )
+            if token is None:
+                time.sleep(2.0)
+        if token is None:
+            raise SystemExit(f"{step}: {label} never got a's invite")
+        s, r = _request(
+            f"http://127.0.0.1:{guest['port']}/api/remote_invites/{token}/accept",
+            token=guest["token"],
+            method="POST",
+        )
+        _must(f"{step}: {label} accepts", s, r, ok=(200, 204))
+    # Each of c and d must see the other as a member (the roster reached
+    # both) before anything is asked of the other.
+    deadline = time.monotonic() + 120.0
+    while time.monotonic() < deadline:
+        seen = []
+        for label, other in (("c", "d"), ("d", "c")):
+            rows = _rows(
+                label,
+                "SELECT 1 FROM space_instances WHERE space_id = ? AND instance_id = ?",
+                (space_id, state["instances"][other]["instance_id"]),
+            )
+            seen.append(bool(rows))
+        if all(seen):
+            break
+        time.sleep(2.0)
+    else:
+        raise SystemExit(f"{step}: c and d never saw each other in a's space")
+    state["mesh_direct_space_id"] = space_id
+    _save(state)
+    print(f"  a's space {space_id} holds c and d (unpaired, mesh-only to each other)")
+    return space_id
+
+
+#: ``FederationCapability.MIN_FOR_MESH_DIRECT`` (asserted in ``verify``).
+MESH_DIRECT_VERSION = 98
+
+
+@_offline_step
+def cmd_mesh_direct() -> None:
+    """v_98 (owner 2026-11-29, design D2) — two members of a's space that
+    hold NO row for each other (c ↔ d unpaired) exchange a file directly.
+
+    1. d adds a picture; c gets it. a (the host) is stopped; c loses the
+       file and opens it: a is down, so c asks d, the household that
+       delivered it —
+       c dials d (its offer / answer / ICE travel as routed inners over the
+       mesh, through b), the link comes up and d's answer comes over it
+       under the reply key c's request carried. No row is made on either
+       side.
+    2. The same with ``[federation] webrtc = false`` on c: no link, and the
+       mesh route delivers (b relays only ciphertext).
+
+    a and WebRTC on c are restored afterwards. Prereqs: ``pair``,
+    ``relay-pair`` (a↔d)."""
+    step = "mesh-direct"
+    state = _load()
+    if not state:
+        raise SystemExit("run 'up' first")
+    space_id = _mesh_direct_space(state, step)
+    a, c, d = (state["instances"][x] for x in ("a", "c", "d"))
+    for label, other in (("c", d), ("d", c)):
+        if _rows(
+            label,
+            "SELECT 1 FROM remote_instances WHERE id = ?",
+            (other["instance_id"],),
+        ):
+            raise SystemExit(f"{step}: {label} holds a row for its counterpart")
+
+    # Each must know the other at v_98 (its mesh claim) before a link is
+    # allowed: the claim rides the capabilities announcement over the mesh,
+    # which the sync scheduler sends each new mesh-only member household at
+    # startup and then every 30 min — a restart makes it now.
+    for label in ("c", "d"):
+        _restart_with_webrtc(state, label, True, plain=True, http_only=True)
+    deadline = time.monotonic() + 180.0
+    while time.monotonic() < deadline:
+        known = [
+            _rows(
+                label,
+                "SELECT MAX(proto_version) FROM space_instances WHERE instance_id = ?",
+                (other["instance_id"],),
+            )
+            for label, other in (("c", d), ("d", c))
+        ]
+        if all(r and (r[0][0] or 0) >= MESH_DIRECT_VERSION for r in known):
+            break
+        time.sleep(3.0)
+    else:
+        raise SystemExit(f"{step}: c and d never learned each other's v_98 claim")
+    # d adds a picture while the host is up (the item reaches c through it);
+    # then the host goes down, so the file can only come from d.
+    name, data = _mesh_picture(state, "d", "c", space_id, what=step)
+    _kill_household("a", a)
+    # c and d also reach each other through a (both are paired with it): a
+    # route cached through a, now down, would swallow the request until the
+    # route cache lapses (~5 min). Restarting them drops those routes; the
+    # claims they learned are kept (stored on the space roster). d first: a
+    # route c discovers to the d of before a restart would seal to keys d
+    # no longer holds.
+    for label in ("d", "c"):
+        _restart_with_webrtc(state, label, True, plain=True, http_only=True)
+    try:
+        # 1. A direct link without a row.
+        (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
+        c_off = _log_size("c")
+        try:
+            _view_until_held("c", {name: data}, timeout=240.0)
+        except SystemExit:
+            # What c did, before the finally below restarts it.
+            for label in ("c", "d"):
+                needles = (
+                    "direct link",
+                    "space media",
+                    "reply key",
+                    "direct answer",
+                    "fed RTC",
+                    "SPACE_ROUTED",
+                )
+                lines = [
+                    ln
+                    for ln in _log_lines_matching(label, "", offset=c_off if label == "c" else 0)
+                    if any(n in ln for n in needles)
+                ]
+                print(f"  --- {label} ({len(lines)} lines) ---")
+                for ln in lines[-40:]:
+                    print(f"  {label}| {ln.rstrip()[:240]}")
+            raise
+        if not _log_lines_matching(
+            "c",
+            f"direct link to {d['instance_id']}: dialling (signalled over the mesh)",
+            offset=c_off,
+        ):
+            raise SystemExit(f"{step}: c never dialled d over the mesh")
+        if not _log_lines_matching(
+            "c", f"fed RTC channel open to {d['instance_id']}", offset=c_off
+        ):
+            raise SystemExit(f"{step}: the c↔d link never opened")
+        if not _log_lines_matching(
+            "c",
+            f"direct answer from {d['instance_id']} under the reply key",
+            offset=c_off,
+        ):
+            raise SystemExit(f"{step}: d's answer never came under c's reply key")
+        for label, other in (("c", d), ("d", c)):
+            if _rows(
+                label,
+                "SELECT 1 FROM remote_instances WHERE id = ?",
+                (other["instance_id"],),
+            ):
+                raise SystemExit(f"{step}: a row for the counterpart appeared")
+        print(
+            "  1. a down, c lost d's picture: c dialled d over the mesh, the"
+            " link opened and d's answer came over it under c's reply key —"
+            " byte-identical, no row on either side ✓"
+        )
+
+        # 2. WebRTC off on c → the mesh route.
+        _restart_with_webrtc(state, "c", False, plain=True, http_only=True)
+        (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
+        b_off = _log_size("b")
+        _view_until_held("c", {name: data}, timeout=240.0)
+        _no_link_since_start(step, "c")
+        b_after = (_instance_dir("b") / "log.txt").read_text(errors="replace")[b_off:]
+        for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
+            if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
+                raise SystemExit(f"{step}: relay b saw the inner {inner}")
+        print(
+            "  2. WebRTC off on c: no link; the mesh route delivered the picture"
+            " through b, sealed end to end ✓"
+        )
+    finally:
+        _restart_with_webrtc(state, "c", True, plain=True, http_only=True)
+        _respawn_http(state, "a")
+    print(f"{step}: ok (a direct link and file between members with no row)")
 
 
 @_offline_step
@@ -12990,6 +13236,21 @@ def cmd_verify() -> None:
         )
     else:
         print("  v_96 moment reach gate in place ✓")
+    # v_98 — direct links between members that hold no row for each other
+    # and the routed sent_at (the replay fix): both go only to a household
+    # at >= v_98, so the OURS round-trip above proves every pair takes them;
+    # ``mesh-direct`` proves the link and the reply-key answer on the wire.
+    if (
+        int(_Cap.MIN_FOR_MESH_DIRECT) != 98
+        or int(_Cap.MIN_FOR_ROUTED_SENT_AT) != 98
+        or _OURS < 98
+    ):
+        failures.append(
+            "MIN_FOR_MESH_DIRECT / MIN_FOR_ROUTED_SENT_AT moved off v_98 (or "
+            "OURS fell below it) — mesh-only members would never link"
+        )
+    else:
+        print("  v_98 direct links without a seat + routed sent_at gate in place ✓")
     # v_97 — every space change travels as one space item: between v_97
     # households a mesh space's changes go as SPACE_ITEM, applied by the one
     # receiver, which claims each item id in the durable replay table
@@ -28804,6 +29065,11 @@ def main() -> None:
         # → a mesh space's file takes the web address; a mesh-only member
         # gets it over the mesh route.
         cmd_mesh_direct_fallback()
+        # ``mesh-direct`` (v_98): c and d, members of a's space that hold no
+        # row for each other, open a direct link signalled over the mesh
+        # and exchange a file under a per-request reply key (a down); with
+        # WebRTC off the mesh route delivers.
+        cmd_mesh_direct()
         # ``sync-https-fallback`` proves the Part C wiring: dave
         # restarts with ``SH_FORCE_SYNC_HTTPS=1`` so the scheduler
         # asks for ``prefer_direct=False`` syncs. c streams chunks

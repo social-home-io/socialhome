@@ -115,6 +115,7 @@ from ..domain.file_hashes import (
 )
 from ..domain.media_constraints import is_safe_media_name
 from ..federation.host_equivalence import acting_hosts
+from ..federation.reply_keys import REPLY_KEY_FIELD
 from ..federation.sync.space.file_gate import (
     CatchUpFileGates,
     DirectUploadBudget,
@@ -128,6 +129,7 @@ from .inbound_media_store import (
     media_file_path,
     space_direct_media_name,
 )
+from .space_media_direct import DIRECT_LINK_WAIT_S
 from .space_writer_households import holds_seat
 
 if TYPE_CHECKING:
@@ -205,7 +207,9 @@ class _HostContact(Protocol):
 class _Federation(Protocol):
     async def reaches_host_directly(self, space_id: str) -> bool: ...
 
-    async def own_web_address(self, instance_id: str) -> str | None: ...
+    async def direct_request_fields(
+        self, holder: str, *, dial_s: float = 0.0
+    ) -> dict: ...
 
     async def space_member_supports(
         self, instance_id: str, *, min_version: int
@@ -629,6 +633,15 @@ class SpaceMediaWanted:
             for host in await self._current(hosts):
                 if await self._send(host, space_id, payload):
                     return taken | names
+        if hosts:
+            # The host is away and no helper took it: like a direct fetch in
+            # a GFS space (owner 2026-11-28, A7 — members may learn who
+            # opened their file), the household of each item's author holds
+            # its own people's files. v_98: a member we hold no row for is
+            # asked too — over a direct link when one comes up.
+            by_author = await self._ask_authors(space_id, files)
+            if by_author:
+                return taken | by_author
         log.info(
             "space media wanted: the host of space %s is away and no helper at "
             "v_%d took %d file(s) — they wait for the catch-up",
@@ -702,11 +715,15 @@ class SpaceMediaWanted:
         ]
 
     async def _send(self, to: str, space_id: str, payload: dict) -> bool:
-        address = await self._federation.own_web_address(to)
-        if address:
-            # Decision C: a household met through a GFS may answer to our
-            # web address before the relay.
-            payload = {**payload, WEB_ADDRESS_FIELD: address}
+        # Decision C: a household met through a GFS may answer to our web
+        # address before the relay; v_98 — one we hold no row for answers
+        # under the reply key this request carries (and to that address).
+        # A member we hold no row for is dialled first (bounded), so the
+        # request and its answer may take a direct link.
+        fields = await self._federation.direct_request_fields(
+            to, dial_s=DIRECT_LINK_WAIT_S
+        )
+        payload = {**payload, **fields}
         result = await self._federation.send_with_mesh_fallback(
             to_instance_id=to,
             event_type=FederationEventType.SPACE_MEDIA_WANTED,
@@ -740,6 +757,8 @@ class _PieceServer(Protocol):
     ) -> None: ...
 
     async def note_web_address(self, requester: str, url: object) -> None: ...
+
+    async def note_reply_key(self, requester: str, field: object) -> None: ...
 
 
 class SpaceMediaWantedProvider:
@@ -811,6 +830,12 @@ class SpaceMediaWantedProvider:
                 space_id,
             )
             return 0
+        if self._pieces is not None and REPLY_KEY_FIELD in payload:
+            # v_98 — a member household we hold no row for: its answer is
+            # sealed under the key it sent (the federation service keeps it
+            # only for such a household, bounded). Before the address: an
+            # address is kept for such a household only beside its key.
+            await self._pieces.note_reply_key(requester, payload[REPLY_KEY_FIELD])
         if self._pieces is not None and WEB_ADDRESS_FIELD in payload:
             # Decision C: the address a household met through a GFS
             # announced for itself — the answer may go there.

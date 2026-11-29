@@ -28,6 +28,10 @@ from socialhome.domain.space import (
     SpaceRole,
     SpaceType,
 )
+from socialhome.federation.reply_keys import (
+    REPLY_KEY_FIELD,
+    REPLY_KEY_SUITE_X25519_HKDF,
+)
 from socialhome.federation.sync.space import file_gate as file_gate_mod
 from socialhome.federation.sync.space.file_gate import (
     BUDGET_WINDOW_S,
@@ -175,8 +179,18 @@ class _Fed:
     async def reaches_host_directly(self, space_id):
         return self.direct
 
-    async def own_web_address(self, instance_id):
-        return self.address
+    #: Households we hold no row for (v_98: a reply key, a dial first).
+    rowless: set[str] = field(default_factory=set)
+    dialled: list[str] = field(default_factory=list)
+
+    async def direct_request_fields(self, holder, *, dial_s=0.0):
+        # Decision C (a seat): our web address; a rowless holder is dialled
+        # (dial_s) and gets a reply key (FederationService's, tested there).
+        if holder in self.rowless:
+            if dial_s > 0:
+                self.dialled.append(holder)
+            return {REPLY_KEY_FIELD: {"suite": REPLY_KEY_SUITE_X25519_HKDF}}
+        return {"web_address": self.address} if self.address else {}
 
     async def space_member_supports(self, instance_id, *, min_version):
         return self.versions.get(instance_id, 0) >= min_version
@@ -1043,6 +1057,35 @@ async def test_the_host_that_misses_a_file_asks_the_items_author_household():
     assert fed.sent[0][2]["files"] == [{"item": "p1", "name": a}]
 
 
+async def test_with_the_host_away_and_no_helper_a_member_asks_the_author():
+    """v_98 (owner 2026-11-28, A7, as a direct fetch in a GFS space): a
+    member whose host is away and that no helper served asks the household
+    of the item's author — one we hold no row for is dialled first and gets
+    a reply key, so the answer may take a direct link."""
+    a = _sc("a")
+    refs = _Refs({a: [(SPACE, "p1", "t")]})
+    refs.owners = {"p1": "u-d"}
+    fed = _Fed({HOST: V92, "hh-d": V92}, fail={HOST}, rowless={"hh-d"})
+    seats = _Seats([], seats=[("hh-d", "u-d")])
+    w = _wanted(refs=refs, seats=seats, fed=fed)
+    w.schedule(a)
+    await w.drain()
+    assert [s[0] for s in fed.sent] == [HOST, "hh-d"]
+    assert fed.dialled == ["hh-d"]
+    assert "reply_key" in fed.sent[1][2]
+
+
+async def test_a_host_that_answers_keeps_the_author_out_of_it():
+    a = _sc("a")
+    refs = _Refs({a: [(SPACE, "p1", "t")]})
+    refs.owners = {"p1": "u-d"}
+    fed = _Fed({HOST: V92, "hh-d": V92})
+    w = _wanted(refs=refs, seats=_Seats([], seats=[("hh-d", "u-d")]), fed=fed)
+    w.schedule(a)
+    await w.drain()
+    assert [s[0] for s in fed.sent] == [HOST] and fed.dialled == []
+
+
 async def test_a_sender_bound_name_is_asked_of_the_items_author_household_only():
     """A legacy (unhashed) file shows a sender-bound ``sd-`` name: only the
     household it is bound to — the item's author's, which delivered it —
@@ -1598,6 +1641,8 @@ class _LinkFed:
         self.chunks: list[tuple[str, dict, bytes]] = []
         self.declines: list[tuple[str, dict]] = []
         self.addresses: list[tuple[str, object]] = []
+        self.noted: list[tuple] = []
+        self.addresses_at_key: list[tuple[str, object]] = []
 
     def media_chunk_bytes(self, instance_id, *, file_size_bytes):
         return 1 << 20
@@ -1607,6 +1652,11 @@ class _LinkFed:
 
     async def note_web_address(self, instance_id, url):
         self.addresses.append((instance_id, url))
+        return True
+
+    async def note_reply_key(self, requester, field):
+        self.noted.append(("reply_key", requester, field))
+        self.addresses_at_key = list(self.addresses)
         return True
 
     async def send_media_direct(
@@ -1622,6 +1672,21 @@ class _LinkFed:
     ):
         self.chunks.append((to_instance_id, payload, raw_chunk))
         return "rtc"
+
+    async def send_with_mesh_fallback(
+        self, *, to_instance_id, event_type, payload, space_id=None
+    ):
+        # v_98 — every request and decline is sent the one way a member
+        # household is reached (direct with a row, routed without one).
+        return await self.send_event(
+            to_instance_id=to_instance_id,
+            event_type=event_type,
+            payload=payload,
+            space_id=space_id,
+        )
+
+    async def space_member_supports(self, instance_id, *, min_version):
+        return await self.peer_supports(instance_id, min_version=min_version)
 
     async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
         self.declines.append((to_instance_id, payload))
@@ -1796,6 +1861,29 @@ async def test_a_requesters_web_address_is_noted_only_once_its_seat_is_proven(
     await p.handle(event)
     stranger = replace(event, from_instance="stranger")
     await p.handle(stranger)
+    assert fed.addresses == [("req", url)]
+
+
+@pytest.mark.security
+async def test_a_requesters_reply_key_is_noted_after_the_seat_gate_before_its_address(
+    tmp_path,
+):
+    """v_98 — the reply key of a household we hold no row for rides the
+    sealed request; it is handed on only after the seat gate, and before
+    the address (one is kept for such a household only beside its key)."""
+    p, _outbox = _provider(tmp_path, {})
+    d, fed, _finder = _holder(tmp_path)
+    p.attach_pieces(d)
+    key = {"suite": "x25519-hkdf-sha256-v1", "pk": "k", "inbox": "a" * 32}
+    url = "https://req.example.org/federation/inbox/" + "a" * 32
+    event = _event([{"item": "p1", "name": _sc("a")}])
+    event = replace(
+        event, payload={**event.payload, "reply_key": key, "web_address": url}
+    )
+    await p.handle(event)
+    await p.handle(replace(event, from_instance="stranger"))
+    assert [n for n in fed.noted if n[0] == "reply_key"] == [("reply_key", "req", key)]
+    assert fed.addresses_at_key == []
     assert fed.addresses == [("req", url)]
 
 

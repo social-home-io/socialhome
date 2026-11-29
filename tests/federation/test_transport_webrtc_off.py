@@ -81,7 +81,7 @@ async def test_send_never_dials_when_webrtc_is_off():
 
 async def test_open_link_is_a_no_op_when_webrtc_is_off():
     t, _inbox, signal = _transport(rtc_enabled=False)
-    await t.open_link(_instance())
+    await t.open_link(_instance().id)
     assert not t.has_peer("peer-1")
     assert not t.is_media_ready("peer-1")
     assert signal.events == []

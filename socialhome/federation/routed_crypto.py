@@ -233,12 +233,45 @@ def derive_directional_keys(
     return key_t_to_o, key_o_to_t
 
 
+#: The sealed blob's field that names when its origin sealed it (v_98, the
+#: replay fix): unix seconds as a decimal string, bound into the AAD
+#: (:func:`_aad`), so a relay can neither change nor strip it — the tag
+#: would fail. The target refuses one outside
+#: :data:`~socialhome.federation.inbound_validator.TIMESTAMP_SKEW_SECONDS`
+#: (``SpaceRoutedHandler``). Absent: an origin below v_98 (its legacy
+#: window; never on a direct link without a row).
+ROUTED_SENT_AT_FIELD: str = "sent_at"
+
+#: At most this many digits: unix seconds for the next few thousand years.
+_MAX_SENT_AT_DIGITS: int = 12
+
+
+def sealed_sent_at(sealed: dict) -> int | None:
+    """The ``sent_at`` a sealed blob names, or ``None`` when it names none.
+    Raises :class:`ValueError` for one that is not a short decimal string
+    (never guessed)."""
+    raw = sealed.get(ROUTED_SENT_AT_FIELD)
+    if raw is None:
+        return None
+    if (
+        not isinstance(raw, str)
+        or not raw.isascii()
+        or not raw.isdigit()
+        or len(raw) > _MAX_SENT_AT_DIGITS
+        # One spelling only (Fable M4): the AAD binds ``str(int)``.
+        or str(int(raw)) != raw
+    ):
+        raise ValueError(f"malformed {ROUTED_SENT_AT_FIELD}")
+    return int(raw)
+
+
 def _aad(
     route_id: str,
     inner_event_type: str,
     *,
     ack: bool = False,
     body_suite: str | None = None,
+    sent_at: int | None = None,
 ) -> bytes:
     """Additional-authenticated-data binding the ciphertext to its
     routing context.
@@ -257,6 +290,9 @@ def _aad(
     suffix = b"|ack" if ack else b""
     if body_suite is not None:
         suffix += b"|body=" + body_suite.encode("utf-8")
+    if sent_at is not None:
+        # v_98 — when the origin sealed it (the replay fix).
+        suffix += b"|sent_at=" + str(sent_at).encode("ascii")
     return (
         b"socialhome/space_routed/v1|"
         + route_id.encode("utf-8")
@@ -274,6 +310,7 @@ def seal_inner_payload(
     target_eph_pub_b64: str,
     route_id: str,
     inner_event_type: str,
+    sent_at: int | None = None,
 ) -> dict[str, str]:
     """Origin → target seal of an inner payload (its JSON).
 
@@ -291,6 +328,7 @@ def seal_inner_payload(
         target_eph_pub_b64=target_eph_pub_b64,
         route_id=route_id,
         inner_event_type=inner_event_type,
+        sent_at=sent_at,
     )
 
 
@@ -303,6 +341,7 @@ def seal_inner_body(
     target_eph_pub_b64: str,
     route_id: str,
     inner_event_type: str,
+    sent_at: int | None = None,
 ) -> dict[str, str]:
     """Origin → target seal of an inner payload laid out under *body_suite*
     (:mod:`socialhome.federation.relay_event_body`): its JSON, or — for a
@@ -322,7 +361,9 @@ def seal_inner_body(
     )
     nonce = _fresh_nonce()
     ct = AESGCM(send_key).encrypt(
-        nonce, body, _aad(route_id, inner_event_type, body_suite=named)
+        nonce,
+        body,
+        _aad(route_id, inner_event_type, body_suite=named, sent_at=sent_at),
     )
     sealed = {
         "kem_suite": KEM_SUITE_X25519,
@@ -333,6 +374,8 @@ def seal_inner_body(
     }
     if named is not None:
         sealed[EVENT_BODY_SUITE_FIELD] = named
+    if sent_at is not None:
+        sealed[ROUTED_SENT_AT_FIELD] = str(sent_at)
     return sealed
 
 
@@ -361,6 +404,7 @@ def unseal_inner_body(
         # Only a raw suite is ever named (no field = JSON): one encoding
         # for each, and anything else refused, never guessed.
         raise UnsupportedEventBodySuite(f"unknown event_body_suite: {named!r}")
+    sent_at = sealed_sent_at(sealed)
     try:
         origin_pub = sealed["origin_eph_pk"]
         nonce_b64 = sealed["nonce"]
@@ -376,7 +420,7 @@ def unseal_inner_body(
     body = AESGCM(recv_key).decrypt(
         b64url_decode(nonce_b64),
         b64url_decode(ct_b64),
-        _aad(route_id, inner_event_type, body_suite=named),
+        _aad(route_id, inner_event_type, body_suite=named, sent_at=sent_at),
     )
     return (named or EVENT_BODY_SUITE_JSON), body
 
@@ -415,6 +459,7 @@ def seal_reply_payload(
     origin_eph_pub_b64: str,
     route_id: str,
     inner_event_type: str,
+    sent_at: int | None = None,
 ) -> dict[str, str]:
     """Target → origin seal for the ACK leg.
 
@@ -435,15 +480,18 @@ def seal_reply_payload(
     ct = aesgcm.encrypt(
         nonce,
         inner_payload_json.encode("utf-8"),
-        _aad(route_id, inner_event_type, ack=True),
+        _aad(route_id, inner_event_type, ack=True, sent_at=sent_at),
     )
-    return {
+    sealed = {
         "kem_suite": KEM_SUITE_X25519,
         "origin_eph_pk": origin_eph_pub_b64,
         "target_eph_pk": target_eph_pub_b64,
         "nonce": b64url_encode(nonce),
         "ciphertext": b64url_encode(ct),
     }
+    if sent_at is not None:
+        sealed[ROUTED_SENT_AT_FIELD] = str(sent_at)
+    return sealed
 
 
 def unseal_reply_payload(
@@ -461,6 +509,7 @@ def unseal_reply_payload(
     and recovers the target→origin AEAD key.
     """
     _require_known_suite(sealed)
+    sent_at = sealed_sent_at(sealed)
     try:
         target_pub = sealed["target_eph_pk"]
         nonce_b64 = sealed["nonce"]
@@ -479,7 +528,7 @@ def unseal_reply_payload(
     return aesgcm.decrypt(
         nonce,
         ct,
-        _aad(route_id, inner_event_type, ack=True),
+        _aad(route_id, inner_event_type, ack=True, sent_at=sent_at),
     ).decode("utf-8")
 
 

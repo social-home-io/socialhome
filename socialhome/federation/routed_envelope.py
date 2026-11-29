@@ -90,6 +90,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import orjson
@@ -108,6 +109,8 @@ from ..domain.relay_media_frame import relay_event_payload_limit
 from ..hardening import DEFAULT_JSON_MAX_BYTES
 from . import routed_crypto
 from .inbound_validator import (
+    RELAY_TIMESTAMP_SKEW_SECONDS,
+    TIMESTAMP_SKEW_SECONDS,
     InboundContext,
     make_check_peer_class,
     run_post_decrypt_gates,
@@ -233,6 +236,53 @@ _HOP_MAX_BYTES: int = min(DEFAULT_JSON_MAX_BYTES, ADVERTISED_MAX_MESSAGE_BYTES)
 #: hybrid too (+4.4 KB; Ed25519 only today). ``tests/federation/
 #: test_mesh_item_limits.py`` checks it against the real envelope builder.
 _HOP_ENVELOPE_ALLOWANCE_BYTES: int = 12 * 1024
+
+
+def is_one_hop(payload: object, *, origin: str, target: str) -> bool:
+    """Whether a ``SPACE_ROUTED`` *payload* is a one-hop route
+    ``[origin, target]`` at its first leg — the only shape a direct link to
+    a household we hold no row for carries (v_98), on either leg (a reply
+    leg's path is the forward one reversed, so it starts at its sender
+    too)."""
+    if not isinstance(payload, dict):
+        return False
+    path = payload.get("path")
+    return (
+        isinstance(path, list)
+        and len(path) == 2
+        and path[0] == origin
+        and path[1] == target
+        and payload.get("position") == 0
+        and origin != target
+    )
+
+
+def one_hop_frame(
+    *, from_instance: str, to_instance: str, payload: dict, space_id: str | None
+) -> dict:
+    """The JSON frame a one-hop ``SPACE_ROUTED`` envelope travels as on a
+    direct link to a household we hold no row for (v_98). Not sealed or
+    signed as a frame: the link is the authenticated carrier (its DTLS
+    fingerprints rode origin-signed, sealed signalling) and the payload is
+    the routed envelope itself — sealed end to end to the target and signed
+    by its origin, judged by :meth:`SpaceRoutedHandler.receive_direct`
+    exactly as one a relay hands us."""
+    return {
+        "event_type": FederationEventType.SPACE_ROUTED.value,
+        "msg_id": secrets.token_hex(16),
+        "from_instance": from_instance,
+        "to_instance": to_instance,
+        "timestamp": datetime.now(UTC).isoformat(),
+        "space_id": space_id,
+        "payload": payload,
+    }
+
+
+def _is_route_id(route_id: str) -> bool:
+    """A route id short and plain enough to claim durably (Fable round 2
+    M2: never an arbitrary string kept for a day). ``send_routed`` mints
+    32 hex."""
+    return 0 < len(route_id) <= 64 and route_id.isascii() and route_id.isprintable()
 
 
 def _b64_len(n: int) -> int:
@@ -517,6 +567,42 @@ class SpaceRoutedHandler:
 
     # ── Public API ─────────────────────────────────────────────────────
 
+    async def receive_direct(self, link_id: str, frame: object) -> bool:
+        """v_98 — a frame on a direct link to *link_id*, a household we hold
+        no row for. Only a one-hop ``SPACE_ROUTED`` envelope from it to us
+        (:func:`one_hop_frame`) is taken, and then exactly as one a relay
+        hands us (:meth:`_on_routed`: origin signature, the seal to our key,
+        the post-decrypt gates) — the link never vouches for more than
+        "this came from *link_id*". Whether the frame was taken."""
+        own = self._federation.own_instance_id
+        if (
+            not isinstance(frame, dict)
+            or frame.get("event_type") != FederationEventType.SPACE_ROUTED.value
+            or frame.get("from_instance") != link_id
+            or frame.get("to_instance") != own
+            or not is_one_hop(frame.get("payload"), origin=link_id, target=own)
+        ):
+            log.info(
+                "direct link %s: a frame that is not a one-hop SPACE_ROUTED "
+                "from it to us — dropped",
+                link_id,
+            )
+            return False
+        space_id = frame.get("space_id")
+        await self._on_routed(
+            FederationEvent(
+                msg_id=str(frame.get("msg_id") or ""),
+                event_type=FederationEventType.SPACE_ROUTED,
+                from_instance=link_id,
+                to_instance=own,
+                timestamp=str(frame.get("timestamp") or ""),
+                payload=frame["payload"],
+                space_id=space_id if isinstance(space_id, str) and space_id else None,
+            ),
+            direct=True,
+        )
+        return True
+
     async def send_routed(
         self,
         *,
@@ -596,6 +682,7 @@ class SpaceRoutedHandler:
         # for the reply leg.
         origin_priv_b64, origin_pub_b64 = routed_crypto.generate_ephemeral_keypair()
         inner_bytes = orjson.dumps(inner_payload, option=orjson.OPT_SORT_KEYS)
+        sent_at = await self._sent_at_for(path[-1])
         routed_payload = self._sealed_forward(
             route_id=route_id,
             path=path,
@@ -604,6 +691,7 @@ class SpaceRoutedHandler:
             body_suite=EVENT_BODY_SUITE_JSON,
             origin_keys=(origin_priv_b64, origin_pub_b64),
             target_eph_pk_b64=target_eph_pk_b64,
+            sent_at=sent_at,
         )
         if raw_body_ok and not _fits_as_json(
             routed_payload, relay_frame_leg=relay_frame_leg
@@ -618,6 +706,7 @@ class SpaceRoutedHandler:
                     body_suite=suite,
                     origin_keys=(origin_priv_b64, origin_pub_b64),
                     target_eph_pk_b64=target_eph_pk_b64,
+                    sent_at=sent_at,
                 )
         self._origin_eph_state[route_id] = (
             origin_priv_b64,
@@ -672,10 +761,12 @@ class SpaceRoutedHandler:
         body_suite: str,
         origin_keys: tuple[str, str],
         target_eph_pk_b64: str,
+        sent_at: int | None,
     ) -> dict:
         """The forward ``SPACE_ROUTED`` payload: *body* sealed for the target
-        under *body_suite*, with the origin's signature over the routing
-        claim and the sealed material."""
+        under *body_suite* (with *sent_at* bound in, v_98), with the
+        origin's signature over the routing claim and the sealed
+        material."""
         sealed = routed_crypto.seal_inner_body(
             body=body,
             body_suite=body_suite,
@@ -684,6 +775,7 @@ class SpaceRoutedHandler:
             target_eph_pub_b64=target_eph_pk_b64,
             route_id=route_id,
             inner_event_type=inner_event_type.value,
+            sent_at=sent_at,
         )
         self._attach_origin_auth(
             sealed=sealed,
@@ -836,6 +928,7 @@ class SpaceRoutedHandler:
             origin_eph_pub_b64=origin_pub_b64,
             route_id=route_id,
             inner_event_type=inner_event_type.value,
+            sent_at=await self._sent_at_for(reply_path[-1] if reply_path else ""),
         )
         self._attach_origin_auth(
             sealed=sealed,
@@ -868,6 +961,72 @@ class SpaceRoutedHandler:
             space_id=space_id,
         )
 
+    async def _sent_at_for(self, target: str) -> int | None:
+        """When we seal for *target* now (unix seconds), bound into the
+        seal (v_98, the replay fix) — only for a target at v_98 (by its row
+        or its mesh claim): an older one would fail the tag of an AAD it
+        does not know. ``None`` otherwise."""
+        try:
+            fresh = await self._federation.space_member_supports(
+                target, min_version=FederationCapability.MIN_FOR_ROUTED_SENT_AT
+            )
+        except Exception:
+            log.debug("SPACE_ROUTED: %s's version not read", target, exc_info=True)
+            fresh = False
+        return int(time.time()) if fresh else None
+
+    async def _fresh(
+        self,
+        sealed: dict,
+        *,
+        origin: str,
+        route_id: str,
+        direct: bool,
+        static: bool = False,
+    ) -> bool:
+        """Whether an unwrapped leg's ``sent_at`` (bound into its tag) is
+        within the §24.11 window of now: :data:`TIMESTAMP_SKEW_SECONDS` for a
+        leg sealed to an ephemeral key (it opens only while that lives), the
+        relay window (:data:`RELAY_TIMESTAMP_SKEW_SECONDS`) for a host hop
+        sealed to our static key — its last leg may wait in a GFS queue for
+        a day, as any relayed envelope. One with none is an origin below
+        v_98 (its legacy window), taken unless it came over a direct link
+        (*direct*: its far end is at v_98 by the gate) or it is sealed to
+        our static key by an origin at v_98 (Fable I2: such an envelope
+        would otherwise be replayable for ever)."""
+        try:
+            sent_at = routed_crypto.sealed_sent_at(sealed)
+        except ValueError:
+            return False  # the tag already failed on it; never reached
+        if sent_at is None:
+            require = direct or (
+                static
+                and await self._federation.space_member_supports(
+                    origin, min_version=FederationCapability.MIN_FOR_ROUTED_SENT_AT
+                )
+            )
+            if require:
+                # WARNING (final review I3): on a static-key host hop this
+                # is an origin that does not know we are at v_98 yet (our
+                # new card has not reached it) — visible, never silent.
+                log.warning(
+                    "SPACE_ROUTED route_id=%s from %s: no sent_at where one is"
+                    " due; dropping",
+                    route_id[:8],
+                    origin,
+                )
+            return not require
+        window = RELAY_TIMESTAMP_SKEW_SECONDS if static else TIMESTAMP_SKEW_SECONDS
+        if abs(time.time() - sent_at) > window:
+            log.warning(
+                "SPACE_ROUTED route_id=%s: sent_at %ds off our clock; dropping"
+                " (stale or replayed)",
+                route_id[:8],
+                int(time.time() - sent_at),
+            )
+            return False
+        return True
+
     async def _touches_seat(self, sender: str, forward_to: str | None) -> bool:
         """Whether the sender, or the hop we would forward to, is a
         ``space_session`` seat of ours."""
@@ -881,7 +1040,7 @@ class SpaceRoutedHandler:
 
     # ── Inbound handler ────────────────────────────────────────────────
 
-    async def _on_routed(self, event: FederationEvent) -> None:
+    async def _on_routed(self, event: FederationEvent, *, direct: bool = False) -> None:
         """Forward or unwrap a routed envelope.
 
         Defensive validation first (path well-formed, position
@@ -1040,6 +1199,7 @@ class SpaceRoutedHandler:
                 inner_type_raw=inner_type_raw,
                 sealed=sealed_raw,
                 now=now,
+                direct=direct,
             )
             return
 
@@ -1082,8 +1242,12 @@ class SpaceRoutedHandler:
         inner_type_raw: str,
         sealed: dict,
         now: float,
+        direct: bool = False,
     ) -> None:
         """Decrypt the sealed inner payload and re-dispatch it.
+
+        ``direct`` (v_98): it came over a direct link to a household we hold
+        no row for, whose far end is at v_98 — a ``sent_at`` is required.
 
         Forward-leg unwrap (direction="forward"): we are the target.
         Look up our target-side ephemeral priv via the discovery
@@ -1121,6 +1285,7 @@ class SpaceRoutedHandler:
                 )
                 return
             target_priv = self._target_eph_lookup(target_pub)
+            static = False
             if (
                 target_priv is None
                 and self._host_hop is not None
@@ -1131,6 +1296,7 @@ class SpaceRoutedHandler:
                 # v_89 host hop: sealed to our static key-wrap key (the key
                 # our card names), not to a discovered ephemeral.
                 target_priv = self._host_hop.static_target_priv(target_pub)
+                static = target_priv is not None
             if (
                 target_priv is None
                 and self._host_hop is not None
@@ -1197,6 +1363,14 @@ class SpaceRoutedHandler:
                     body_suite,
                 )
                 return
+            if not await self._fresh(
+                sealed,
+                origin=path[0],
+                route_id=route_id,
+                direct=direct,
+                static=static,
+            ):
+                return
             inner_space = inner_payload.get("space_id")
             if event.space_id and inner_space and inner_space != event.space_id:
                 # v_89 — the routing space_id is not under the origin's
@@ -1233,6 +1407,17 @@ class SpaceRoutedHandler:
                 routed_route_id=route_id,
             )
             if await self._inner_event_allowed(synth):
+                # v_98, the replay fix: a forward leg is taken once, in the
+                # durable §24.11 replay cache (25 h, kept over a restart) —
+                # recorded only once its gates passed (Fable I3).
+                if not _is_route_id(
+                    route_id
+                ) or not await self._federation.claim_routed(route_id):
+                    log.warning(
+                        "SPACE_ROUTED route_id=%s: already taken; dropping (replay)",
+                        route_id[:8],
+                    )
+                    return
                 await self._dispatcher(synth)
             return
 
@@ -1273,6 +1458,10 @@ class SpaceRoutedHandler:
                 "SPACE_ROUTED route_id=%s: reply inner_payload is not a dict",
                 route_id[:8],
             )
+            return
+        if not await self._fresh(
+            sealed, origin=path[0], route_id=route_id, direct=direct
+        ):
             return
         origin = path[0]
         synth = FederationEvent(

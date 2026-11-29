@@ -247,7 +247,7 @@ async def test_facade_kicks_the_handshake_for_a_peer_without_a_connection(
     )
     inst = _instance(f"http://127.0.0.1:{srv.port}/federation/inbox/abc")
     await t.send_media_https(instance=inst, header_dict={"m": 1}, payload_bytes=b"x")
-    no_handshake.assert_awaited_once_with(inst)
+    no_handshake.assert_awaited_once_with(inst.id)
 
 
 async def test_facade_respects_the_rtc_backoff(media_server, no_handshake):

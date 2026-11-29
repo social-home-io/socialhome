@@ -6081,10 +6081,10 @@ def create_app(config: Config | None = None) -> web.Application:
             event_type,
             payload,
         ):
-            return await federation_service.send_event(
-                to_instance_id=to_instance_id,
-                event_type=event_type,
-                payload=payload,
+            # v_98 — to a member household we hold no row for, as a routed
+            # inner over the mesh (``send_link_signal``).
+            return await federation_service.send_link_signal(
+                to_instance_id, event_type, payload
             )
 
         # Pass the local ``instance_id`` as the HMAC-TURN user so a

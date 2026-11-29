@@ -832,8 +832,18 @@ sequenceDiagram
     A-->>V: SPACE_MEDIA_BLOB (proven-hashed files, shared budget)
 ```
 
+**The author's household (v_98).** With the host away and no helper
+taking the request, a member asks the household of each item's author
+(seated in the space, at v_92) — it holds its own people's files — the
+same order as a direct fetch in a GFS space (owner 2026-11-28, A7: members
+may learn who opened their file; nobody outside the space does). One we
+hold no row for is dialled first (at most 20 s) and gets a reply key, so
+its answer may take a direct link
+([Direct links without a seat](#direct-links-without-a-seat-v_98)).
+
 **Fallback.** A provider below v_92 is skipped; a host below v_92 that
-answers, or no helper left, means the file waits for the §25.6 catch-up. A requester below v_92 never asks. A member of a space whose
+answers, or no helper and no author household left, means the file waits
+for the §25.6 catch-up. A requester below v_92 never asks. A member of a space whose
 **host** is below v_92 keeps the v_83 GFS on-demand ask during the rollout
 (`SpaceMediaGfsFetcher`, `space_member_supports(host, v_92)`); a member
 with a v_92 host uses it only for a file it holds under a name that is
@@ -1352,10 +1362,8 @@ address is `http://` or on a LAN announces nothing (its answers take the
 relay). Paired households keep their pairing's inbox URL.
 
 **Mesh-only households** (members reached only over the mesh, no pairing
-and no seat) share no session with us, so neither a link nor a web address
-is possible yet: they go straight to the mesh route (leg 3), under the same
-limits and checks. A sealed mesh handshake that gives them a session is a
-**follow-up** (owner 2026-11-28, option 2).
+and no seat) take the same order with no row at all — see
+[Direct links without a seat](#direct-links-without-a-seat-v_98) below.
 
 **Limits** (owner 2026-11-28: "Sending 200 MB should not take that many
 hours because of a limit"). Everything a holder ships on request — files,
@@ -1501,6 +1509,84 @@ cache-only household gets the same files described.
 
 Mesh spaces keep the push and `SPACE_MEDIA_WANTED`; their direct
 exchanges follow the order above (the mesh route last).
+
+### Direct links without a seat (v_98)
+
+Owner 2026-11-29 (design D2, "one path, two key sources"): two member
+households of a space that hold **no row** for each other — neither paired
+nor seated through a GFS, they reach each other only over the mesh — take
+the same direct exchange as everyone else, without any row being made.
+
+| | Household we hold a row for (paired / seat) | Member we hold no row for (v_98) |
+|---|---|---|
+| RTC signalling | its own sealed events (seat: through the GFS relay) | `SPACE_ROUTED` inners over the mesh (sealed to it, origin-signed) |
+| Who may open a link | paired, or a seat at v_97 seated with us | a household at v_98 (by its mesh claim) seated with us in a shared space — the same gate |
+| What the link carries | §24.11 envelopes, media and app frames | one-hop `SPACE_ROUTED` envelopes (`[origin, target]`, judged like any routed one) and the media frames of its direct answers |
+| A direct answer's key | the pair's session key | a **reply key** the request carried (`x25519-hkdf-sha256-v1`; the reader's half one per holder, the holder's ephemeral fresh per request) |
+| Leg order | link → web address → GFS relay | link → web address (`<base>/<inbox>` of that request) → the mesh route |
+| Receipt / prove-before-bulk | `web_receipt` under the session key | the same `web_receipt`, under the reply key |
+| Budget | `DirectUploadBudget` | the same |
+
+**The reply key.** The reader's `SPACE_MEDIA_WANTED` (a routed inner,
+sealed and origin-signed) carries `reply_key: {suite, pk, inbox}` — a fresh
+X25519 key and a random 32-hex inbox id (one live pair per holder) — and, when it has a public https
+address, `web_address: <base>/<inbox>`. The holder keeps it (only for a
+household it holds no row for, after the seat gate) and seals each answer
+frame exactly as #1439 does, under `HKDF-SHA256(X25519(holder ephemeral,
+reader key), salt = inbox)` as the session key, adding four plaintext
+routing fields: `reply_key_suite`, `reply_to` (the inbox id), `reply_eph_pk`,
+`identity_pk`.
+The reader resolves the frame — on the HTTPS inbox by the inbox id, on a
+link by `reply_to` — to a transient row of its own request, only when the
+sender is the household it asked, its identity key derives to its id and
+the event is a media chunk or the address probe; the unchanged §24.11 chain
+then checks timestamp, signature, replay, decrypt, ban and gates. A wrong
+routing field opens nothing (another request, another key). Forward secrecy:
+the holder's ephemeral is fresh per request; the reader's key lives at most
+15 min after its last request to that holder. Bounds: 256 reader keys (one per holder, renewed by each
+request — so its address stays the same and stays proven), 512 holder
+keys (one per requester), each for 15 min after its last request; a full table refuses a new key (the fetch keeps the mesh
+route), it never evicts a live one.
+
+```mermaid
+sequenceDiagram
+    participant C as c (reader)
+    participant B as b (relay, not a member)
+    participant D as d (holder)
+    Note over C,D: c and d are members of one space and hold no row for each other
+    C->>B: SPACE_ROUTED{FEDERATION_RTC_OFFER} (sealed to d, origin-signed)
+    B->>D: forwards the ciphertext
+    D->>B: SPACE_ROUTED{FEDERATION_RTC_ANSWER / ICE}
+    B->>C: forwards the ciphertext
+    Note over C,D: DataChannel up (DTLS fingerprints rode the signed seals)
+    C->>D: one-hop SPACE_ROUTED{SPACE_MEDIA_WANTED + reply_key + web_address}
+    D-->>C: fed-media-v1 frames under HKDF(X25519(d_eph, reply_key))
+    Note over C: transient row of its own request, then the unchanged §24.11 chain
+```
+
+The one-hop shortcut is taken once a route to the household was
+discovered (its ephemeral key seals the envelope): a route cooldown on the
+mesh also holds back the link's first envelope.
+
+**Replay.** Every routed leg to a v_98 target carries `sealed.sent_at`,
+bound into the AEAD (a relay can neither change nor strip it): the target
+refuses one more than 300 s off (a host hop sealed to the static key: the
+relay window, it may wait in a GFS queue), requires it on a direct link,
+and claims each forward leg once in the durable §24.11 replay cache (25 h)
+after its gates passed.
+
+**Cost.** Per file: the link's setup is ~3–6 routed envelopes (offer,
+answer, a few candidates; ~2 KiB each, multiplied by the mesh path length)
+once per link; the request carries ~0.1 KiB more (the reply key); each
+answer frame ~0.2 KiB more (three routing fields); one X25519 + HKDF per
+request on each side. The file's bytes then travel once, household to
+household — instead of base64 JSON chunks at the routed chunk size through
+every relay on the path. Example: a 200 MiB file over a 3-hop mesh route
+was ≈ 3 × 267 MiB of relay traffic (base64); directly it is 200 MiB once.
+No new state but bounded in-memory tables; no migration.
+
+**Off.** `[federation] webrtc = false` skips the link (no offer, no answer);
+the web address and then the mesh route carry the answer.
 
 ### Files in pieces (`sm1p`)
 

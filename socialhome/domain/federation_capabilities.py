@@ -1694,7 +1694,21 @@ from __future__ import annotations
 #:   (``MIN_FOR_DIRECT_PIECES``: a ``piece`` request on
 #:   ``SPACE_MEDIA_WANTED``, the sealed piece + its proof back as
 #:   ``SPACE_MEDIA_BLOB`` chunks); an older holder is not asked for one.
-OURS: int = 97
+#: * **v_98** (2026-11-29) — **direct links without a seat** (owner-approved
+#:   design D2 2026-11-29, ``docs/protocol/media.md``): two member households
+#:   of a space that reach each other only over the mesh (no row for each
+#:   other) may hold a direct link. No row, no new event type: the RTC
+#:   offer / answer / ICE travel as ordinary ``SPACE_ROUTED`` inners (sealed
+#:   to the target's ephemeral key, origin-signed), and the link carries
+#:   only one-hop ``SPACE_ROUTED`` envelopes (``[origin, target]``). Every
+#:   routed leg to a v_98 target carries ``sent_at`` bound into its AEAD
+#:   (±300 s, the replay fix).
+#:   Answers to a direct file request are sealed under a per-request reply
+#:   key (``reply_key_suite``) when the holder holds no row for the reader.
+#:   **Fallback**: a household below v_98 (by its mesh claim) is never
+#:   dialled; its files keep the mesh route. Space-scoped. Labelled "Files
+#:   directly between unpaired space members".
+OURS: int = 98
 
 
 class FederationCapability:
@@ -2457,6 +2471,18 @@ class FederationCapability:
     #: ``SPACE_MEDIA_BLOB`` chunks over the direct link). Below it the
     #: requester takes the pieces from the GFS cache / v_83.
     MIN_FOR_DIRECT_PIECES = 97
+    #: v_98 (owner 2026-11-29) — a direct link between two member
+    #: households we hold no row for each other: RTC signalling as routed
+    #: inners, one-hop ``SPACE_ROUTED`` on the link, a per-request reply key
+    #: for direct file answers. Judged by the mesh claim
+    #: (:meth:`FederationService.space_member_supports`); below it a
+    #: household is never dialled.
+    MIN_FOR_MESH_DIRECT = 98
+    #: v_98 (owner 2026-11-29, the replay fix) — every routed leg names when
+    #: its origin sealed it (``sealed.sent_at``, bound into the AAD); the
+    #: target refuses one outside ±300 s and remembers the route ids it
+    #: took. Sent only to a target at v_98 (an older one would fail the tag).
+    MIN_FOR_ROUTED_SENT_AT = 98
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
     # here. Capability exchange happens *after* pairing completes, so
@@ -2831,6 +2857,10 @@ CAPABILITY_FEATURES: list[tuple[int, str]] = [
         FederationCapability.MIN_FOR_SPACE_ITEMS,
         "Space content travels as one space item",
     ),
+    (
+        FederationCapability.MIN_FOR_MESH_DIRECT,
+        "Files directly between unpaired space members",
+    ),
 ]
 
 
@@ -3034,6 +3064,8 @@ CAPABILITY_FEATURE_KEYS: dict[str, str] = {
     "Choose how far your moments go": "moment_reach",
     # MIN_FOR_SPACE_ITEMS
     "Space content travels as one space item": "space_items",
+    # MIN_FOR_MESH_DIRECT
+    "Files directly between unpaired space members": "mesh_direct",
 }
 
 
@@ -3174,6 +3206,9 @@ SPACE_SCOPED_MIN_VERSIONS: frozenset[int] = frozenset(
         # legacy event, one release window long; it cannot read a GFS
         # space's items on its channel.
         FederationCapability.MIN_FOR_SPACE_ITEMS,
+        # A behind member household is never dialled without a row: a file
+        # it holds keeps the mesh route, never a direct link.
+        FederationCapability.MIN_FOR_MESH_DIRECT,
     }
 )
 
