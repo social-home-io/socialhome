@@ -152,6 +152,14 @@ class _LinkedFederationService:
     ) -> bool:
         return await self.peer_supports(instance_id, min_version=min_version)
 
+    async def claim_routed(self, origin: str, route_id: str) -> bool:
+        key = (origin, route_id)
+        claimed = self.__dict__.setdefault("claimed", set())
+        if key in claimed:
+            return False
+        claimed.add(key)
+        return True
+
     async def send_event(
         self,
         *,
@@ -4342,8 +4350,8 @@ async def test_a_direct_link_requires_a_sent_at():
 
 
 async def test_a_forward_leg_is_taken_once_even_past_the_relay_dedup(monkeypatch):
-    """The relay-side dedup forgets a route id after 60 s; the target keeps
-    the ones it took for the whole sent_at window, so a replay is dropped."""
+    """The relay-side dedup forgets a route id after 60 s; the target claims
+    the ones it took in the durable replay cache, so a replay is dropped."""
     n = _fresh_pair()
     a, c = n["a"], n["c"]
     frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
@@ -4351,15 +4359,6 @@ async def test_a_forward_leg_is_taken_once_even_past_the_relay_dedup(monkeypatch
     c.handler._seen_routes.clear()  # the 60 s relay dedup ran out
     assert await c.handler.receive_direct(a.instance_id, frame)
     assert len(c.dispatched) == 1
-
-
-def test_the_target_remembers_route_ids_for_the_whole_window():
-    assert routed_envelope_mod._ACCEPTED_ROUTE_TTL_S >= (
-        2 * routed_envelope_mod.TIMESTAMP_SKEW_SECONDS
-    )
-    assert routed_envelope_mod._ACCEPTED_ROUTE_TTL_S > (
-        routed_crypto.DEFAULT_TARGET_EPH_TTL_S
-    )
 
 
 async def test_a_reply_leg_carries_and_checks_a_sent_at(monkeypatch):
@@ -4383,3 +4382,57 @@ async def test_a_reply_leg_carries_and_checks_a_sent_at(monkeypatch):
     )
     assert await a.handler.receive_direct(c.instance_id, back)
     assert [e.payload.get("ok") for e in a.dispatched] == [True]
+
+
+# ── Fable review round 1 (steps 1 + 2) ──────────────────────────────
+
+
+async def test_i1_a_host_hop_sealed_to_our_static_key_takes_the_relay_window():
+    """A host hop's last leg may wait in a GFS queue for a day: its
+    sent_at is judged by the relay window, an ephemeral seal by ±300 s."""
+    n = _fresh_pair()
+    c = n["c"]
+    hour_old = {"sent_at": str(int(time.time()) - 3600)}
+    origin = n["a"].instance_id
+    assert await c.handler._fresh(
+        hour_old, origin=origin, route_id="r", direct=False, static=True
+    )
+    assert not await c.handler._fresh(
+        hour_old, origin=origin, route_id="r", direct=False, static=False
+    )
+    day_old = {"sent_at": str(int(time.time()) - 2 * 86400)}
+    assert not await c.handler._fresh(
+        day_old, origin=origin, route_id="r", direct=False, static=True
+    )
+
+
+async def test_i2_a_static_seal_without_sent_at_from_a_v98_origin_is_refused():
+    n = _fresh_pair()
+    c = n["c"]
+    origin = n["a"].instance_id
+    assert not await c.handler._fresh(
+        {}, origin=origin, route_id="r", direct=False, static=True
+    )
+    c.fed.default_peer_version = FederationCapability.MIN_FOR_ROUTED_SENT_AT - 1
+    # An origin below v_98 seals none: its legacy window.
+    assert await c.handler._fresh(
+        {}, origin=origin, route_id="r", direct=False, static=True
+    )
+    assert not await c.handler._fresh(
+        {}, origin=origin, route_id="r", direct=True, static=False
+    )
+
+
+async def test_i3_a_replay_is_claimed_only_after_the_gates_passed():
+    """A forward leg the post-decrypt gates refuse is never recorded, so a
+    flood of refused envelopes can't push anything out of the cache."""
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+
+    async def refuse(ctx):
+        raise ValueError("gated")
+
+    c.fed.gate_steps = [refuse]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    await c.handler.receive_direct(a.instance_id, frame)
+    assert c.dispatched == [] and not c.fed.__dict__.get("claimed")

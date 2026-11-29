@@ -112,7 +112,6 @@ from ..domain.gfs_space_media import (
 )
 from ..domain.media_chunking import HTTPS_CHUNK_BYTES, split_into_chunks
 from ..federation.host_equivalence import acting_hosts
-from ..federation.web_address import WEB_ADDRESS_FIELD
 from ..moment_public_media import MAX_BLOB_BYTES, is_blob_id
 from .inbound_media_store import media_file_path, parse_chunk_meta, remove_quietly
 
@@ -230,9 +229,11 @@ class _Federation(Protocol):
         space_id: str | None = None,
     ) -> _Result: ...
 
-    async def own_web_address(self, instance_id: str) -> str | None: ...
+    async def direct_request_fields(self, holder: str) -> dict: ...
 
     async def note_web_address(self, instance_id: str, url: object) -> bool: ...
+
+    async def note_reply_key(self, requester: str, field: object) -> bool: ...
 
 
 class _Charge(Protocol):
@@ -481,8 +482,9 @@ class SpaceMediaDirect:
                 ref.local_name,
                 holder,
             )
-        address = await self._fed.own_web_address(holder)
-        return linked, ({WEB_ADDRESS_FIELD: address} if address else {})
+        # Decision C / v_98 (one path, two key sources): our web address
+        # for a seat; for a holder we hold no row for, a reply key too.
+        return linked, await self._fed.direct_request_fields(holder)
 
     async def _from(self, holder: str, ref: SpaceMediaRef, path: pathlib.Path) -> bool:
         if self._skipped(holder, ref):
@@ -783,6 +785,16 @@ class SpaceMediaDirect:
             await self._fed.note_web_address(requester, url)
         except Exception:
             log.info("web address of %s not kept", requester, exc_info=True)
+
+    async def note_reply_key(self, requester: str, field: object) -> None:
+        """v_98 — keep the reply key *requester* (a member household we
+        hold no row for) sent in its request: its direct answer is sealed
+        under it (the federation service keeps it, bounded). Never
+        raises."""
+        try:
+            await self._fed.note_reply_key(requester, field)
+        except Exception:
+            log.info("reply key of %s not kept", requester, exc_info=True)
 
     def serve_piece(
         self, requester: str, space_id: str, piece: object, *, charge: _Charge

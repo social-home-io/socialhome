@@ -77,8 +77,10 @@ class _Fed:
         self.opened.append(instance_id)
         return instance_id in self.links
 
-    async def own_web_address(self, instance_id):
-        return self.address
+    async def direct_request_fields(self, holder):
+        # Decision C (a seat): our web address; a rowless holder's reply
+        # key is FederationService's (tested there).
+        return {"web_address": self.address} if self.address else {}
 
     async def note_web_address(self, instance_id, url):
         self.noted.append((instance_id, url))

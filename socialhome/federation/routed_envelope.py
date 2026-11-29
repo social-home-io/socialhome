@@ -109,6 +109,7 @@ from ..domain.relay_media_frame import relay_event_payload_limit
 from ..hardening import DEFAULT_JSON_MAX_BYTES
 from . import routed_crypto
 from .inbound_validator import (
+    RELAY_TIMESTAMP_SKEW_SECONDS,
     TIMESTAMP_SKEW_SECONDS,
     InboundContext,
     make_check_peer_class,
@@ -277,20 +278,6 @@ def one_hop_frame(
     }
 
 
-#: How long a target remembers a forward-leg ``route_id`` it unwrapped (v_98,
-#: the replay fix): twice the ``sent_at`` skew (an envelope may be early or
-#: late by that much) plus a margin — and never shorter than the target
-#: ephemeral key lives, so an envelope from an origin below v_98 (no
-#: ``sent_at``) can't be replayed while it still opens either.
-_ACCEPTED_ROUTE_TTL_S: float = max(
-    2 * TIMESTAMP_SKEW_SECONDS + 60.0, routed_crypto.DEFAULT_TARGET_EPH_TTL_S + 60.0
-)
-
-#: At most this many remembered route ids (only ones that unwrapped — an
-#: origin-signed envelope sealed to us — so junk never fills it).
-_MAX_ACCEPTED_ROUTES: int = 20_000
-
-
 def _b64_len(n: int) -> int:
     """Characters of *n* bytes as unpadded base64url."""
     return -(-n * 4 // 3)
@@ -405,7 +392,6 @@ class SpaceRoutedHandler:
     """Wraps + unwraps :data:`FederationEventType.SPACE_ROUTED`."""
 
     __slots__ = (
-        "_accepted_routes",
         "_deferred_retransmits",
         "_dispatcher",
         "_eph_ttl_s",
@@ -455,11 +441,6 @@ class SpaceRoutedHandler:
         #: :data:`_SEEN_NACKS_TTL_S` (≥ the pending window), same cap as
         #: ``_seen_routes``.
         self._seen_nacks: dict[str, float] = {}
-        #: v_98 (the replay fix) — target-side: forward-leg ``route_id`` →
-        #: monotonic expiry of every envelope we unwrapped (origin-signed,
-        #: sealed to us, fresh), :data:`_ACCEPTED_ROUTE_TTL_S`, capped at
-        #: :data:`_MAX_ACCEPTED_ROUTES`. A second copy is dropped.
-        self._accepted_routes: dict[str, float] = {}
         #: Origin-side: ``route_id`` →
         #: ``(origin_eph_priv_b64, origin_eph_pub_b64, expires_at)``.
         #: Set on ``send_routed``; consumed on the matching
@@ -987,24 +968,44 @@ class SpaceRoutedHandler:
             fresh = False
         return int(time.time()) if fresh else None
 
-    def _fresh(self, sealed: dict, *, route_id: str, require: bool) -> bool:
+    async def _fresh(
+        self,
+        sealed: dict,
+        *,
+        origin: str,
+        route_id: str,
+        direct: bool,
+        static: bool = False,
+    ) -> bool:
         """Whether an unwrapped leg's ``sent_at`` (bound into its tag) is
-        within :data:`TIMESTAMP_SKEW_SECONDS` of now — the §24.11 window. One
-        with none is an origin below v_98 (its legacy window), taken unless
-        *require* (a direct link without a row: its far end is at v_98 by
-        the gate)."""
+        within the §24.11 window of now: :data:`TIMESTAMP_SKEW_SECONDS` for a
+        leg sealed to an ephemeral key (it opens only while that lives), the
+        relay window (:data:`RELAY_TIMESTAMP_SKEW_SECONDS`) for a host hop
+        sealed to our static key — its last leg may wait in a GFS queue for
+        a day, as any relayed envelope. One with none is an origin below
+        v_98 (its legacy window), taken unless it came over a direct link
+        (*direct*: its far end is at v_98 by the gate) or it is sealed to
+        our static key by an origin at v_98 (Fable I2: such an envelope
+        would otherwise be replayable for ever)."""
         try:
             sent_at = routed_crypto.sealed_sent_at(sealed)
         except ValueError:
             return False  # the tag already failed on it; never reached
         if sent_at is None:
+            require = direct or (
+                static
+                and await self._federation.space_member_supports(
+                    origin, min_version=FederationCapability.MIN_FOR_ROUTED_SENT_AT
+                )
+            )
             if require:
                 log.info(
-                    "SPACE_ROUTED route_id=%s: no sent_at on a direct link; dropping",
+                    "SPACE_ROUTED route_id=%s: no sent_at where one is due; dropping",
                     route_id[:8],
                 )
             return not require
-        if abs(time.time() - sent_at) > TIMESTAMP_SKEW_SECONDS:
+        window = RELAY_TIMESTAMP_SKEW_SECONDS if static else TIMESTAMP_SKEW_SECONDS
+        if abs(time.time() - sent_at) > window:
             log.warning(
                 "SPACE_ROUTED route_id=%s: sent_at %ds off our clock; dropping"
                 " (stale or replayed)",
@@ -1272,6 +1273,7 @@ class SpaceRoutedHandler:
                 )
                 return
             target_priv = self._target_eph_lookup(target_pub)
+            static = False
             if (
                 target_priv is None
                 and self._host_hop is not None
@@ -1282,6 +1284,7 @@ class SpaceRoutedHandler:
                 # v_89 host hop: sealed to our static key-wrap key (the key
                 # our card names), not to a discovered ephemeral.
                 target_priv = self._host_hop.static_target_priv(target_pub)
+                static = target_priv is not None
             if (
                 target_priv is None
                 and self._host_hop is not None
@@ -1348,17 +1351,14 @@ class SpaceRoutedHandler:
                     body_suite,
                 )
                 return
-            if not self._fresh(sealed, route_id=route_id, require=direct):
+            if not await self._fresh(
+                sealed,
+                origin=path[0],
+                route_id=route_id,
+                direct=direct,
+                static=static,
+            ):
                 return
-            if route_id in self._accepted_routes:
-                # v_98, the replay fix: a forward leg we unwrapped already —
-                # resent by a relay or the link, never dispatched twice.
-                log.warning(
-                    "SPACE_ROUTED route_id=%s: already taken; dropping (replay)",
-                    route_id[:8],
-                )
-                return
-            self._accepted_routes[route_id] = now + _ACCEPTED_ROUTE_TTL_S
             inner_space = inner_payload.get("space_id")
             if event.space_id and inner_space and inner_space != event.space_id:
                 # v_89 — the routing space_id is not under the origin's
@@ -1395,6 +1395,15 @@ class SpaceRoutedHandler:
                 routed_route_id=route_id,
             )
             if await self._inner_event_allowed(synth):
+                # v_98, the replay fix: a forward leg is taken once, in the
+                # durable §24.11 replay cache (25 h, kept over a restart) —
+                # recorded only once its gates passed (Fable I3).
+                if not await self._federation.claim_routed(path[0], route_id):
+                    log.warning(
+                        "SPACE_ROUTED route_id=%s: already taken; dropping (replay)",
+                        route_id[:8],
+                    )
+                    return
                 await self._dispatcher(synth)
             return
 
@@ -1436,7 +1445,9 @@ class SpaceRoutedHandler:
                 route_id[:8],
             )
             return
-        if not self._fresh(sealed, route_id=route_id, require=direct):
+        if not await self._fresh(
+            sealed, origin=path[0], route_id=route_id, direct=direct
+        ):
             return
         origin = path[0]
         synth = FederationEvent(
@@ -2434,12 +2445,6 @@ class SpaceRoutedHandler:
             self._seen_nacks = cap_by_expiry(
                 {k: v for k, v in self._seen_nacks.items() if v > now},
                 key=lambda kv: kv[1],
-            )
-        if self._accepted_routes:
-            self._accepted_routes = cap_by_expiry(
-                {k: v for k, v in self._accepted_routes.items() if v > now},
-                key=lambda kv: kv[1],
-                cap=_MAX_ACCEPTED_ROUTES,
             )
         self._prune_eph_state(now)
 

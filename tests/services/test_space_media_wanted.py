@@ -175,8 +175,10 @@ class _Fed:
     async def reaches_host_directly(self, space_id):
         return self.direct
 
-    async def own_web_address(self, instance_id):
-        return self.address
+    async def direct_request_fields(self, holder):
+        # Decision C (a seat): our web address; a rowless holder's reply
+        # key is FederationService's (tested there).
+        return {"web_address": self.address} if self.address else {}
 
     async def space_member_supports(self, instance_id, *, min_version):
         return self.versions.get(instance_id, 0) >= min_version
@@ -1598,6 +1600,8 @@ class _LinkFed:
         self.chunks: list[tuple[str, dict, bytes]] = []
         self.declines: list[tuple[str, dict]] = []
         self.addresses: list[tuple[str, object]] = []
+        self.noted: list[tuple] = []
+        self.addresses_at_key: list[tuple[str, object]] = []
 
     def media_chunk_bytes(self, instance_id, *, file_size_bytes):
         return 1 << 20
@@ -1607,6 +1611,11 @@ class _LinkFed:
 
     async def note_web_address(self, instance_id, url):
         self.addresses.append((instance_id, url))
+        return True
+
+    async def note_reply_key(self, requester, field):
+        self.noted.append(("reply_key", requester, field))
+        self.addresses_at_key = list(self.addresses)
         return True
 
     async def send_media_direct(
@@ -1796,6 +1805,29 @@ async def test_a_requesters_web_address_is_noted_only_once_its_seat_is_proven(
     await p.handle(event)
     stranger = replace(event, from_instance="stranger")
     await p.handle(stranger)
+    assert fed.addresses == [("req", url)]
+
+
+@pytest.mark.security
+async def test_a_requesters_reply_key_is_noted_after_the_seat_gate_before_its_address(
+    tmp_path,
+):
+    """v_98 — the reply key of a household we hold no row for rides the
+    sealed request; it is handed on only after the seat gate, and before
+    the address (one is kept for such a household only beside its key)."""
+    p, _outbox = _provider(tmp_path, {})
+    d, fed, _finder = _holder(tmp_path)
+    p.attach_pieces(d)
+    key = {"suite": "x25519-hkdf-sha256-v1", "pk": "k", "inbox": "a" * 32}
+    url = "https://req.example.org/federation/inbox/" + "a" * 32
+    event = _event([{"item": "p1", "name": _sc("a")}])
+    event = replace(
+        event, payload={**event.payload, "reply_key": key, "web_address": url}
+    )
+    await p.handle(event)
+    await p.handle(replace(event, from_instance="stranger"))
+    assert [n for n in fed.noted if n[0] == "reply_key"] == [("reply_key", "req", key)]
+    assert fed.addresses_at_key == []
     assert fed.addresses == [("req", url)]
 
 

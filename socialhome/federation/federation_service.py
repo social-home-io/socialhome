@@ -217,8 +217,15 @@ from .relay_event_body import (
     unpack_event_body,
 )
 from .relay_pacer import RelayPacer
+from .reply_keys import (
+    REPLY_KEY_FIELD,
+    AnswerKey,
+    ReplyKeys,
+    UnsupportedReplyKeySuite,
+)
 from .routed_envelope import is_one_hop, one_hop_frame
 from .web_address import (
+    WEB_ADDRESS_FIELD,
     WEB_RECEIPT_FIELD,
     WebAddresses,
     canonical_web_address,
@@ -578,6 +585,7 @@ class FederationService:
         "_relay_accepted_at",
         "_relay_pacer",
         "_replay_cache",
+        "_reply_keys",
         "_route_service",
         "_routed_handler",
         "_rtc_inbound_pipeline",
@@ -671,6 +679,9 @@ class FederationService:
         #: Web addresses seats announced for themselves in a request
         #: (owner 2026-11-28, decision C) — in memory, guarded.
         self._web_addresses = WebAddresses()
+        #: v_98 — per-request reply keys of direct answers to / from a
+        #: member household we hold no row for (:mod:`.reply_keys`).
+        self._reply_keys = ReplyKeys(key_manager)
         #: I4 — the relay leg of direct exchanges, paced to the GFS budget.
         self._relay_pacer = RelayPacer()
         #: This household's own federation inbox base (the platform's
@@ -886,6 +897,7 @@ class FederationService:
                 lookup_step=make_lookup_instance(
                     repo=self._federation_repo,
                     lookup_fn=self._lookup_inbox,
+                    fallback=self._reply_key_instance,
                 ),
             )
         )
@@ -909,6 +921,23 @@ class FederationService:
             return _InboxInstance(half, staged=True)
         return await _lookup_by_inbox_id(repo, inbox_id)
 
+    def _reply_key_instance(self, ctx: InboundContext) -> _InboxInstance | None:
+        """v_98 — an inbox id we hold no row for: the transient row of a
+        direct answer under the reply key of a request we made with that
+        inbox id (:meth:`~.reply_keys.ReplyKeys.instance_for`)."""
+        inst = self._reply_keys.instance_for(ctx.inbox_id or "", ctx.envelope)
+        return _InboxInstance(inst) if inst is not None else None
+
+    def _reply_key_frame_instance(self, ctx: InboundContext) -> _InboxInstance | None:
+        """v_98 — a frame on a link to a household we hold no row for: the
+        transient row of the request it names (``reply_to``), when that
+        request was made to that household."""
+        inbox = self._reply_keys.inbox_for_frame(ctx.instance_id or "", ctx.envelope)
+        if inbox is None:
+            return None
+        inst = self._reply_keys.instance_for(inbox, ctx.envelope)
+        return _InboxInstance(inst) if inst is not None else None
+
     def _build_media_https_pipeline(self):
         """The §24.11 inbox pipeline for a binary media body on the inbox.
 
@@ -922,6 +951,7 @@ class FederationService:
             lookup_step=make_lookup_instance(
                 repo=self._federation_repo,
                 lookup_fn=_lookup_by_inbox_id,
+                fallback=self._reply_key_instance,
             ),
         )
         steps.insert(1, make_check_event_types(MEDIA_HTTPS_EVENT_TYPES))
@@ -996,6 +1026,7 @@ class FederationService:
                 lookup_step=make_lookup_instance_by_id(
                     repo=self._federation_repo,
                     unpaired_recently=self._unpaired_recently,
+                    fallback=self._reply_key_frame_instance,
                     # The relay, a mailbox and a DataChannel know the sender
                     # by its id: an approved pairing kept beside its seat
                     # is found there too (GFS-reach pairings have no inbox).
@@ -2329,6 +2360,17 @@ class FederationService:
         return self._own_identity_pk
 
     # ─── Lifecycle ────────────────────────────────────────────────────────
+
+    async def claim_routed(self, origin: str, route_id: str) -> bool:
+        """v_98, the replay fix — whether the forward leg *route_id* from
+        *origin* is new to us; recorded in the durable §24.11 replay cache
+        (the window that covers a relay queue, kept over a restart) so a
+        second copy is refused. ``True`` the first time only."""
+        key = f"routed:{route_id}"
+        if self._replay_cache.seen(key, from_instance=origin, now=datetime.now(UTC)):
+            return False
+        await self._federation_repo.insert_replay_id(key)
+        return True
 
     async def warm_replay_cache(self) -> None:
         """Load recent replay-cache entries from the DB into memory.
@@ -3880,6 +3922,25 @@ class FederationService:
             )
             if result is not None:
                 return result
+        elif (
+            instance is None
+            and self._transport is not None
+            and (rowless := await self._answer_instance(to_instance_id)) is not None
+        ):
+            # v_98 — a member household we hold no row for that asked us
+            # for this file with a reply key: the link or its web address
+            # first, the mesh route (below) only when neither takes it.
+            result = await self._send_media_direct(
+                self._transport,
+                instance=rowless[0],
+                event_type=event_type,
+                payload=payload,
+                raw_chunk=raw_chunk,
+                space_id=space_id,
+                answer=rowless[1],
+            )
+            if result is not None and result.ok:
+                return result
 
         if (
             instance is not None
@@ -3950,7 +4011,15 @@ class FederationService:
         if transport is None:
             return None
         instance = await self._federation_repo.get_instance(to_instance_id)
-        if instance is None or instance.status is not PairingStatus.CONFIRMED:
+        answer: AnswerKey | None = None
+        if instance is None:
+            # v_98 — a member household we hold no row for: under the reply
+            # key its request carried, on the same legs.
+            rowless = await self._answer_instance(to_instance_id)
+            if rowless is None:
+                return None
+            instance, answer = rowless
+        elif instance.status is not PairingStatus.CONFIRMED:
             return None
         if transport.is_media_ready(to_instance_id):
             # A full buffer drains within the wait, or the chunk goes on to
@@ -3964,6 +4033,7 @@ class FederationService:
             raw_chunk=raw_chunk,
             space_id=space_id,
             relay_wait_s=relay_wait_s,
+            answer=answer,
         )
         if result is None or not result.ok:
             return None
@@ -3983,6 +4053,109 @@ class FederationService:
         """This household's federation inbox base (the platform adapter's
         ``get_federation_base``)."""
         self._web_base = get_base
+
+    async def direct_request_fields(self, holder: str) -> dict:
+        """What a direct file request to *holder* carries beyond the ask
+        (owner 2026-11-29, one path, two key sources): to a household we
+        hold a row for, our web address when it is a seat (decision C); to
+        a member household we hold NO row for and that is at v_98 (by its
+        mesh claim), a fresh reply key (``reply_key``) its answer is sealed
+        under, and our web address for that request (``<base>/<inbox>``).
+        ``{}`` when there is nothing to add. Never raises."""
+        try:
+            row = await self._federation_repo.get_instance(
+                holder, include_unpairing=True
+            )
+            if row is not None:
+                address = await self.own_web_address(holder)
+                return {WEB_ADDRESS_FIELD: address} if address else {}
+            if not await self.space_member_supports(
+                holder, min_version=FederationCapability.MIN_FOR_MESH_DIRECT
+            ):
+                return {}
+            field = self._reply_keys.mint(holder)
+            if field is None:
+                log.info("direct request to %s: reply keys full — none", holder)
+                return {}
+            out: dict = {REPLY_KEY_FIELD: field}
+            address = await self._web_address_for_inbox(field["inbox"])
+            if address:
+                out[WEB_ADDRESS_FIELD] = address
+            return out
+        except Exception:
+            log.info("direct request fields for %s: none", holder, exc_info=True)
+            return {}
+
+    async def _web_address_for_inbox(self, inbox_id: str) -> str | None:
+        """Our web address for *inbox_id* when it is a public https one
+        (:func:`~socialhome.federation.web_address.check_web_address`)."""
+        if self._web_base is None:
+            return None
+        base = await self._web_base()
+        if not base:
+            return None
+        try:
+            return check_web_address(
+                canonical_web_address(f"{base.rstrip('/')}/{inbox_id}")
+            )
+        except ValueError:
+            return None  # a LAN / http address: nothing is announced
+
+    async def note_reply_key(self, requester: str, field: object) -> bool:
+        """Keep the reply key a member household we hold no row for sent in
+        a direct request that came from it (routed, origin-signed): its
+        answer is sealed under it (:meth:`send_media_direct`). A household
+        we hold a row for answers under its pair key — its field is
+        ignored. Never raises."""
+        if field is None:
+            return False
+        try:
+            if (
+                await self._federation_repo.get_instance(
+                    requester, include_unpairing=True
+                )
+                is not None
+            ):
+                return False
+            return self._reply_keys.note(requester, field) is not None
+        except UnsupportedReplyKeySuite as exc:
+            log.info("reply key of %s refused: %s", requester, exc)
+        except Exception:
+            log.info("reply key of %s not kept", requester, exc_info=True)
+        return False
+
+    async def _answer_instance(
+        self, requester: str
+    ) -> tuple[RemoteInstance, AnswerKey] | None:
+        """v_98 — the transient row a direct answer to *requester* (a
+        member household we hold no row for) is sealed and sent under: its
+        reply key as the session key, our side of the request. ``None``
+        without a live reply key."""
+        if (
+            await self._federation_repo.get_instance(requester, include_unpairing=True)
+            is not None
+        ):
+            return None
+        answer = self._reply_keys.answer_key(requester)
+        if answer is None:
+            return None
+        wrapped = self._key_manager.encrypt(answer.key)
+        return (
+            RemoteInstance(
+                id=requester,
+                display_name="",
+                remote_identity_pk="",
+                key_self_to_remote=wrapped,
+                key_remote_to_self=wrapped,
+                remote_inbox_url="",
+                local_inbox_id=answer.inbox,
+                source=InstanceSource.SPACE_SESSION,
+                proto_version=FederationCapability.MIN_FOR_MESH_DIRECT,
+                sig_suite=self._encoder.sig_suite,
+                share_home=False,
+            ),
+            answer,
+        )
 
     async def own_web_address(self, instance_id: str) -> str | None:
         """The web address this household announces to *instance_id* in a
@@ -4018,6 +4191,10 @@ class FederationService:
             return False
         try:
             inst = await self._confirmed_seat(instance_id)
+            if inst is None and self._reply_keys.answer_key(instance_id) is not None:
+                # v_98 — a member household we hold no row for that sent a
+                # reply key with this request (:meth:`note_reply_key`).
+                return self._web_addresses.note(instance_id, url)
         except Exception:
             log.info("web address of %s not kept", instance_id, exc_info=True)
             return False
@@ -4046,19 +4223,35 @@ class FederationService:
         raw_chunk: bytes,
         space_id: str | None,
         relay_wait_s: float | None = None,
+        answer: AnswerKey | None = None,
     ) -> DeliveryResult | None:
         """Legs 1 and 2 of :meth:`send_media_chunk` for a CONFIRMED peer:
         the media channel, then the binary inbox body. ``None`` when
-        neither applies or lands (the caller sends the JSON chunk)."""
+        neither applies or lands (the caller sends the JSON chunk).
+
+        ``answer`` (v_98): *instance* is the transient row of a member
+        household we hold no row for (:meth:`_answer_instance`) — the same
+        legs and frame under its reply key, the answer naming the request
+        (:meth:`~.reply_keys.ReplyKeys.routing_fields`); never the GFS
+        relay (it has none) and never an inbox URL (it has none)."""
+        extra = (
+            self._reply_keys.routing_fields(answer, self._own_identity_pk)
+            if answer is not None
+            else None
+        )
         if (
             transport.is_media_ready(instance.id)
             # A chunk sized for the inbox (the channel is below the floor,
             # see ``media_chunking``) is never tried as a frame it can't
             # carry — it goes straight over HTTPS.
             and fits_channel(len(raw_chunk), self._media_channel_limit(instance.id))
-            and await self.peer_supports(
-                instance.id,
-                min_version=FederationCapability.MIN_FOR_MEDIA_CHANNEL,
+            and (
+                # A reply key comes only from a household at v_98.
+                answer is not None
+                or await self.peer_supports(
+                    instance.id,
+                    min_version=FederationCapability.MIN_FOR_MEDIA_CHANNEL,
+                )
             )
         ):
             result = await self._send_media_binary(
@@ -4069,6 +4262,7 @@ class FederationService:
                 raw_chunk=raw_chunk,
                 space_id=space_id,
                 via_https=False,
+                extra_header=extra,
             )
             if result is not None:
                 return result
@@ -4089,16 +4283,21 @@ class FederationService:
             announced
             and self._media_https_backoff.allows(instance.id)
             and len(raw_chunk) <= HTTPS_CHUNK_BYTES
-            and await self.peer_supports(
-                instance.id,
-                min_version=FederationCapability.MIN_FOR_MEDIA_HTTPS,
+            and (
+                answer is not None
+                or await self.peer_supports(
+                    instance.id,
+                    min_version=FederationCapability.MIN_FOR_MEDIA_HTTPS,
+                )
             )
             # Round 6: no media byte before the address proved the
             # household — one small probe, shared by every chunk meanwhile.
             and await self._web_addresses.ensure_proven(
                 instance.id,
                 announced,
-                lambda: self._probe_web_address(transport, instance, announced),
+                lambda: self._probe_web_address(
+                    transport, instance, announced, extra_header=extra
+                ),
             )
         ):
             result = await self._send_media_binary(
@@ -4110,9 +4309,12 @@ class FederationService:
                 space_id=space_id,
                 via_https=True,
                 web_address=announced,
+                extra_header=extra,
             )
             if result is not None:
                 return result
+        if answer is not None:
+            return None  # no relay, no inbox URL: the mesh route (caller)
         if (
             instance.source is InstanceSource.SPACE_SESSION
             and len(raw_chunk) <= HTTPS_CHUNK_BYTES
@@ -4276,6 +4478,8 @@ class FederationService:
         transport: FederationTransport,
         instance: RemoteInstance,
         address: str,
+        *,
+        extra_header: dict | None = None,
     ) -> bool | None:
         """Whether *address* proves it is *instance*'s inbox (round 6): POST
         it one ordinary sealed ``INSTANCE_CAPABILITIES_UPDATED`` envelope
@@ -4309,6 +4513,9 @@ class FederationService:
         )
         if envelope is None:
             return None
+        if extra_header:
+            # v_98 — under a reply key: which request (unsigned routing).
+            envelope = {**envelope, **extra_header}
         answer = await transport.send_web_probe(
             instance=instance, envelope_dict=envelope, web_address=address
         )
@@ -4327,6 +4534,7 @@ class FederationService:
         space_id: str | None,
         via_https: bool,
         web_address: str | None = None,
+        extra_header: dict | None = None,
     ) -> DeliveryResult | None:
         """Build + sign the media envelope and ship it as one binary frame,
         on the media channel or (``via_https``) to the peer's inbox URL.
@@ -4357,6 +4565,9 @@ class FederationService:
             raw_chunk=raw_chunk,
             space_id=space_id,
         )
+        if extra_header:
+            # v_98 — under a reply key: which request (unsigned routing).
+            header = {**header, **extra_header}
         if via_https:
             answer = await transport.send_media_https(
                 instance=instance,
@@ -5892,9 +6103,6 @@ class FederationService:
         leg sets it.
         """
         if not transport:
-            # A live frame on a seat's link keeps it from the idle close
-            # (N4), as a media frame does.
-            self.touch_seat_link(instance_id)
             if (
                 self._routed_handler is not None
                 and await self._federation_repo.get_instance(
@@ -5910,8 +6118,18 @@ class FederationService:
                     frame = _loads(raw_body)
                 except ValueError:
                     frame = None
-                await self._routed_handler.receive_direct(instance_id, frame)
+                if await self._routed_handler.receive_direct(instance_id, frame):
+                    self.touch_seat_link(instance_id)
+                elif self._transport is not None:
+                    # Not a frame such a link carries — the far end holds a
+                    # row for us we don't hold for it (or sends junk):
+                    # closed, so both take their usual carriers (Fable
+                    # M1 / M3). Opened again on demand.
+                    await self._transport.close_peer(instance_id)
                 return {"status": "ok"}
+            # A live frame on a seat's link keeps it from the idle close
+            # (N4), as a media frame does.
+            self.touch_seat_link(instance_id)
         ctx = await self.validate_inbound_rtc(
             instance_id,
             raw_body,
@@ -6592,7 +6810,8 @@ class FederationService:
                     event.from_instance,
                 )
                 return
-            if event.event_type is FederationEventType.FEDERATION_RTC_OFFER:
+            if event.event_type is not FederationEventType.FEDERATION_RTC_ANSWER:
+                # An OFFER or a candidate may mint a peer (Fable M2): counted.
                 await self._use_seat_link(event.from_instance)
         elif inst.status is not PairingStatus.CONFIRMED:
             # Fable A2: a link only with a household we hold a confirmed
@@ -6615,7 +6834,8 @@ class FederationService:
         if (
             inst is not None
             and inst.source is InstanceSource.SPACE_SESSION
-            and event.event_type is FederationEventType.FEDERATION_RTC_OFFER
+            # An OFFER or a candidate may mint a peer (Fable M2).
+            and event.event_type is not FederationEventType.FEDERATION_RTC_ANSWER
         ):
             # Counted (cap, idle close, removal) on the answering side too.
             await self._use_seat_link(event.from_instance)

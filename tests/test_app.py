@@ -1236,7 +1236,13 @@ async def test_a_host_that_missed_a_members_picture_asks_for_it_without_a_view(
         )
         sent: list[tuple[str, FederationEventType, dict]] = []
 
+        reply_keys: list[dict] = []
+
         async def _send(*, to_instance_id, event_type, payload, space_id=None):
+            payload = dict(payload)
+            # v_98 — a holder we hold no row for answers under the reply
+            # key the request carries.
+            reply_keys.append(payload.pop("reply_key", None))
             sent.append((to_instance_id, event_type, payload))
             return DeliveryResult(instance_id=to_instance_id, ok=True)
 
@@ -1270,6 +1276,7 @@ async def test_a_host_that_missed_a_members_picture_asks_for_it_without_a_view(
                 {"space_id": "sp-h", "files": [{"item": "p1", "name": name}]},
             )
         ]
+        assert [k and k["suite"] for k in reply_keys] == ["x25519-hkdf-sha256-v1"]
 
 
 async def test_the_boot_row_marks_are_taken_before_any_inbound_starts(

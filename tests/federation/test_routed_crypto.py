@@ -695,7 +695,7 @@ def test_a_changed_sent_at_fails_the_tag(change):
         )
 
 
-@pytest.mark.parametrize("raw", [12, "-1", "1e9", "１２", "9" * 13, ""])
+@pytest.mark.parametrize("raw", [12, "-1", "1e9", "１２", "9" * 13, "", "0123"])
 def test_a_malformed_sent_at_is_refused_never_guessed(raw):
     with pytest.raises(ValueError):
         rc.sealed_sent_at({"sent_at": raw})

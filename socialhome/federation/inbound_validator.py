@@ -515,11 +515,23 @@ def make_check_event_types(allowed: frozenset[FederationEventType]) -> InboundSt
     return check_event_types
 
 
-def make_lookup_instance(*, repo, lookup_fn) -> InboundStep:
-    """Step 2 (inbox): resolve RemoteInstance by inbox_id."""
+#: A lookup's last resort (v_98): the transient row of a direct answer
+#: under a reply key we made (:meth:`~socialhome.federation.reply_keys
+#: .ReplyKeys.instance_for`), read off the parsed envelope. ``None``: none.
+ReplyKeyFallback = Callable[[InboundContext], Any]
+
+
+def make_lookup_instance(
+    *, repo, lookup_fn, fallback: ReplyKeyFallback | None = None
+) -> InboundStep:
+    """Step 2 (inbox): resolve RemoteInstance by inbox_id — or, with no row
+    for it and a *fallback* wired (v_98), the transient row of a direct
+    answer under a reply key we made for that inbox id."""
 
     async def lookup_instance(ctx: InboundContext) -> None:
         instance = await lookup_fn(repo, ctx.inbox_id)
+        if instance is None and fallback is not None:
+            instance = fallback(ctx)
         if instance is None:
             raise ValueError(f"No instance found for inbox_id={ctx.inbox_id!r}")
         # Provisional row written by ``AutoPairCoordinator.request_via``
@@ -545,8 +557,13 @@ def make_lookup_instance_by_id(
     repo,
     unpaired_recently: Callable[[str], bool] | None = None,
     staged_for: Callable[[str], RemoteInstance | None] | None = None,
+    fallback: ReplyKeyFallback | None = None,
 ) -> InboundStep:
     """Step 2 (WebRTC): resolve RemoteInstance by instance_id.
+
+    *fallback* (v_98): with no row at all, the transient row of a direct
+    answer under a reply key we made (a frame on a link to a household we
+    hold no row for).
 
     When the envelope arrives over a DataChannel the sender's
     ``instance_id`` is already known from the peer connection. This
@@ -567,6 +584,11 @@ def make_lookup_instance_by_id(
     async def lookup_instance_by_id(ctx: InboundContext) -> None:
         # Tombstones included: :func:`make_check_unpairing` refuses them.
         instance = await repo.get_instance(ctx.instance_id, include_unpairing=True)
+        if instance is None and fallback is not None:
+            transient = fallback(ctx)
+            if transient is not None:
+                ctx.instance = transient
+                return
         if instance is None:
             ref = f"No instance found for instance_id={ctx.instance_id!r}"
             if unpaired_recently is not None and unpaired_recently(ctx.instance_id):

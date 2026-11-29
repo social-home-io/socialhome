@@ -1,0 +1,154 @@
+"""Tests for :mod:`socialhome.federation.reply_keys` (v_98): the per-request
+reply key of a direct answer to a household we hold no row for."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from socialhome.crypto import derive_instance_id, generate_identity_keypair
+from socialhome.domain.federation import InstanceSource
+from socialhome.federation import reply_keys as rk
+from socialhome.federation import routed_crypto
+from socialhome.infrastructure.key_manager import KeyManager
+
+HOLDER_KP = generate_identity_keypair()
+HOLDER = derive_instance_id(HOLDER_KP.public_key)
+
+
+def _km() -> KeyManager:
+    return KeyManager(os.urandom(KeyManager.KEK_BYTES))
+
+
+def _answer_envelope(keys: rk.ReplyKeys, field: dict, **over) -> dict:
+    """A holder's answer header for *field* (from the holder's own table)."""
+    holder_side = rk.ReplyKeys(_km())
+    answer = holder_side.note("reader", field)
+    assert answer is not None
+    env = {
+        "from_instance": HOLDER,
+        "event_type": "space_media_blob",
+        **holder_side.routing_fields(answer, HOLDER_KP.public_key),
+    }
+    env.update(over)
+    return env, answer
+
+
+def test_the_suite_follows_the_crypto_rule():
+    assert rk.REPLY_KEY_SUITE_X25519_HKDF in rk.SUPPORTED_REPLY_KEY_SUITES
+    assert issubclass(rk.UnsupportedReplyKeySuite, ValueError)
+    field = rk.ReplyKeys(_km()).mint(HOLDER)
+    with pytest.raises(rk.UnsupportedReplyKeySuite):
+        rk.parse_reply_key({**field, "suite": "x25519-hkdf-sha512-v2"})
+    with pytest.raises(rk.UnsupportedReplyKeySuite):
+        rk.parse_reply_key({k: v for k, v in field.items() if k != "suite"})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "x",
+        {"suite": rk.REPLY_KEY_SUITE_X25519_HKDF, "pk": "AAAA", "inbox": "a" * 32},
+        {"suite": rk.REPLY_KEY_SUITE_X25519_HKDF, "pk": None, "inbox": "a" * 32},
+        {"suite": rk.REPLY_KEY_SUITE_X25519_HKDF, "pk": "A" * 43, "inbox": "../x"},
+        {"suite": rk.REPLY_KEY_SUITE_X25519_HKDF, "pk": "A" * 43, "inbox": "A" * 32},
+    ],
+)
+def test_a_malformed_reply_key_is_refused(bad):
+    with pytest.raises((ValueError, TypeError)):
+        rk.parse_reply_key(bad)
+
+
+def test_both_sides_derive_the_same_key_and_the_reader_gets_a_transient_row():
+    reader = rk.ReplyKeys(_km())
+    field = reader.mint(HOLDER)
+    env, answer = _answer_envelope(reader, field)
+    inst = reader.instance_for(field["inbox"], env)
+    assert inst is not None
+    assert inst.id == HOLDER
+    assert inst.source is InstanceSource.SPACE_SESSION
+    assert inst.remote_identity_pk == HOLDER_KP.public_key.hex()
+    assert reader._key_manager.decrypt(inst.key_remote_to_self) == answer.key
+    assert reader.inbox_for_frame(HOLDER, env) == field["inbox"]
+    assert reader.inbox_for_frame("someone-else", env) is None
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"from_instance": "someone-else"},
+        {"identity_pk": generate_identity_keypair().public_key.hex()},
+        {"identity_pk": "zz"},
+        {"event_type": "dm_message"},
+        {"reply_to": "0" * 32},
+        {"reply_eph_pk": "!!"},
+    ],
+    ids=[
+        "other sender",
+        "key of another",
+        "bad key",
+        "other type",
+        "other request",
+        "bad eph",
+    ],
+)
+def test_an_answer_that_is_not_for_our_request_gets_no_row(over):
+    reader = rk.ReplyKeys(_km())
+    field = reader.mint(HOLDER)
+    env, _ = _answer_envelope(reader, field, **over)
+    assert reader.instance_for(field["inbox"], env) is None
+
+
+def test_an_unknown_inbox_gets_no_row():
+    reader = rk.ReplyKeys(_km())
+    field = reader.mint(HOLDER)
+    env, _ = _answer_envelope(reader, field)
+    assert reader.instance_for("f" * 32, env) is None
+    assert reader.instance_for("not-an-inbox", env) is None
+
+
+def test_the_reader_table_is_bounded_and_refuses_rather_than_evicts(monkeypatch):
+    monkeypatch.setattr(rk, "MAX_PER_HOLDER", 2)
+    monkeypatch.setattr(rk, "MAX_PENDING", 3)
+    reader = rk.ReplyKeys(_km())
+    first = reader.mint("h1")
+    assert reader.mint("h1") is not None
+    assert reader.mint("h1") is None  # per holder
+    assert reader.mint("h2") is not None
+    assert reader.mint("h3") is None  # overall
+    assert first["inbox"] in reader._pending  # nothing live was evicted
+
+
+def test_keys_lapse_after_their_ttl(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(rk.time, "monotonic", lambda: now[0])
+    reader = rk.ReplyKeys(_km())
+    field = reader.mint(HOLDER)
+    env, _ = _answer_envelope(reader, field)
+    holder = rk.ReplyKeys(_km())
+    holder.note("reader", field)
+    now[0] += rk.REPLY_KEY_TTL_S + 1
+    assert reader.instance_for(field["inbox"], env) is None
+    assert holder.answer_key("reader") is None
+
+
+def test_the_holder_table_is_bounded(monkeypatch):
+    monkeypatch.setattr(rk, "MAX_ANSWER_KEYS", 1)
+    holder = rk.ReplyKeys(_km())
+    field = rk.ReplyKeys(_km()).mint(HOLDER)
+    assert holder.note("r1", field) is not None
+    assert holder.note("r2", field) is None
+    # The same requester's newer request replaces its own key.
+    assert holder.note("r1", field) is not None
+
+
+def test_each_request_gets_its_own_key():
+    reader = rk.ReplyKeys(_km())
+    a, b = reader.mint(HOLDER), reader.mint(HOLDER)
+    assert a["inbox"] != b["inbox"] and a["pk"] != b["pk"]
+    priv, _pub = routed_crypto.generate_ephemeral_keypair()
+    k1 = rk.derive_reply_key(my_priv_b64=priv, peer_pub_b64=a["pk"], inbox=a["inbox"])
+    k2 = rk.derive_reply_key(my_priv_b64=priv, peer_pub_b64=a["pk"], inbox=b["inbox"])
+    assert k1 != k2 and len(k1) == 32

@@ -258,6 +258,8 @@ def sealed_sent_at(sealed: dict) -> int | None:
         or not raw.isascii()
         or not raw.isdigit()
         or len(raw) > _MAX_SENT_AT_DIGITS
+        # One spelling only (Fable M4): the AAD binds ``str(int)``.
+        or str(int(raw)) != raw
     ):
         raise ValueError(f"malformed {ROUTED_SENT_AT_FIELD}")
     return int(raw)

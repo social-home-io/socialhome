@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import socialhome.federation.federation_service as fed_mod
+from socialhome.crypto import ReplayCache
 from socialhome.domain.events import (
     PairingIntroRelayReceived,
     SpaceSyncComplete,
@@ -3165,3 +3166,40 @@ async def test_a_paired_links_frames_keep_the_full_pipeline(svc, monkeypatch):
     )
     assert await svc.handle_inbound_rtc("peer-1", b"{}") == {"status": "dup"}
     svc._routed_handler.receive_direct.assert_not_awaited()
+
+
+async def test_a_routed_forward_leg_is_claimed_once_durably(svc):
+    """The replay fix keeps a taken route id in the §24.11 replay cache
+    (25 h, persisted), not in a per-process dict."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert await svc.claim_routed("origin-1", "route-1")
+    assert not await svc.claim_routed("origin-1", "route-1")
+    svc._federation_repo.insert_replay_id.assert_awaited_once_with("routed:route-1")
+
+
+async def test_m2_a_candidate_from_a_rowless_member_counts_as_a_link(svc, monkeypatch):
+    """An ICE candidate may mint the peer on its own: it is counted (cap,
+    reaper) like an OFFER."""
+    _rowless_member(svc, monkeypatch)
+    svc._transport = MagicMock()
+    svc._transport.on_rtc_ice = AsyncMock()
+    await svc._handle_transport_event(
+        _routed_rtc(FederationEventType.FEDERATION_RTC_ICE, {"candidate": "c"})
+    )
+    assert list(svc._seat_links) == ["peer-1"]
+
+
+async def test_m1_a_frame_a_rowless_link_does_not_carry_closes_it(svc, monkeypatch):
+    _unpair(svc)
+    svc._seat_links = {"peer-1": 0.0}
+    svc._transport = MagicMock()
+    svc._transport.close_peer = AsyncMock()
+    svc._routed_handler = MagicMock()
+    svc._routed_handler.receive_direct = AsyncMock(return_value=False)
+    await svc.handle_inbound_rtc("peer-1", b"{}")
+    svc._transport.close_peer.assert_awaited_once_with("peer-1")
+    assert svc._seat_links == {"peer-1": 0.0}  # junk never keeps it alive
+    svc._routed_handler.receive_direct.return_value = True
+    await svc.handle_inbound_rtc("peer-1", b"{}")
+    assert svc._seat_links["peer-1"] > 0.0
