@@ -374,6 +374,34 @@ class Network:
             )
         raise AssertionError("the network never went quiet")
 
+    def inline(self, *, hop_timeout: float = 10.0) -> None:
+        """From now on every send is delivered inline, as the HTTPS inbox
+        does: the sender's ``send_event`` returns only once the receiver
+        has handled it (within *hop_timeout*, the inbox's budget)."""
+
+        def make(fed: FakeFederation):
+            async def send_event(*, to_instance_id, event_type, payload, **_kw):
+                self.sent.append((fed.own_instance_id, to_instance_id, payload))
+                self.types[id(payload)] = event_type
+                await asyncio.wait_for(
+                    self.homes[to_instance_id].app_fed.on_inbound_event(
+                        FederationEvent(
+                            msg_id=uuid4().hex,
+                            event_type=event_type,
+                            from_instance=fed.own_instance_id,
+                            to_instance=to_instance_id,
+                            timestamp="2026-10-31T12:00:00+00:00",
+                            payload=dict(payload),
+                        )
+                    ),
+                    timeout=hop_timeout,
+                )
+
+            return send_event
+
+        for home in self.homes.values():
+            home.fed.send_event = make(home.fed)  # type: ignore[method-assign]
+
     def forge(
         self,
         sender: str,

@@ -8,6 +8,7 @@ database; :func:`tests.app_draw_network.settle` carries the sealed
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 import os
@@ -903,3 +904,121 @@ async def test_without_late_joiners_draw_names_changes_nothing_for_joins(net):
     await settle(net)
     table = await hub.group_repo.get(sid)
     assert table.state == "playing" and table.late_join is False
+
+
+async def test_a_draw_over_an_inline_transport_does_not_deadlock(net):
+    """Regression: a step held its session lock across its sends. Over
+    the HTTPS inbox a send waits for the receiver's handler, which needs
+    the receiver's lock — held by a step of its own waiting to send back:
+    hub and household waited on each other until the 10 s timeout."""
+    sid = await draw_table(net, PEOPLE)
+    net.inline()
+    hub = net.homes["hub"]
+
+    async def run() -> None:
+        await hub.draw.start(app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"))
+        # "Draw names" answers at once: the round runs on its own, not
+        # nested inside the organiser's request.
+        assert sent_steps(net, "key") == []
+        await settle(net)
+
+    await asyncio.wait_for(run(), timeout=30)
+    _circle_ok(await _results(net, sid))
+
+
+async def test_steps_leave_in_order_after_the_lock_is_released(net, monkeypatch):
+    sid = await draw_table(net, PEOPLE)
+    hub = net.homes["hub"]
+    draw = hub.draw
+    lock = draw._lock(sid)
+    table = await hub.group_repo.get(sid)
+    sent: list[tuple[str, str]] = []
+
+    async def send_to(_self, _table, to, payload):
+        assert not lock.locked(), "a step went out under the session lock"
+        sent.append((to, payload["step"]))
+
+    monkeypatch.setattr(type(hub.groups), "send_to", send_to)
+    async with draw._locked(sid):
+        await draw._send(table, "b", "mixers", {"n": 1})
+        await draw._send(table, "c", "mix", {"n": 2})
+        await draw._send(table, "d", "list", {"n": 3})
+        assert sent == []
+    async with draw._locked(sid):
+        await draw._send(table, "b", "reveals", {"n": 4})
+    await draw.stop()
+    # In order, one section's after the other's.
+    assert sent == [("b", "mixers"), ("c", "mix"), ("d", "list"), ("b", "reveals")]
+    # A step that fails part-way still sends what it queued (as before).
+    sent.clear()
+    with pytest.raises(DrawWireError):
+        async with draw._locked(sid):
+            await draw._send(table, "b", "reveals", {})
+            raise DrawWireError("late refusal")
+    await draw.stop()
+    assert sent == [("b", "reveals")]
+    # Outside a locked section a step goes out at once.
+    await draw._send(table, "c", "commits", {})
+    assert sent[-1] == ("c", "commits")
+
+
+async def test_a_queued_step_is_a_snapshot(net, monkeypatch):
+    """What a step queues is what it said then — a later change to the
+    state it came from doesn't reach the wire."""
+    sid = await draw_table(net, PEOPLE)
+    hub = net.homes["hub"]
+    table = await hub.group_repo.get(sid)
+    sent: list[dict] = []
+
+    async def send_to(_self, _table, _to, payload):
+        sent.append(payload)
+
+    monkeypatch.setattr(type(hub.groups), "send_to", send_to)
+    body = {"keys": [{"pub": "x"}]}
+    async with hub.draw._locked(sid):
+        await hub.draw._send(table, "b", "mixers", body)
+        body["keys"][0]["pub"] = "changed"
+    await hub.draw.stop()
+    assert sent[0]["keys"] == [{"pub": "x"}]
+
+
+async def test_a_redo_over_an_inline_transport_keeps_rounds_in_order(net, monkeypatch):
+    """A complaint answered inside the hub's ``reveals`` send redraws the
+    round: its ``start`` must not reach anyone before ``reveals`` did (a
+    household checks the complaint on its own copy of the round, and an
+    early ``start`` is dropped — the round stalled for good)."""
+
+    def hit_then_fit(names, i):
+        if i % 2:
+            return place(names, ["anna", None, "olaf", "ben", None, "bea"])
+        return place(names, ["anna", "olaf", None, "ben", "bea"])
+
+    force_circle(monkeypatch, hit_then_fit)
+    sid = await draw_table(net, PEOPLE)
+    hub = net.homes["hub"]
+    await hub.draw.configure(
+        app_id=APP,
+        session_id=sid,
+        actor_user_id=hub.uid("anna"),
+        settings={"pairs": [[3, 4]]},
+    )
+    net.inline()
+
+    async def run() -> None:
+        await hub.draw.start(app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"))
+        await settle(net)
+
+    await asyncio.wait_for(run(), timeout=60)
+    assert {(p["gen"], p["round"]) for p in sent_steps(net, "redo")} == {(1, 1)}
+    results = await _results(net, sid)
+    _circle_ok(results)
+    assert results[("b", "ben")][0] != "Bea"
+    # Per household: round 1's ``reveals`` before round 2's ``start`` (the
+    # hub's own steps don't cross the network).
+    for inst in ("b", "c", "d"):
+        seen = [
+            (p["step"], p["round"])
+            for _s, t, p in net.sent
+            if t == inst and p.get("step") in ("reveals", "start")
+        ]
+        assert seen.index(("reveals", 1)) < seen.index(("start", 2)), (inst, seen)

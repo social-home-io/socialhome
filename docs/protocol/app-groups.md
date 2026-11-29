@@ -347,7 +347,13 @@ already — `seq` is not sealed, so this is what stops a hub replaying a
 sealed message under a new number. The SDK hands messages to the app in
 `seq` order. Before a message, the hub sends a roster change that still
 waits for its 5-s slot, so every household knows a newly seated player
-(and their seat key) before their first message. (**Residual:** the
+(and their seat key) before their first message. The hub numbers a message
+under the table's lock but sends nothing under it: the roster, the batches
+and a `final` message's close leave after the lock is released, in order,
+one message's after the one before (`services/locked_sends.py`). Over the
+HTTPS inbox a receiver handles the roster before it answers — and a person
+there a household rule now separates from the newcomer leaves at once, a
+leave the hub takes under that lock. (**Residual:** the
 "saw already" sets are kept in memory, the last 512 `msg_id`s per table;
 after a restart the hub could repeat a message from before — only the
 hub, which can say anything to everyone anyway.) The sender's own message is
