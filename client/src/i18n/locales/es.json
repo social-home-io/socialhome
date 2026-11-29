@@ -2734,6 +2734,7 @@
   "capability.subscriber_seats": "Seguir espacios con un solo lugar en cada ruta",
   "capability.moment_reach": "Elige hasta dónde llegan tus momentos",
   "capability.space_items": "El contenido de un espacio viaja como un solo elemento",
+  "capability.mesh_direct": "Archivos directos entre miembros de un espacio no vinculados",
   "settings.tab.security": "Seguridad",
   "settings.security.signing_in": "Inicio de sesión",
   "settings.security.signing_in_hint": "Solo lo usas tú. Nadie más ve tu usuario de acceso.",

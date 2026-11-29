@@ -2707,6 +2707,7 @@
   "capability.subscriber_seats": "Suivre un espace, une place sur chaque chemin",
   "capability.moment_reach": "Choisissez jusqu'où vont vos moments",
   "capability.space_items": "Le contenu d’un espace voyage comme un seul élément",
+  "capability.mesh_direct": "Fichiers en direct entre membres d’un espace non jumelés",
   "settings.tab.security": "Sécurité",
   "settings.security.signing_in": "Connexion",
   "settings.security.signing_in_hint": "Vous seul l'utilisez. Personne d'autre ne voit votre identifiant de connexion.",
