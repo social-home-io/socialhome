@@ -21,9 +21,11 @@ from socialhome.domain.federation import (
     PairingStatus,
 )
 from socialhome.domain.space import JoinMode, Space, SpaceFeatures, SpaceType
+from socialhome.domain.space_item import LEGACY_TWIN_FIELD, item_replay_key
 from socialhome.federation.encoder import FederationEncoder
 from socialhome.federation.federation_service import FederationService
 from socialhome.federation.inbound_validator import (
+    DROP_DEDUPED,
     INSTANCE_INBOUND_LIMIT,
     INSTANCE_INBOUND_WINDOW_S,
     INSTANCE_MEDIA_INBOUND_LIMIT,
@@ -51,6 +53,7 @@ from socialhome.federation.inbound_validator import (
     make_check_staged_half,
     make_check_timestamp,
     make_check_unpairing,
+    make_claim_item_twin,
     make_confirm_relay_approval,
     make_decrypt_and_parse,
     make_idempotency_check,
@@ -1248,7 +1251,11 @@ async def test_the_space_writer_gate_is_a_step_in_the_shipped_pipeline():
         lookup_step=_noop_step,
     )
     names = [getattr(s, "__name__", "") for s in steps]
-    assert names[-2:] == ["check_space_archived", "check_space_writer"]
+    assert names[-3:] == [
+        "check_space_archived",
+        "check_space_writer",
+        "claim_item_twin",
+    ]
     assert names.index("persist_replay") < names.index("check_space_archived")
 
 
@@ -1263,7 +1270,12 @@ async def test_the_mesh_gate_set_carries_both_the_ban_and_writer_checks():
         getattr(s, "__name__", "")
         for s in owner.post_decrypt_gate_steps(include_ban_check=True)
     ]
-    assert names == ["ban_check", "check_space_archived", "check_space_writer"]
+    assert names == [
+        "ban_check",
+        "check_space_archived",
+        "check_space_writer",
+        "claim_item_twin",
+    ]
 
 
 async def _noop_step(ctx):
@@ -1296,7 +1308,21 @@ class _StubPipelineOwner:
     async def _notify_archived_write(self, event, space) -> None:
         return None
 
-    def post_decrypt_gate_steps(self, *, include_ban_check: bool = False):
+    async def note_replay_id(self, msg_id: str) -> bool:
+        return False
+
+    def space_write_gates(self, *, hold_for_seat: bool = True) -> list:
+        # The real composition, so a change to it is seen here.
+        from socialhome.federation.federation_service import FederationService
+
+        return FederationService.space_write_gates(
+            self,  # type: ignore[arg-type]
+            hold_for_seat=hold_for_seat,
+        )
+
+    def post_decrypt_gate_steps(
+        self, *, include_ban_check: bool = False, hold_for_seat: bool = True
+    ):
         # The real method, so the mutation guards below exercise the
         # actual composition rather than a stand-in.
         from socialhome.federation.federation_service import FederationService
@@ -1304,6 +1330,7 @@ class _StubPipelineOwner:
         return FederationService.post_decrypt_gate_steps(
             self,  # type: ignore[arg-type]
             include_ban_check=include_ban_check,
+            hold_for_seat=hold_for_seat,
         )
 
 
@@ -1676,19 +1703,23 @@ async def test_a_follower_edits_its_comment_only_with_the_opt_in():
 
 @pytest.mark.parametrize("allow_comment", [False, True])
 @pytest.mark.parametrize("allow_react", [False, True])
-async def test_a_follower_deletes_its_own_comment_whatever_the_switches(
+async def test_a_followers_own_comment_delete_follows_the_comment_switch(
     allow_comment, allow_react
 ):
-    """Owner decision F6 (2026-11-23): an author may always delete their own
-    comment, a follower included, with the comment switch off. The gate
-    still binds the named author to a live follower seat of the sender; the
-    handler checks the stored comment is that author's (authorship proof)."""
-    allowed = await _run(
+    """Owner 2026-11-28 (replacing F6): "If comments get disabled for
+    followers, they also can't remove it anymore." The gate admits a
+    follower's own delete only while the comment switch is on, and binds the
+    named author to a live follower seat of the sender; the handler checks
+    the stored comment is that author's (authorship proof)."""
+    got = await _run(
         _writer_step(allow_comment=allow_comment, allow_react=allow_react),
         FederationEventType.SPACE_COMMENT_DELETED,
         _OWN_COMMENT,
     )
-    assert allowed.early_response is None
+    if allow_comment:
+        assert got.early_response is None
+    else:
+        assert got.drop_reason == REFUSED
     spoof = await _run(
         _writer_step(allow_comment=allow_comment, allow_react=allow_react),
         FederationEventType.SPACE_COMMENT_DELETED,
@@ -2835,3 +2866,95 @@ async def test_instance_rate_refusal_takes_the_id_back_out_of_the_replay_cache()
     assert ctx.replay_undo is None
     again = _rate_ctx(inbox_id="inbox-1")
     await replay(again)  # not a replay: the id was forgotten
+
+
+# ── M10: an item's legacy twin in the 14-day window ─────────────────────
+
+
+class _Replay:
+    def __init__(self) -> None:
+        self.seen: set[str] = set()
+
+    async def note(self, key: str) -> bool:
+        if key in self.seen:
+            return True
+        self.seen.add(key)
+        return False
+
+
+def _twin_event(payload: dict, *, event_type=FederationEventType.SPACE_TASK_CREATED):
+    return FederationEvent(
+        msg_id="m-legacy",
+        event_type=event_type,
+        from_instance="origin-a",
+        to_instance="me",
+        timestamp="t",
+        payload=payload,
+        space_id="sp",
+    )
+
+
+async def test_a_legacy_twin_claims_its_items_id_and_a_second_copy_drops():
+    replay = _Replay()
+    step = make_claim_item_twin(note_replay_id=replay.note)
+    ctx = InboundContext()
+    ctx.event = _twin_event({"space_id": "sp", LEGACY_TWIN_FIELD: "ab" * 16})
+    await step(ctx)
+    assert ctx.drop_reason is None
+    # The handler never sees the field.
+    assert LEGACY_TWIN_FIELD not in ctx.event.payload
+    # The item (same origin, same id) is then a copy — and the other way round.
+    assert replay.seen == {item_replay_key("origin-a", "ab" * 16)}
+    ctx2 = InboundContext()
+    ctx2.event = _twin_event({"space_id": "sp", LEGACY_TWIN_FIELD: "ab" * 16})
+    await step(ctx2)
+    assert ctx2.drop_reason == DROP_DEDUPED
+
+
+@pytest.mark.parametrize("value", [None, 7, "", "x" * 65, "not hex!", ["ab"]])
+async def test_a_bad_twin_field_is_stripped_and_claims_nothing(value):
+    replay = _Replay()
+    step = make_claim_item_twin(note_replay_id=replay.note)
+    ctx = InboundContext()
+    ctx.event = _twin_event({"space_id": "sp", LEGACY_TWIN_FIELD: value})
+    await step(ctx)
+    assert ctx.drop_reason is None
+    assert LEGACY_TWIN_FIELD not in ctx.event.payload
+    assert replay.seen == set()
+
+
+async def test_a_type_that_is_no_item_claims_nothing():
+    replay = _Replay()
+    step = make_claim_item_twin(note_replay_id=replay.note)
+    ctx = InboundContext()
+    ctx.event = _twin_event(
+        {LEGACY_TWIN_FIELD: "ab" * 16},
+        event_type=FederationEventType.SPACE_MEMBER_JOINED,
+    )
+    await step(ctx)
+    assert replay.seen == set()
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "msg_id",
+    [
+        item_replay_key("origin-b", "ab" * 16),
+        "gfs-join:nonce",
+        "invite-bootstrap:nonce",
+    ],
+)
+async def test_an_envelope_id_in_a_reserved_replay_namespace_is_refused(msg_id):
+    """REGRESSION (Fable round 2): the replay cache is keyed by the raw
+    string, so an envelope whose ``msg_id`` is another household's item key
+    would make every receiver drop that item (and its legacy twin)."""
+    ctx = InboundContext(raw_body=orjson.dumps(_minimal_envelope(msg_id=msg_id)))
+    with pytest.raises(ValueError, match="reserved"):
+        await make_parse_json(loads=_loads)(ctx)
+
+
+def test_the_twin_claim_is_the_last_shared_gate():
+    """M10 — the twin claim runs on every door (pipeline, SPACE_ROUTED
+    unwrap, held-event replay) and only after every gate passed."""
+    steps = FederationService.space_write_gates(_StubPipelineOwner())
+    assert steps[-1].__name__ == "claim_item_twin"

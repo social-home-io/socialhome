@@ -1859,7 +1859,7 @@ class PrivateSpaceInviteHandler:
         through a delegated admin's gossip — one frame to the one household,
         what the host's own ``remove_remote_member`` sends. Best effort: a
         household it does not reach now is told by the reconnect backstop
-        (``SPACE_SYNC_REJECTED`` on its next sync BEGIN)."""
+        (``SPACE_SYNC_REJECTED`` on its next sync BEGIN to the owner)."""
         if self._federation is None:
             return
         try:

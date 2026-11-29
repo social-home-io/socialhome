@@ -4,6 +4,7 @@ new path (Home Assistant's inbox relay forwards it unchanged)."""
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
@@ -40,14 +41,27 @@ def _instance(url: str) -> RemoteInstance:
 @pytest.fixture
 async def media_server():
     hits: list[tuple[str, str, bytes]] = []
-    status: dict = {"code": 200, "headers": {}}
+    status: dict = {"code": 200, "headers": {}, "answer": {"status": "ok"}}
 
     async def media(request: web.Request) -> web.Response:
         hits.append(
             (request.path, request.content_type, await request.read()),
         )
+        if isinstance(status["answer"], list):
+            # The answer in fragments, each flushed on its own — what a slow
+            # link or a relay that streams the body delivers.
+            resp = web.StreamResponse(status=status["code"])
+            resp.content_type = "application/json"
+            await resp.prepare(request)
+            for part in status["answer"]:
+                await resp.write(part)
+                await asyncio.sleep(0.05)
+            await resp.write_eof()
+            return resp
+        if isinstance(status["answer"], bytes):
+            return web.Response(body=status["answer"], status=status["code"])
         return web.json_response(
-            {"status": "ok"}, status=status["code"], headers=status["headers"]
+            status["answer"], status=status["code"], headers=status["headers"]
         )
 
     app = web.Application()
@@ -76,6 +90,48 @@ async def test_send_media_posts_raw_bytes_to_the_inbox_url_itself(media_server):
     assert hits == [
         ("/federation/inbox/abc", "application/octet-stream", body),
     ]
+
+
+async def test_send_media_reads_the_answers_receipt_when_asked(media_server):
+    """I3: the inbox's ``web_receipt`` comes back for an announced address."""
+    srv, wt, _hits, status = media_server
+    status["answer"] = {"status": "ok", "web_receipt": {"suite": "s", "mac": "m"}}
+    inst = _instance(f"http://127.0.0.1:{srv.port}/federation/inbox/abc")
+    res = await wt.send_media(instance=inst, body=b"x", want_receipt=True)
+    assert res.ok and res.receipt == {"suite": "s", "mac": "m"}
+    # Not asked: not read.
+    assert (await wt.send_media(instance=inst, body=b"x")).receipt is None
+
+
+async def test_an_answer_in_fragments_is_read_to_its_end(media_server):
+    """Round-4 I4: ``read(n)`` returns what has ARRIVED — the receipt of an
+    answer split over several network chunks is still read whole."""
+    srv, wt, _hits, status = media_server
+    body = orjson.dumps({"status": "ok", "web_receipt": {"suite": "s", "mac": "m"}})
+    status["answer"] = [body[:9], body[9:20], body[20:]]
+    inst = _instance(f"http://127.0.0.1:{srv.port}/federation/inbox/abc")
+    res = await wt.send_media(instance=inst, body=b"x", want_receipt=True)
+    assert res.ok and res.receipt == {"suite": "s", "mac": "m"}
+
+
+async def test_an_answer_past_the_cap_in_fragments_carries_no_receipt(media_server):
+    srv, wt, _hits, status = media_server
+    body = orjson.dumps(
+        {"status": "ok", "pad": "x" * 5000, "web_receipt": {"suite": "s", "mac": "m"}}
+    )
+    status["answer"] = [body[:2000], body[2000:]]
+    inst = _instance(f"http://127.0.0.1:{srv.port}/federation/inbox/abc")
+    res = await wt.send_media(instance=inst, body=b"x", want_receipt=True)
+    assert res.ok and res.receipt is None
+
+
+@pytest.mark.parametrize("answer", [b"not json", b"[1, 2]", b"x" * 10_000])
+async def test_a_garbled_answer_carries_no_receipt(media_server, answer):
+    srv, wt, _hits, status = media_server
+    status["answer"] = answer
+    inst = _instance(f"http://127.0.0.1:{srv.port}/federation/inbox/abc")
+    res = await wt.send_media(instance=inst, body=b"x", want_receipt=True)
+    assert res.ok and res.receipt is None
 
 
 async def test_send_media_non_2xx_is_a_failure(media_server):

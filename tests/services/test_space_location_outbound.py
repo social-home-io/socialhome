@@ -19,13 +19,16 @@ the household ``presence.updated`` frame upstream. Concretely:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+import socialhome.services.space_location_outbound as location_outbound_mod
 from socialhome.crypto import (
     derive_instance_id,
     derive_user_id,
@@ -56,7 +59,11 @@ from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.repositories.space_zone_repo import SqliteSpaceZoneRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services import space_location_outbound as location_mod
-from socialhome.services.space_location_outbound import SpaceLocationOutbound
+from socialhome.services.space_location_outbound import (
+    KEEPALIVE_S,
+    KEEPALIVE_TICK_S,
+    SpaceLocationOutbound,
+)
 
 
 class _FakeWS:
@@ -220,6 +227,7 @@ async def env(tmp_dir):
     e.space_repo = space_repo
     e.zone_repo = zone_repo
     e.make_space = _make_space
+    e.outbound = outbound
     yield e
     await db.shutdown()
 
@@ -343,6 +351,126 @@ async def test_no_zone_name_in_federation_payload(env):
     assert call["payload"]["accuracy_m"] == 12.0
     assert "zone_name" not in call["payload"]
     assert "state" not in call["payload"]
+
+
+async def _sharing(env, *, space_type=SpaceType.GLOBAL, mode="gps"):
+    """alice shares her location in a space of ``space_type``, with a live
+    position in the presence table, and one pin already sent."""
+    sp = await env.make_space("sp_keep", location_mode=mode)
+    if space_type is not SpaceType.PRIVATE:
+        sp = dataclasses.replace(sp, space_type=space_type)
+        await env.space_repo.save(sp)
+    await env.space_repo.save_member(
+        SpaceMember(
+            space_id=sp.id,
+            user_id=env.alice_uid,
+            role="member",
+            joined_at="2026-04-27T00:00:00+00:00",
+            location_share_enabled=True,
+        ),
+    )
+    await env.space_repo.add_space_instance(sp.id, "remote_instance_a")
+    await SqlitePresenceRepo(env.db).upsert_local(
+        username="alice",
+        entity_id="alice",
+        state="home",
+        zone_name="Office",
+        latitude=47.3769,
+        longitude=8.5417,
+        gps_accuracy_m=12.0,
+        updated_at="2026-04-27T12:00:00+00:00",
+    )
+    await env.bus.publish(
+        PresenceUpdated(
+            username="alice",
+            state="zone",
+            zone_name="Office",
+            latitude=47.3769,
+            longitude=8.5417,
+            gps_accuracy_m=12.0,
+            updated_at="2026-04-27T12:00:00+00:00",
+        ),
+    )
+    assert len(env.federation.calls) == 1
+    return sp
+
+
+def _later() -> float:
+    """Past every pin's due time (one keepalive window on)."""
+    return time.monotonic() + KEEPALIVE_S
+
+
+async def test_a_shared_pin_is_republished_by_the_keepalive(env):
+    """v_97 (owner F3): every 15 minutes the pin goes again in a GFS space
+    (its ring keeps a pin 15 min), the same pin with "here since" kept."""
+    await _sharing(env)
+    assert await env.outbound.keepalive(now=_later()) == 1
+    first, again = env.federation.calls
+    assert again["payload"] == first["payload"]
+    await env.outbound.start()
+    await env.outbound.stop()
+
+
+async def test_each_pin_goes_again_on_its_own_schedule(env):
+    """M7 — not all of a household's pins at one tick: a pin is due a
+    window after it last went (less one tick, before the ring drops it),
+    so pins stay spread the way they first went."""
+    await _sharing(env)
+    assert await env.outbound.keepalive() == 0
+    assert len(env.federation.calls) == 1
+    soon = time.monotonic() + KEEPALIVE_S - KEEPALIVE_TICK_S - 5
+    assert await env.outbound.keepalive(now=soon) == 0
+    due = time.monotonic() + KEEPALIVE_S - KEEPALIVE_TICK_S + 1
+    assert await env.outbound.keepalive(now=due) == 1
+    # It went again: due a window after THAT, not at the next tick.
+    assert await env.outbound.keepalive(now=time.monotonic() + KEEPALIVE_TICK_S) == 0
+
+
+@pytest.mark.security
+async def test_the_keepalive_never_repeats_a_pin_into_an_archived_space(env):
+    """M7 — an archived space is read-only: its households refuse a pin."""
+    sp = await _sharing(env)
+    await env.space_repo.save(dataclasses.replace(sp, archived=True))
+    assert await env.outbound.keepalive(now=_later()) == 0
+    assert len(env.federation.calls) == 1
+
+
+async def test_the_keepalive_never_repeats_a_pin_in_a_mesh_space(env):
+    """A mesh space's households keep the last pin: nothing repeats."""
+    await _sharing(env, space_type=SpaceType.PRIVATE)
+    assert await env.outbound.keepalive(now=_later()) == 0
+    assert len(env.federation.calls) == 1
+
+
+@pytest.mark.security
+async def test_the_keepalive_stops_once_the_pin_is_no_longer_shared(env):
+    """Left the space, location turned off, or no live position: the pin is
+    forgotten and never goes again — the keepalive never repeats a place
+    the person no longer shares."""
+    sp = await _sharing(env)
+    member = await env.space_repo.get_member(sp.id, env.alice_uid)
+    await env.space_repo.save_member(
+        dataclasses.replace(member, location_share_enabled=False)
+    )
+    assert await env.outbound.keepalive(now=_later()) == 0
+    # Forgotten: sharing again does not revive the old pin by itself.
+    await env.space_repo.save_member(member)
+    assert await env.outbound.keepalive(now=_later()) == 0
+    assert len(env.federation.calls) == 1
+
+
+@pytest.mark.security
+async def test_the_keepalive_sends_no_coordinates_into_a_zone_only_space(env):
+    """The space switched to zone_only and alice is in no zone: the old gps
+    pin is never repeated there."""
+    sp = await _sharing(env)
+    await env.space_repo.save(
+        dataclasses.replace(
+            sp, features=dataclasses.replace(sp.features, location_mode="zone_only")
+        )
+    )
+    assert await env.outbound.keepalive(now=_later()) == 0
+    assert len(env.federation.calls) == 1
 
 
 # ─── Negative paths ─────────────────────────────────────────────────────
@@ -1406,3 +1534,29 @@ async def test_a_remote_members_stop_takes_the_pin_off_open_maps(env):
         "user_id": "u-remote",
         "instance_id": "peer.home",
     }
+
+
+async def test_a_sharer_at_rest_still_repeats_every_window(env, monkeypatch):
+    """REGRESSION (Fable round 2): a same-place fix every minute sends
+    nothing, and must not push the pin's due time on — else a person at
+    rest is never repeated and drops off the map in a GFS space."""
+    await _sharing(env)
+    t0 = time.monotonic()
+    clock = {"t": t0}
+    monkeypatch.setattr(location_outbound_mod.time, "monotonic", lambda: clock["t"])
+    sent = 0
+    for minute in range(1, 61):
+        clock["t"] = t0 + minute * 60
+        await env.bus.publish(
+            PresenceUpdated(
+                username="alice",
+                state="zone",
+                zone_name="Office",
+                latitude=47.3769,
+                longitude=8.5417,
+                gps_accuracy_m=12.0,
+                updated_at="2026-04-27T12:00:00+00:00",
+            ),
+        )
+        sent += await env.outbound.keepalive()
+    assert sent >= 3

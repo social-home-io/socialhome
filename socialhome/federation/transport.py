@@ -38,7 +38,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import aiolibdatachannel as rtc
@@ -56,6 +56,7 @@ from ..domain.federation import (
 )
 from ..exception_text import describe_exception
 from ..peer_http import post_to_peer
+from ..services.gfs_http import read_body_capped
 from ..webrtc_ice import rtc_configuration
 from . import app_framing, media_framing
 
@@ -74,6 +75,12 @@ from .media_envelope import (
     encode_media_body,
 )
 from .media_https_backoff import MediaPostResult
+from .web_address import (
+    WEB_ADDRESS_TIMEOUT_S,
+    WEB_RECEIPT_FIELD,
+    WebAddressSession,
+    check_web_address,
+)
 
 if TYPE_CHECKING:
     from ..infrastructure.event_bus import EventBus
@@ -110,6 +117,10 @@ PING_INTERVAL_S: float = 30.0
 #: never does — so a waiting send hangs forever, and with it whatever awaited
 #: it (an HTTP request broadcasting a space event right after a restart did).
 SEND_HWM_BYTES: int = 1 << 20
+
+#: How often :meth:`_RtcPeer.wait_media_room` looks at the media channel's
+#: send buffer (polled, never the drain event — see :data:`SEND_HWM_BYTES`).
+MEDIA_ROOM_POLL_S: float = 0.05
 
 #: How long :meth:`FederationTransport.close_peer` lets a DataChannel's
 #: send buffer drain before it closes the PeerConnection. The frame left in
@@ -173,7 +184,7 @@ class HttpsInboxTransport:
         error returns ``(False, None)`` so the caller can record a failure
         and enqueue for retry.
         """
-        ok, status, _retry_after = await self._post(
+        ok, status, _retry_after, _receipt = await self._post(
             instance, held_is_ok=True, json=envelope_dict
         )
         return ok, status
@@ -183,15 +194,19 @@ class HttpsInboxTransport:
         *,
         instance: RemoteInstance,
         body: bytes,
+        want_receipt: bool = False,
     ) -> MediaPostResult:
         """POST one binary media body (proto v_81) to the peer's inbox URL —
         the same URL as :meth:`send`, whatever sits in front of it (Home
         Assistant's inbox relay forwards the bytes as they are). Raw bytes,
         no JSON, no base64; the receiver recognises the body by its magic.
         Never raises; the status (``None`` without an answer) and a 429's
-        ``Retry-After`` feed the sender's per-peer backoff."""
-        ok, status, retry_after = await self._post(
+        ``Retry-After`` feed the sender's per-peer backoff. *want_receipt*:
+        read the 2xx answer's ``web_receipt`` (an announced web address,
+        I3)."""
+        ok, status, retry_after, receipt = await self._post(
             instance,
+            want_receipt=want_receipt,
             data=body,
             headers={"Content-Type": MEDIA_HTTPS_CONTENT_TYPE},
         )
@@ -199,6 +214,7 @@ class HttpsInboxTransport:
             ok=ok,
             status_code=status,
             retry_after_s=_retry_after_s(retry_after) if status == 429 else None,
+            receipt=receipt,
         )
 
     async def _post(
@@ -206,12 +222,15 @@ class HttpsInboxTransport:
         instance: RemoteInstance,
         *,
         held_is_ok: bool = False,
+        want_receipt: bool = False,
         **kwargs: Any,
-    ) -> tuple[bool, int | None, str | None]:
-        """``(ok, status, Retry-After header)``; ``(False, None, None)`` on
-        any error. *held_is_ok*: the peer's "I already hold this envelope"
-        answer counts as ``ok`` (JSON envelopes only — a media body whose
-        chunk was refused has burnt its ``msg_id`` without being held)."""
+    ) -> tuple[bool, int | None, str | None, object]:
+        """``(ok, status, Retry-After header, receipt)``; ``(False, None,
+        None, None)`` on any error. *held_is_ok*: the peer's "I already
+        hold this envelope" answer counts as ``ok`` (JSON envelopes only — a
+        media body whose chunk was refused has burnt its ``msg_id`` without
+        being held). *want_receipt*: the 2xx answer's ``web_receipt``
+        (at most :data:`_RECEIPT_ANSWER_MAX_BYTES` read), else ``None``."""
         try:
             client = await self._client_once()
             async with post_to_peer(
@@ -225,7 +244,16 @@ class HttpsInboxTransport:
                 ok = 200 <= status < 300 or (
                     held_is_ok and await inbox_holds_envelope(resp)
                 )
-                return ok, status, retry_after
+                receipt = None
+                if want_receipt and 200 <= status < 300:
+                    receipt = _answer_receipt(
+                        await read_body_capped(
+                            resp,
+                            url=instance.id,
+                            limit=_RECEIPT_ANSWER_MAX_BYTES,
+                        )
+                    )
+                return ok, status, retry_after, receipt
         except _PEER_UNREACHABLE_ERRORS as exc:
             # The peer is down, unreachable or slow — ordinary operation
             # for a household that is offline: the caller marks it
@@ -241,7 +269,7 @@ class HttpsInboxTransport:
                 instance.id,
                 describe_exception(exc),
             )
-            return False, None, None
+            return False, None, None, None
         except Exception as exc:
             # Anything else is a fault on OUR side (a bad envelope, a
             # client-factory bug) — keep the traceback for it.
@@ -251,7 +279,23 @@ class HttpsInboxTransport:
                 describe_exception(exc),
                 exc_info=True,
             )
-            return False, None, None
+            return False, None, None, None
+
+
+#: The most of an inbox's 2xx answer read for its receipt (I3).
+_RECEIPT_ANSWER_MAX_BYTES: int = 4096
+
+
+def _answer_receipt(body: bytes | None) -> object:
+    """The ``web_receipt`` of an inbox's JSON answer (read to its end, at
+    most :data:`_RECEIPT_ANSWER_MAX_BYTES`: ``None`` past it), or ``None``."""
+    if body is None:
+        return None
+    try:
+        answer = orjson.loads(body)
+    except orjson.JSONDecodeError:
+        return None
+    return answer.get(WEB_RECEIPT_FIELD) if isinstance(answer, dict) else None
 
 
 def _retry_after_s(value: str | None) -> float | None:
@@ -439,7 +483,7 @@ class _RtcPeer:
         instance_id: str,
         ice_provider: Callable[[], list[dict]] | None = None,
         ice_generation: int = 0,
-        signaling: Callable[[FederationEventType, dict], Awaitable[None]],
+        signaling: Callable[[FederationEventType, dict], Awaitable[bool | None]],
         inbound: _InboundCallback,
         send_hwm: int = SEND_HWM_BYTES,
         bus: EventBus | None = None,
@@ -640,10 +684,12 @@ class _RtcPeer:
         local = await pc.set_local_description("offer")
         if self._superseded(pc, "own OFFER"):
             return
-        await self._signaling(
+        if not await self._signal_or_abort(
+            pc,
             FederationEventType.FEDERATION_RTC_OFFER,
             {"sdp": local.sdp, "sdp_type": local.type},
-        )
+        ):
+            return
         if self._superseded(pc, "own OFFER"):
             return
         # Only now: start forwarding trickled ICE candidates. ``_drain_ice``
@@ -654,6 +700,30 @@ class _RtcPeer:
         # Gathering keeps producing candidates inside libdatachannel's queue
         # until we start consuming, so deferral is lossless.
         pc.spawn_task(self._drain_ice())
+
+    async def _signal_or_abort(
+        self, pc: rtc.PeerConnection, event_type: FederationEventType, payload: dict
+    ) -> bool:
+        """Send our OFFER / ANSWER; ``False`` — the handshake aborted — when
+        it did not go through live (Fable round 3, I7). Those signals are
+        best effort, never queued: one that arrived later than its trickled
+        candidates (dropped meanwhile) would build a link with none. The
+        peer is evicted like a FAILED one (the rebuild backoff applies), so
+        the next send dials again."""
+        delivered = await self._signaling(event_type, payload)
+        if delivered is not False:
+            return True
+        log.info(
+            "fed RTC peer %s: our %s did not go through — handshake aborted, "
+            "the next send dials again",
+            self.instance_id,
+            event_type.value,
+        )
+        if self._pc is pc and self._on_failed is not None:
+            await self._on_failed(self.instance_id, self)
+        else:
+            self.close()
+        return False
 
     async def accept_offer(self, *, sdp: str, from_instance: str) -> None:
         """Receive an SDP offer (answerer role) and reply with an answer.
@@ -695,6 +765,18 @@ class _RtcPeer:
             )
             await self._close_pc()
             self._making_offer = False
+        elif self._pc is not None:
+            # No glare, yet a PeerConnection exists: the remote started a
+            # NEW session (it restarted, or rebuilt its side) while our old
+            # link to it may still look open — its death not seen yet.
+            # Close the old one now: the ANSWER must not go into its dead
+            # channel, and its channels' late "closed" must never mark the
+            # new link down (federation-demo ``gfs-direct-pieces``).
+            log.info(
+                "fed RTC peer %s: a new OFFER replaces the existing connection",
+                from_instance,
+            )
+            await self._close_pc()
 
         self._ignoring_offer = False
         self._expected_answer_from = None  # answerer, no outstanding offer
@@ -731,10 +813,12 @@ class _RtcPeer:
         local = await pc.set_local_description("answer")
         if self._superseded(pc, "OFFER"):
             return
-        await self._signaling(
+        if not await self._signal_or_abort(
+            pc,
             FederationEventType.FEDERATION_RTC_ANSWER,
             {"sdp": local.sdp, "sdp_type": local.type},
-        )
+        ):
+            return
         if self._superseded(pc, "OFFER"):
             return
         # Only now: start forwarding trickled ICE candidates — see the
@@ -1484,6 +1568,23 @@ class _RtcPeer:
         ):
             await asyncio.sleep(0.05)
 
+    async def wait_media_room(self, timeout_s: float) -> bool:
+        """Wait until the media channel's send buffer is under half the
+        HWM — room for a frame :meth:`send_media` will take. ``False`` when
+        the channel is not open (or closes) or *timeout_s* passes first.
+        Polled, like :meth:`flush`: the library's drain event is not
+        reliable for small frames (:data:`SEND_HWM_BYTES`). Used by a sender
+        that must stay on the link (v_97, a piece of a big file)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while self.is_media_ready and self._media_channel is not None:
+            if self._media_channel.buffered_amount < self._send_hwm // 2:
+                return True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(MEDIA_ROOM_POLL_S)
+        return False
+
     @property
     def is_media_ready(self) -> bool:
         """Whether the binary media DataChannel is currently open."""
@@ -1651,12 +1752,16 @@ class _RtcPeer:
                 pass
             self._pc = None
         self._channel = None
+        self._open.clear()
         self._media_channel = None
         self._media_open.clear()
         self._media_buf.clear()
         self._app_channel = None
         self._app_open.clear()
         self._app_buf.clear()
+        # N8: the link this PC carried is gone — say so, so the next open
+        # (the replacing PC's) is announced again.
+        self._announce_down()
         # Wake any coroutines parked in ``add_ice_candidate`` on the OLD
         # event before swapping in a fresh one. Without this they sit on
         # the old (never-set) event until the 30-second buffer timeout
@@ -1701,12 +1806,13 @@ class _RtcPeer:
         self._app_channel = None
         self._app_open.clear()
         self._app_buf.clear()
-        if (
-            announce
-            and self._published_open
-            and self._bus is not None
-            and self._loop is not None
-        ):
+        if announce:
+            self._announce_down()
+
+    def _announce_down(self) -> None:
+        """Publish ``PeerTransportChanged(transport='https')`` once after an
+        announced open (``close`` and ``_close_pc``)."""
+        if self._published_open and self._bus is not None and self._loop is not None:
             self._published_open = False
             # Stash the task on the instance so asyncio doesn't garbage-
             # collect it before the publish coro runs. ``create_task``
@@ -1743,6 +1849,19 @@ TRANSPORT_ERROR_NO_ROUTE = "no_route"
 #: ``UNPAIR`` queued, so a false ``ok`` means the peer never learns.
 NEEDS_RECEIPT_EVENT_TYPES: frozenset[str] = frozenset(
     {FederationEventType.UNPAIR.value},
+)
+
+#: Events that never ride the peer's DataChannel even when it is open: the
+#: ones that need the peer's receipt, and the RTC signalling — a link's
+#: OFFER / ANSWER / ICE never travel over that link, which a household that
+#: just restarted no longer reads (its channel still looks open here and
+#: swallows the frame, so the new handshake never completes).
+OFF_CHANNEL_EVENT_TYPES: frozenset[str] = NEEDS_RECEIPT_EVENT_TYPES | frozenset(
+    {
+        FederationEventType.FEDERATION_RTC_OFFER.value,
+        FederationEventType.FEDERATION_RTC_ANSWER.value,
+        FederationEventType.FEDERATION_RTC_ICE.value,
+    }
 )
 
 #: :meth:`FederationTransport.send_via_gfs_relay` asked to relay to a paired
@@ -1827,6 +1946,7 @@ class FederationTransport:
         "_ice_servers",
         "_inbound_handler",
         "_inbound_tasks",
+        "_last_replace_at",
         "_last_retire_at",
         "_last_spent_rebuild_at",
         "_lock",
@@ -1835,12 +1955,15 @@ class FederationTransport:
         "_own_instance_id",
         "_peers",
         "_relay_rr",
+        "_rtc_enabled",
         "_rtc_failure_count",
         "_rtc_jitter",
         "_rtc_retry_backoff_base_s",
         "_rtc_retry_backoff_max_s",
         "_rtc_suppressed_until",
         "_signaling_send",
+        "_web_inbox",
+        "_web_session",
     )
 
     def __init__(
@@ -1864,9 +1987,26 @@ class FederationTransport:
         rtc_retry_backoff_max_s: float = RTC_RETRY_BACKOFF_MAX_S,
         ice_prime_timeout_s: float = ICE_PRIME_TIMEOUT_S,
         rng: Callable[[], float] | None = None,
+        rtc_enabled: bool = True,
     ) -> None:
         self._own_instance_id = own_instance_id
         self._https_inbox = https_inbox
+        #: ``[federation] webrtc`` (owner 2026-11-28, decision D). ``False``
+        #: — an operator behind a network that blocks WebRTC, or the
+        #: federation demo's fallback steps: never dial, never answer an
+        #: OFFER, never park an ICE candidate. Every envelope and media
+        #: chunk then goes over the HTTPS inbox or the GFS relay.
+        self._rtc_enabled = rtc_enabled
+        #: Owner 2026-11-28 (decision C): POSTs to a web address a household
+        #: met through a GFS announced go through their own client, whose
+        #: resolver refuses any non-public address at every connection.
+        self._web_session = WebAddressSession()
+        self._web_inbox = HttpsInboxTransport(
+            self._web_session.get, timeout_s=WEB_ADDRESS_TIMEOUT_S
+        )
+        #: instance → monotonic time an OFFER last replaced its open link
+        #: (N1): at most one per rebuild floor.
+        self._last_replace_at: dict[str, float] = {}
         #: Third transport tier — the connection-server envelope relay,
         #: the ONLY way to reach a household seated from an invite link
         #: (:data:`InstanceSource.SPACE_SESSION`): that pair deliberately
@@ -2064,14 +2204,33 @@ class FederationTransport:
           (``RemoteInstance.gfs_relay``) and only when the inbox was not
           reached or there is no inbox URL — the connection-server relay
           over its confirmed routes.
-        * An event in :data:`NEEDS_RECEIPT_EVENT_TYPES` skips the
-          DataChannel even when it is open: its ``ok`` must be the peer's
-          receipt, not our own buffer's.
+        * An event in :data:`OFF_CHANNEL_EVENT_TYPES` skips the
+          DataChannel even when it is open: one that needs a receipt (its
+          ``ok`` must be the peer's, not our own buffer's), and the RTC
+          signalling, which never rides the link it sets up.
 
         The envelope is unchanged across transports — the signature and
         AES-256-GCM payload are already baked in.
         """
         if instance.source is InstanceSource.SPACE_SESSION:
+            # Owner 2026-11-28: households met through a GFS may hold a
+            # direct link, opened on demand (:meth:`open_link`) — used while
+            # it is up; never dialled from here, the relay stays the path.
+            peer = self._peers.get(instance.id)
+            if (
+                peer is not None
+                and peer.is_ready
+                and envelope_dict.get("event_type") not in OFF_CHANNEL_EVENT_TYPES
+            ):
+                try:
+                    if await peer.send(envelope_dict):
+                        return _TransportSendResult(ok=True, via="rtc")
+                except Exception:
+                    log.debug(
+                        "fed RTC send to seat %s failed — the GFS relay",
+                        instance.id,
+                        exc_info=True,
+                    )
             return await self.send_via_gfs_relay(
                 instance=instance,
                 envelope_dict=envelope_dict,
@@ -2081,7 +2240,7 @@ class FederationTransport:
         if (
             peer is not None
             and peer.is_ready
-            and envelope_dict.get("event_type") not in NEEDS_RECEIPT_EVENT_TYPES
+            and envelope_dict.get("event_type") not in OFF_CHANNEL_EVENT_TYPES
         ):
             try:
                 sent = await peer.send(envelope_dict)
@@ -2489,6 +2648,7 @@ class FederationTransport:
         instance: RemoteInstance,
         header_dict: dict,
         payload_bytes: bytes,
+        web_address: str | None = None,
     ) -> MediaPostResult:
         """Deliver one binary media body to the peer's inbox URL over HTTPS
         (proto v_81) — the frame :meth:`send_media` puts on the channel (the
@@ -2503,14 +2663,30 @@ class FederationTransport:
 
         Like :meth:`send`, a peer with no PeerConnection gets the lazy
         handshake kicked (within its backoff), so media-only traffic still
-        brings up ``fed-media-v1`` for the next chunks."""
+        brings up ``fed-media-v1`` for the next chunks.
+
+        *web_address* (decision C): the address a household met through a
+        GFS announced for itself — checked again here and POSTed through
+        the guarded client (public addresses only, at every connection);
+        no handshake is kicked for it (a seat's link is opened only through
+        its gate, ``FederationService.open_direct_link``)."""
+        body = encode_media_body(header_dict, payload_bytes)
+        if len(body) > media_framing.HTTPS_MEDIA_MAX_BODY_BYTES:
+            return MediaPostResult(ok=False, status_code=413)
+        if web_address is not None:
+            try:
+                check_web_address(web_address)
+            except ValueError:
+                return MediaPostResult(ok=False, status_code=None)
+            return await self._web_inbox.send_media(
+                instance=replace(instance, remote_inbox_url=web_address),
+                body=body,
+                want_receipt=True,
+            )
         if self._peers.get(instance.id) is None and not self._rtc_suppressed(
             instance.id
         ):
             await self._ensure_handshake(instance)
-        body = encode_media_body(header_dict, payload_bytes)
-        if len(body) > media_framing.HTTPS_MEDIA_MAX_BODY_BYTES:
-            return MediaPostResult(ok=False, status_code=413)
         return await self._https_inbox.send_media(instance=instance, body=body)
 
     async def relay_media_ready(self, instance: RemoteInstance) -> bool:
@@ -2621,9 +2797,45 @@ class FederationTransport:
             return None
         return target
 
+    async def open_link(self, instance: RemoteInstance) -> None:
+        """Start a direct link to *instance* now (owner 2026-11-28: on
+        demand, also to a household met through a GFS — its signalling then
+        travels sealed through the GFS relay like any of its events). A
+        link already there, or one suppressed after a failure, is left
+        alone; whether it comes up is :meth:`is_media_ready`."""
+        if self._rtc_suppressed(instance.id):
+            return
+        peer = self._peers.get(instance.id)
+        if peer is not None:
+            # Fable A5: a link the other side closed is dialled again
+            # (at most once per backoff floor), never waited on.
+            if not peer.is_spent or self._within_floor(
+                self._last_spent_rebuild_at, instance.id
+            ):
+                return
+            self._last_spent_rebuild_at[instance.id] = time.monotonic()
+            async with self._lock:
+                if self._peers.get(instance.id) is peer:
+                    del self._peers[instance.id]
+            peer.close()
+        await self._ensure_handshake(instance)
+
+    def has_peer(self, instance_id: str) -> bool:
+        """Whether a PeerConnection to *instance_id* exists (up or coming)."""
+        return instance_id in self._peers
+
     def is_media_ready(self, instance_id: str) -> bool:
         peer = self._peers.get(instance_id)
         return peer is not None and peer.is_media_ready
+
+    async def wait_media_room(self, instance_id: str, *, timeout_s: float) -> bool:
+        """Whether *instance_id*'s open media channel has room for a frame
+        within *timeout_s* (:meth:`_RtcPeer.wait_media_room`); ``False``
+        without one."""
+        peer = self._peers.get(instance_id)
+        if peer is None:
+            return False
+        return await peer.wait_media_room(timeout_s)
 
     def media_max_message_size(self, instance_id: str) -> int | None:
         """The negotiated message limit of *instance_id*'s open media
@@ -2761,9 +2973,10 @@ class FederationTransport:
     def _signaling_factory(
         self,
         instance_id: str,
-    ) -> Callable[[FederationEventType, dict], Awaitable[None]]:
-        async def _signal(et: FederationEventType, payload: dict) -> None:
-            await self._signaling_send(instance_id, et, payload)
+    ) -> Callable[[FederationEventType, dict], Awaitable[bool]]:
+        async def _signal(et: FederationEventType, payload: dict) -> bool:
+            result = await self._signaling_send(instance_id, et, payload)
+            return bool(getattr(result, "ok", True))
 
         return _signal
 
@@ -2820,10 +3033,29 @@ class FederationTransport:
         from_instance: str,
         payload: dict,
     ) -> None:
-        """Handle a ``FEDERATION_RTC_OFFER`` from a paired peer."""
-        peer = await self._answering_peer(from_instance)
+        """Handle a ``FEDERATION_RTC_OFFER`` from a paired peer.
+
+        N1: an OFFER on a link that is OPEN replaces it (the other side
+        restarted and dials again) at most once per rebuild floor — a
+        stale OFFER still queued, a reordered glare OFFER or a flood can
+        never keep tearing a live link down. An OFFER without an SDP is
+        dropped first, so it never spends the floor (M7)."""
         sdp = str(payload.get("sdp") or "")
-        if peer is None or not sdp:
+        if not sdp:
+            return
+        live = self._peers.get(from_instance)
+        if live is not None and live.is_ready and not live.is_spent:
+            if self._within_floor(self._last_replace_at, from_instance):
+                log.info(
+                    "fed RTC peer %s: an OFFER on a live link within %.0f s of "
+                    "the last replacement — ignored",
+                    from_instance,
+                    self._rtc_retry_backoff_base_s,
+                )
+                return
+            self._last_replace_at[from_instance] = time.monotonic()
+        peer = await self._answering_peer(from_instance)
+        if peer is None:
             return
         await peer.accept_offer(sdp=sdp, from_instance=from_instance)
 
@@ -2926,7 +3158,10 @@ class FederationTransport:
         floor), so a remote that keeps opening, closing and re-offering
         cannot make us mint a PeerConnection per OFFER. Inside the floor
         this returns ``None`` and the caller drops the signal; the remote
-        dials again later."""
+        dials again later. With WebRTC off (``[federation] webrtc``) every
+        signal is dropped."""
+        if not self._rtc_enabled:
+            return None
         async with self._lock:
             peer = self._peers.get(from_instance)
             if peer is not None and not peer.is_spent:
@@ -3132,14 +3367,21 @@ class FederationTransport:
         except Exception as exc:  # noqa: BLE001 — defensive on teardown path
             log.debug("fed RTC peer %s close after retire: %s", instance_id, exc)
 
+    @property
+    def rtc_enabled(self) -> bool:
+        """Whether direct WebRTC links are on (``[federation] webrtc``)."""
+        return self._rtc_enabled
+
     def _rtc_suppressed(self, instance_id: str) -> bool:
         """Whether the RTC rebuild for ``instance_id`` is currently
-        suppressed after a FAILED PC. Side effect: prunes the entry
-        from the dict once its TTL has elapsed so the next call
-        runs the normal handshake path. Operator can clear
+        suppressed after a FAILED PC — always, with WebRTC off. Side
+        effect: prunes the entry from the dict once its TTL has elapsed so
+        the next call runs the normal handshake path. Operator can clear
         suppressions in bulk via any :meth:`set_ice_servers` push,
         whether or not the list content actually changed.
         """
+        if not self._rtc_enabled:
+            return True
         until = self._rtc_suppressed_until.get(instance_id)
         if until is None:
             return False
@@ -3195,6 +3437,7 @@ class FederationTransport:
         for peer in list(self._peers.values()):
             peer.close(announce=False)
         self._peers.clear()
+        await self._web_session.close()
         tasks = list(self._inbound_tasks)
         for task in tasks:
             task.cancel()

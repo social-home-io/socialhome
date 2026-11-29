@@ -445,6 +445,17 @@ class FederationEventType(str, enum.Enum):
     #: (a follower's included, P10) at most hourly, and sent to ONE household whose
     #: BEGIN names an older page than the one last pushed.
     SPACE_SYNC_PAGE = "space_sync_page"
+    #: v_97 space items (``docs/protocol/space-items.md``): ``{space_id,
+    #: epoch, item}`` — one content change sealed under the space content
+    #: key (an author-signed v2 inner; host statements stay on the guaranteed
+    #: per-household path, never an item), applied by the handler of the
+    #: event it replaces after the same gates. A mesh
+    #: space's items go to its v_97 member households as this event.
+    SPACE_ITEM = "space_item"
+    #: v_97 — the same sealed item, sent to ONE household whose people it
+    #: mentions, so it notifies at once (a GFS space's non-watching
+    #: households otherwise see it at their next fetch).
+    SPACE_MENTION_NOTE = "space_mention_note"
     SPACE_SYNC_DIRECT_FAILED = "space_sync_direct_failed"
     SPACE_SYNC_REQUEST_MORE = "space_sync_request_more"
     SPACE_SYNC_REJECTED = "space_sync_rejected"
@@ -663,12 +674,28 @@ STRUCTURAL_EVENTS: frozenset[FederationEventType] = frozenset(
 #: only fires when the envelope carries a ``space_id``, and the handlers
 #: themselves are membership-gated. This list is about the *class* of
 #: traffic a link-joined household is entitled to emit at all.
+#: The WebRTC signalling of the federation link (pairwise negotiation).
+RTC_SIGNAL_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
+    {
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+        FederationEventType.FEDERATION_RTC_ICE,
+    }
+)
+
 SPACE_SESSION_ALLOWED_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
     {
         #: Peers exchange their protocol version on every startup; without
         #: it both sides stay pinned at v_1 and every capability-gated
         #: field is suppressed forever. The only non-``SPACE_*`` entry.
         FederationEventType.INSTANCE_CAPABILITIES_UPDATED,
+        #: v_97 (owner 2026-11-28) — a direct WebRTC link between
+        #: households met through a GFS, signalled through the relay: its
+        #: handler takes it only from a household seated with us in a
+        #: shared space (``FederationService._handle_transport_event``).
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+        FederationEventType.FEDERATION_RTC_ICE,
         # ── Structure / config of the space we actually share ──
         #: The host dissolving the space, or a household leaving it, is
         #: exactly the news a link-joined member must not miss.
@@ -849,6 +876,9 @@ SPACE_SESSION_ALLOWED_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
         #: v_95: the signed sync page pushed to every member household —
         #: a GFS-seated one included (members equal on any path).
         FederationEventType.SPACE_SYNC_PAGE,
+        #: v_97: a space item and a mention note — every member path.
+        FederationEventType.SPACE_ITEM,
+        FederationEventType.SPACE_MENTION_NOTE,
         FederationEventType.SPACE_SYNC_BEGIN,
         FederationEventType.SPACE_SYNC_CHUNK,
         FederationEventType.SPACE_SYNC_CHUNK_ACK,
@@ -906,6 +936,13 @@ SPACE_SESSION_ALLOWED_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
 #: stream, or route — a receiver refuses any of them inside a multi frame.
 MULTI_SEND_EXCLUDED_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
     {
+        #: v_97 — a mention note is for the mentioned household only.
+        FederationEventType.SPACE_MENTION_NOTE,
+        #: v_97 (Fable A1) — a direct link is negotiated pairwise: one multi
+        #: frame must never make every receiver open a PeerConnection.
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+        FederationEventType.FEDERATION_RTC_ICE,
         # ── Single recipient by design ──
         #: The host's member directory and a member's card: per-household
         #: (the directory is filtered per recipient, the card goes to the
@@ -1199,6 +1236,11 @@ SPACE_READER_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
         #    the sending side, not this gate's. ──
         #: v_95: authority-signed, never content; any member relays it.
         FederationEventType.SPACE_SYNC_PAGE,
+        #: v_97: the envelope only carries a sealed item; the item's own
+        #: type is gated (writer seat included) when it is applied, on its
+        #: proven origin (``SpaceItemDispatch``).
+        FederationEventType.SPACE_ITEM,
+        FederationEventType.SPACE_MENTION_NOTE,
         FederationEventType.SPACE_SYNC_BEGIN,
         FederationEventType.SPACE_SYNC_CHUNK,
         FederationEventType.SPACE_SYNC_CHUNK_ACK,
@@ -1214,8 +1256,9 @@ SPACE_READER_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
         FederationEventType.SPACE_PARTITION_GAP,
         #: v_92 — a request for the files of items the asker already holds:
         #: it lands nothing on the provider (the answer is the provider's own
-        #: ``SPACE_MEDIA_BLOB``), and the provider re-checks membership. Only
-        #: member households send it; a follower reads through the GFS.
+        #: ``SPACE_MEDIA_BLOB``), and the provider re-checks the seat. Any
+        #: seated household may send it — since v_97 a follower too, over a
+        #: direct link to a holder (a file or one piece of a big file).
         FederationEventType.SPACE_MEDIA_WANTED,
         # ── Directory + moderation ──
         FederationEventType.SPACE_DIRECTORY_SYNC,
@@ -1670,6 +1713,12 @@ DELIVERY_ERROR_QUEUED: str = "delivery_failed"
 #: way: that newer send delivers (or queues) the current state, so queueing
 #: this older one would only land it afterwards and roll the peer back.
 DELIVERY_ERROR_SUPERSEDED: str = "superseded"
+
+#: :attr:`DeliveryResult.error` value meaning "a best-effort signal (a
+#: trickled ICE candidate, ``federation_retention.BEST_EFFORT``) did not go
+#: through at once and was dropped" — never queued, never held against the
+#: peer (N2).
+DELIVERY_ERROR_DROPPED: str = "dropped"
 
 
 #: :attr:`DeliveryResult.error` value meaning "the peer's outbox is full of

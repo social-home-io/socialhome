@@ -100,7 +100,14 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..domain.gfs_space_media import MEDIA_SCOPES, space_media_address
+from ..domain.gfs_space_media import (
+    MEDIA_SCOPES,
+    PieceProof,
+    check_piece,
+    piece_address,
+    pieced_file_address,
+    space_media_address,
+)
 from ..moment_public_media import MAX_BLOB_BYTES, is_blob_id
 from .blob_store import (
     TEMP_GRACE_S,
@@ -221,6 +228,9 @@ class SpaceMediaLimits:
             "space_max_bytes": self.space_max_bytes,
             "space_uploads_per_hour": self.space_uploads_per_hour,
             "scopes": sorted(MEDIA_SCOPES),
+            # v_97 — it keeps 8 MiB pieces of a larger file (sm1p): only
+            # when a whole piece fits its blob cap.
+            **({"pieces": True} if self.max_blob_bytes >= MAX_BLOB_BYTES else {}),
         }
 
 
@@ -389,6 +399,35 @@ class GfsSpaceMediaStore:
             self._counters.refused_too_large += 1
             raise MediaRefused(413, "too_large_for_cache")
 
+    async def check_file_share(
+        self, *, scope_id: str, scope_kind: str, proof: PieceProof, size: int
+    ) -> None:
+        """v_97 — one file in pieces may hold at most half of a scope's
+        share (``space_max_bytes``): the piece's file is known from its
+        proof (every piece address derives from the manifest), so the
+        pieces of that file already kept here are added up — no new state.
+        A file past it is refused (``413 file_over_share``) rather than
+        evicting most of the space's pictures. Never charges anything."""
+        cap = self._limits.space_max_bytes // 2
+        # Every piece but the last is a full blob: a file whose pieces can't
+        # fit is refused at its FIRST piece, never half kept (evicting the
+        # space's pictures for a file that can't complete).
+        if (len(proof.manifest) - 1) * MAX_BLOB_BYTES > cap:
+            raise MediaRefused(413, "file_over_share")
+        try:
+            file_addr = pieced_file_address(scope_kind, scope_id, proof.manifest)
+        except ValueError as exc:
+            raise MediaRefused(422, "bad_scope") from exc
+        held = 0
+        for index in range(len(proof.manifest)):
+            if index == proof.index:
+                continue
+            blob = await self._repo.get_blob(piece_address(file_addr, index))
+            if blob is not None:
+                held += blob.size
+        if held + size > cap:
+            raise MediaRefused(413, "file_over_share")
+
     async def admit_upload(
         self,
         *,
@@ -470,6 +509,7 @@ class GfsSpaceMediaStore:
         reserved: UploadSlot | None = None,
         client: str | None = None,
         owner: tuple[str, str] | None = None,
+        proof: PieceProof | None = None,
     ) -> bool:
         """Keep one blob for the scope. ``True`` when its bytes were stored
         now, ``False`` when they already were (the scope's retry, another
@@ -479,7 +519,9 @@ class GfsSpaceMediaStore:
         stores nothing new); without it this call admits the upload itself
         (for *client*'s address). *owner* is the fairness owner the blob
         counts against — ``("client", the uploader's keyed network
-        prefix)``; without it the scope stands alone. Raises :class:`MediaRefused`."""
+        prefix)``; without it the scope stands alone. *proof*: the blob is
+        a piece (sm1p) — its bytes are checked against the proof, never as a
+        content address. Raises :class:`MediaRefused`."""
         now = int(time.time()) if now is None else now
         if reserved is None:
             admitted = await self.admit_upload(
@@ -500,7 +542,7 @@ class GfsSpaceMediaStore:
             if expires_at <= now:
                 raise MediaRefused(422, "bad_expiry")
             expires_at = min(expires_at, now + self._limits.ttl_s)
-            await check_scoped_address(scope_kind, scope_id, blob_id, data)
+            await check_scoped_address(scope_kind, scope_id, blob_id, data, proof)
             async with self._lock:
                 stored = await self._store(
                     scope_kind,
@@ -908,11 +950,23 @@ class GfsSpaceMediaStore:
 
 
 async def check_scoped_address(
-    scope_kind: str, scope_id: str, blob_id: str, data: bytes
+    scope_kind: str,
+    scope_id: str,
+    blob_id: str,
+    data: bytes,
+    proof: PieceProof | None = None,
 ) -> None:
     """``422 blob_id_mismatch`` unless *blob_id* is the scope-bound address
     of *data* (:func:`~socialhome.domain.gfs_space_media.space_media_address`)
-    — hashing up to 8 MiB in a worker thread."""
+    — or, for a piece (*proof*, sm1p), unless *proof* places exactly these
+    bytes at *blob_id* (:func:`~socialhome.domain.gfs_space_media
+    .check_piece`) — hashing up to 8 MiB in a worker thread."""
+    if proof is not None:
+        if not await asyncio.to_thread(
+            check_piece, scope_kind, scope_id, blob_id, data, proof
+        ):
+            raise MediaRefused(422, "blob_id_mismatch")
+        return
     try:
         address = await asyncio.to_thread(
             space_media_address, scope_kind, scope_id, data

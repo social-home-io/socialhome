@@ -25,7 +25,7 @@ import re
 import secrets
 import time
 from collections import defaultdict, deque
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 from ..domain.federation import FederationEventType, PairingStatus
@@ -1001,7 +1001,9 @@ def new_sync_id() -> str:
     return secrets.token_urlsafe(16)
 
 
-def make_sync_reject_reason(space_repo, seat_repo):
+def make_sync_reject_reason(
+    space_repo, seat_repo, *, own_instance_id: Callable[[], str]
+):
     """The S-1 classifier for a ``SPACE_SYNC_BEGIN`` from a non-member:
 
     * ``"dissolved"`` — the space row is gone (a dissolve purged it);
@@ -1014,17 +1016,24 @@ def make_sync_reject_reason(space_repo, seat_repo):
       delegated admin before our roster learned of it (or after a restore
       from a backup older than its join). Not terminal — the requester keeps
       its copy and gets the owner's statement
-      (:meth:`SyncSessionManager.begin_session`)."""
+      (:meth:`SyncSessionManager.begin_session`).
+
+    ``removed`` is terminal, and only the space's owner may say it (the
+    requester drops it from anyone else with a warning): a household that is
+    not the owner (*own_instance_id*) answers nothing instead."""
 
     async def _reject_reason(
         space_id: str, requester: str
     ) -> str | tuple[str, dict] | None:
-        if await space_repo.get(space_id) is None:
+        space = await space_repo.get(space_id)
+        if space is None:
             return "dissolved"
         seats = await seat_repo.list_for_instance(
             space_id, requester, include_tombstoned=True
         )
         if seats and all(seat.tombstoned for seat in seats):
+            if space.owner_instance_id != own_instance_id():
+                return None
             # When the newest seat was dropped (migration 0093): a household
             # a delegated admin re-invited since — whose BEGIN beat the
             # re-join gossip here — joined after it and keeps its copy.

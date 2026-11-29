@@ -23,9 +23,19 @@
 # data_dir = "~/.local/share/socialhome"  # XDG default
 # media_path = "~/.local/share/socialhome/media"
 # max_storage_bytes = 10737418240       # 10 GB (0 = no cap)
+# space_sync_max_bytes = 2147483648     # synced files per GFS space (0 = only what you open)
 
 [federation]
 # instance_name = "My Home"
+# Direct WebRTC links to other households. Turn off for a network that
+# blocks WebRTC: files then take the other household's web address or the
+# GFS relay / mesh route. Env: SH_FEDERATION_WEBRTC.
+# webrtc = true
+# What this household ships other households on request (a file or piece
+# asked for directly, a catch-up's old files), in bytes per second — size it
+# to your uplink (floor 1 MiB/s). One requester gets at most half of it.
+# Env: SH_DIRECT_UPLOAD_BYTES_PER_S.
+# direct_upload_bytes_per_s = 6291456
 
 [gfs]
 # The GFS (Global Federation Server) the first-run onboarding offers as an

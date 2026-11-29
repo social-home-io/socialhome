@@ -122,6 +122,7 @@ from typing import TYPE_CHECKING, Any
 
 import orjson
 
+from ..domain.gfs_channel import RING_CLASS_FIELD
 from ..domain.gfs_mailbox import (
     ENVELOPE_MULTI_PATH,
     MAILBOX_REGISTER_ROUTE,
@@ -1245,9 +1246,27 @@ class GfsEnvelopeRelay:
             offline.append(target)
             return False
 
-        results = await asyncio.gather(*(_push(t) for t in targets))
-        reached = sum(1 for ok in results if ok)
-        to_queue = [t for t in offline if t in queue_ok]
+        # Sorted before any push is scheduled (v_97): a seat with no socket
+        # here goes straight to the offline list, and a ring socket that
+        # does not watch the channel counts as reached (the ring holds the
+        # item) — only the sockets that take it live cost a send.
+        live: list[str] = []
+        skipped = 0
+        for target in targets:
+            if not self._ws_registry.is_connected(target):
+                offline.append(target)
+            elif self._ws_registry.skips_live(target, push):
+                skipped += 1
+            else:
+                live.append(target)
+        results = await asyncio.gather(*(_push(t) for t in live))
+        reached = skipped + sum(1 for ok in results if ok)
+        # v_97 — an item a v_97 household published (``ring_class``) is never
+        # queued per seat: a ring household fetches it from the ring, a v_96
+        # one gets the publisher's legacy event (M6).
+        to_queue = (
+            [] if RING_CLASS_FIELD in frame else [t for t in offline if t in queue_ok]
+        )
         if (
             audience is not None
             and self._fan_out is not None
@@ -1439,7 +1458,9 @@ class GfsEnvelopeRelay:
                 frame = queued_relay_push(envelope.sealed)
             else:
                 frame = {"type": ENVELOPE_FRAME_TYPE, "sealed": envelope.sealed}
-            sent = await self._sockets(to_instance).send(to_instance, frame)
+            # Direct: a queued copy is delivered whatever the socket watches
+            # (a ring household's watch filter would otherwise eat it).
+            sent = await self._sockets(to_instance).send_direct(to_instance, frame)
             if not sent:
                 break
             await self._queue_repo.delete(envelope.id)

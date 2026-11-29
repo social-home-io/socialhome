@@ -65,7 +65,10 @@ class SpaceMentionResolver:
 
         Names are the public ``handle`` first, then the login / remote
         username. Inactive local users and deprovisioned remote users are
-        skipped; a seat with no user row carries no name and is skipped.
+        skipped. A remote seat with no user row here (a follower met only
+        through a GFS) is named by its roster ``display_name`` — a name its
+        household chose, so never one a person here answers to (any handle,
+        a skipped person's too): it would shadow or take over theirs.
         """
         members = await self._spaces.list_members(space_id)
         remote_seats = (
@@ -73,11 +76,16 @@ class SpaceMentionResolver:
             if self._remote_members is not None
             else []
         )
+        roster_names = {rm.user_id: rm.display_name for rm in remote_seats}
         ids = {m.user_id for m in members}
         local = (
             {u.user_id: u for u in await self._users.list_by_ids(ids)} if ids else {}
         )
         out: list[MentionCandidate] = []
+        #: Roster-named seats, added last unless a real handle is theirs.
+        by_roster: list[MentionCandidate] = []
+        #: Every handle a person here answers to (skipped ones included).
+        taken: set[str] = set()
         seen: set[str] = set()
         for user_id in [m.user_id for m in members] + [
             rm.user_id for rm in remote_seats
@@ -87,6 +95,7 @@ class SpaceMentionResolver:
             seen.add(user_id)
             user = local.get(user_id)
             if user is not None:
+                taken.update(n.casefold() for n in _names(user.handle, user.username))
                 if user.is_active():
                     out.append(
                         MentionCandidate(
@@ -96,7 +105,15 @@ class SpaceMentionResolver:
                     )
                 continue
             remote = await self._users.get_remote(user_id)
-            if remote is None or remote.deprovisioned_at:
+            if remote is None:
+                name = roster_names.get(user_id)
+                if name:
+                    by_roster.append(MentionCandidate(user_id=user_id, handles=(name,)))
+                continue
+            taken.update(
+                n.casefold() for n in _names(remote.handle, remote.remote_username)
+            )
+            if remote.deprovisioned_at:
                 continue
             out.append(
                 MentionCandidate(
@@ -104,6 +121,7 @@ class SpaceMentionResolver:
                     handles=_names(remote.handle, remote.remote_username),
                 )
             )
+        out.extend(c for c in by_roster if c.handles[0].casefold() not in taken)
         return out
 
     async def tokens(self, space_id: str) -> dict[str, str | None]:

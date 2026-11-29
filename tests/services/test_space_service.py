@@ -90,6 +90,7 @@ from socialhome.domain.space import (
     SpacePermissionError,
     SpaceRole,
     SpaceType,
+    SubscriberReadOnlyError,
     mirrorable_remote_role,
 )
 from socialhome.domain.space_app_table import SpaceAppNotAllowedError
@@ -2507,17 +2508,30 @@ async def test_a_follower_edits_its_comment_only_under_the_switch(stack):
     assert held is not None and held.deleted
 
 
-async def test_a_follower_deletes_its_own_comment_with_the_switch_off(stack):
-    """Owner decision F6 (2026-11-23): an author may ALWAYS delete their own
-    comment, a follower included, with the comment switch off — the same
-    rule every other household applies (authorship, not the switch). The
-    delete goes out bound to the author, like a member's."""
+async def test_a_follower_cannot_delete_its_own_comment_with_the_switch_off(stack):
+    """Owner 2026-11-28 (replacing F6): "If comments get disabled for
+    followers, they also can't remove it anymore." The delete is refused
+    with a coded error (403 SUBSCRIBER_READ_ONLY), never dropped silently;
+    the comment stays and nothing goes out."""
     s, _anna, fan, c = await _follower_with_a_comment(stack)
     await stack.db.enqueue(
         "UPDATE spaces SET allow_subscriber_comment=0, allow_subscriber_react=0 "
         "WHERE id=?",
         (s.id,),
     )
+    seen: list[CommentDeleted] = []
+    stack.bus.subscribe(CommentDeleted, seen.append)
+    with pytest.raises(SubscriberReadOnlyError):
+        await stack.space_svc.delete_comment(c.id, actor_user_id=fan.user_id)
+    held = await stack.space_post_repo.get_comment(c.id)
+    assert held is not None and not held.deleted
+    assert seen == []
+
+
+async def test_a_follower_deletes_its_own_comment_while_the_switch_is_on(stack):
+    """With the comment switch on a follower deletes its own comment; the
+    delete goes out bound to the author, like a member's."""
+    _s, _anna, fan, c = await _follower_with_a_comment(stack)
     seen: list[CommentDeleted] = []
     stack.bus.subscribe(CommentDeleted, seen.append)
     await stack.space_svc.delete_comment(c.id, actor_user_id=fan.user_id)
@@ -4468,6 +4482,7 @@ async def test_space_version_compat_flags_behind_member(stack):
         "Reactions on space posts reach every household",
         "Poll votes count the same in every household",
         "Follow spaces with one seat on every path",
+        "Space content travels as one space item",
     )
     assert len(c.behind_members) == 1
     bm = c.behind_members[0]
@@ -4514,6 +4529,7 @@ async def test_space_version_compat_flags_behind_member(stack):
         "Reactions on space posts reach every household",
         "Poll votes count the same in every household",
         "Follow spaces with one seat on every path",
+        "Space content travels as one space item",
     )
 
 
@@ -4589,6 +4605,7 @@ async def test_space_version_compat_excludes_mid_handshake_member(stack):
         "Reactions on space posts reach every household",
         "Poll votes count the same in every household",
         "Follow spaces with one seat on every path",
+        "Space content travels as one space item",
     )
     assert len(c.behind_members) == 1
     assert c.behind_members[0].instance_id == "peer-up"
@@ -4662,6 +4679,7 @@ async def test_space_version_compat_omits_nonspace_features(stack):
         "Reactions on space posts reach every household",
         "Poll votes count the same in every household",
         "Follow spaces with one seat on every path",
+        "Space content travels as one space item",
     )
     assert "Apps that work across households" not in c.lagging_features
     assert "Apps that reach the right person" not in c.lagging_features
@@ -13475,3 +13493,54 @@ async def test_no_role_change_promotes_a_follower(stack):
     assert (await stack.space_repo.get_member(space.id, fan.user_id)).role == (
         SpaceRole.SUBSCRIBER
     )
+
+
+class _FileCopyGuard:
+    """Fable M7 — lets every file be named and gives ``shared.pdf`` a copy
+    of its own for the space; records each refusal label it is asked for."""
+
+    def __init__(self) -> None:
+        self.fields: list[str] = []
+
+    async def require_openable(self, refs, *, user_id, field="media_url"):
+        self.fields.append(field)
+
+    async def space_copies(self, refs, *, space_id):
+        def rename(value):
+            if value and "shared.pdf" in value:
+                return value.replace("shared.pdf", "own-shared.pdf")
+            return value
+
+        return rename
+
+
+async def test_m7_a_file_posts_file_gets_a_copy_of_its_own(stack):
+    """Review H3e / Fable M7 — a FILE post's file named elsewhere too gets
+    a copy local to the space: the stored ``file_meta.url`` names the copy,
+    and each reference is checked under its own field label."""
+    svc = SpaceService(
+        stack.space_repo,
+        stack.space_post_repo,
+        SqliteUserRepo(stack.db),
+        EventBus(),
+        own_instance_id=stack.iid,
+    )
+    guard = _FileCopyGuard()
+    svc.attach_media_guard(guard)  # type: ignore[arg-type]
+    a = await stack.provision_user("anna")
+    space = await svc.create_space(owner_username="anna", name="S")
+    p = await svc.create_post(
+        space.id,
+        author_user_id=a.user_id,
+        type=PostType.FILE,
+        content="the plan",
+        file_meta=FileMeta(
+            url="api/media/shared.pdf",
+            mime_type="application/pdf",
+            original_name="plan.pdf",
+            size_bytes=10,
+        ),
+    )
+    assert p.file_meta is not None
+    assert p.file_meta.url == "api/media/own-shared.pdf"
+    assert set(guard.fields) >= {"file_meta"}

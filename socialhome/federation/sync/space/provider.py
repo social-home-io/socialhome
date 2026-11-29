@@ -40,10 +40,10 @@ from ....domain.space_media_ref import (
     MEDIA_REFS_FIELD,
     PAGE_HISTORY_FILES,
     STREAM_HISTORY_FILES,
+    described_record_urls,
     page_media_urls,
     recent_history_files,
     record_file_urls,
-    record_media_urls,
 )
 from ....services.space_media_names import space_own_files
 from .exporter import (
@@ -219,6 +219,8 @@ MAX_CATCHUP_MEDIA_RECORDS: int = 500
 class _MediaPlanner(Protocol):
     async def is_relay_reader(self, instance_id: str) -> bool: ...
 
+    async def reads_space_from_cache(self, space_id: str, instance_id: str) -> bool: ...
+
     async def takes_relay_frames(self, instance_id: str) -> bool: ...
 
     async def stored_plan_for_reader(
@@ -226,10 +228,26 @@ class _MediaPlanner(Protocol):
     ) -> Any: ...
 
     async def plan_for_reader(
-        self, space_id: str, media_urls: list[str], instance_id: str, *, item_id: str
+        self,
+        space_id: str,
+        media_urls: list[str],
+        instance_id: str,
+        *,
+        item_id: str,
+        stream: object | None = None,
     ) -> Any: ...
 
-    def upload(self, plan: Any) -> None: ...
+    async def upload(self, plan: Any) -> None: ...
+
+
+def _note_held_back(session: SyncSessionRecord, exporter: object) -> None:
+    """v_97 (review M3, Fable M1) — a record held back (a file still on its
+    way here): the watermark stays and the next stream sends it. Marked as
+    soon as the slice defers one — before its next chunk or the sentinel
+    goes, not only once the slice ended."""
+    if getattr(exporter, "deferred", False):
+        session.held_back = True
+        session.stream_clean = False
 
 
 class _WithMediaRefs:
@@ -245,14 +263,26 @@ class _WithMediaRefs:
     push and ``SPACE_MEDIA_WANTED``):
     only the files its GFS is already known to hold are described, and
     nothing is uploaded. Otherwise (a v_80 requester, which can ask for
-    nothing) every file is described and queued for upload to its GFS."""
+    nothing) every file is described and queued for upload to its GFS.
+
+    ``lazy`` (v_97, owner 2026-11-27 — a household that reads a GFS space
+    from the cache only, which never asks for a file nor gets one pushed):
+    EVERY record is described, from our copy, never uploaded — no record
+    or byte budget, since a record without a descriptor would leave its
+    files unreachable. The cost is CPU only: each file is sealed once per
+    stream in a worker thread (the uploader caps the household's sealing
+    workers and remembers each address, so the next requester of the same
+    epoch costs a lookup); the stream yields between records."""
 
     __slots__ = (
         "_budget",
         "_inner",
+        "_lazy",
         "_media",
         "_requester",
         "_stored_only",
+        "_stream",
+        "deferred",
         "resource",
     )
 
@@ -263,22 +293,49 @@ class _WithMediaRefs:
         requester: str,
         *,
         stored_only: bool = False,
+        lazy: bool = False,
     ) -> None:
         self._inner = inner
         self._media = media
         self._requester = requester
         self._stored_only = stored_only
+        self._lazy = lazy and not stored_only
         self._budget = MAX_CATCHUP_MEDIA_RECORDS
+        #: This stream, as the uploader counts a file's describe misses
+        #: (one per stream, Fable I2).
+        self._stream = object()
         self.resource = inner.resource
+        #: v_97 — a record held back: a file it shows is still on its way
+        #: here from the GFS. The stream then keeps the requester's
+        #: watermark, so the next one sends the record, described.
+        self.deferred = False
+
+    async def describe(
+        self, space_id: str, rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """*rows* described for the requester (a verified fetch's rows,
+        review M2); a row held back sets :attr:`deferred`."""
+        return await self._add(space_id, rows)
+
+    @property
+    def inner(self) -> ResourceExporter:
+        """The plain exporter — what the quiet check reads (review M3: no
+        file is sealed or fetched inside the BEGIN handler)."""
+        return self._inner
 
     async def _add(
         self, space_id: str, rows: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for row in rows:
-            urls = record_media_urls(self.resource, row)
-            if urls and self._budget > 0:
-                item_id = str(row.get("id") or "")
+            urls = described_record_urls(self.resource, row)
+            if urls and (self._lazy or self._budget > 0):
+                # The item the descriptor is sealed for — the id the reader
+                # keeps it under: a bazaar listing is its wrapper post's.
+                item_id = str(
+                    (row.get("post_id") if self.resource == "bazaar" else row.get("id"))
+                    or ""
+                )
                 try:
                     if self._stored_only:
                         # Only blobs its GFS is known to hold, address for
@@ -292,7 +349,11 @@ class _WithMediaRefs:
                         # reader keeps the descriptor (and opens the blob)
                         # under.
                         plan = await self._media.plan_for_reader(
-                            space_id, urls, self._requester, item_id=item_id
+                            space_id,
+                            urls,
+                            self._requester,
+                            item_id=item_id,
+                            stream=self._stream,
                         )
                 except Exception:
                     log.warning(
@@ -301,17 +362,31 @@ class _WithMediaRefs:
                         self._requester,
                         exc_info=True,
                     )
+                    if self._lazy:
+                        # Never undescribed to a cache-only reader: the
+                        # next stream sends it (review H3c).
+                        self.deferred = True
+                        continue
                     plan = None
-                if not self._stored_only:
+                if self._lazy:
+                    # Sealing ran in a worker thread; let other work in
+                    # between records of a long stream.
+                    await asyncio.sleep(0)
+                elif not self._stored_only:
                     # Every described record costs a seal and an upload.
                     self._budget -= 1
+                if self._lazy and plan is not None and plan.pending:
+                    # Never without a descriptor to a cache-only reader (it
+                    # would ask for the file): the next stream sends it.
+                    self.deferred = True
+                    continue
                 if plan is not None:
                     if self._stored_only:
                         # Only a descriptor that goes out spends the budget.
                         self._budget -= 1
                     row = {**row, MEDIA_REFS_FIELD: plan.wire()}
                     if not self._stored_only:
-                        self._media.upload(plan)
+                        await self._media.upload(plan)
             out.append(row)
         return out
 
@@ -845,11 +920,21 @@ class SpaceSyncService:
             # v_85 — the host (or a delegated admin) vouches for the files
             # it streams: each record carries their hashes (decision B).
             exporter = _WithFileHashes(exporter, self._file_hasher)
+        if exporter is not None:
+            exporter = await self._with_media_refs(exporter, resource, session)
+        return exporter
+
+    async def _with_media_refs(
+        self, exporter: ResourceExporter, resource: str, session: SyncSessionRecord
+    ) -> ResourceExporter:
+        """*exporter* wrapped so its records describe their files
+        (:class:`_WithMediaRefs`) for a requester that takes them from a GFS
+        media cache — a stream's records and a verified fetch's rows alike
+        (review M2)."""
         if (
-            exporter is not None
-            and resource in MEDIA_REF_RESOURCES
+            resource in MEDIA_REF_RESOURCES
             and self._media_gfs is not None
-            and await self._media_gfs.is_relay_reader(session.requester_instance_id)
+            and await self._reads_from_cache(session)
             and (
                 resource != "pages"
                 or await self._takes_page_media(
@@ -857,13 +942,54 @@ class SpaceSyncService:
                 )
             )
         ):
-            exporter = _WithMediaRefs(
+            return _WithMediaRefs(
                 exporter,
                 self._media_gfs,
                 session.requester_instance_id,
                 stored_only=await self._narrow_gfs_catchup(session),
+                lazy=await self._media_gfs.reads_space_from_cache(
+                    session.space_id, session.requester_instance_id
+                ),
             )
         return exporter
+
+    async def _described_rows(
+        self, session: SyncSessionRecord, rows: list[dict]
+    ) -> list[dict]:
+        """A verified fetch's ``__rows__``, each row describing its files
+        for the requester like a streamed record (review M2). A row whose
+        file is still on its way here is held back — the requester's page
+        compare asks for it again. Bounded like a stream: one wrapper per
+        resource, so a non-lazy requester keeps the record budget."""
+        wrappers: dict[str, ResourceExporter] = {}
+        out: list[dict] = []
+        for wire in rows:
+            resource = str(wire.get("r") or "")
+            record = wire.get("row")
+            if resource not in wrappers:
+                wrappers[resource] = await self._with_media_refs(
+                    _Listings([], resource=resource), resource, session
+                )
+            wrapper = wrappers[resource]
+            if not isinstance(wrapper, _WithMediaRefs) or not isinstance(record, dict):
+                out.append(wire)
+                continue
+            wrapper.deferred = False
+            described = await wrapper.describe(session.space_id, [record])
+            if wrapper.deferred or not described:
+                continue
+            out.append({**wire, "row": described[0]})
+        return out
+
+    async def _reads_from_cache(self, session: SyncSessionRecord) -> bool:
+        """Whether the requester takes the stream's files from a GFS
+        media cache: a link-joined reader, or (v_97) any v_97 household of
+        a GFS space — its records then carry the descriptor."""
+        assert self._media_gfs is not None
+        requester = session.requester_instance_id
+        return await self._media_gfs.is_relay_reader(
+            requester
+        ) or await self._media_gfs.reads_space_from_cache(session.space_id, requester)
 
     async def _narrow_gfs_catchup(self, session: SyncSessionRecord) -> bool:
         """Whether this requester — a member reading a GFS media cache — is
@@ -877,6 +1003,11 @@ class SpaceSyncService:
             >= FederationCapability.MIN_FOR_SPACE_MEDIA_WANTED
             and await self._media_gfs.is_relay_reader(session.requester_instance_id)
             and await self._media_gfs.takes_relay_frames(session.requester_instance_id)
+            # v_97 — a GFS space's v_97 household takes every file from the
+            # cache (no catch-up push): every record is described.
+            and not await self._media_gfs.reads_space_from_cache(
+                session.space_id, session.requester_instance_id
+            )
         )
 
     async def _shaped_exporter(
@@ -1044,6 +1175,10 @@ class SpaceSyncService:
                         # discovery window warms the cache right after this.
                         self._close_session(sync_id)
                         return
+                if getattr(exporter, "deferred", False):
+                    # v_97 — a record held back (a file still on its way
+                    # here): the watermark stays, the next stream sends it.
+                    any_failure = True
             # v_95: the bucket listings the BEGIN asked for, right before
             # the sentinel (the requester classifies on it, after this
             # stream's rows are applied).
@@ -1075,7 +1210,11 @@ class SpaceSyncService:
                 return
             # Marked before the sentinel ships: the requester's
             # ``SPACE_SYNC_COMPLETE`` may land before ``_send`` returns.
-            session.stream_clean = not any_failure
+            # A REQUEST_MORE slice that held a record back keeps it unclean
+            # too (review M3).
+            session.stream_clean = not any_failure and not getattr(
+                session, "held_back", False
+            )
             sent_sentinel = await self._send(session, sentinel)
             # v_95: after the sentinel shipped (a network send of its own
             # never delays the stream's end — security check 2, L7).
@@ -1173,6 +1312,8 @@ class SpaceSyncService:
                 session.space_id,
             )
             return
+        if rows:
+            rows = await self._described_rows(session, rows)
         log.info(
             "sync %s: %d bucket listing(s) of space %s to %s",
             session.sync_id,
@@ -1293,6 +1434,9 @@ class SpaceSyncService:
             if since is None:
                 return False
             for exporter in plan:
+                if isinstance(exporter, _WithMediaRefs):
+                    # Whether a record changed, not its descriptor (M3).
+                    exporter = exporter.inner
                 batches = record_batches(exporter, session.space_id, since=since)
                 try:
                     async for _batch in batches:
@@ -1321,6 +1465,7 @@ class SpaceSyncService:
         if (
             self._watermarks is None
             or not getattr(session, "stream_clean", False)
+            or getattr(session, "held_back", False)
             or snapshot is None
         ):
             return
@@ -1610,6 +1755,7 @@ class SpaceSyncService:
                 next_index=_allocator(session) if indexed else None,
                 max_record_bytes=await self._record_limit(session),
             ):
+                _note_held_back(session, exporter)
                 if _stopped(session):
                     return
                 result = await self._send(session, envelope)
@@ -1623,6 +1769,8 @@ class SpaceSyncService:
                 session.sync_id,
                 resource,
             )
+        finally:
+            _note_held_back(session, exporter)
 
     async def _send(self, session, envelope: dict[str, Any]) -> DeliveryResult:
         """Serialise and dispatch one envelope to the requester.

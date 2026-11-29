@@ -18,6 +18,7 @@ business logic.
 from __future__ import annotations
 
 import heapq
+import secrets
 import time
 from typing import Any, Protocol, runtime_checkable
 
@@ -48,6 +49,8 @@ from .domain import (
     GfsUserPicture,
     GfsUserRegistration,
     GlobalSpace,
+    RingItem,
+    RingState,
     RtcConnection,
 )
 
@@ -4275,7 +4278,12 @@ class AbstractGfsChannelRepo(Protocol):
     async def list_targets(self, channel_id: str, epochs: set[int]) -> list[str]: ...
 
     async def list_recently_seen(
-        self, channel_id: str, epochs: set[int], *, within_s: int
+        self,
+        channel_id: str,
+        epochs: set[int],
+        *,
+        within_s: int,
+        include_ring: bool = True,
     ) -> set[str]: ...
 
     async def prune_idle(self, *, older_than: int) -> int: ...
@@ -4436,19 +4444,26 @@ class SqliteGfsChannelRepo:
         return [str(_as_dict(r)["instance_id"]) for r in rows]
 
     async def list_recently_seen(
-        self, channel_id: str, epochs: set[int], *, within_s: int
+        self,
+        channel_id: str,
+        epochs: set[int],
+        *,
+        within_s: int,
+        include_ring: bool = True,
     ) -> set[str]:
         """:meth:`list_targets` narrowed to households that held a WS session
         long enough within ``within_s`` (``client_instances.relay_seen_at``)
-        — only they get offline copies queued."""
+        — only they get offline copies queued. ``include_ring=False`` leaves
+        out households that read the channel ring (v_97: they pull)."""
         if not epochs:
             return set()
         marks = ",".join("?" for _ in epochs)
+        ring = "" if include_ring else " AND ci.channel_ring = 0"
         rows = await self._db.fetchall(
             "SELECT cs.instance_id FROM gfs_channel_subscribers cs"
             " JOIN client_instances ci USING (instance_id)"
             f" WHERE cs.channel_id=? AND ci.status='active' AND cs.pass_epoch IN ({marks})"
-            " AND ci.relay_seen_at IS NOT NULL AND ci.relay_seen_at >= ?",
+            f" AND ci.relay_seen_at IS NOT NULL AND ci.relay_seen_at >= ?{ring}",
             (channel_id, *sorted(epochs), int(time.time()) - int(within_s)),
         )
         return {str(_as_dict(r)["instance_id"]) for r in rows}
@@ -4617,3 +4632,415 @@ class SqliteGfsInviteRepo:
             return int(cur.rowcount or 0)
 
         return await self._db.transact(_run)
+
+
+# ─── v_97: the channel ring (migration 0034) ─────────────────────────────
+
+#: Items one expiry transaction deletes at most (the sweep loops).
+EXPIRE_BATCH: int = 5000
+
+
+@runtime_checkable
+class AbstractGfsChannelRingRepo(Protocol):
+    """One ring of recent items per channel (``docs/protocol/space-items.md``)."""
+
+    async def append(
+        self,
+        channel_id: str,
+        *,
+        epoch: int,
+        ring_class: str,
+        payload: str,
+        now: int,
+        max_items: int,
+        max_bytes: int,
+    ) -> tuple[int, str] | None: ...
+
+    async def state(self, channel_id: str) -> RingState | None: ...
+
+    async def seat_head(self, channel_id: str) -> tuple[int, str] | None: ...
+
+    async def fetch(
+        self, channel_id: str, *, after_seq: int, max_items: int, max_bytes: int
+    ) -> list[RingItem]: ...
+
+    async def heads_for_seats(
+        self, instance_id: str
+    ) -> list[tuple[str, int, str, int]]: ...
+
+    async def seat_epoch(self, channel_id: str, instance_id: str) -> int | None: ...
+
+    async def seat_epochs(
+        self, instance_id: str, channel_ids: tuple[str, ...]
+    ) -> dict[str, int]: ...
+
+    async def expire(self, *, durable_before: int, ephemeral_before: int) -> int: ...
+
+    async def total_bytes(self) -> int: ...
+
+    async def trim_to_cap(self, *, cap: int, batch: int = 256) -> int: ...
+
+    async def set_channel_ring(self, instance_id: str, on: bool) -> None: ...
+
+
+class SqliteGfsChannelRingRepo:
+    """SQLite-backed :class:`AbstractGfsChannelRingRepo`.
+
+    ``append`` allocates the sequence number, inserts the row and trims the
+    ring in ONE ``BEGIN IMMEDIATE`` transaction on the shared database, so
+    two cluster nodes publishing into one channel can never hand out the
+    same ``seq`` or leave a gap (a seq is allocated only together with its
+    row)."""
+
+    __slots__ = ("_db",)
+
+    def __init__(self, db: AsyncDatabase) -> None:
+        self._db = db
+
+    async def append(
+        self,
+        channel_id: str,
+        *,
+        epoch: int,
+        ring_class: str,
+        payload: str,
+        now: int,
+        max_items: int,
+        max_bytes: int,
+    ) -> tuple[int, str] | None:
+        """Add one item; ``(seq, ring_id)``, or ``None`` when the channel is
+        gone. Evicts the oldest items while the ring holds more than
+        ``max_items`` or ``max_bytes`` (the new item always stays)."""
+        size = len(payload)
+
+        def _run(conn) -> tuple[int, str] | None:
+            row = conn.execute(
+                "SELECT head_seq, ring_id FROM gfs_channels WHERE channel_id=?",
+                (channel_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            ring_id = row[1] or secrets.token_hex(8)
+            seq = int(row[0]) + 1
+            conn.execute(
+                "INSERT INTO gfs_channel_ring(channel_id, seq, epoch, ring_class,"
+                " payload, bytes, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (channel_id, seq, epoch, ring_class, payload, size, now),
+            )
+            conn.execute(
+                "UPDATE gfs_channels SET head_seq=?, ring_id=?,"
+                " ring_bytes=ring_bytes + ?, ring_items=ring_items + 1"
+                " WHERE channel_id=?",
+                (seq, ring_id, size, channel_id),
+            )
+            ring_bytes, ring_items = conn.execute(
+                "SELECT ring_bytes, ring_items FROM gfs_channels WHERE channel_id=?",
+                (channel_id,),
+            ).fetchone()
+            ring_bytes, ring_items = int(ring_bytes), int(ring_items)
+            # Count and bytes bounds on the ROWS held, oldest first (never
+            # the new item): a hole left by an expired pin costs nothing.
+            freed = dropped = floor = 0
+            while ring_items - dropped > max_items or ring_bytes - freed > max_bytes:
+                oldest = conn.execute(
+                    "SELECT seq, bytes, ring_class FROM gfs_channel_ring"
+                    " WHERE channel_id=? AND seq<? ORDER BY seq LIMIT 64",
+                    (channel_id, seq),
+                ).fetchall()
+                if not oldest:
+                    break
+                for old_seq, old_bytes, old_class in oldest:
+                    if (
+                        ring_items - dropped <= max_items
+                        and ring_bytes - freed <= max_bytes
+                    ):
+                        break
+                    conn.execute(
+                        "DELETE FROM gfs_channel_ring WHERE channel_id=? AND seq=?",
+                        (channel_id, old_seq),
+                    )
+                    freed += int(old_bytes)
+                    dropped += 1
+                    if old_class == "durable":
+                        floor = max(floor, int(old_seq))
+            if dropped:
+                conn.execute(
+                    "UPDATE gfs_channels SET ring_bytes=ring_bytes - ?,"
+                    " ring_items=ring_items - ?,"
+                    " durable_floor_seq=MAX(durable_floor_seq, ?)"
+                    " WHERE channel_id=?",
+                    (freed, dropped, floor, channel_id),
+                )
+            return seq, ring_id
+
+        return await self._db.transact(_run)
+
+    async def seat_head(self, channel_id: str) -> tuple[int, str] | None:
+        """``(head_seq, ring_id)`` a new seat starts at — minting the ring
+        id of a ring that holds no item yet (``append`` keeps it), so the
+        seat's cursor and the items that follow name one ring. ``None``
+        when the channel is gone."""
+
+        def _run(conn) -> tuple[int, str] | None:
+            conn.execute(
+                "UPDATE gfs_channels SET ring_id=? WHERE channel_id=? AND ring_id IS NULL",
+                (secrets.token_hex(8), channel_id),
+            )
+            row = conn.execute(
+                "SELECT head_seq, ring_id FROM gfs_channels WHERE channel_id=?",
+                (channel_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return int(row[0] or 0), str(row[1])
+
+        return await self._db.transact(_run)
+
+    async def state(self, channel_id: str) -> RingState | None:
+        row = _as_dict(
+            await self._db.fetchone(
+                "SELECT head_seq, ring_id, durable_floor_seq,"
+                " (SELECT MIN(seq) FROM gfs_channel_ring r"
+                " WHERE r.channel_id = c.channel_id) AS oldest"
+                " FROM gfs_channels c WHERE channel_id=?",
+                (channel_id,),
+            )
+        )
+        if not row:
+            return None
+        oldest = row.get("oldest")
+        return RingState(
+            head_seq=int(row.get("head_seq") or 0),
+            ring_id=row.get("ring_id"),
+            oldest_seq=int(oldest) if oldest is not None else None,
+            durable_floor=int(row.get("durable_floor_seq") or 0),
+        )
+
+    async def fetch(
+        self, channel_id: str, *, after_seq: int, max_items: int, max_bytes: int
+    ) -> list[RingItem]:
+        """Items with ``seq > after_seq``, oldest first, at most ``max_items``
+        and about ``max_bytes`` (the first item always fits)."""
+        # The page is cut on the stored sizes first, so a fetch never reads
+        # more payload bytes than it sends.
+        sizes = await self._db.fetchall(
+            "SELECT seq, bytes FROM gfs_channel_ring WHERE channel_id=? AND seq>?"
+            " ORDER BY seq LIMIT ?",
+            (channel_id, after_seq, max_items),
+        )
+        last = None
+        used = 0
+        for raw in sizes:
+            r = _as_dict(raw)
+            if last is not None and used + int(r["bytes"]) > max_bytes:
+                break
+            used += int(r["bytes"])
+            last = int(r["seq"])
+        if last is None:
+            return []
+        rows = await self._db.fetchall(
+            "SELECT seq, epoch, ring_class, payload, created_at FROM gfs_channel_ring"
+            " WHERE channel_id=? AND seq>? AND seq<=? ORDER BY seq",
+            (channel_id, after_seq, last),
+        )
+        out: list[RingItem] = []
+        for raw in rows:
+            r = _as_dict(raw)
+            out.append(
+                RingItem(
+                    channel_id=channel_id,
+                    seq=int(r["seq"]),
+                    epoch=int(r["epoch"]),
+                    ring_class=str(r["ring_class"]),
+                    payload=str(r["payload"]),
+                    created_at=int(r["created_at"]),
+                )
+            )
+        return out
+
+    async def heads_for_seats(
+        self, instance_id: str
+    ) -> list[tuple[str, int, str, int]]:
+        """``(channel_id, head_seq, ring_id, pass_epoch)`` of every channel
+        ``instance_id`` holds a seat on whose ring has an item — the caller
+        keeps only the seats at an open epoch."""
+        rows = await self._db.fetchall(
+            "SELECT c.channel_id, c.head_seq, c.ring_id, cs.pass_epoch"
+            " FROM gfs_channel_subscribers cs JOIN gfs_channels c USING (channel_id)"
+            " JOIN client_instances ci ON ci.instance_id = cs.instance_id"
+            " WHERE cs.instance_id=? AND c.ring_id IS NOT NULL AND c.head_seq > 0"
+            " AND ci.status='active'",
+            (instance_id,),
+        )
+        return [
+            (
+                str(r["channel_id"]),
+                int(r["head_seq"]),
+                str(r["ring_id"]),
+                int(r["pass_epoch"]),
+            )
+            for r in map(_as_dict, rows)
+        ]
+
+    async def seat_epoch(self, channel_id: str, instance_id: str) -> int | None:
+        row = _as_dict(
+            await self._db.fetchone(
+                "SELECT cs.pass_epoch FROM gfs_channel_subscribers cs"
+                " JOIN client_instances ci ON ci.instance_id = cs.instance_id"
+                " WHERE cs.channel_id=? AND cs.instance_id=? AND ci.status='active'",
+                (channel_id, instance_id),
+            )
+        )
+        return int(row["pass_epoch"]) if row else None
+
+    async def seat_epochs(
+        self, instance_id: str, channel_ids: tuple[str, ...]
+    ) -> dict[str, int]:
+        """``instance_id``'s seats among ``channel_ids`` (one read), with
+        each seat's pass epoch."""
+        if not channel_ids:
+            return {}
+        marks = ",".join("?" for _ in channel_ids)
+        rows = await self._db.fetchall(
+            "SELECT cs.channel_id, cs.pass_epoch FROM gfs_channel_subscribers cs"
+            " JOIN client_instances ci ON ci.instance_id = cs.instance_id"
+            f" WHERE cs.instance_id=? AND ci.status='active' AND cs.channel_id IN ({marks})",
+            (instance_id, *channel_ids),
+        )
+        return {str(r["channel_id"]): int(r["pass_epoch"]) for r in map(_as_dict, rows)}
+
+    async def expire(self, *, durable_before: int, ephemeral_before: int) -> int:
+        """Drop items past their class's age; returns how many."""
+
+        def _run(conn) -> int:
+            # Bounded per transaction (the caller loops): a long pass under
+            # BEGIN IMMEDIATE would stall the other nodes' writes.
+            cur = conn.execute(
+                "DELETE FROM gfs_channel_ring WHERE (channel_id, seq) IN ("
+                " SELECT channel_id, seq FROM gfs_channel_ring"
+                " WHERE (ring_class='durable' AND created_at<?)"
+                " OR (ring_class='ephemeral' AND created_at<?) LIMIT ?)"
+                " RETURNING channel_id, bytes, seq, ring_class",
+                (durable_before, ephemeral_before, EXPIRE_BATCH),
+            )
+            freed: dict[str, list[int]] = {}
+            n = 0
+            for channel_id, size, seq, ring_class in cur.fetchall():
+                acc = freed.setdefault(channel_id, [0, 0, 0])
+                acc[0] += int(size)
+                acc[2] += 1
+                if ring_class == "durable":
+                    acc[1] = max(acc[1], int(seq))
+                n += 1
+            for channel_id, (size, floor, rows) in freed.items():
+                conn.execute(
+                    "UPDATE gfs_channels SET ring_bytes=MAX(0, ring_bytes - ?),"
+                    " ring_items=MAX(0, ring_items - ?),"
+                    " durable_floor_seq=MAX(durable_floor_seq, ?) WHERE channel_id=?",
+                    (size, rows, floor, channel_id),
+                )
+            return n
+
+        return await self._db.transact(_run)
+
+    async def total_bytes(self) -> int:
+        row = _as_dict(
+            await self._db.fetchone(
+                "SELECT COALESCE(SUM(ring_bytes), 0) AS n FROM gfs_channels"
+            )
+        )
+        return int(row.get("n") or 0)
+
+    async def trim_to_cap(self, *, cap: int, batch: int = 256) -> int:
+        """Fair eviction under the server cap: while all rings hold more than
+        ``cap`` bytes, cut the biggest ``batch`` rings down to one common
+        level (a water level: every ring above it loses its oldest items,
+        none below it is touched), so the cut is shared by the biggest
+        rings instead of emptying one. Returns the bytes freed."""
+
+        def _run(conn) -> int:
+            total = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(ring_bytes), 0) FROM gfs_channels"
+                    " WHERE ring_bytes > 0"
+                ).fetchone()[0]
+            )
+            excess = total - cap
+            if excess <= 0:
+                return 0
+            rows = conn.execute(
+                "SELECT channel_id, ring_bytes FROM gfs_channels WHERE ring_bytes > 0"
+                " ORDER BY ring_bytes DESC LIMIT ?",
+                (batch + 1,),
+            ).fetchall()
+            # The ring just past the batch bounds the level from below: no
+            # ring in the batch is cut below one we do not look at.
+            floor_size = int(rows[batch][1]) if len(rows) > batch else 0
+            rows = rows[:batch]
+            sizes = [int(r[1]) for r in rows]
+            # The highest level L with sum(max(0, size - L)) >= excess.
+            level = 0
+            for k in range(1, len(sizes) + 1):
+                candidate = sizes[k - 1]
+                above = sum(sz - candidate for sz in sizes[:k])
+                if above >= excess:
+                    level = candidate
+                    break
+                nxt = sizes[k] if k < len(sizes) else floor_size
+                if sum(sz - nxt for sz in sizes[:k]) >= excess:
+                    level = max(nxt, (sum(sizes[:k]) - excess) // k)
+                    break
+            else:
+                # Even down to the next ring the batch is not enough: cut
+                # the batch to it; the caller's next pass goes on.
+                level = floor_size
+            freed_total = 0
+            for (channel_id, ring_bytes), size in zip(rows, sizes, strict=True):
+                if size <= level:
+                    break
+                goal = size - level
+                freed = 0
+                dropped = 0
+                floor = 0
+                emptied = False
+                while freed < goal:
+                    oldest = conn.execute(
+                        "SELECT seq, bytes, ring_class FROM gfs_channel_ring"
+                        " WHERE channel_id=? ORDER BY seq LIMIT 256",
+                        (channel_id,),
+                    ).fetchall()
+                    if not oldest:
+                        emptied = True
+                        break
+                    for seq, nbytes, ring_class in oldest:
+                        conn.execute(
+                            "DELETE FROM gfs_channel_ring WHERE channel_id=? AND seq=?",
+                            (channel_id, seq),
+                        )
+                        freed += int(nbytes)
+                        dropped += 1
+                        if ring_class == "durable":
+                            floor = max(floor, int(seq))
+                        if freed >= goal:
+                            break
+                # A ring with no rows left holds 0 bytes, whatever the
+                # counter said (a drifted counter never starves the cap).
+                conn.execute(
+                    "UPDATE gfs_channels SET"
+                    " ring_bytes=CASE WHEN ? THEN 0 ELSE MAX(0, ring_bytes - ?) END,"
+                    " ring_items=CASE WHEN ? THEN 0 ELSE MAX(0, ring_items - ?) END,"
+                    " durable_floor_seq=MAX(durable_floor_seq, ?) WHERE channel_id=?",
+                    (int(emptied), freed, int(emptied), dropped, floor, channel_id),
+                )
+                freed = max(freed, 1) if emptied else freed
+                freed_total += freed
+            return freed_total
+
+        return await self._db.transact(_run)
+
+    async def set_channel_ring(self, instance_id: str, on: bool) -> None:
+        await self._db.enqueue(
+            "UPDATE client_instances SET channel_ring=? WHERE instance_id=?"
+            " AND channel_ring<>?",
+            (int(on), instance_id, int(on)),
+        )

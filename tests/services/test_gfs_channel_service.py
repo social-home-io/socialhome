@@ -34,6 +34,7 @@ from socialhome.domain.federation import (
 )
 from socialhome.domain.gfs_server import GfsServer
 from socialhome.domain.space import JoinMode, Space, SpaceFeatures, SpaceType
+from socialhome.domain.space_item_outbox import QueuedSpaceItem
 from socialhome.domain.writer_cert import WriterEntitlement
 from socialhome.gfs_channel import (
     channel_pk_of,
@@ -44,6 +45,7 @@ from socialhome.gfs_server_list_sig import sign_gfs_server_list
 from socialhome.global_server import domain as gfs_domain
 from socialhome.global_server.app_keys import (
     gfs_channel_repo_key,
+    gfs_channel_ring_repo_key,
     gfs_envelope_queue_repo_key,
     gfs_fan_out_key,
     gfs_fed_repo_key,
@@ -219,6 +221,10 @@ class _Gfs:
     async def subscriber_seats_supported(self, conn):
         # v_96 — the second capability a GLOBAL space's channel needs.
         return getattr(self, "seats", True)
+
+    async def channel_ring_supported(self, conn):
+        # v_97 — the server keeps a ring per channel (real GFS: it does).
+        return getattr(self, "ring", True)
 
     def known_instance_ids(self, conn):
         return frozenset({conn.gfs_instance_id, *self.previous.get(conn.id, ())})
@@ -777,7 +783,8 @@ async def test_a_paired_member_publishes_and_the_link_joined_one_receives(env):
     queued = await _queued(env, env.member)
     assert len(queued) == 1
     frame = queued[0].sealed
-    assert frame == {
+    # v_97 — the GFS adds the item's place in the channel's ring.
+    assert {k: v for k, v in frame.items() if k not in ("seq", "ring_id")} == {
         "channel_id": channel_id,
         "event_type": "space_item",
         "epoch": _wire(env, channel_id),
@@ -789,6 +796,10 @@ async def test_a_paired_member_publishes_and_the_link_joined_one_receives(env):
     # The receiving household routes it to its space locally.
     await env.member.svc.handle_frame({"type": "relay", **frame})
     assert env.member.inbound.items == [(SPACE_ID, 3, "Y2lwaGVy")]
+    # v_97 — the owner, which holds no grant, reads its own channel too
+    # (with the grant it derives from its seed).
+    await env.owner.svc.handle_frame({"type": "relay", **frame})
+    assert env.owner.inbound.items == [(SPACE_ID, 3, "Y2lwaGVy")]
     # And the other way round: the paired member holds a seat now, so the
     # link-joined member's item reaches it live while the host is away.
     targets = await env.member.svc.plan(SPACE_ID)
@@ -877,6 +888,71 @@ async def test_heal_reannounces_and_resubscribes(env):
     assert await env.member.svc.heal("conn-1") == 1
     assert await repo.has_subscription(channel_id, env.member.h.instance_id)
     assert await env.owner.svc.heal("conn-1") == 1
+
+
+async def test_the_owner_takes_its_own_seat(env):
+    """v_97 (owner sign-off 3): the owner reads its GFS space's channel like
+    every member — a seat with a pass it issues from its seed."""
+    channel_id = await _channel_ready(env)
+    repo = env.app[gfs_channel_repo_key]
+    owner_id = env.owner.h.instance_id
+    assert await env.owner.svc.subscribe(SPACE_ID) == 1
+    assert await repo.has_subscription(channel_id, owner_id)
+    await env.owner.svc._unsubscribe_all(channel_id, (GFS_ID,))
+    assert await env.owner.svc.heal("conn-1") == 1
+    assert await repo.has_subscription(channel_id, owner_id)
+
+
+async def test_a_seat_tells_the_ring_client_where_it_starts(env):
+    """gfs-private-channel: the subscribe answer's ring head goes to the
+    ring client, so the new seat's cursor starts at the moment it was
+    taken — nothing posted after it is skipped."""
+    channel_id = await _channel_ready(env)
+    told: list[tuple[str, str, dict]] = []
+
+    async def _seated(gfs_id, ch, answer):
+        told.append((gfs_id, ch, answer))
+
+    env.owner.svc.attach_seat_listener(_seated)
+    assert await env.owner.svc.subscribe(SPACE_ID) == 1
+    [(gfs_id, ch, answer)] = told
+    assert (gfs_id, ch) == ("conn-1", channel_id)
+    assert answer["head_seq"] == 0 and isinstance(answer["ring_id"], str)
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("why", ["dissolved", "channel_off"])
+async def test_the_owner_derives_no_seat_grant_once_its_channel_is_off(env, why):
+    """Fable M3: the owner's seat grant comes from its seed — only while the
+    space may use a channel and is not dissolved, so the v_83 responder
+    answers no GFS ask for a space that is gone or off the GFS."""
+    await _channel_ready(env)
+    assert await env.owner.svc.seat_grant(SPACE_ID) is not None
+    env.owner.spaces.spaces[SPACE_ID] = (
+        replace(env.space, dissolved=True)
+        if why == "dissolved"
+        else replace(env.space, space_type=SpaceType.PUBLIC)
+    )
+    assert await env.owner.svc.seat_grant(SPACE_ID) is None
+
+
+async def test_the_owner_is_seated_when_its_channel_opens(env):
+    """No rotation needed: the owner's host reads its GFS space from the
+    channel as soon as the channel is created, announced and handed out."""
+    channel_id = await _channel_ready(env)
+    await env.owner.svc.distribute(SPACE_ID)
+    assert await env.app[gfs_channel_repo_key].has_subscription(
+        channel_id, env.owner.h.instance_id
+    )
+
+
+async def test_ring_connections_name_the_channel_and_its_ring_servers(env):
+    channel_id = await _channel_ready(env)
+    await _hand_grants(env, env.member)
+    found = await env.member.svc.ring_connections(SPACE_ID)
+    assert found is not None and found[0] == channel_id
+    assert [c.id for c in found[1]] == ["conn-1"]
+    assert await env.member.svc.ring_connections("no-such-space") is None
 
 
 # ── Rebind: the server moved to a new public id ─────────────────────────
@@ -2370,9 +2446,10 @@ async def test_a_global_item_reaches_every_seat_once_and_never_the_owner(env):
 
 @pytest.mark.security
 async def test_the_owner_publishes_into_its_own_global_channel(env):
-    """Q4: the owner takes no seat but publishes its own items and the
-    authority items into its channel, with a publish-only grant it derives
-    from the seed — never stored, never a pass."""
+    """Q4: the owner publishes its own items and the authority items into
+    its channel, with a grant it derives from the seed — never stored.
+    Since v_97 (owner sign-off 3) it also takes a seat with a pass it
+    issues itself."""
     _go_global(env)
     await _channel_ready(env)
     await _hand_grants(env, env.member)
@@ -2380,7 +2457,7 @@ async def test_the_owner_publishes_into_its_own_global_channel(env):
     assert await env.owner.svc.publish_current(SPACE_ID, 3, "b3duZXI") == 1
     queued = await _queued(env, env.member)
     assert [q.sealed["payload"] for q in queued] == ["b3duZXI"]
-    assert await env.owner.svc.subscribe(SPACE_ID) == 0
+    assert await env.owner.svc.subscribe(SPACE_ID) == 1
 
 
 async def test_a_member_drops_its_channel_when_the_space_leaves_global(env):
@@ -2633,3 +2710,160 @@ async def test_a_notice_of_a_replaced_channel_sends_nothing(env):
     env.owner.gfs.sent = []
     assert (await svc._retry_send(conn.id, stale)).kind == "delivered"
     assert env.owner.gfs.sent == []
+
+
+# ── v_97: one attempt for the durable item queue ─────────────────────────
+
+
+def _queued_row(gfs_id: str, *, epoch: int = 3, payload: str = "cXVldWVk"):
+    return QueuedSpaceItem(
+        item_id="i1",
+        gfs_id=gfs_id,
+        space_id=SPACE_ID,
+        epoch=epoch,
+        ring_class="durable",
+        event_type="space_chat_message_created",
+        author_user_id="anna",
+        payload=payload,
+        next_attempt_at="",
+        created_at="",
+    )
+
+
+async def test_the_durable_queue_delivers_one_attempt_through_the_channel(env):
+    await _channel_ready(env)
+    await _hand_grants(env, env.member, env.other)
+    assert await env.other.svc.planned_gfs_ids(SPACE_ID) == ["conn-1"]
+    outcome = await env.other.svc.deliver_item(_queued_row("conn-1"))
+    assert outcome.kind == "delivered"
+    # In the channel's ring — never queued per offline seat (M6: a ring
+    # household fetches it, a v_96 one gets the publisher's legacy event).
+    assert await _queued(env, env.member) == []
+    channel_id = env.owner.spaces.channels[SPACE_ID][0]
+    [item] = await env.app[gfs_channel_ring_repo_key].fetch(
+        channel_id, after_seq=0, max_items=10, max_bytes=1 << 20
+    )
+    assert item.payload == "cXVldWVk"
+
+
+async def test_the_durable_queue_hears_gone_for_a_server_that_no_longer_serves(env):
+    await _channel_ready(env)
+    await _hand_grants(env, env.other)
+    assert (
+        await env.other.svc.deliver_item(_queued_row("no-such-conn"))
+    ).kind == "gone"
+    # A space with no channel here any more: gone too (and no plan).
+    env.other.spaces.spaces.pop(SPACE_ID)
+    assert (await env.other.svc.deliver_item(_queued_row("conn-1"))).kind == "gone"
+    assert await env.other.svc.planned_gfs_ids(SPACE_ID) is None
+
+
+async def test_the_durable_queue_hears_gone_for_an_unnamed_listing_target(env):
+    await _channel_ready(env)
+    await _hand_grants(env, env.other)
+    stranger = _unconnected(env, env.other, gfs_instance_id="gfs-not-named")
+    env.other.gfs.targets = [env.other.svc._conn_repo.conn, stranger]
+    assert (await env.other.svc.deliver_item(_queued_row(stranger.id))).kind == "gone"
+
+
+async def test_the_durable_queue_hears_stale_without_a_grant_for_the_epoch(env):
+    await _channel_ready(env)
+    await _hand_grants(env, env.other)
+    outcome = await env.other.svc.deliver_item(_queued_row("conn-1", epoch=99))
+    assert outcome.kind == "stale"
+
+
+async def test_the_durable_queue_waits_for_a_connection_not_active(env):
+    await _channel_ready(env)
+    await _hand_grants(env, env.other)
+    conn = env.other.svc._conn_repo.conn
+    env.other.svc._conn_repo.conn = replace(conn, status="pending")
+    assert (await env.other.svc.deliver_item(_queued_row("conn-1"))).kind == "transient"
+
+
+@pytest.mark.security
+async def test_the_durable_queue_waits_while_the_capability_is_unknown(env):
+    """A restart while the GFS is down: a cold capability cache is no
+    verdict — the item waits, never dropped as "gone"."""
+    await _channel_ready(env)
+    await _hand_grants(env, env.other)
+    conn = env.other.svc._conn_repo.conn
+    env.other.gfs.incapable = {conn.id}
+    env.other.gfs.unknown = {conn.id}
+    assert (await env.other.svc.deliver_item(_queued_row(conn.id))).kind == "transient"
+    env.other.gfs.unknown = set()
+    assert (await env.other.svc.deliver_item(_queued_row(conn.id))).kind == "gone"
+
+
+class _FragmentedAnswer:
+    """A delivered POST whose JSON answer arrives in network fragments:
+    ``content.read(n)`` hands back one fragment at a time, as aiohttp does."""
+
+    status = 200
+    reason = "OK"
+    content_length = None
+
+    def __init__(self, parts: list[bytes]) -> None:
+        self._parts = list(parts)
+        self.content = self
+        self.headers: dict = {}
+
+    async def read(self, _n: int = -1) -> bytes:
+        return self._parts.pop(0) if self._parts else b""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        return None
+
+
+class _FragmentClient:
+    def __init__(self, parts: list[bytes]) -> None:
+        self._parts = parts
+
+    def post(self, *_a, **_kw) -> _FragmentedAnswer:
+        return _FragmentedAnswer(self._parts)
+
+
+def _conn() -> GfsConnection:
+    return GfsConnection(
+        id="conn-1",
+        gfs_instance_id=GFS_ID,
+        display_name="GFS",
+        public_key=_FIXTURE_KEY,
+        inbox_url="http://gfs.test",
+        status="active",
+        paired_at="2026-10-04T00:00:00+00:00",
+    )
+
+
+async def test_a_seat_answer_in_fragments_is_read_to_its_end(env):
+    """Round-4 I4: the subscribe answer (the ring head that seeds a new
+    seat's cursor) split over several network fragments is still read
+    whole — not parsed from the first fragment and dropped."""
+    body = b'{"head_seq": 7, "ring_id": "rrrrrrrrrrrrrrrrrrrrrr"}'
+    answer: list[dict] = []
+    outcome = await env.owner.svc._post(
+        _FragmentClient([body[:5], body[5:17], body[17:]]),  # type: ignore[arg-type]
+        "http://gfs.test/gfs/channel/subscribe",
+        {},
+        _conn(),
+        answer=answer,
+    )
+    assert outcome.kind == "delivered"
+    assert answer == [{"head_seq": 7, "ring_id": "r" * 22}]
+
+
+async def test_a_seat_answer_past_the_cap_is_dropped(env):
+    body = b'{"head_seq": 7, "pad": "' + b"x" * 5000 + b'"}'
+    answer: list[dict] = []
+    outcome = await env.owner.svc._post(
+        _FragmentClient([body[:3000], body[3000:]]),  # type: ignore[arg-type]
+        "http://gfs.test/gfs/channel/subscribe",
+        {},
+        _conn(),
+        answer=answer,
+    )
+    assert outcome.kind == "delivered"
+    assert answer == []

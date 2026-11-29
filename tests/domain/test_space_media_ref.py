@@ -18,6 +18,7 @@ from socialhome.domain.space_media_ref import (
     MEDIA_REFS_FIELD,
     SpaceMediaLocalization,
     SpaceMediaRef,
+    described_record_urls,
     media_refs_to_wire,
     page_body_media_refs,
     page_file_count,
@@ -189,7 +190,9 @@ def test_record_media_urls_per_resource() -> None:
     ]
     assert record_media_urls("gallery", {"kind": "album", "cover_url": "x"}) == []
     assert record_media_urls("tasks", {"media_url": "api/media/x.webp"}) == []
-    assert MEDIA_REF_RESOURCES == frozenset({"posts", "calendar", "gallery", "pages"})
+    assert MEDIA_REF_RESOURCES == frozenset(
+        {"posts", "comments", "calendar", "gallery", "bazaar", "pages"}
+    )
 
 
 # ── A page's files: its cover and the pictures its body shows ───────────
@@ -421,3 +424,74 @@ def test_a_space_scope_entry_is_dropped() -> None:
     wire = media_refs_to_wire([_ref("x.webp")])
     wire["x.webp"]["scope"] = "space"
     assert parse_media_refs(wire, space_id="sp", allowed={"x.webp"}) == []
+
+
+# ── v_97 pieces (sm1p): one entry, the whole file's size and SHA-256 ─────
+
+
+def test_a_pieced_entry_round_trips_with_its_whole_file_checksum() -> None:
+    ref = _ref("v.webm", addr_suite="sm1p", size=20 * 1024 * 1024, sha256="c" * 64)
+    wire = media_refs_to_wire([ref])
+    assert wire["v.webm"]["sha256"] == "c" * 64
+    assert "sha256" not in media_refs_to_wire([_ref()])["x.webp"]
+    [back] = parse_media_refs(wire, space_id="sp", allowed={"v.webm"})
+    assert back == ref and back.pieced
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"sha256": "nothex"},
+        {"size": 8 * 1024 * 1024},  # one blob holds it: never pieced
+        {"size": 201 * 1024 * 1024},  # past the 200 MiB bound
+        {"sha256": None},
+    ],
+)
+def test_a_malformed_pieced_entry_is_dropped(over) -> None:
+    wire = {
+        "v.webm": {
+            "blob_id": BID,
+            "suite": SUITE,
+            "epoch": 2,
+            "size": 20 * 1024 * 1024,
+            "scope": "channel",
+            "addr_suite": "sm1p",
+            "sha256": "c" * 64,
+            **over,
+        }
+    }
+    if over.get("sha256", "") is None:
+        del wire["v.webm"]["sha256"]
+    assert parse_media_refs(wire, space_id="sp", allowed={"v.webm"}) == []
+
+
+def test_a_whole_blob_entry_never_carries_a_checksum() -> None:
+    wire = media_refs_to_wire([_ref()])
+    wire["x.webp"]["sha256"] = "c" * 64
+    assert parse_media_refs(wire, space_id="sp", allowed={"x.webp"}) == []
+
+
+def test_described_record_urls_adds_a_pages_open_sides_bounded():
+    """v_97 — a page record's descriptor covers its open sides' files too,
+    each once, at most MAX_PAGE_DESCRIPTOR_ENTRIES; other records keep
+    record_media_urls."""
+    side = {
+        "content": "![s](api/media/s.webp) ![a](api/media/a.webp)",
+        "cover": "api/media/c.webp",
+    }
+    page = {"content": "![a](api/media/a.webp)", "conflict": [side, "junk"]}
+    assert described_record_urls("pages", page) == [
+        "api/media/a.webp",
+        "api/media/c.webp",
+        "api/media/s.webp",
+    ]
+    many = {
+        "content": "",
+        "conflict": [
+            {"content": " ".join(f"![x](api/media/{i}-{j}.webp)" for j in range(40))}
+            for i in range(3)
+        ],
+    }
+    assert len(described_record_urls("pages", many)) == MAX_PAGE_DESCRIPTOR_ENTRIES
+    post = {"image_urls": ["api/media/p.webp"], "conflict": [side]}
+    assert described_record_urls("posts", post) == record_media_urls("posts", post)

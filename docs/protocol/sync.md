@@ -240,8 +240,10 @@ arrives through the §25.6 sync. Since v_92 a replay reaches back at most
 bounded on every path; an older file arrives on view
 (`SPACE_MEDIA_WANTED`). The replayed rows' files — posts, **comments**,
 covers, gallery items, the host's pages — ship from the replaying household
-within ONE budget per (requester, space) that `SPACE_MEDIA_WANTED` shares:
-50 files / 32 MiB per 30 minutes (`file_gate.SpaceFileBudget`). A household
+within ONE direct upload budget that `SPACE_MEDIA_WANTED` shares
+(`file_gate.DirectUploadBudget`, owner 2026-11-28: the holder's
+`direct_upload_bytes_per_s`, default 6 MiB/s, over 10 min, one requester
+at most half; [media.md](./media.md#direct-exchange-transport-order-and-limits-owner-2026-11-28)). A household
 that does not own the space ships only the files of the rows it
 replays — its own people's.
 
@@ -344,7 +346,7 @@ sequenceDiagram
     Note over M: HOST_ANSWER_WAIT_S (120 s) after the BEGIN went out, host not heard → silent
     M->>A: SPACE_SYNC_RESUME to helper (offset + round) mod k (since = max(host heard, A's people's newest row stored before boot − 5 min, last ok ask to A − 5 min, now − 30 d) ≤ now)
     A->>M: SPACE_*_CREATED (its own people's rows only)
-    A->>M: SPACE_MEDIA_BLOB (the files of those rows, shared budget ≤ 50 / 32 MiB per 30 min)
+    A->>M: SPACE_MEDIA_BLOB (the files of those rows, within the direct upload budget)
     Note over M: next round asks the host first again
 ```
 
@@ -361,8 +363,8 @@ requests plus its own people's new rows and their files, never other
 people's files. Global space, 200 member households, 2 helpers, host
 offline: ~100 requests per helper per round, each answered with only what
 that helper's people wrote since the requester last held one of their rows
-(a quiet helper's replays are near empty; at most 50 files / 32 MiB per
-requester per 30 min in all, `SPACE_MEDIA_WANTED` included) — 200 × 48 =
+(a quiet helper's replays are near empty; at most half the helper's
+upload rate per requester, `SPACE_MEDIA_WANTED` included) — 200 × 48 =
 9 600 small requests a day in all, ~4 800 per helper. Nothing fans out: one
 requester, one helper, one space per round.
 
@@ -1585,6 +1587,20 @@ the gap these close).
 
 Tripwire: `tests/protocol/test_space_more_tombstones.py` (§27.9).
 
+## Channel ring gaps fall back to §25.6 (v_97)
+
+A household reading a GFS space from the channel ring
+([space items](./space-items.md#the-channel-ring-gfs-capability-channel_ring))
+keeps a cursor per ring. When the GFS answers `channel_gap` (the ring was
+reset, the cursor fell off the ring, or it is ahead of the head), or the
+household is more than 2 000 items / 8 MiB behind, it moves its cursor to
+the head, fetches the current location pins, and runs the ordinary §25.6
+catch-up for that space — the same stream, records and watermarks; nothing
+in `SYNC_RECORD_LINES` or `COMMIT_SPECS` changes, because a space item
+applies through the same handlers and stores the same rows as the event it
+replaces. A new seat starts at the head; its history comes from the join
+catch-up.
+
 ## Backpressure
 
 There is no application-level acknowledgement per chunk. Before each
@@ -1758,7 +1774,9 @@ drop, so no sync helper uses one for a possibly-unpaired counterpart.
 and `removed` (the requester held a seat that is gone — only tombstoned seat
 rows, none live; carries the newest tombstone's `removed_at`, and a requester
 whose own current join is newer keeps its copy) are terminal and archive the
-requester's copy; `not_seated`
+requester's copy (`removed` only from the space's **owner** household — any
+other household asked drops the BEGIN silently, since the requester takes a
+terminal answer from the owner alone); `not_seated`
 (migration 0093 — no record at all, e.g. a household a delegated admin invited
 before the host's roster learned of it, a restore from an older backup, or a
 join still in flight: a live seat whose household row has not landed, or a

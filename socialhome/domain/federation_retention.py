@@ -98,6 +98,21 @@ SHORT_LIVED: frozenset[FederationEventType] = frozenset(
     }
 )
 
+#: Never queued, never held against the peer (N2): a trickled ICE candidate
+#: that did not go through at once is worthless later (the handshake moved
+#: on), and a failed one must not mark a paired household unreachable —
+#: its candidates ride whatever path is up, best effort.
+#: A link's OFFER / ANSWER too (Fable round 3, I7): one queued while its
+#: candidates were dropped would arrive without them — the side that sent
+#: it aborts the handshake instead, and the next send dials again.
+BEST_EFFORT: frozenset[FederationEventType] = frozenset(
+    {
+        FederationEventType.FEDERATION_RTC_ICE,
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+    }
+)
+
 #: How long a :data:`SHORT_LIVED` entry stays queued.
 SHORT_LIVED_TTL: timedelta = timedelta(minutes=2)
 

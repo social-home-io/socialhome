@@ -19,6 +19,7 @@ from ....domain.federation import FederationEvent, FederationEventType
 from ....domain.file_hashes import FileHash, parse_file_hashes
 from ....domain.space import ContentAction
 from ....domain.space_media_ref import MEDIA_REFS_FIELD, SpaceMediaLocalization
+from ....domain.space_media_sync import SyncHint
 from ....infrastructure.event_bus import EventBus
 from ....services.space_media_names import SpaceMediaNamer
 from ...owner_bound_id import OwnerBinding, check_owner_bound_id
@@ -83,7 +84,9 @@ class _GfsMediaSink(Protocol):
         origin: str,
     ) -> SpaceMediaLocalization: ...
 
-    async def keep(self, loc: SpaceMediaLocalization) -> Any: ...
+    async def keep(
+        self, loc: SpaceMediaLocalization, *, hint: SyncHint | None = None
+    ) -> Any: ...
 
 
 def _parse_iso(value: Any) -> datetime:
@@ -196,9 +199,40 @@ class ReceiverBase:
             gfs=gfs,
         )
 
-    async def _keep_media(self, media: SpaceMediaLocalization) -> None:
+    async def _localize_gfs(
+        self,
+        space_id: str,
+        record: dict[str, Any],
+        item_id: str,
+        urls: list[str],
+        *,
+        provider: str,
+        takes_descriptor: bool,
+        hashes: Mapping[str, FileHash] | None = None,
+    ) -> SpaceMediaLocalization:
+        """v_97 — only the GFS cache's names for a streamed item's files
+        (a comment keeps its direct names as it has them): what a record's
+        ``media_refs`` describe, bound to *provider*, for a record that may
+        attach a descriptor (:meth:`_localize_record`'s *takes_descriptor*)."""
+        if self._gfs_media is None or not takes_descriptor or not urls:
+            return SpaceMediaLocalization()
+        return await self._gfs_media.localize(
+            space_id,
+            record.get(MEDIA_REFS_FIELD),
+            urls,
+            item_id=item_id,
+            origin=provider,
+            hashes=hashes,
+        )
+
+    async def _keep_media(
+        self, media: SpaceMediaLocalization, hint: SyncHint | None = None
+    ) -> None:
+        """Keep a streamed item's described files; *hint* tells the sync
+        policy what the item is (``domain/space_media_sync``) — a streamed
+        record is catch-up content, synced by its source and age."""
         if self._gfs_media is not None:
-            await self._gfs_media.keep(media)
+            await self._gfs_media.keep(media, hint=hint)
 
     async def _local_people(self, space_id: str) -> frozenset[str]:
         """This household's own people seated in ``space_id`` — the

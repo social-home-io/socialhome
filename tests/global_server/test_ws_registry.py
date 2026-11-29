@@ -572,3 +572,104 @@ async def test_a_backed_up_media_skip_keeps_the_socket_open(registry):
     await _settle_closes(registry)
     assert registry.is_connected("x")
     assert busy.closed_with is None
+
+
+# ── v_97: ring sockets take a channel item only while watching ──────────
+
+_CH = "a" * 32
+
+
+def _item(**extra) -> dict:
+    return {
+        "type": "relay",
+        "channel_id": _CH,
+        "epoch": 1,
+        "payload": "p",
+        "seq": 1,
+        "ring_id": "0" * 16,
+        **extra,
+    }
+
+
+async def test_a_ring_socket_skips_unwatched_items_without_queueing(registry):
+    ws = _FakeWS()
+    await registry.register("inst-1", ws, ring=True)
+    assert registry.ring_instances() == ["inst-1"]
+    # Reported delivered (the ring holds it), nothing sent.
+    assert await registry.send("inst-1", _item()) is True
+    assert ws.sent == []
+    registry.set_watching("inst-1", add=[_CH], remove=())
+    assert await registry.send("inst-1", _item()) is True
+    assert len(ws.sent) == 1
+    registry.set_watching("inst-1", add=[], remove=(_CH,))
+    assert await registry.send("inst-1", _item()) is True
+    assert len(ws.sent) == 1
+
+
+async def test_direct_sends_reach_a_ring_socket_and_push_all_is_no_bypass(registry):
+    ws = _FakeWS()
+    await registry.register("inst-1", ws, ring=True)
+    # No item bypasses the watch filter (a ``push_all`` key means nothing).
+    assert await registry.send("inst-1", _item(push_all=True)) is True
+    assert ws.sent == []
+    assert await registry.send_direct("inst-1", _item()) is True
+    # Not a channel item at all: never filtered.
+    assert await registry.send("inst-1", {"type": "envelope", "sealed": {}}) is True
+    assert len(ws.sent) == 2
+
+
+async def test_a_v96_socket_takes_every_item_and_watches_nothing(registry):
+    ws = _FakeWS()
+    await registry.register("inst-1", ws)
+    registry.set_watching("inst-1", add=[_CH], remove=())
+    assert registry.watching("inst-1") == frozenset()
+    assert await registry.send("inst-1", _item()) is True
+    assert len(ws.sent) == 1
+
+
+async def test_a_v96_socket_skips_an_item_a_v97_household_published(registry):
+    """M6 — an item published with ``ring_class`` comes from a v_97
+    household, which sends a v_96 member household the legacy event too: a
+    v_96 socket would only log it as unsupported (double traffic)."""
+    ws = _FakeWS()
+    await registry.register("inst-1", ws)
+    assert registry.skips_live("inst-1", _item(ring_class="durable")) is True
+    assert await registry.send("inst-1", _item(ring_class="durable")) is True
+    assert ws.sent == []
+    # A v_96 publisher's item (no ring class) still reaches it.
+    assert await registry.send("inst-1", _item()) is True
+    assert len(ws.sent) == 1
+
+
+async def test_watching_is_bounded_and_dies_with_the_socket(registry, monkeypatch):
+    monkeypatch.setattr(ws_registry_mod, "MAX_WATCHED_CHANNELS", 2)
+    ws = _FakeWS()
+    await registry.register("inst-1", ws, ring=True)
+    registry.set_watching("inst-1", add=["1" * 32, "2" * 32, "3" * 32], remove=())
+    assert len(registry.watching("inst-1")) == 2
+    assert registry.is_current("inst-1", ws)
+    # A new socket starts watching nothing; the old one's set is gone.
+    ws2 = _FakeWS()
+    await registry.register("inst-1", ws2, ring=True)
+    assert registry.watching("inst-1") == frozenset()
+    await registry.unregister("inst-1", ws2)
+    assert registry.ring_instances() == []
+    assert not registry.is_current("inst-1", ws2)
+
+
+async def test_an_item_from_no_ring_always_reaches_a_ring_socket(registry):
+    """A frame without a ring position (an older node in a mixed cluster)
+    can't be fetched later, so the watch filter never drops it."""
+    ws = _FakeWS()
+    await registry.register("inst-1", ws, ring=True)
+    plain = {"type": "relay", "channel_id": _CH, "epoch": 1, "payload": "p"}
+    assert await registry.send("inst-1", plain) is True
+    assert len(ws.sent) == 1
+
+
+async def test_a_closed_ring_socket_is_not_reported_delivered(registry):
+    ws = _FakeWS()
+    await registry.register("inst-1", ws, ring=True)
+    await registry.unregister("inst-1", ws)
+    assert await registry.send("inst-1", _item()) is False
+    assert registry.watching("inst-1") == frozenset()

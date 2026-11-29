@@ -66,19 +66,29 @@ requested one (a stored ``sc-`` name directly; an unhashed local file by
 (:class:`~socialhome.federation.sync.space.file_gate.CatchUpFileGates`,
 with fills: the bytes are proven) decides what this household may ship
 (host: all; a trusted household: other people's files too; anyone: its own
-people's); and ONE budget per (requester, space) shared with the resume's
-files (:class:`~socialhome.federation.sync.space.file_gate.SpaceFileBudget`,
-50 files / 32 MiB per 30 minutes) bounds the upload (a request arriving
-with the window spent is dropped before any query or hash). The files go
-out as ordinary ``SPACE_MEDIA_BLOB`` pushes from the media outbox with
-``push=True`` (never dropped for "reads from its GFS" — the requester
-already missed it). The receiver checks the bytes against the hash its row
+people's); and ONE direct upload budget shared with the resume's files
+and pieces (:class:`~socialhome.federation.sync.space.file_gate
+.DirectUploadBudget`, owner 2026-11-28: this household's
+``direct_upload_bytes_per_s`` — default 6 MiB/s — over a 10-minute window,
+one requester at most half) bounds the upload (a request arriving with the
+window spent queues nothing). A file over ``MAX_ASKED_FILE_BYTES`` (64 MiB,
+the media outbox's in-flight bound: it reads a file whole) is never shipped
+whole on request — it is declined, uncharged, and comes in pieces or from
+the GFS cache. A v_97 requester is told which files are not
+coming now (``declined_files``, at most one such answer per 5 s) so it asks
+the next holder at once. The files go out as ordinary ``SPACE_MEDIA_BLOB``
+pushes from the media outbox with ``push=True`` (never dropped for "reads
+from its GFS" — the requester already missed it): the direct link, the
+requester's web address, then the GFS relay or the mesh route (owner
+2026-11-28, decision B). A request from a household met through a GFS may
+carry its own web address (``web_address``, decision C), kept for it
+alone, guarded. The receiver checks the bytes against the hash its row
 carries (v_86 fill rule).
 
 **Cost.** One old file on view: one request (< 1 KiB) to the host and the
 file's bytes once (+ at most :data:`MAX_HELPERS` more requests while the
-host is offline). A batch of 50 files: one request, ≤ 32 MiB once. Per
-(requester, space) ≤ 32 MiB / 30 min per provider, resume files included.
+host is offline). A batch of 50 files: one request, the files' bytes once.
+Per requester ≤ half the holder's rate, resume files and pieces included.
 
 It replaces the never-released v_87 relay media refill (a resume scoped to
 one resource, host-only).
@@ -107,10 +117,12 @@ from ..domain.media_constraints import is_safe_media_name
 from ..federation.host_equivalence import acting_hosts
 from ..federation.sync.space.file_gate import (
     CatchUpFileGates,
-    SpaceFileBudget,
+    DirectUploadBudget,
+    fits_on_request,
     local_file_size,
 )
 from ..federation.sync.space.trusted_helpers import helper_offset, trusted_helpers
+from ..federation.web_address import WEB_ADDRESS_FIELD
 from .inbound_media_store import (
     is_space_direct_media_name,
     media_file_path,
@@ -193,6 +205,8 @@ class _HostContact(Protocol):
 class _Federation(Protocol):
     async def reaches_host_directly(self, space_id: str) -> bool: ...
 
+    async def own_web_address(self, instance_id: str) -> str | None: ...
+
     async def space_member_supports(
         self, instance_id: str, *, min_version: int
     ) -> bool: ...
@@ -217,6 +231,7 @@ class _MediaOutbox(Protocol):
         media_urls: list[str],
         push: bool = False,
         wire_names: dict[str, str] | None = None,
+        asked: bool = False,
     ) -> None: ...
 
 
@@ -506,10 +521,19 @@ class SpaceMediaWanted:
 
     async def _asks_the_host(self, space_id: str) -> bool:
         """A seat here AND a paired / mesh path to the host (P10: by path,
-        never by role); else the household fetches through its GFS."""
+        never by role); else the household fetches through its GFS. A file
+        this household holds a GFS descriptor for is never asked for (v_97,
+        owner 2026-11-27: it comes from the GFS cache, a miss there on
+        demand — :meth:`_described`); in a GFS space that is every file but
+        one from a v_96 author, whose items carry none."""
         return await holds_seat(
             self._spaces, space_id
         ) and await self._federation.reaches_host_directly(space_id)
+
+    async def _described(self, name: str) -> bool:
+        """Whether this household holds a GFS descriptor for *name*: it
+        reads the file from the GFS cache (on demand when evicted)."""
+        return self._gfs_ref is not None and await self._gfs_ref(name) is not None
 
     async def _lookup(self, name: str, per_space: dict[str, dict[str, str]]) -> bool:
         """Add *name* to ``per_space`` for every space this household holds a
@@ -520,7 +544,9 @@ class SpaceMediaWanted:
             for space_id, item_id, _created in rows:
                 if name in per_space.get(space_id, {}):
                     continue
-                if not await self._asks_the_host(space_id):
+                if await self._described(name) or not await self._asks_the_host(
+                    space_id
+                ):
                     continue  # it fetches through its GFS (v_83)
                 per_space.setdefault(space_id, {})[name] = item_id
                 added = True
@@ -676,6 +702,11 @@ class SpaceMediaWanted:
         ]
 
     async def _send(self, to: str, space_id: str, payload: dict) -> bool:
+        address = await self._federation.own_web_address(to)
+        if address:
+            # Decision C: a household met through a GFS may answer to our
+            # web address before the relay.
+            payload = {**payload, WEB_ADDRESS_FIELD: address}
         result = await self._federation.send_with_mesh_fallback(
             to_instance_id=to,
             event_type=FederationEventType.SPACE_MEDIA_WANTED,
@@ -692,6 +723,25 @@ class SpaceMediaWanted:
         return result.ok
 
 
+class _PieceServer(Protocol):
+    """v_97 — the holder side of a direct exchange (``SpaceMediaDirect``)."""
+
+    def serve_piece(
+        self,
+        requester: str,
+        space_id: str,
+        piece: object,
+        *,
+        charge: Callable[[int], bool],
+    ) -> bool: ...
+
+    def decline_files(
+        self, requester: str, space_id: str, names: list[str]
+    ) -> None: ...
+
+    async def note_web_address(self, requester: str, url: object) -> None: ...
+
+
 class SpaceMediaWantedProvider:
     """Answer a member's ``SPACE_MEDIA_WANTED`` with the files we may ship."""
 
@@ -703,6 +753,7 @@ class SpaceMediaWantedProvider:
         "_member_gate",
         "_outbox",
         "_own",
+        "_pieces",
         "_refs",
     )
 
@@ -715,7 +766,7 @@ class SpaceMediaWantedProvider:
         hasher: MediaFileHasher,
         media_sync: _MediaOutbox,
         media_dir: pathlib.Path,
-        budget: SpaceFileBudget,
+        budget: DirectUploadBudget,
         own_instance_id: str = "",
     ) -> None:
         #: This household — a sender-bound ``sd-`` name is ours to deliver
@@ -729,29 +780,28 @@ class SpaceMediaWantedProvider:
         self._hasher = hasher
         self._outbox = media_sync
         self._dir = pathlib.Path(media_dir)
-        #: The (requester, space) budget shared with the resume's files.
+        #: The direct upload budget shared with the resume's files.
         self._budget = budget
+        #: v_97 — answers a request for one piece of a file over 8 MiB.
+        self._pieces: _PieceServer | None = None
+
+    def attach_pieces(self, pieces: _PieceServer) -> None:
+        """v_97 — who finds and sends a piece asked for over a direct link
+        (``SpaceMediaDirect``)."""
+        self._pieces = pieces
 
     async def handle(self, event: FederationEvent) -> int:
         """Queue the asked-for files we hold and may ship; how many."""
         payload = event.payload or {}
         space_id = str(event.space_id or payload.get("space_id") or "")
         files = payload.get("files")
+        piece = payload.get("piece")
         requester = event.from_instance
-        if (
-            not space_id
-            or not isinstance(files, list)
-            or not 1 <= len(files) <= MAX_WANTED_FILES
+        if not space_id or (
+            piece is None
+            and (not isinstance(files, list) or not 1 <= len(files) <= MAX_WANTED_FILES)
         ):
             log.info("SPACE_MEDIA_WANTED from %s: malformed — dropped", requester)
-            return 0
-        if self._budget.exhausted(requester, space_id):
-            # Before any query or hash: the window is spent.
-            log.info(
-                "SPACE_MEDIA_WANTED from %s for space %s: over the budget — dropped",
-                requester,
-                space_id,
-            )
             return 0
         if not await self._member_gate(space_id, requester):
             # Nobody of that household is seated in the space.
@@ -761,8 +811,24 @@ class SpaceMediaWantedProvider:
                 space_id,
             )
             return 0
+        if self._pieces is not None and WEB_ADDRESS_FIELD in payload:
+            # Decision C: the address a household met through a GFS
+            # announced for itself — the answer may go there.
+            await self._pieces.note_web_address(requester, payload[WEB_ADDRESS_FIELD])
+        if piece is not None or not isinstance(files, list):
+            return await self._piece(requester, space_id, piece)
+        if self._budget.exhausted(requester):
+            # Before any query or hash: the window is spent.
+            log.info(
+                "SPACE_MEDIA_WANTED from %s for space %s: over the budget — declined",
+                requester,
+                space_id,
+            )
+            self._decline(requester, space_id, files)
+            return 0
         gate = None
         seen: set[str] = set()
+        declined: list[str] = []
         queued = skipped = over = 0
         for entry in files:
             parsed = _entry(entry)
@@ -770,9 +836,19 @@ class SpaceMediaWantedProvider:
                 skipped += 1
                 continue
             item_id, name = parsed
+            if self._budget.exhausted(requester):
+                # M2: its files for the window are spent (made-up entries
+                # count) — declined by name (round 4, I3), never a silent
+                # wait the reader would back an honest holder off for.
+                over += 1
+                declined.append(name)
+                continue
             try:
                 found = await self._match(space_id, item_id, name)
                 if found is None:
+                    # M2: a lookup that found nothing (made up, stale)
+                    # counts as one of the requester's files.
+                    self._budget.take(requester, 0)
                     skipped += 1
                     continue
                 url, owner = found
@@ -789,8 +865,9 @@ class SpaceMediaWantedProvider:
                 if not shipped or size is None:
                     skipped += 1
                     continue
-                if not self._budget.take(requester, space_id, size):
+                if not fits_on_request(size) or not self._budget.take(requester, size):
                     over += 1
+                    declined.append(name)
                     continue
                 await self._outbox.enqueue_for_blob(
                     space_id=space_id,
@@ -798,6 +875,9 @@ class SpaceMediaWantedProvider:
                     target_instance_ids=[requester],
                     media_urls=[url],
                     push=True,
+                    # Asked for: a file it holds no GFS descriptor for, so
+                    # the cache can't give it (v_97 ``push_targets``).
+                    asked=True,
                     # A content name is sent as asked (a helper may store it
                     # under its own reader name, ``sg-``, which the requester
                     # refuses by name); a sender-bound one under the file's
@@ -825,7 +905,30 @@ class SpaceMediaWantedProvider:
             skipped,
             over,
         )
+        if declined and self._pieces is not None:
+            self._pieces.decline_files(requester, space_id, declined)
         return queued
+
+    def _decline(self, requester: str, space_id: str, files: list) -> None:
+        """Every asked-for name of a request that found the window spent."""
+        if self._pieces is None:
+            return
+        names = [p[1] for p in (_entry(e) for e in files) if p is not None]
+        self._pieces.decline_files(requester, space_id, names)
+
+    async def _piece(self, requester: str, space_id: str, piece: object) -> int:
+        """v_97 — one piece of a file over 8 MiB for a seated household
+        (``SpaceMediaDirect.serve_piece``: a free slot and the charge to the
+        same direct upload budget as every file — before any work, found or
+        not — then found by the on-demand rules and sent in the background,
+        the link → the web address → the GFS relay). 1 when taken."""
+        if self._pieces is None:
+            return 0
+
+        def charge(size: int) -> bool:
+            return self._budget.take(requester, size)
+
+        return int(self._pieces.serve_piece(requester, space_id, piece, charge=charge))
 
     async def _match(
         self, space_id: str, item_id: str, name: str

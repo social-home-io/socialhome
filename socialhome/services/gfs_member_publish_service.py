@@ -35,31 +35,51 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import orjson
 
-from ..domain.federation import GfsConnection
+from ..domain.federation import FederationEventType, GfsConnection
+from ..domain.federation_retention import supersede_key
+from ..domain.gfs_channel import RING_CLASS_DURABLE
 from ..domain.space import SpaceFeatures, SpaceType
 from ..domain.space_item import (
+    BUDGET_CONTENT,
+    BUDGET_LOCATION,
+    EVENT_ITEM_SIZE_BUCKETS,
+    ITEM_SIZE_BUCKETS,
+    ITEM_SPECS,
     ITEM_TYPE_POST,
+    MAX_MENTION_NOTES,
     SUPPORTED_ITEM_TYPES,
+    SealedItem,
     pad_json_object,
     reader_cert_permits,
     required_scope,
 )
+from ..domain.space_item_outbox import UNSENT_SEAL_FAILED
 from ..domain.writer_cert import WriterCert, scope_permits
 from ..task_drain import wait_tasks_done
 from .gfs_channel_service import CHANNEL_TIERS
+from .space_item_author import build_signed_event_item
+from .space_item_budget import SenderBudget
 from .space_writer_cert_service import WRITER_CERT_FIELD
 
 if TYPE_CHECKING:
     from ..domain.space import Space
     from ..repositories.gfs_connection_repo import AbstractGfsConnectionRepo
+    from ..repositories.instance_config_repo import AbstractInstanceConfigRepo
+    from ..repositories.space_remote_member_repo import (
+        AbstractSpaceRemoteMemberRepo,
+    )
     from ..repositories.space_repo import AbstractSpaceRepo
     from .gfs_channel_service import GfsChannelService
     from .space_crypto_service import SpaceContentEncryption
+    from .space_item_outbox import SpaceItemOutbox
+    from .space_mentions import SpaceMentionResolver
     from .space_writer_cert_service import SpaceWriterCertService
 
 log = logging.getLogger(__name__)
@@ -95,13 +115,47 @@ def _cert_lets(
     )
 
 
-def build_item_plaintext(item_type: str, inner: dict) -> bytes:
+#: The payload fields that name the acting local person, in order (a chat
+#: message's ``author``, a sticky's ``actor_user_id``, a vote's
+#: ``voter_user_id`` …). An item naming nobody (a task delete) has no
+#: author to tell: its failure expires unseen after a week.
+_AUTHOR_KEYS: tuple[str, ...] = (
+    "user_id",
+    "author_user_id",
+    "author",
+    "actor_user_id",
+    "voter_user_id",
+    "created_by",
+    "updated_by",
+    "deleted_by",
+)
+
+
+def _author_of(payload: dict) -> str:
+    """The local person a change's payload names (the budget and the
+    "Couldn't send" notice are theirs); ``""`` when none."""
+    for key in _AUTHOR_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+#: v_97 (owner Q6 A) — how long the legacy event still goes to every
+#: member after this household first put a space's change on its channel.
+LEGACY_WINDOW: timedelta = timedelta(days=14)
+LEGACY_WINDOW_KEY_PREFIX: str = "space_items_channel_since:"
+
+
+def build_item_plaintext(
+    item_type: str, inner: dict, *, buckets: tuple[int, ...] = ITEM_SIZE_BUCKETS
+) -> bytes:
     """The bytes a channel item encrypts: the real type + the inner, padded
     JSON (:func:`~socialhome.domain.space_item.pad_json_object`) — ASCII
     ``0`` in :data:`~socialhome.domain.space_item.PAD_FIELD` to exactly the
     smallest :data:`~socialhome.domain.space_item.ITEM_SIZE_BUCKETS` size
     that fits (an item larger than the largest bucket is left unpadded)."""
-    return pad_json_object({"item_type": item_type, "inner": inner})
+    return pad_json_object({"item_type": item_type, "inner": inner}, buckets=buckets)
 
 
 def parse_item_plaintext(plaintext: bytes) -> tuple[str, dict] | None:
@@ -125,9 +179,15 @@ class GfsMemberPublishService:
     announce epochs there; heal the channels on a reconnect."""
 
     __slots__ = (
+        "_budget",
         "_channels",
+        "_config",
         "_conn_repo",
         "_crypto",
+        "_identity",
+        "_mentions",
+        "_outbox",
+        "_remote_members",
         "_spaces",
         "_stopping",
         "_tasks",
@@ -152,6 +212,40 @@ class GfsMemberPublishService:
         #: The opaque channels (v_51 private, v_96 global). ``None`` → every
         #: write takes the host path.
         self._channels: GfsChannelService | None = None
+        #: v_97 — ``(instance_id, identity_seed, identity_pk)``: the origin
+        #: that signs this household's event-shaped space items.
+        self._identity: tuple[str, bytes, bytes] | None = None
+        #: v_97 — when a person's chat / location item may first go.
+        self._budget = SenderBudget()
+        #: v_97 — the legacy-window start per space, the mention resolver
+        #: and the roster for mention notes (``attach_items``).
+        self._config: AbstractInstanceConfigRepo | None = None
+        self._mentions: SpaceMentionResolver | None = None
+        self._remote_members: AbstractSpaceRemoteMemberRepo | None = None
+        #: v_97 — the durable queue a GFS space's items wait in.
+        self._outbox: SpaceItemOutbox | None = None
+
+    def attach_outbox(self, outbox: SpaceItemOutbox) -> None:
+        """v_97 — the durable item queue (owner: retry, never a fallback)."""
+        self._outbox = outbox
+
+    def attach_items(
+        self,
+        *,
+        config: AbstractInstanceConfigRepo,
+        mentions: SpaceMentionResolver,
+        remote_members: AbstractSpaceRemoteMemberRepo,
+    ) -> None:
+        """v_97 — what a GFS space's items need beyond sealing."""
+        self._config = config
+        self._mentions = mentions
+        self._remote_members = remote_members
+
+    def attach_identity(
+        self, *, instance_id: str, identity_seed: bytes, identity_pk: bytes
+    ) -> None:
+        """v_97 — the household identity that signs its space items."""
+        self._identity = (instance_id, identity_seed, identity_pk)
 
     def attach_channels(self, channels: GfsChannelService) -> None:
         """Wire the channel service (v_51 / v_96)."""
@@ -218,7 +312,7 @@ class GfsMemberPublishService:
         self._stopping = False
 
     async def stop(self) -> None:
-        """Let in-flight background publishes finish."""
+        """Let in-flight background publishes (and held items) finish."""
         self._stopping = True
         await self.wait_idle()
 
@@ -382,6 +476,299 @@ class GfsMemberPublishService:
             space_id,
         )
         return None
+
+    # ── v_97 event-shaped items ──────────────────────────────────────────
+
+    async def seal_event_item(
+        self,
+        space_id: str,
+        event_type: FederationEventType,
+        payload: dict,
+        *,
+        whole_space: bool = True,
+    ) -> SealedItem | None:
+        """This household's change ``event_type`` / ``payload`` sealed as
+        ONE v_97 space item (``docs/protocol/space-items.md``): the v2 inner
+        signed by our identity key, our writer cert for the epoch inside,
+        padded, under the space content key.
+
+        * a **mesh space**: returned for ``SPACE_ITEM``;
+        * a **GFS space** (a channel here), for the whole space and a type
+          no v1 item carries: stored in the DURABLE item queue
+          (:mod:`.space_item_outbox` — retried per planned GFS until
+          accepted, its first try at the sender budget's slot) and
+          returned ``via_channel`` with the mention notes. Never ``None``
+          (owner 2026-11-27: GFS-space content is never handed to the
+          legacy per-household fan-out): an item that can't be sealed or
+          stored is a failure its author sees ("Couldn't send"), logged at
+          WARNING, and the result still says ``via_channel``.
+
+        ``None`` (the legacy event goes to everyone) only where the legacy
+        event IS the path: no identity, no person item, a narrowed
+        audience in a GFS space, latest-only state or no cert / key for the
+        epoch in a mesh space."""
+        if self._identity is None or event_type.value not in ITEM_SPECS:
+            return None
+        author = _author_of(payload)
+        try:
+            on_channel = await self.channel_space(space_id)
+        except Exception:
+            # Which kind of space this is can't be told: never a legacy
+            # fan-out of what may be GFS-space content — a bug, surfaced.
+            log.warning(
+                "space items: could not tell whether space %s is a GFS space"
+                " — a %s was not sent; its author is told",
+                space_id,
+                event_type.value,
+                exc_info=True,
+            )
+            return await self._unsent(space_id, event_type, author)
+        if on_channel:
+            # Posts and comments too (owner 2026-11-27): ONE delivery path
+            # for every content change of a GFS space — the durable queue.
+            if not whole_space:
+                return None
+            try:
+                return await self._channel_item(space_id, event_type, payload, author)
+            except Exception:
+                log.warning(
+                    "space items: sealing a %s for GFS space %s failed — not"
+                    " sent; its author is told",
+                    event_type.value,
+                    space_id,
+                    exc_info=True,
+                )
+                return await self._unsent(space_id, event_type, author)
+        try:
+            if (
+                supersede_key(event_type, space_id=space_id, payload=payload)
+                is not None
+            ):
+                # Latest-only state (a pin, a poll selection) keeps its event
+                # on the mesh: the outbox holds one row per (peer, key) for
+                # it, and a queued SPACE_ITEM would not (no movement trail
+                # for an offline household, an opt-out still replaces a
+                # queued pin).
+                return None
+            sealed = await self._seal_event(space_id, event_type, payload)
+        except Exception:
+            # A mesh space: the legacy event is the durable per-household
+            # path there — it carries the change.
+            log.warning(
+                "space items: sealing a %s for mesh space %s failed — the event"
+                " goes as before",
+                event_type.value,
+                space_id,
+                exc_info=True,
+            )
+            return None
+        if sealed is None:
+            return None
+        epoch, ct, _item_id = sealed
+        return SealedItem(space_id=space_id, epoch=epoch, item=ct)
+
+    async def _channel_item(
+        self,
+        space_id: str,
+        event_type: FederationEventType,
+        payload: dict,
+        author: str,
+    ) -> SealedItem:
+        """A GFS space's item: sealed, size-checked and stored in the
+        durable queue for every planned GFS (none planned yet: planned when
+        due)."""
+        if self._outbox is None:
+            log.warning(
+                "space items: no durable item queue — a %s of GFS space %s"
+                " was not sent",
+                event_type.value,
+                space_id,
+            )
+            return await self._unsent(space_id, event_type, author)
+        sealed = await self._seal_event(space_id, event_type, payload)
+        if sealed is None:
+            log.warning(
+                "space items: no writer cert or content key for the current"
+                " epoch of GFS space %s — a %s was not sent; its author is told",
+                space_id,
+                event_type.value,
+            )
+            return await self._unsent(space_id, event_type, author)
+        epoch, ct, item_id = sealed
+        spec = ITEM_SPECS[event_type.value]
+        # A location "off" must outlive the pin it removes: kept like any
+        # durable item (a household that fetches later still sees it) and
+        # never held behind the pin pacing — but it replaces a pin still
+        # waiting (the same latest-only key).
+        off = payload.get("mode") == "off"
+        location = spec.budget == BUDGET_LOCATION
+        targets = await self._channels.plan(space_id) if self._channels else []
+        queued = await self._outbox.queue(
+            space_id=space_id,
+            epoch=epoch,
+            payload=ct,
+            event_type=event_type.value,
+            ring_class=RING_CLASS_DURABLE if off else spec.ring_class,
+            author_user_id=author,
+            gfs_ids=[t.id for t in targets],
+            delay_s=self._budget.delay(
+                space_id, BUDGET_CONTENT if off else spec.budget, author
+            ),
+            supersede_key=f"location:{author}" if location else None,
+        )
+        if not queued:
+            # Too large, or the space's queue is full: its author was told.
+            return SealedItem(space_id=space_id, epoch=epoch, item="", via_channel=True)
+        log.info(
+            "space items: a %s of GFS space %s queued for %d GFS(s)",
+            event_type.value,
+            space_id,
+            len(targets),
+        )
+        wire = {"space_id": space_id, "epoch": epoch, "item": ct}
+        return SealedItem(
+            space_id=space_id,
+            epoch=epoch,
+            item=ct,
+            via_channel=True,
+            legacy_window=await self.in_legacy_window(space_id),
+            item_id=item_id,
+            # Only a new message / item mentions anew (an edit would ring
+            # the same people twice).
+            notes=tuple(
+                (iid, wire)
+                for iid in (
+                    await self._mentioned_households(space_id, payload)
+                    if event_type.value.endswith("_created")
+                    else []
+                )
+            ),
+        )
+
+    async def _unsent(
+        self, space_id: str, event_type: FederationEventType, author: str
+    ) -> SealedItem:
+        """A GFS-space item that could not be sealed or stored: its author
+        sees it (no bytes kept — Discard only); nothing goes to a v_97
+        household (the result says ``via_channel``)."""
+        if self._outbox is not None:
+            try:
+                await self._outbox.fail(
+                    space_id=space_id,
+                    event_type=event_type.value,
+                    author_user_id=author,
+                    error=UNSENT_SEAL_FAILED,
+                )
+            except Exception:
+                log.warning(
+                    "space items: could not record an unsent %s",
+                    event_type.value,
+                    exc_info=True,
+                )
+        return SealedItem(space_id=space_id, epoch=0, item="", via_channel=True)
+
+    async def _seal_event(
+        self, space_id: str, event_type: FederationEventType, payload: dict
+    ) -> tuple[int, str, str] | None:
+        """``(epoch, ciphertext, item_id)`` or ``None``."""
+        assert self._identity is not None
+        instance_id, seed, pk = self._identity
+        needed = required_scope(event_type.value)
+        for _attempt in range(2):
+            epoch = await self._crypto.get_current_epoch(space_id)
+            if epoch is None:
+                return None
+            cert = await self._writer_certs.own_cert(space_id, epoch)
+            if cert is None:
+                # The seed holder (the owner) holds no cert from anyone:
+                # it signs its own.
+                cert = await self._writer_certs.issue_for_instance(
+                    space_id, instance_id, epoch=epoch, instance_pk_hint=pk
+                )
+            if cert is None or not scope_permits(cert.scope, needed):
+                return None
+            if cert.reader:
+                # A follower's (or a member + follower household's) cert
+                # carries only what the space's follower switches allow —
+                # receivers refuse anything else, so it is never sealed (its
+                # author is told).
+                space = await self._spaces.get(space_id)
+                if space is None or not reader_cert_permits(
+                    cert, event_type.value, space.features
+                ):
+                    return None
+            inner = build_signed_event_item(
+                item_type=event_type.value,
+                item_id=secrets.token_hex(16),
+                space_id=space_id,
+                epoch=epoch,
+                origin_instance_id=instance_id,
+                identity_seed=seed,
+                identity_pk=pk,
+                ts=datetime.now(UTC).isoformat(),
+                body=payload,
+            )
+            inner[WRITER_CERT_FIELD] = cert.to_wire()
+            try:
+                sealed_epoch, ct = await self._crypto.encrypt(
+                    space_id,
+                    build_item_plaintext(
+                        event_type.value, inner, buckets=EVENT_ITEM_SIZE_BUCKETS
+                    ),
+                )
+            except RuntimeError:
+                return None
+            if sealed_epoch == epoch:
+                return epoch, ct, str(inner["item_id"])
+        return None
+
+    async def in_legacy_window(self, space_id: str) -> bool:
+        """v_97 (owner Q6 A) — for 14 days after this household first put a
+        space's change on its CURRENT channel, the legacy event still goes
+        to every member; the start is kept in ``instance_config`` per
+        channel, so a space that left the GFS and came back (a fresh
+        channel) gets a fresh window."""
+        if self._config is None:
+            return False
+        stored = await self._spaces.get_gfs_channel(space_id)
+        key = f"{LEGACY_WINDOW_KEY_PREFIX}{space_id}:{stored[0] if stored else ''}"
+        now = datetime.now(UTC)
+        raw = await self._config.get(key)
+        if raw is None:
+            await self._config.set(key, now.isoformat())
+            return True
+        try:
+            since = datetime.fromisoformat(raw)
+        except ValueError:
+            return False
+        return now - since < LEGACY_WINDOW
+
+    async def _mentioned_households(self, space_id: str, payload: dict) -> list[str]:
+        """The other households whose people ``payload``'s text @-mentions
+        (≤ :data:`MAX_MENTION_NOTES`): they get a ``SPACE_MENTION_NOTE`` so
+        the mention notifies at once. ``@here`` notifies watchers live and
+        everyone else by badge (owner F7) — no notes."""
+        if self._mentions is None or self._remote_members is None:
+            return []
+        content = payload.get("content")
+        if not isinstance(content, str) or "@" not in content:
+            return []
+        author = (
+            payload.get("author_user_id")
+            or payload.get("author")
+            or payload.get("user_id")
+        )
+        mentions = await self._mentions.resolve(
+            space_id, content, author_id=str(author) if author else None
+        )
+        users = {m.user_id for m in mentions if m.user_id}
+        if not users:
+            return []
+        out: list[str] = []
+        for seat in await self._remote_members.list_for_space(space_id):
+            if seat.user_id in users and seat.instance_id not in out:
+                out.append(seat.instance_id)
+        return out[:MAX_MENTION_NOTES]
 
     # ── Epoch notices ─────────────────────────────────────────────────────
 

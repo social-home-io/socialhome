@@ -6,6 +6,8 @@ Returns the cached directory of public spaces (populated by the
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from aiohttp import web
 
 from .. import app_keys as K
@@ -155,6 +157,87 @@ class PublicSpaceJoinRequestView(BaseView):
             {"request_id": request_id},
             status=202,
         )
+
+
+class PublicSpaceJoinPreflightView(BaseView):
+    """``GET /api/public_spaces/{space_id}/join-preflight`` — v_97. Before
+    joining (or following) a space: a GFS space (global, or private with
+    ``private_gfs``) carries its content only on its channel at the GFSs it
+    is listed on, so this household must hold a ``channel_ring`` connection
+    to one of them first. Answers ``{gfs_space, connected, may_connect}``
+    (``may_connect``: the asker may connect the household — an admin;
+    anyone else asks an admin). The server decides what the space is from
+    what it knows (:meth:`SpaceService.gfs_join_readiness`) — a
+    ``space_type`` query parameter from an older SPA is ignored. The join
+    itself is refused the same way (``409 GFS_CONNECTION_REQUIRED``). Read
+    only: nothing is sent anywhere."""
+
+    async def get(self) -> web.Response:
+        ctx = self.user
+        if ctx is None or ctx.user_id is None:
+            return web.json_response({"error": "unauthenticated"}, status=401)
+        ready = await self.svc(K.space_service_key).gfs_join_readiness(
+            self.match("space_id")
+        )
+        default_gfs: str | None = None
+        if ctx.is_admin and ready.gfs_space and not ready.connected:
+            default_gfs = await self._default_gfs()
+        return web.json_response(
+            {
+                "gfs_space": ready.gfs_space,
+                "connected": ready.connected,
+                "may_connect": bool(ctx.is_admin),
+                # What "Connect and join" connects: the household's default
+                # GFS, by its host — ``null`` when none is configured or the
+                # household is already connected to it (then the admin picks
+                # one that lists the space under Connections).
+                "default_gfs": default_gfs,
+            }
+        )
+
+    async def _default_gfs(self) -> str | None:
+        url = await _unconnected_default_gfs(self.request.app)
+        return (urlsplit(url).hostname or None) if url else None
+
+
+async def _unconnected_default_gfs(app: web.Application) -> str:
+    """The household's default GFS address while it is not connected to
+    it, else ``""``."""
+    url = str(app[K.config_key].gfs_default_url or "").rstrip("/")
+    if not url:
+        return ""
+    gfs = app.get(K.gfs_connection_service_key)
+    if gfs is not None:
+        for conn in await gfs.list_connections():
+            if conn.inbox_url.rstrip("/") == url:
+                return ""
+    return url
+
+
+class PublicSpaceAskAdminView(BaseView):
+    """``POST /api/public_spaces/{space_id}/ask-admin`` — owner 2026-11-28,
+    "Ask an admin of your household": joining (or following,
+    ``{"action": "follow"}``) a GFS space needs a connection the household
+    lacks and only an admin can connect it. Each household admin gets one
+    "Needs you" row naming who asked, the space and the GFS to connect (the
+    household's default, when it is not connected yet), opening the Connect
+    flow. ``202 {"asked": n}``; ``409 NOTHING_TO_ASK`` when the space needs
+    no new connection. Local only: nothing leaves the household."""
+
+    async def post(self) -> web.Response:
+        ctx = self.user
+        if ctx is None or ctx.user_id is None:
+            return web.json_response({"error": "unauthenticated"}, status=401)
+        body = await self.body()
+        url = await _unconnected_default_gfs(self.request.app)
+        asked = await self.svc(K.space_service_key).ask_admins_to_connect(
+            self.match("space_id"),
+            user_id=ctx.user_id,
+            action="follow" if body.get("action") == "follow" else "join",
+            gfs=(urlsplit(url).hostname or "") if url else "",
+            gfs_url=url,
+        )
+        return self._json({"asked": asked}, status=202)
 
 
 class PublicSpaceHideView(BaseView):

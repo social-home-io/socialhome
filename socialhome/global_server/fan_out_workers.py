@@ -36,8 +36,8 @@ FAN_OUT_WORKERS: int = 2
 #: Accepted items one worker may hold, and the share of that one KEY (one
 #: channel) may take. Past either the publish answers 503 (the household's
 #: retry queue backs off) — so one busy channel can't refuse every other.
-FAN_OUT_BACKLOG: int = 128
-FAN_OUT_BACKLOG_PER_KEY: int = 16
+FAN_OUT_BACKLOG: int = 256
+FAN_OUT_BACKLOG_PER_KEY: int = 64
 
 #: How long :meth:`GfsFanOutWorkers.stop` waits for accepted items to go out
 #: before giving up on the rest (seconds).
@@ -131,6 +131,14 @@ class GfsFanOutWorkers:
     def _worker_index(key: str) -> int:
         digest = hashlib.blake2b(key.encode("utf-8"), digest_size=8).digest()
         return int.from_bytes(digest, "big") % FAN_OUT_WORKERS
+
+    def has_room(self, key: str) -> bool:
+        """Whether :meth:`submit` would take an item for *key* now."""
+        if self._closing.is_set() or not self._tasks:
+            return False
+        if self._pending.get(key, 0) >= FAN_OUT_BACKLOG_PER_KEY:
+            return False
+        return not self._queues[self._worker_index(key)].full()
 
     def submit(
         self,

@@ -81,6 +81,13 @@ from ..domain.pairing_events import (
     ENDS_PAIRING_EVENT_TYPES,
 )
 from ..domain.space import WRITER_ROLES, SpaceRole
+from ..domain.space_item import (
+    ITEM_REPLAY_PREFIX,
+    ITEM_SPECS,
+    LEGACY_TWIN_FIELD,
+    item_replay_key,
+    valid_item_id,
+)
 from .host_equivalence import acts_as_host
 from .multi_recipient import (
     MULTI_TO_INSTANCE,
@@ -423,6 +430,19 @@ class _InboxInstance:
 # ─── Individual steps ────────────────────────────────────────────────────
 
 
+#: The replay-cache namespaces of ids claimed OUTSIDE the envelope pipeline
+#: (:meth:`FederationService.note_replay_id`): an item's ``(origin, id)``, a
+#: GFS join request's nonce, an invite bootstrap's nonce. The cache is keyed
+#: by the raw string, so an envelope ``msg_id`` in one of them is refused —
+#: otherwise any signed sender could claim another household's item (or its
+#: legacy twin) at a receiver before it arrives.
+RESERVED_REPLAY_PREFIXES: tuple[str, ...] = (
+    ITEM_REPLAY_PREFIX,
+    "gfs-join:",
+    "invite-bootstrap:",
+)
+
+
 def make_parse_json(*, loads) -> InboundStep:
     """Step 1: parse raw bytes → envelope dict."""
 
@@ -462,6 +482,8 @@ def make_parse_json(*, loads) -> InboundStep:
                 raise WrongTypeError(f"{str_field} must be a string")
         if not isinstance(ctx.envelope["signatures"], dict):
             raise WrongTypeError("signatures must be a dict keyed by algorithm")
+        if ctx.envelope["msg_id"].startswith(RESERVED_REPLAY_PREFIXES):
+            raise ValueError("msg_id in a reserved replay namespace")
 
         # Validate event_type early — reject unknown types before burning
         # CPU on instance lookup / crypto. Matches original §24.11 order.
@@ -1273,6 +1295,34 @@ def make_idempotency_check(*, cache_holder) -> InboundStep:
     return idempotency_check
 
 
+def make_claim_item_twin(*, note_replay_id) -> InboundStep:
+    """v_97 (M10) — the legacy event a v_97 member gets in the 14-day window
+    beside a GFS space's item names the item (:data:`LEGACY_TWIN_FIELD`):
+    claim that item's replay key, so whichever of the two comes second is a
+    copy (dropped as deduped). The origin is the envelope's proven sender,
+    so nobody can claim another household's item. The field is stripped
+    whatever it holds: no handler ever sees it."""
+
+    async def claim_item_twin(ctx: InboundContext) -> None:
+        event = ctx.event
+        if event is None or not isinstance(event.payload, dict):
+            return
+        if LEGACY_TWIN_FIELD not in event.payload:
+            return
+        item_id = valid_item_id(event.payload.pop(LEGACY_TWIN_FIELD))
+        if item_id is None or event.event_type.value not in ITEM_SPECS:
+            return
+        if await note_replay_id(item_replay_key(event.from_instance, item_id)):
+            log.debug(
+                "inbound: %s from %s — its item came first; dropped",
+                event.event_type.value,
+                event.from_instance,
+            )
+            drop(ctx, DROP_DEDUPED)
+
+    return claim_item_twin
+
+
 def make_ban_check(*, federation_repo) -> InboundStep:
     """Step 9: drop space-scoped events from banned instances.
 
@@ -1599,11 +1649,10 @@ def make_check_space_writer(
 
     The exceptions (:data:`_SUBSCRIBER_OPT_INS`) are
     ``SPACE_COMMENT_CREATED`` — and the author's own
-    ``SPACE_COMMENT_UPDATED`` — when the space has
-    ``allow_subscriber_comment`` on, (v_93) ``SPACE_POST_REACTION`` when it
-    has ``allow_subscriber_react`` on, and the author's own
-    ``SPACE_COMMENT_DELETED`` always (owner decision F6: an author may
-    always delete their own comment) — each only when the payload's acting
+    ``SPACE_COMMENT_UPDATED`` and ``SPACE_COMMENT_DELETED`` (owner
+    2026-11-28, replacing F6) — when the space has
+    ``allow_subscriber_comment`` on, and (v_93) ``SPACE_POST_REACTION``
+    when it has ``allow_subscriber_react`` on — each only when the payload's acting
     user names a LIVE ``subscriber`` seat of that same household: the user
     is bound to a real row, so a flag cannot be used to smuggle the spoof
     back in. They are the same admin opt-ins that decide what a LOCAL
@@ -1737,11 +1786,11 @@ _SUBSCRIBER_OPT_INS: dict[FederationEventType, tuple[str, str | None]] = {
     #: A follower's edit of its own comment follows the same switch (the
     #: handler checks the comment is the sending household's own).
     FederationEventType.SPACE_COMMENT_UPDATED: ("author", "allow_subscriber_comment"),
-    #: Owner decision F6 (2026-11-23): an author may always delete their own
-    #: comment, a follower included, whatever the switch says — still bound
-    #: to a live follower seat of the sender here, and the handler deletes
-    #: only a comment that author wrote (authorship, not the switch).
-    FederationEventType.SPACE_COMMENT_DELETED: ("author", None),
+    #: Owner 2026-11-28 (replacing F6): a follower's delete of its own
+    #: comment follows the comment switch too — with comments off for
+    #: followers they can't remove one either. The handler deletes only a
+    #: comment that author wrote.
+    FederationEventType.SPACE_COMMENT_DELETED: ("author", "allow_subscriber_comment"),
     #: v_93 — a follower's reaction on a space post.
     FederationEventType.SPACE_POST_REACTION: ("user_id", "allow_subscriber_react"),
 }

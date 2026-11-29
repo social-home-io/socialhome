@@ -4,6 +4,7 @@ import { useLocation, useRoute } from 'preact-iso'
 import { api } from '@/api'
 import { addBase } from '@/baseUrl'
 import { ws } from '@/ws'
+import { useSpaceViewing } from '@/hooks/useSpaceViewing'
 import { currentUser } from '@/store/auth'
 import { instanceConfig } from '@/store/instance'
 import { loadHouseholdUsers } from '@/store/householdUsers'
@@ -66,6 +67,7 @@ import { SpaceInviteFirst } from './SpaceInviteFirst'
 import { SpaceGfsNotice } from '@/components/SpaceGfsNotice'
 import { SpaceSyncChip } from './SpaceSyncChip'
 import { NotSentMark } from './NotSentMark'
+import { SpaceUnsentBanner } from './SpaceUnsentBanner'
 import { syncHostName, useSpaceSync } from './spaceSync'
 import { isSetupPending } from './spaceSetup'
 import { useSpaceNotifLevel } from './SpaceNotifLevels'
@@ -140,6 +142,8 @@ interface SpaceDetail {
   /** This household acts for the host while it's offline (a delegated
    *  admin holding the signing seed) — a missing GFS is then needed. */
   stands_in_for_host?: boolean
+  /** v_97 — connect a GFS of this space to keep getting it. */
+  gfs_connect_needed?: boolean
   /** §D1b — the originating instance. When it differs from
    *  ``instanceConfig.value.instance_id``, this is a stub of a
    *  remote-hosted space and local admin gestures are suppressed. */
@@ -612,6 +616,9 @@ export default function SpaceFeedPage() {
   // (``sync.unsent_posts``, live with the ``space.sync_state`` frame).
   const ownerId = spaceDetail.value?.owner_instance_id ?? null
   const syncLive = useSpaceSync(spaceId, spaceDetail.value?.sync)
+  // v_97 — while it is open the household watches the space's GFS channel
+  // ring (live items) and pulls what it missed.
+  useSpaceViewing(spaceId)
   const hostedHere = !!ownerId && ownerId === instanceConfig.value?.instance_id
   // Known to be hosted on another household (unknown → no: nothing hidden
   // on a guess; the server refuses what it must).
@@ -750,7 +757,10 @@ export default function SpaceFeedPage() {
       />
       {/* Only when this household is not up to date with the space (or
        *  our own items still wait to go out) — on every section. */}
-      {s && !s.archived && <SpaceSyncChip spaceId={spaceId} sync={s.sync} hostedHere={hostedHere} />}
+      {s && !s.archived && !s.gfs_connect_needed && <SpaceSyncChip spaceId={spaceId} sync={s.sync} hostedHere={hostedHere} />}
+      {/* v_97 — the viewer's own changes a GFS would not take: Try again /
+       *  Discard. Nothing when there is nothing to say. */}
+      {s && <SpaceUnsentBanner spaceId={spaceId} spaceName={s.name} />}
       {/* The hero and "Needs you" open the Feed only: the other sections
        *  are tools, and the top bar already names the space. */}
       {s && feedList && (
@@ -805,6 +815,8 @@ export default function SpaceFeedPage() {
           features: s.features as Space['features'],
           gfs_servers: s.gfs_servers ?? null,
           stands_in_for_host: s.stands_in_for_host,
+          gfs_connect_needed: s.gfs_connect_needed,
+          name: s.name,
         }} />
       )}
 

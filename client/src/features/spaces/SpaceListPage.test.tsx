@@ -4,6 +4,15 @@ const apiGet = vi.fn()
 const apiPost = vi.fn()
 const confirmMock = vi.fn()
 vi.mock('@/components/confirm', () => ({ confirmDialog: (...a: unknown[]) => confirmMock(...a) }))
+// v_97 — the GFS consent step (its own tests in gfsConsent.test.ts): yes by
+// default; a test flips it to check that a "no" sends nothing.
+const gfsConsent = vi.hoisted(() => ({ ok: true, calls: [] as string[] }))
+vi.mock('@/components/gfsConsent', () => ({
+  askGfsConsent: async (spaceId: string) => {
+    gfsConsent.calls.push(spaceId)
+    return gfsConsent.ok
+  },
+}))
 vi.mock('@/api', () => ({
   api: {
     get: (...a: unknown[]) => apiGet(...a),
@@ -228,6 +237,23 @@ describe('SpaceListPage — one number per row', () => {
     emit('space.post.created', { space_id: 'sA', post: { author: 'u2', created_at: '2030-01-01T00:00:01+00:00' } })
     emit('space.post.created', { space_id: 'sA', post: { author: 'u3', created_at: '2030-01-01T00:00:02+00:00' } })
     await r.waitFor(() => expect(r.getByText('Choir').closest('a')!.querySelector('.sh-spaces-new')?.textContent).toBe('2 new'))
+  })
+
+  it('a space.activity frame shows a quiet "New activity" until it clears', async () => {
+    const r = await renderPage()
+    const choir = (await r.findByText('Choir')).closest('a')!
+    expect(choir.querySelector('[data-testid="space-activity"]')).toBeNull()
+    emit('space.activity', { space_id: 'sA', unread: 7 })
+    await r.waitFor(() => expect(
+      r.getByText('Choir').closest('a')!.querySelector('[data-testid="space-activity"]')?.textContent,
+    ).toBe('New activity'))
+    emit('space.activity', { space_id: 'sA', unread: 0 })
+    await r.waitFor(() => expect(
+      r.getByText('Choir').closest('a')!.querySelector('[data-testid="space-activity"]'),
+    ).toBeNull())
+    // A malformed frame changes nothing.
+    emit('space.activity', { space_id: 'sA', unread: 'x' })
+    expect(r.getByText('Choir').closest('a')!.querySelector('[data-testid="space-activity"]')).toBeNull()
   })
 
   it('a WS reconnect re-reads the list (frames missed while down)', async () => {
@@ -657,6 +683,29 @@ describe('SpaceListPage — Discover', () => {
       '/api/public_spaces/gAsk/join-request', { host_instance_id: 'iid-far', message: '' },
     ))
     await r.findByRole('button', { name: 'Requested: HA Schweiz' })
+  })
+
+  it('a GFS space the household may not join yet: no to the consent step opens nothing and sends nothing', async () => {
+    gfsConsent.ok = false
+    gfsConsent.calls = []
+    try {
+      wire({
+        gfs: [{ id: 'g1', status: 'active' }],
+        global: [{
+          space_id: 'gAsk', host_instance_id: 'iid-far', host_display_name: null, host_is_paired: false,
+          name: 'HA Schweiz', description: null, emoji: null, member_count: 0, join_mode: 'request',
+          min_age: 0, allow_subscribers: false, gfs_askable: true,
+        }],
+      })
+      const r = await renderPage('/spaces?discover=global')
+      await r.findByText('HA Schweiz')
+      r.fireEvent.click(r.getByRole('button', { name: 'Ask to join: HA Schweiz' }))
+      await r.waitFor(() => expect(gfsConsent.calls).toEqual(['gAsk']))
+      expect(r.queryByRole('dialog')).toBeNull()
+      expect(apiPost).not.toHaveBeenCalledWith('/api/public_spaces/gAsk/join-request', expect.anything())
+    } finally {
+      gfsConsent.ok = true
+    }
   })
 
   it('opened without a chip, Discover lands on Global when that is where the spaces are', async () => {

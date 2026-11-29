@@ -24,7 +24,15 @@ shipped that way:
 
 - **HFS**: stores its people's push subscriptions, sends their
   notifications, and signals the federation DataChannel to each paired
-  household.
+  household — and, on demand, to a household met only through a GFS that
+  is seated with it in a shared space (v_97, owner-approved 2026-11-28:
+  both then see each other's IP; standard behaviour, no setting; see
+  [principles](../principles.md#sign-off-households-met-through-a-gfs-may-connect-directly-owner-approved-2026-11-28)).
+  Such a link opens only on demand (a single-reader file fetch,
+  [media.md](./media.md)), its signalling travels as that pair's sealed
+  events through the GFS relay, each side takes it only from a v_97
+  household seated with it in a shared space, and it closes after 10
+  minutes idle (at most 8 kept).
 - **GFS**: no push, and no signalling of its own between households. It
   may carry a household's sealed envelopes on its relay tier, signalling
   included, only as ciphertext. What the GFS does is listed in
@@ -36,7 +44,11 @@ shipped that way:
 ## Event types
 
 RTC signalling (household to household, inside sealed envelopes):
-`FEDERATION_RTC_OFFER`, `FEDERATION_RTC_ANSWER`, `FEDERATION_RTC_ICE`.
+`FEDERATION_RTC_OFFER`, `FEDERATION_RTC_ANSWER`, `FEDERATION_RTC_ICE`. Since
+v_97 they are in `SPACE_SESSION_ALLOWED_EVENT_TYPES`: a seat sends them
+through the GFS relay, and `FederationService._handle_transport_event`
+takes them from a seat only through the shared-seat gate
+(`shares_a_seated_space`).
 
 Push has no event type of its own. A household turns an event it received
 (a DM, a post, a mention…) into a local notification for its own people.
@@ -81,6 +93,32 @@ sequenceDiagram
 The ICE candidates are sent only after the OFFER is queued, so a candidate
 never overtakes its offer (`federation/transport.py`). TURN credentials
 are the household's own (`webrtc_turn_*`, see `docs/operations/turn.md`).
+
+Since v_97 (chanK review N1/N2):
+
+- **OFFER / ANSWER / ICE never ride the DataChannel** they set up — a
+  restarted household's ANSWER must not vanish into the old side's dead
+  channel. They take the HTTPS inbox, the mesh or the GFS relay.
+- **An OFFER replaces a live link at most once per rebuild floor**
+  (60 s): the other side restarted and dials again. A second OFFER within
+  the floor — a stale one, a reordered glare one, a flood — is ignored.
+- **OFFER, ANSWER and ICE candidates are best effort** (`BEST_EFFORT`):
+  one that does not go through at once is dropped — never queued, never
+  marking the household unreachable. An OFFER queued while its candidates
+  were dropped would arrive without them, so a side whose OFFER / ANSWER
+  did not go aborts the handshake (the peer is dropped like a failed one,
+  under the rebuild backoff) and the next send dials again. Cost: each is a
+  few hundred bytes; over the GFS relay a handshake costs ≈ 2–6 KiB in
+  all.
+- **`[federation] webrtc = false`** (owner 2026-11-28) turns direct links
+  off for an operator behind a network that blocks WebRTC: the household
+  never dials, answers no OFFER and drops every candidate; every envelope
+  and file takes the HTTPS inbox, the web address or the relay
+  ([media.md](./media.md)).
+- **Households met through a GFS exchange web addresses too**, so a file
+  can take HTTPS before the relay: a reader announces its own inbox address
+  inside the sealed request (`web_address`), guarded as in
+  [principles](../principles.md#sign-off-households-met-through-a-gfs-may-connect-directly-owner-approved-2026-11-28).
 
 ## Push privacy (§25.3)
 

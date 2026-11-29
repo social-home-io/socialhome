@@ -159,10 +159,12 @@ async def test_detail_carries_my_role(seeded, who, role):
     assert (await r.json())["my_role"] == role
 
 
-async def test_a_follower_deletes_its_own_comment_after_the_switch_is_off(seeded):
-    """Owner decision F6 (2026-11-23): an author may always delete their own
-    comment, a follower included, with the comment switch off — while an
-    edit still needs the switch, and another's comment stays out of reach."""
+async def test_a_followers_own_comment_delete_follows_the_comment_switch(seeded):
+    """Owner 2026-11-28 (replacing F6): "If comments get disabled for
+    followers, they also can't remove it anymore." With the switch off the
+    follower's edit AND delete of its own comment answer 403
+    SUBSCRIBER_READ_ONLY (a clean error, nothing dropped silently); another's
+    comment stays out of reach; with the switch on the delete goes through."""
     client, hdr = seeded
     await client._db.enqueue(
         "UPDATE spaces SET allow_subscriber_comment=1 WHERE id=?", (_SID,)
@@ -188,6 +190,12 @@ async def test_a_follower_deletes_its_own_comment_after_the_switch_is_off(seeded
     assert r.status == 403, await r.text()
     r = await client.delete(f"{base}/{other}", headers=hdr["follower"])
     assert r.status == 403, await r.text()
+    r = await client.delete(f"{base}/{cid}", headers=hdr["follower"])
+    assert r.status == 403, await r.text()
+    assert (await r.json())["error"]["code"] == "SUBSCRIBER_READ_ONLY"
+    await client._db.enqueue(
+        "UPDATE spaces SET allow_subscriber_comment=1 WHERE id=?", (_SID,)
+    )
     r = await client.delete(f"{base}/{cid}", headers=hdr["follower"])
     assert r.status == 204, await r.text()
     rows = await client._db.fetchall(

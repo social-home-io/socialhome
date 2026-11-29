@@ -32,7 +32,7 @@ import pathlib
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
@@ -104,6 +104,7 @@ class SpaceMediaSyncService:
 
     __slots__ = (
         "_budget",
+        "_cache_readers",
         "_federation",
         "_federation_repo",
         "_held",
@@ -147,6 +148,12 @@ class SpaceMediaSyncService:
         #: v_80 — who reads the space's pictures from a GFS media cache
         #: instead (:meth:`SpaceMediaGfsUploader.reads_from_gfs`).
         self._relay_readers: _RelayReaders | None = None
+        #: v_97 — ``(space, file, targets) → targets still pushed``: a
+        #: live item's file it described for the GFS cache reaches its v_97
+        #: households from there (the uploader's :meth:`push_targets`).
+        self._cache_readers: Callable[[str, list[str]], Awaitable[list[str]]] | None = (
+            None
+        )
         #: Bytes of the files the current pass holds (``MAX_INFLIGHT_FILE_BYTES``).
         self._budget = asyncio.Condition()
         self._held = 0
@@ -167,6 +174,14 @@ class SpaceMediaSyncService:
         the file (it fetches it from there then)."""
         self._relay_readers = readers
 
+    def attach_cache_readers(
+        self, readers: Callable[[str, list[str]], Awaitable[list[str]]]
+    ) -> None:
+        """v_97 (owner 2026-11-27) — a GFS space's files reach its v_97
+        households only through the GFS space media cache: they get no
+        push (``SpaceMediaGfsUploader.push_targets``)."""
+        self._cache_readers = readers
+
     def attach_federation(self, federation: FederationService) -> None:
         """Wire federation after construction (breaks the boot cycle).
 
@@ -186,8 +201,17 @@ class SpaceMediaSyncService:
         media_urls: list[str],
         push: bool = False,
         wire_names: Mapping[str, str] | None = None,
+        asked: bool = False,
     ) -> None:
         """One outbox row per (media_url, peer) tuple.
+
+        v_97 (owner 2026-11-27): a GFS space's files reach its v_97
+        households only through the GFS space media cache — no row is
+        queued for them (``SpaceMediaGfsUploader.push_targets``), live or
+        catch-up. A row a household asked for by ``SPACE_MEDIA_WANTED``
+        (*asked*) is queued: a household asks only for a file it holds no
+        descriptor for (an item from a v_96 author, which carries none), so
+        the cache can't give it.
 
         ``push`` (v_92): the targets asked for these files
         (``SPACE_MEDIA_WANTED``) — they already missed their GFS cache, so
@@ -210,6 +234,7 @@ class SpaceMediaSyncService:
         ``(blob_id, target_instance_id)`` primary key — a re-shared
         image doesn't ship twice.
         """
+        pushed: list[str] | None = None
         for url in media_urls:
             filename = url.rsplit("/", 1)[-1].split("?", 1)[0]
             if not filename:
@@ -223,7 +248,29 @@ class SpaceMediaSyncService:
                     filename,
                 )
                 continue
-            for target in target_instance_ids:
+            if pushed is None:
+                # Review M4: who reads the space from the cache only is
+                # asked once per call, not once per file.
+                pushed = list(target_instance_ids)
+                if self._cache_readers is not None and not asked:
+                    try:
+                        pushed = await self._cache_readers(space_id, pushed)
+                    except Exception:
+                        log.warning(
+                            "space-media-sync: cache readers of space %s unknown"
+                            " — pushed",
+                            space_id,
+                            exc_info=True,
+                        )
+            targets = pushed
+            if len(targets) < len(target_instance_ids):
+                log.info(
+                    "space-media-sync: %s reaches %d household(s) through"
+                    " the GFS cache — no push to them",
+                    filename,
+                    len(target_instance_ids) - len(targets),
+                )
+            for target in targets:
                 if not target:
                     continue
                 await self._outbox.enqueue(

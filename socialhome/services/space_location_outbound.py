@@ -30,7 +30,9 @@ two different consumers, one PresenceUpdated event.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -51,6 +53,7 @@ from ..repositories.presence_repo import AbstractPresenceRepo
 from ..repositories.space_repo import AbstractSpaceRepo
 from ..repositories.space_zone_repo import AbstractSpaceZoneRepo
 from ..repositories.user_repo import AbstractUserRepo
+from .gfs_channel_service import channel_on
 
 if TYPE_CHECKING:
     from ..federation.federation_service import FederationService
@@ -78,6 +81,18 @@ def _before(stamp: object, other: str) -> bool:
     return a < b
 
 
+#: v_97 (owner F3) — a shared pin is republished this often.
+KEEPALIVE_S: float = 15 * 60.0
+#: How often the keepalive looks for pins that are due (M7): each pin goes
+#: again on its OWN schedule — :data:`KEEPALIVE_S` after it last went, less
+#: up to one tick so the ring never drops it first — so a household's pins
+#: are spread over the window the way they first went, never fired together
+#: at one tick (the GFS would see how many people share). No random delay.
+KEEPALIVE_TICK_S: float = 60.0
+#: :meth:`SpaceLocationOutbound._current_pin` — shared, but in a mesh space.
+_MESH = object()
+
+
 class SpaceLocationOutbound:
     """Fan a household :class:`PresenceUpdated` out to every opted-in
     space, both locally (WS) and to remote member instances
@@ -89,9 +104,12 @@ class SpaceLocationOutbound:
         "_federation",
         "_last_sent",
         "_members",
+        "_pinned",
         "_presence",
         "_shared_from",
         "_spaces",
+        "_stop",
+        "_task",
         "_users",
         "_ws",
         "_zones",
@@ -130,6 +148,13 @@ class SpaceLocationOutbound:
         #: first sent their pin. A pin never says "here since" earlier than
         #: that: where they were before they chose to share is not shared.
         self._shared_from: dict[tuple[str, str], str] = {}
+        #: v_97 — (space, user) pairs with a pin out → when it is due again
+        #: (monotonic): rebuilt and repeated :data:`KEEPALIVE_S` after it last
+        #: went, in a GFS space while still shared (owner F3). In memory,
+        #: bounded like the above.
+        self._pinned: dict[tuple[str, str], float] = {}
+        self._stop = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
 
     def wire(self) -> None:
         self._bus.subscribe(PresenceUpdated, self._on_presence_updated)
@@ -301,6 +326,7 @@ class SpaceLocationOutbound:
         key = (event.space_id, event.user_id)
         self._last_sent.pop(key, None)
         self._shared_from.pop(key, None)
+        self._pinned.pop(key, None)
         # This household's own open Map tabs drop the pin at once.
         await self._broadcast_removed(
             event.space_id, {"space_id": event.space_id, "user_id": event.user_id}
@@ -480,10 +506,114 @@ class SpaceLocationOutbound:
         if _before(payload.get("updated_at"), start):
             payload = {**payload, "updated_at": start}
         self._last_sent[key] = (said, payload.get("updated_at"))
+        due = time.monotonic() + KEEPALIVE_S - KEEPALIVE_TICK_S
         await self._broadcast_local(space_id, payload)
         if unchanged and not force:
+            # Nothing went out: the pin stays due when it was (a sharer at
+            # rest sends a same-place fix every minute).
+            self._pinned.setdefault(key, due)
             return
+        self._pinned[key] = due
         await self._fan_out_federation(space_id, payload)
+
+    async def keepalive(self, *, now: float | None = None) -> int:
+        """v_97 (owner F3) — republish every pin still shared in a GFS
+        space, whose channel ring keeps a pin only 15 minutes, so a member
+        who opens the map there sees it. A mesh space's households keep the
+        last pin, so it never repeats there.
+
+        Each pin is rebuilt from what is true NOW — still a member, still
+        sharing, location on, a live position, and (zone_only) still inside
+        a zone; otherwise it is forgotten and never repeated (the person
+        stopped sharing it; an opt-out sends "off" itself). Returns how many
+        went.
+
+        Only the pins that are due (``now``, monotonic) go: each on its own
+        schedule (M7)."""
+        sent = 0
+        at = time.monotonic() if now is None else now
+        due = [key for key, when in self._pinned.items() if when <= at]
+        if not due:
+            return 0
+        presences = {p.user_id: p for p in await self._presence.list_active()}
+        for key in due:
+            space_id, user_id = key
+            fresh = await self._current_pin(space_id, presences.get(user_id), user_id)
+            if fresh is None:
+                self._pinned.pop(key, None)
+                continue
+            if fresh is _MESH:
+                # A mesh space keeps the last pin: nothing to repeat (a new
+                # position tracks it again).
+                self._pinned.pop(key, None)
+                continue
+            assert isinstance(fresh, dict)
+            # Same place: the same pin, "here since" kept. Moved: the new
+            # one, as a position update would send it.
+            await self._publish(space_id, fresh, force=True)
+            sent += 1
+        return sent
+
+    async def _current_pin(
+        self, space_id: str, presence: object, user_id: str
+    ) -> dict | object | None:
+        """The pin ``user_id`` shares in ``space_id`` now, ``_MESH`` for a
+        space without a channel (nothing to repeat), ``None`` when it is no
+        longer shared."""
+        space = await self._spaces.get(space_id)
+        if (
+            space is None
+            or space.dissolved
+            # Read-only: its households refuse a pin there (M7).
+            or space.archived
+            or not space.features.location
+        ):
+            return None
+        member = await self._spaces.get_member(space_id, user_id)
+        if member is None or not member.location_share_enabled:
+            return None
+        lat = getattr(presence, "latitude", None)
+        lon = getattr(presence, "longitude", None)
+        if lat is None or lon is None:
+            return None
+        if not channel_on(space):
+            return _MESH
+        return await self._payload_for_space(
+            space=space,
+            user_id=user_id,
+            latitude=lat,
+            longitude=lon,
+            accuracy_m=getattr(presence, "gps_accuracy_m", None),
+            updated_at=(
+                getattr(presence, "located_since", None)
+                or getattr(presence, "updated_at", None)
+                or datetime.now(UTC).isoformat()
+            ),
+        )
+
+    async def start(self) -> None:
+        self._stop.clear()
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._loop(), name="space-pin-keepalive")
+
+    async def stop(self) -> None:
+        self._stop.set()
+        if self._task is not None:
+            await self._task
+            self._task = None
+
+    async def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=KEEPALIVE_TICK_S)
+            except TimeoutError:
+                pass
+            if self._stop.is_set():
+                return
+            try:
+                await self.keepalive()
+            except Exception:
+                log.warning("space pin keepalive failed", exc_info=True)
 
     async def _fan_out_federation(
         self,
@@ -496,6 +626,7 @@ class SpaceLocationOutbound:
                 FederationEventType.SPACE_LOCATION_UPDATED,
                 payload,
                 only_instances=await self._members.households(space_id),
+                whole_space=True,
             )
         except Exception as exc:  # pragma: no cover — defensive
             log.debug(

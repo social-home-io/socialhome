@@ -37,6 +37,7 @@ import { JoinRequestModal } from './JoinRequestModal'
 import { SpaceGlyph } from './SpaceGlyph'
 import { followersLabel, followersShown } from './SpaceListRow'
 import { askLocationConsent, isApiCode, locationConsentText, noHomeText } from '@/components/localConsent'
+import { askGfsConsent } from '@/components/gfsConsent'
 import {
   aboutWays, approvalSeatsUs, contentIsGated, entryAreaVerdict, entryRadiusKm, GATED_CHIP, hostLabel, requestSentToast,
   joinCarriesLocation, joinModeChip, joinModeShown,
@@ -214,8 +215,12 @@ export default function SpacePublicDetailPage() {
       return
     }
     // ``request`` (approval-required) mode — collect a message.
+    // A GFS space hosted elsewhere (v_97): connected first, with consent.
+    const gfsOk = async (a: 'join' | 'follow' | 'request') =>
+      entry.scope === 'household' || entry.host_instance_id === 'local'
+      || await askGfsConsent(entry.space_id, entry.name, a)
     if (action === 'request') {
-      setActiveModal(entry)
+      if (await gfsOk('request')) setActiveModal(entry)
       return
     }
     // A local community another household hosts: the request carries our
@@ -223,6 +228,10 @@ export default function SpacePublicDetailPage() {
     const carries = joinCarriesLocation(entry)
     if ((action === 'join' || action === 'follow') && carries
       && !await askLocationConsent(hostLabel(entry))) return
+    // A GFS space (v_97): its items ride only its channel — the household
+    // connects to a GFS first, with the person's consent (an admin), or an
+    // admin is asked to. Cancel sends nothing.
+    if ((action === 'join' || action === 'follow') && !await gfsOk(action)) return
     try {
       if (action === 'follow') {
         // Hosted here: followed at once. Elsewhere: its host approves the

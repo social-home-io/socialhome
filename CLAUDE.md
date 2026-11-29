@@ -404,6 +404,18 @@ truth; the panel follows it.
   no proposal create/vote, no own location share, no app-table
   open/join, and the comment/react switches. Never add an "if follower,
   deliver less" rule.
+- **Two kinds of space, two kinds of message** (owner decision 2026-11-27).
+  A space is either a *mesh space* (no GFS: direct + mesh) or a *GFS
+  space* (global, or private with `private_gfs`: its GFS only, no mesh).
+  **Content** (posts, comments, reactions, chat, location, zones, polls,
+  calendar, tasks, pages, gallery, …) is one signed space item
+  (`docs/protocol/space-items.md`) that rides the space's channel in a GFS
+  space and `SPACE_ITEM` in a mesh space, through one receiver path
+  (`SpaceItemDispatch`). **Control** (bans, role changes, dissolve, config,
+  roster, keys, invites/joins, reports) never rides the channel: it stays
+  on the per-household guaranteed path (direct / mailbox, never dropped)
+  by design. Never add a per-feature fan-out for content, and never move
+  control onto the channel.
 - **"Host" for content and sync means `acts_as_host`** — the owner or the
   delegated admin household that invited this household
   (`federation/host_equivalence.py`: `acts_as_host`, `acting_hosts`,
@@ -760,6 +772,9 @@ bang.
 
 ### What to Never Do
 
+- Add a per-feature broadcast for space content, or put a control message
+  (ban, role, dissolve, config, roster, key) on the GFS channel — see
+  "Two kinds of space, two kinds of message".
 - Import inside a function/method body — all imports at top; `if TYPE_CHECKING:`
   for type-only circular imports.
 - Add env-var-gated stubs or dual code paths in production code to ease testing.

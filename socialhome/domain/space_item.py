@@ -30,11 +30,17 @@ that names an authority kind.
 Both relays pad their plaintext to :data:`ITEM_SIZE_BUCKETS`
 (:func:`pad_json_object`).
 
+**v_97 event-shaped items** (:data:`ITEM_SPECS`): every other space change
+travels as an item whose ``item_type`` is the federation event type it
+replaces and whose body is that event's payload, applied by that event's
+own handler (``docs/protocol/space-items.md``).
+
 Pure module — no I/O.
 """
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -43,6 +49,8 @@ from typing import TypeGuard
 import orjson
 
 from .errors import CodedError
+from .federation import FederationEventType as _E
+from .gfs_channel import RING_CLASS_DURABLE, RING_CLASS_EPHEMERAL
 from .space import SpaceFeatures
 from .user import looks_like_emoji
 from .writer_cert import WRITER_SCOPE_COMMENT, WRITER_SCOPE_WRITE, WriterCert
@@ -119,18 +127,261 @@ MAX_REACTIONS_PER_USER_PER_POST: int = 5
 
 
 def required_scope(item_type: str) -> str:
-    """The scope a cert must grant for ``item_type``; :class:`ValueError`
+    """The scope a cert must grant for ``item_type`` — a v1 item type or
+    (v_97) an event-shaped one of :data:`ITEM_SPECS`; :class:`ValueError`
     for a type this build does not carry."""
+    spec = ITEM_SPECS.get(item_type)
+    if spec is not None:
+        return spec.scope
     try:
         return _REQUIRED_SCOPE[item_type]
     except KeyError:
         raise ValueError(f"unsupported space item type {item_type!r}") from None
 
 
+# ── v_97 event-shaped items: the registry ────────────────────────────────
+
+#: How a re-delivered or out-of-order copy of an item stays harmless at the
+#: receiver (the per-type stamp audit, ``docs/protocol/space-items.md``):
+#: * ``id`` — an owner-bound / unique id, inserted once (a copy is a no-op);
+#: * ``lww`` — a signed stamp or version, the newest wins (``item_merge``);
+#: * ``tombstone`` — a removal leaves a tombstone, a late copy never revives;
+#: * ``advance`` — a state that only moves forward (a bid, a poll close);
+#: * ``latest`` — only the newest value counts (a location pin);
+#: * ``arrival`` — applied in arrival order: the handler keeps no stamp, so
+#:   two copies crossing (two GFSs, a live push and a ring fetch) can leave
+#:   the older one standing until the 30-minute incremental sync corrects it
+#:   — the documented residual of ``sync.md`` "Not on the rule yet" (RSVP,
+#:   schedule answer, and since v_97 the update types marked so here);
+IDEMPOTENCY_CLASSES: frozenset[str] = frozenset(
+    {"id", "lww", "tombstone", "advance", "latest", "arrival"}
+)
+
+#: Sender priority classes, highest first (``space-items.md`` › budgets).
+BUDGET_CONTENT: str = "content"
+BUDGET_CHAT: str = "chat"
+BUDGET_LOCATION: str = "location"
+BUDGET_CLASSES: tuple[str, ...] = (
+    BUDGET_CONTENT,
+    BUDGET_CHAT,
+    BUDGET_LOCATION,
+)
+
+
+@dataclass(slots=True, frozen=True)
+class ItemSpec:
+    """One v_97 event-shaped space item type (:data:`ITEM_SPECS`).
+
+    ``event_type`` is the federation event the item replaces — its value
+    is the item's ``item_type`` and its payload the item's ``body``, so the
+    receiver hands it to that event's own handler. ``scope`` is the writer
+    cert scope a person item needs; ``reader_as`` the v1 type a follower's
+    ``reader`` cert is judged as (:func:`reader_cert_permits`; ``None`` —
+    a reader cert never carries it)."""
+
+    event_type: _E
+    scope: str = WRITER_SCOPE_WRITE
+    ring_class: str = RING_CLASS_DURABLE
+    idempotency: str = "id"
+    budget: str = BUDGET_CONTENT
+    reader_as: str | None = None
+
+
+def _person(
+    event_type: _E,
+    idempotency: str,
+    *,
+    scope: str = WRITER_SCOPE_WRITE,
+    budget: str = BUDGET_CONTENT,
+    ring_class: str = RING_CLASS_DURABLE,
+    reader_as: str | None = None,
+) -> ItemSpec:
+    return ItemSpec(
+        event_type=event_type,
+        scope=scope,
+        ring_class=ring_class,
+        idempotency=idempotency,
+        budget=budget,
+        reader_as=reader_as,
+    )
+
+
+_C = WRITER_SCOPE_COMMENT
+
+#: Every v_97 space item type, by ``item_type`` (the event type's value).
+#: Space CONTENT only — person actions broadcast to a whole space, each an
+#: author-signed v2 inner. Control (bans, roles, dissolve, config, roster,
+#: keys, invites and joins, reports) is never an item: it stays on the
+#: per-household guaranteed path by design (owner 2026-11-27). Targeted
+#: secrets (rekeys, key shares, grants, moderation submissions, DMs, bazaar
+#: threads and offers, app sessions, sync, media blobs) are never items
+#: either. The v1 shapes above stay on the channel for the types they carry
+#: until v_98.
+#:
+#: Scope (M5): the post-shaped types — posts and what rides a post (a poll,
+#: a schedule, a Bazaar listing) and their authors' own follow-ups — need a
+#: ``write`` cert, which a household holds only where the ``posts`` access
+#: level lets its people post directly. Every other type needs ``comment``
+#: (any member household): its own feature's access level is judged by the
+#: receiver's handler, exactly as for its legacy event — otherwise a member
+#: under moderated posts could never chat, vote or RSVP in a GFS space. A
+#: follower's ``reader`` cert stays limited to comments and reactions
+#: (:func:`reader_cert_permits`).
+ITEM_SPECS: dict[str, ItemSpec] = {
+    spec.event_type.value: spec
+    for spec in (
+        # ── Feed ──
+        _person(_E.SPACE_POST_CREATED, "id"),
+        _person(_E.SPACE_POST_UPDATED, "lww"),
+        _person(_E.SPACE_POST_DELETED, "tombstone"),
+        _person(
+            _E.SPACE_POST_REACTION,
+            "lww",
+            scope=_C,
+            reader_as=ITEM_TYPE_REACTION_ADD,
+        ),
+        _person(_E.SPACE_COMMENT_CREATED, "id", scope=_C, reader_as=ITEM_TYPE_COMMENT),
+        _person(
+            _E.SPACE_COMMENT_UPDATED,
+            "lww",
+            scope=_C,
+            reader_as=ITEM_TYPE_COMMENT_EDIT,
+        ),
+        _person(
+            _E.SPACE_COMMENT_DELETED,
+            "tombstone",
+            scope=_C,
+            reader_as=ITEM_TYPE_COMMENT_DELETE,
+        ),
+        # ── Pages, tasks, polls, stickies ──
+        _person(_E.SPACE_PAGE_CREATED, "id", scope=_C),
+        _person(_E.SPACE_PAGE_UPDATED, "lww", scope=_C),
+        _person(_E.SPACE_PAGE_DELETED, "tombstone", scope=_C),
+        _person(_E.SPACE_TASK_CREATED, "id", scope=_C),
+        _person(_E.SPACE_TASK_UPDATED, "arrival", scope=_C),
+        _person(_E.SPACE_TASK_DELETED, "tombstone", scope=_C),
+        _person(_E.SPACE_TASK_LIST_CREATED, "id", scope=_C),
+        _person(_E.SPACE_TASK_LIST_UPDATED, "arrival", scope=_C),
+        _person(_E.SPACE_TASK_LIST_DELETED, "tombstone", scope=_C),
+        _person(_E.SPACE_POLL_CREATED, "id"),
+        _person(_E.SPACE_POLL_VOTE_CAST, "lww", scope=_C),
+        _person(_E.SPACE_POLL_CLOSED, "advance"),
+        _person(_E.SPACE_STICKY_CREATED, "id", scope=_C),
+        _person(_E.SPACE_STICKY_UPDATED, "arrival", scope=_C),
+        _person(_E.SPACE_STICKY_DELETED, "tombstone", scope=_C),
+        # ── Calendar, schedules ──
+        _person(_E.SPACE_CALENDAR_EVENT_CREATED, "id", scope=_C),
+        _person(_E.SPACE_CALENDAR_EVENT_UPDATED, "arrival", scope=_C),
+        _person(_E.SPACE_CALENDAR_EVENT_DELETED, "tombstone", scope=_C),
+        _person(_E.SPACE_RSVP_UPDATED, "arrival", scope=_C),
+        _person(_E.SPACE_RSVP_DELETED, "arrival", scope=_C),
+        _person(_E.SPACE_SCHEDULE_CREATED, "id"),
+        _person(_E.SPACE_SCHEDULE_RESPONSE_UPDATED, "arrival", scope=_C),
+        _person(_E.SPACE_SCHEDULE_FINALIZED, "advance"),
+        # ── Gallery ──
+        _person(_E.SPACE_GALLERY_ALBUM_CREATED, "id", scope=_C),
+        _person(_E.SPACE_GALLERY_ALBUM_UPDATED, "arrival", scope=_C),
+        _person(_E.SPACE_GALLERY_ALBUM_DELETED, "tombstone", scope=_C),
+        _person(_E.SPACE_GALLERY_ITEM_CREATED, "id", scope=_C),
+        _person(_E.SPACE_GALLERY_ITEM_UPDATED, "arrival", scope=_C),
+        _person(_E.SPACE_GALLERY_ITEM_DELETED, "tombstone", scope=_C),
+        # ── Bazaar (listings and bids; threads and offers stay targeted) ──
+        _person(_E.BAZAAR_LISTING_CREATED, "id"),
+        _person(_E.BAZAAR_LISTING_UPDATED, "arrival"),
+        _person(_E.BAZAAR_LISTING_FAQ_UPDATED, "arrival"),
+        _person(_E.BAZAAR_BID_PLACED, "id", scope=_C),
+        _person(_E.BAZAAR_OFFER_ACCEPTED, "advance"),
+        # ── Apps, zones, timetables ──
+        _person(_E.SPACE_APP_TABLE, "arrival", scope=_C),
+        _person(_E.SPACE_ZONE_UPSERTED, "arrival", scope=_C),
+        _person(_E.SPACE_ZONE_DELETED, "tombstone", scope=_C),
+        _person(_E.SPACE_TIMETABLE_UPSERTED, "lww", scope=_C),
+        _person(_E.SPACE_TIMETABLE_DELETED, "tombstone", scope=_C),
+        # ── Chat and location ──
+        _person(_E.SPACE_CHAT_MESSAGE_CREATED, "id", budget=BUDGET_CHAT, scope=_C),
+        _person(_E.SPACE_CHAT_MESSAGE_UPDATED, "arrival", budget=BUDGET_CHAT, scope=_C),
+        _person(
+            _E.SPACE_CHAT_MESSAGE_DELETED, "tombstone", budget=BUDGET_CHAT, scope=_C
+        ),
+        _person(_E.SPACE_CHAT_REACTION, "arrival", budget=BUDGET_CHAT, scope=_C),
+        _person(
+            _E.SPACE_LOCATION_UPDATED,
+            "latest",
+            scope=_C,
+            budget=BUDGET_LOCATION,
+            ring_class=RING_CLASS_EPHEMERAL,
+        ),
+    )
+}
+
+#: Mentioned households one item sends a ``SPACE_MENTION_NOTE`` to.
+MAX_MENTION_NOTES: int = 20
+
+
+@dataclass(slots=True, frozen=True)
+class SealedItem:
+    """One sealed v_97 space item, ready to send (``FederationService.
+    _broadcast_as_item``): ``SPACE_ITEM`` wire ``{space_id, epoch, item}``;
+    ``via_channel`` — it already went on the GFS space's channel (no
+    ``SPACE_ITEM``); ``legacy_window`` — the legacy event still goes to
+    every member (the 14-day window after the space became a GFS space
+    here); ``notes`` — ``(household, SPACE_MENTION_NOTE payload)`` for the
+    households whose people it mentions."""
+
+    space_id: str
+    epoch: int
+    item: str
+    via_channel: bool = False
+    legacy_window: bool = False
+    notes: tuple[tuple[str, dict], ...] = ()
+    #: The item's own id (a channel item): its legacy twin in the window
+    #: names it to a v_97 member (:data:`LEGACY_TWIN_FIELD`), which then
+    #: applies one of the two (M10).
+    item_id: str = ""
+
+    def wire(self) -> dict:
+        return {"space_id": self.space_id, "epoch": self.epoch, "item": self.item}
+
+
+#: The replay-cache namespace of a claimed item: ``(origin, item_id)``.
+ITEM_REPLAY_PREFIX: str = "space-item:"
+
+#: v_97 (M10) — the payload field of the legacy event a v_97 member gets in
+#: the 14-day window beside a GFS space's item: the item's id. The receiver
+#: claims the item's replay key with it (the origin is the envelope's proven
+#: sender), so whichever of the two arrives second is a copy. Only to v_97
+#: members; stripped before any handler sees the payload.
+LEGACY_TWIN_FIELD: str = "_space_item_id"
+
+
+def item_replay_key(origin_instance_id: str, item_id: str) -> str:
+    """The replay-cache key of ``origin``'s item ``item_id`` — claimed by
+    the item's receiver and by its legacy twin alike."""
+    return f"{ITEM_REPLAY_PREFIX}{origin_instance_id}:{item_id}"
+
+
+_ITEM_ID_RE = re.compile(r"[0-9a-f]{1,64}")
+
+
+def valid_item_id(value: object) -> str | None:
+    """An item id as an origin mints it (hex, ≤ 64 chars), else ``None``."""
+    if not isinstance(value, str) or _ITEM_ID_RE.fullmatch(value) is None:
+        return None
+    return value
+
+
+def item_spec(item_type: object) -> ItemSpec | None:
+    """The :class:`ItemSpec` of a v_97 event-shaped ``item_type``, or
+    ``None`` (a v1 type, an unknown one, or not a string)."""
+    if not isinstance(item_type, str):
+        return None
+    return ITEM_SPECS.get(item_type)
+
+
 #: v_96 — what a follower's ``reader`` cert may carry, by the follower switch
 #: that must be on in the RECEIVER's pinned space config.
 _READER_COMMENT_TYPES: frozenset[str] = frozenset(
-    {ITEM_TYPE_COMMENT, ITEM_TYPE_COMMENT_EDIT}
+    {ITEM_TYPE_COMMENT, ITEM_TYPE_COMMENT_EDIT, ITEM_TYPE_COMMENT_DELETE}
 )
 _READER_REACTION_TYPES: frozenset[str] = frozenset(
     {ITEM_TYPE_REACTION_ADD, ITEM_TYPE_REACTION_REMOVE}
@@ -147,17 +398,22 @@ def reader_cert_permits(
     ``reader`` cert carries comments (and their edits) only while
     ``allow_subscriber_comment`` is on, reactions only while
     ``allow_subscriber_react`` is on, and the author's delete of their own
-    comment always (owner decision F6, 2026-11-23: the receiver decides
-    that one on authorship — the stored comment's author — not on a
-    switch); anything else — posts and their edits / deletes, the v_60
+    comment only while ``allow_subscriber_comment`` is on (owner
+    2026-11-28, replacing F6: with comments off for followers they can't
+    remove one either); anything else — posts and their edits / deletes, the v_60
     ``author_profile`` (a follower is named by the roster and never
     publishes one), any type this build does not know — is refused. Fail
     closed: the flags are read from the receiver's own copy, never from the
     item."""
     if not cert.reader:
         return True
-    if item_type == ITEM_TYPE_COMMENT_DELETE:
-        return True
+    spec = item_spec(item_type)
+    if spec is not None:
+        # v_97 — an event-shaped item is judged as the v1 type it maps to;
+        # a type with none is never a follower's to send.
+        if spec.reader_as is None:
+            return False
+        item_type = spec.reader_as
     if item_type in _READER_COMMENT_TYPES:
         return bool(features.allow_subscriber_comment)
     if item_type in _READER_REACTION_TYPES:
@@ -257,6 +513,25 @@ class StaleItemStamp(Exception):
 #: look alike. The largest stays well under the GFS payload cap once
 #: encrypted and base64'd.
 ITEM_SIZE_BUCKETS: tuple[int, ...] = (1024, 4096, 16384, 65536, 131072)
+
+#: v_97 — the buckets an event-shaped item is padded to: the same plus
+#: 2 KiB (a chat message or a pin padded to 4 KiB doubled the GFS egress of
+#: the busiest items; owner sign-off 4). Only items use it — the envelope
+#: paddings that share :data:`ITEM_SIZE_BUCKETS` keep theirs. 256, 384 and
+#: 512 KiB (Fable review I5): a page up to the size every space allows goes
+#: on the channel, and the GFS must not learn its exact size or each edit's
+#: delta; 512 KiB holds the largest live event, signed, with its cert.
+EVENT_ITEM_SIZE_BUCKETS: tuple[int, ...] = (
+    1024,
+    2048,
+    4096,
+    16384,
+    65536,
+    131072,
+    262144,
+    393216,
+    524288,
+)
 
 #: The padding field. A JSON key, so the padding sits INSIDE the AEAD
 #: (authenticated with the item) and a receiver from before padding — which

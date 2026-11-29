@@ -319,6 +319,13 @@ async def test_gfs_info_capability_block_is_signed_by_the_pinned_key(gfs_client)
         "subscriber_seats": True,
         # The owner's signed publish may declare member / follower counts.
         "listing_counts": True,
+        "channel_ring": {
+            "max_bytes": 256 * 1024**2,
+            "max_items": 131_072,
+            "durable_ttl_seconds": 86_400,
+            "ephemeral_ttl_seconds": 900,
+            "server_max_bytes": 8 * 1024**3,
+        },
         # The encrypted, short-lived space media cache and the limits a
         # household needs (largest blob, how long one is kept).
         "space_media": {
@@ -329,6 +336,8 @@ async def test_gfs_info_capability_block_is_signed_by_the_pinned_key(gfs_client)
             "scopes": ["channel"],
             # v_83 — a reader may ask for a blob it missed, waiting this long.
             "on_demand": {"wait_s": 25},
+            # v_97 — it keeps the 8 MiB pieces of a larger file (sm1p).
+            "pieces": True,
         },
         # v_87 — ``POST /gfs/envelope`` takes binary media frames.
         "envelope_media": True,

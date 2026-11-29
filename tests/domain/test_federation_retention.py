@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from socialhome.domain.federation import FederationEventType
 from socialhome.domain.federation_retention import (
+    BEST_EFFORT,
     CAPPED_DELETE_KEY_PREFIX,
     EVICT_FIRST_KEY_PREFIXES,
     LONG_LIVED,
@@ -223,7 +224,11 @@ def test_every_call_signal_but_the_terminal_ones_is_short_lived():
     worth delivering late; everything else is negotiation."""
     calls = {t for t in FederationEventType if t.value.startswith("call_")}
     terminal = {FederationEventType.CALL_HANGUP, FederationEventType.CALL_END}
-    assert calls - terminal == set(SHORT_LIVED)
+    links = {
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+    }
+    assert calls - terminal == set(SHORT_LIVED) - links
     base = datetime(2026, 1, 1, tzinfo=UTC)
     for t in terminal:
         iso = retention_expires_at(t, now=base)
@@ -395,3 +400,19 @@ def test_a_queued_sync_page_is_replaced_by_a_newer_one():
         supersede_key(FederationEventType.SPACE_SYNC_PAGE, space_id=None, payload={})
         is None
     )
+
+
+def test_a_direct_links_signals_are_best_effort_never_queued():
+    """N2 + Fable round 3, I7: a link's OFFER / ANSWER / candidates go live
+    or not at all — an OFFER queued while its candidates were dropped
+    would arrive without them. The side that sent it aborts the handshake
+    and the next send dials again."""
+    assert BEST_EFFORT == frozenset(
+        {
+            FederationEventType.FEDERATION_RTC_ICE,
+            FederationEventType.FEDERATION_RTC_OFFER,
+            FederationEventType.FEDERATION_RTC_ANSWER,
+        }
+    )
+    assert not BEST_EFFORT & NEVER_DROP
+    assert not BEST_EFFORT & SHORT_LIVED

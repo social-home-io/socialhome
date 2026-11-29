@@ -128,6 +128,7 @@ from ..domain.events import (
     CommentAdded,
     CommentDeleted,
     CommentUpdated,
+    GfsConnectionAsked,
     LocalSpaceInviteCreated,
     PeerProtoVersionRaised,
     PostDeleted,
@@ -226,6 +227,9 @@ from ..domain.space import (
     BannedFromSpaceError,
     BanNotAllowedError,
     ContentAction,
+    GfsConnectionRequiredError,
+    GfsJoinReadiness,
+    GlobalGfsMembersError,
     HostedSpaceListing,
     HostNotPairedError,
     HostTooOldError,
@@ -243,6 +247,7 @@ from ..domain.space import (
     LocalAreaPublicOnlyError,
     LocalAreaUnavailableError,
     LocationRequiredError,
+    NothingToAskError,
     OutsideAreaError,
     OwnerBanError,
     OwnerStillActiveError,
@@ -318,6 +323,7 @@ from ..repositories.user_repo import AbstractUserRepo
 from ..task_drain import wait_tasks_done
 from ..utils.timezones import coerce_tz
 from .content_access import ContentAccessMixin
+from .gfs_channel_service import channel_on
 from .gfs_connection_service import GfsConnectionError
 from .inbound_media_store import optional_local_media_ref, require_local_media_refs
 from .local_community import (
@@ -773,6 +779,7 @@ class SpaceService(
         "_gallery",
         "_gfs",
         "_gfs_join",
+        "_gfs_listing_sources",
         "_gfs_selection",
         "_icons",
         "_instance_purger",
@@ -900,6 +907,9 @@ class SpaceService(
         #: public spaces (§D1a) and the GFS directory cache.
         self._peer_spaces: AbstractPeerSpaceDirectoryRepo | None = None
         self._public_spaces: AbstractPublicSpaceRepo | None = None
+        #: v_97 — which of our GFS connections list a space in their
+        #: directory (:meth:`PublicSpaceDiscoveryService.listed_on`).
+        self._gfs_listing_sources: Callable[[str], frozenset[str] | None] | None = None
         #: v_89 — our GFS mailboxes, released when no seat needs them.
         self._mailboxes: GfsMailboxService | None = None
         self._invite_forwarder = None
@@ -1122,6 +1132,155 @@ class SpaceService(
         whether the space takes followers."""
         self._public_spaces = repo
         self._peer_spaces = peer_directory
+
+    def attach_gfs_listing_sources(
+        self, getter: Callable[[str], frozenset[str] | None]
+    ) -> None:
+        """v_97 — wire which of our GFS connections list a space in their
+        directory (:meth:`PublicSpaceDiscoveryService.listed_on`): the GFSs
+        a join of a GFS-directory space needs a ring connection to
+        (:meth:`gfs_join_readiness`)."""
+        self._gfs_listing_sources = getter
+
+    async def ask_admins_to_connect(
+        self,
+        space_id: str,
+        *,
+        user_id: str,
+        action: str,
+        gfs: str,
+        gfs_url: str,
+    ) -> int:
+        """Owner 2026-11-28 — "Ask an admin of your household": *user_id*
+        wants to join (or follow, *action*) *space_id*, which needs a GFS
+        connection the household lacks (:meth:`gfs_join_readiness`); its
+        admins each get one "Needs you" row (:class:`GfsConnectionAsked`),
+        naming the space as this household knows it and *gfs*, opening the
+        Connect flow aimed at *gfs_url*. Raises :class:`NothingToAskError`
+        when no connection is needed. Local only. Returns how many admins
+        were asked."""
+        ready = await self.gfs_join_readiness(space_id)
+        if not ready.gfs_space or ready.connected:
+            raise NothingToAskError()
+        name = ""
+        space = await self._spaces.get(space_id)
+        if space is not None:
+            name = space.name
+        elif self._public_spaces is not None:
+            listing = await self._public_spaces.get(space_id)
+            name = str(getattr(listing, "name", "") or "")
+        admins = tuple(
+            u.user_id
+            for u in await self._users.list_active()
+            if u.is_admin and u.user_id != user_id
+        )
+        await self._bus.publish(
+            GfsConnectionAsked(
+                space_id=space_id,
+                space_name=name or space_id,
+                requested_by=user_id,
+                action="follow" if action == "follow" else "join",
+                gfs=gfs,
+                gfs_url=gfs_url,
+                recipients=admins,
+            )
+        )
+        return len(admins)
+
+    async def gfs_join_readiness(self, space_id: str) -> GfsJoinReadiness:
+        """v_97 — whether asking to join (or follow) ``space_id`` needs a
+        GFS connection this household lacks (owner 2026-11-27, firm
+        consent; ``docs/protocol/space-items.md`` › joining).
+
+        Read from what this household knows, never from the client:
+
+        * a row here (a stub: a follower stepping up, a space we hold a row
+          for): a GFS space when its content rides a channel
+          (:func:`channel_on` — global, or private with ``private_gfs``) and
+          another household hosts it; the GFSs are the owner's signed list,
+          of which ours are the ``registered`` targets;
+        * else a GFS directory listing (``public_space_cache`` — only a
+          GLOBAL space is ever listed on a GFS): a GFS space; the GFSs are
+          those of our connections whose directory lists it;
+        * else (a paired household's public space, or nothing known): no
+          GFS space — a paired directory lists only PUBLIC spaces, and an
+          unknown space has nothing to check; its people get the Connect
+          prompt after the join if it turns out to be one.
+
+        With no list known (an owner before v_57, an empty list, Discover
+        not polled since the start) any ``channel_ring`` connection counts.
+        """
+        space = await self._spaces.get(space_id)
+        if space is not None and not self._hosted_elsewhere(space):
+            return GfsJoinReadiness(gfs_space=False, connected=True)
+        sources: list[frozenset[str] | None] = []
+        if space is not None and channel_on(space):
+            # A GFS row: the owner's signed list decides (a directory of ours
+            # listing it elsewhere is no seat on one of ITS GFSs).
+            sources.append(await self._owner_listed_gfs_ids(space_id))
+        # A directory listing makes it a GFS space beside a row that says
+        # otherwise (a tier change not synced here yet).
+        listing = (
+            await self._public_spaces.get(space_id)
+            if self._public_spaces is not None and not sources
+            else None
+        )
+        if listing is not None:
+            sources.append(
+                self._gfs_listing_sources(space_id)
+                if self._gfs_listing_sources is not None
+                else None
+            )
+        if not sources:
+            return GfsJoinReadiness(gfs_space=False, connected=True)
+        known = [x for x in sources if x is not None]
+        listed: frozenset[str] | None = (
+            frozenset().union(*known) if len(known) == len(sources) else None
+        )
+        connected = self._gfs is not None and await self._gfs.ring_connected(
+            only=listed
+        )
+        return GfsJoinReadiness(gfs_space=True, connected=connected)
+
+    async def _owner_listed_gfs_ids(self, space_id: str) -> frozenset[str] | None:
+        """Our connection ids among the owner's signed GFS list for
+        ``space_id``; ``None`` when no (non-empty) list is known."""
+        if self._gfs is None:
+            return None
+        targets = await self._gfs.server_targets(space_id)
+        if not targets:
+            return None
+        return frozenset(t.id for t in targets if t.registered)
+
+    async def _require_gfs_for_snapshot(
+        self, space_id: str, host_instance_id: str, meta: dict
+    ) -> None:
+        """A by-name invitation: the host's snapshot names the tier. A GFS
+        space needs any ``channel_ring`` connection before the accept (its
+        owner's list is applied only once seated, after its signature
+        check; a household on none of its GFSs then gets the Connect
+        prompt)."""
+        snap = stub_space_from_metadata(
+            space_id, host_instance_id=host_instance_id, meta=meta
+        )
+        if not channel_on(snap) or not self._hosted_elsewhere(snap):
+            return
+        if self._gfs is None or not await self._gfs.ring_connected():
+            raise GfsConnectionRequiredError()
+
+    async def _require_ring_at(self, gfs_url: str) -> None:
+        """Raise :class:`GfsConnectionRequiredError` unless this household
+        holds an active ``channel_ring`` connection to the GFS at
+        ``gfs_url``."""
+        if self._gfs is None or not await self._gfs.ring_connected_at(gfs_url):
+            raise GfsConnectionRequiredError()
+
+    async def _require_gfs_connection(self, space_id: str) -> None:
+        """Raise :class:`GfsConnectionRequiredError` (409) when joining
+        ``space_id`` needs a GFS connection this household lacks."""
+        ready = await self.gfs_join_readiness(space_id)
+        if ready.gfs_space and not ready.connected:
+            raise GfsConnectionRequiredError()
 
     def attach_gfs_join_requests(self, coordinator: GfsJoinRequestCoordinator) -> None:
         """Wire "Ask to join" through the GFS (v_84): a request to a global
@@ -3801,6 +3960,7 @@ class SpaceService(
                         f"instance already advertises {count} public spaces "
                         f"(max {MAX_PUBLIC_SPACES})",
                     )
+            await self.check_tier_change(space, stype)
             new_fields["space_type"] = stype
             payload["space_type"] = stype.value
             will_be_global = stype is SpaceType.GLOBAL
@@ -4081,6 +4241,19 @@ class SpaceService(
             except Exception:
                 log.exception("private gfs: the link's GFS as channel server failed")
         return True
+
+    async def check_tier_change(self, space: Space, stype: SpaceType) -> None:
+        """v_97 — a GLOBAL space may not become public (or a household
+        space) while households reach it only through a GFS: those tiers
+        have no GFS path. Raises :class:`GlobalGfsMembersError` naming them
+        — when the tier change is proposed, and again when it is enacted."""
+        if space.space_type is SpaceType.GLOBAL and stype in (
+            SpaceType.PUBLIC,
+            SpaceType.HOUSEHOLD,
+        ):
+            stranded = await self._link_joined_households(space.id)
+            if stranded:
+                raise GlobalGfsMembersError(stranded)
 
     async def _link_joined_households(self, space_id: str) -> list[dict]:
         """The member households of ``space_id`` seated through an invite
@@ -7723,7 +7896,8 @@ class SpaceService(
         found per space. A send that is queued (the household is offline)
         counts as said. One that finds no path at all is logged and the
         removal goes on — nobody can keep a seat by being unreachable; such
-        a household is answered on its next sync (``SPACE_SYNC_REJECTED``).
+        a household is answered on its next sync BEGIN to the owner
+        (``SPACE_SYNC_REJECTED``).
         """
         assert self._federation is not None
         try:
@@ -8308,6 +8482,13 @@ class SpaceService(
                     "This invitation's proof of the space's owner no longer "
                     "holds — ask for a new invitation."
                 )
+        # v_97 — a GFS space needs a GFS connection first (firm consent),
+        # checked before anything is seated or sent. The tier comes from the
+        # host's snapshot the invitation carries, else from a row here.
+        if opened is not None:
+            await self._require_gfs_for_snapshot(space_id, host_instance, opened.meta)
+        else:
+            await self._require_gfs_connection(space_id)
         # A local community: the accept carries this household's home
         # rounded to ~1 km — only once the person agreed (the SPA asks on
         # ``LOCATION_REQUIRED`` and accepts again), and only to the host.
@@ -8677,6 +8858,19 @@ class SpaceService(
             raise SpacePermissionError(
                 "cross-instance invite redeem is not available on this host",
             )
+        if bootstrap is not None and bootstrap.gfs_url:
+            # v_97 — a GFS invite link exists only for a GFS space (global,
+            # or private with ``private_gfs``; a grandfathered link turns it
+            # on): connected to that very GFS, with ``channel_ring``, first.
+            # Not something the body can claim away — without the GFS URL
+            # there is no bootstrap leg.
+            await self._require_ring_at(bootstrap.gfs_url)
+        if bootstrap is not None and bootstrap.space_id:
+            # …and a space we already know is a GFS space (its directory
+            # listing, a row), like any join. Otherwise (a paired or mesh
+            # issuer) the tier comes only with the redeem's answer: the
+            # Connect prompt then shows in the space.
+            await self._require_gfs_connection(bootstrap.space_id)
         return await self._redeem_coordinator.request_redeem(
             token,
             viewer_user_id=user_id,
@@ -9522,6 +9716,10 @@ class SpaceService(
         """
         if self._federation is None or self._federation_repo is None:
             raise RuntimeError("federation not attached")
+        # v_97 — a GFS space only with a GFS connection (firm consent):
+        # every remote join, request and follow passes here, paired or
+        # through the GFS. Nothing is sent without it.
+        await self._require_gfs_connection(space_id)
         peer = await self._federation_repo.get_instance(host_instance_id)
         if (
             peer is None
@@ -9538,6 +9736,10 @@ class SpaceService(
                 self._gfs_join is not None
                 and await self._gfs_join.host_of_listing(space_id) == host_instance_id
             ):
+                # Only a global space is asked through a GFS: even with its
+                # directory row gone (the pin outlives it), a GFS space.
+                if self._gfs is None or not await self._gfs.ring_connected():
+                    raise GfsConnectionRequiredError()
                 return await self._gfs_join.request_join(
                     space_id,
                     applicant_user_id=applicant_user_id,
@@ -9703,9 +9905,16 @@ class SpaceService(
         # a remote URL leaks every member's IP and receivers drop it.
         media_url = optional_local_media_ref(media_url)
         image_urls_tuple = require_local_media_refs(image_urls_tuple)
-        await self._require_openable_media(
-            (media_url, *image_urls_tuple), user_id=author_user_id, field="image_urls"
-        )
+        file_url = file_meta.url if file_meta is not None else None
+        # Each reference refused under its own field (Fable M7).
+        for refs, field in (
+            ((media_url,), "media_url"),
+            ((file_url,), "file_meta"),
+            (image_urls_tuple, "image_urls"),
+        ):
+            await self._require_openable_media(
+                refs, user_id=author_user_id, field=field
+            )
         clean_attachments = self._post_attachments.validate(post_type, attachments)
         # ``posts_access`` is enforced on EVERY household from its own copy
         # of the features — the host and each member household's stub
@@ -9717,6 +9926,16 @@ class SpaceService(
         decision = await self._gate(
             space, author.user_id, "posts", ContentAction.CREATE, True
         )
+        # v_97 (2A) — after the gate: a file another place names too gets a
+        # copy of its own for this space (a FILE post's file too, review
+        # H3e), so every path carries it like the space's own.
+        own = await self._space_media_copies(
+            (media_url, file_url, *image_urls_tuple), space_id=space_id
+        )
+        media_url = own(media_url)
+        image_urls_tuple = tuple(own(u) or u for u in image_urls_tuple)
+        if file_meta is not None and file_url:
+            file_meta = replace(file_meta, url=own(file_url) or file_url)
 
         # Truncate to 4dp at the service boundary regardless of what the
         # client sent — the column never holds higher precision than the
@@ -10141,6 +10360,10 @@ class SpaceService(
             raise ValueError("image comment requires media_url")
         media_url = optional_local_media_ref(media_url)
         await self._require_openable_media((media_url,), user_id=author_user_id)
+        # v_97 (2A) — a file named elsewhere too: a copy of its own here.
+        media_url = (await self._space_media_copies((media_url,), space_id=space_id))(
+            media_url
+        )
         if parent_id is not None:
             parent = await self._posts.get_comment(parent_id)
             if parent is None or parent.post_id != post_id:
@@ -10258,11 +10481,11 @@ class SpaceService(
                     "only the author or a space moderator can delete this comment"
                 )
         else:
-            # The author's own delete needs a seat of any role, never the
-            # comment right: an author may always delete their own comment,
-            # a follower included with its switch off (owner decision F6,
-            # 2026-11-23) — the rule every other household applies.
-            await require_seat(self._spaces, space_id, actor_user_id)
+            # The author's own delete needs the comment right: a follower
+            # with the comment switch off can't remove its comment either
+            # (owner 2026-11-28, replacing F6) — the rule every other
+            # household applies.
+            await self._require_comment_right(space_id, actor_user_id)
         await self._posts.soft_delete_comment(comment_id, space_id=space_id)
         await self._posts.decrement_comment_count(comment.post_id, space_id=space_id)
         await self._bus.publish(
@@ -10276,8 +10499,8 @@ class SpaceService(
         )
 
     async def _require_comment_right(self, space_id: str, user_id: str) -> None:
-        """The one rule for writing and editing one's OWN comment (deleting it
-        needs only a seat — owner decision F6):
+        """The one rule for writing, editing and deleting one's OWN comment
+        (owner 2026-11-28):
         a seat whose role may comment — every writer role, and
         ``subscriber`` while the space's "followers may comment" switch is
         on. The same right every other household checks (the §24.11 writer

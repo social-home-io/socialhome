@@ -58,6 +58,7 @@ from cryptography.exceptions import InvalidTag
 
 from ..crypto import derive_instance_id
 from ..domain.events import PostEdited, SpacePostCreated
+from ..domain.federation import FederationEvent, FederationEventType
 from ..domain.gfs_channel import SPACE_ITEM_EVENT_TYPE
 from ..domain.link_preview import card_survives_edit
 from ..domain.media_constraints import space_media_ref
@@ -83,6 +84,7 @@ from ..federation.pending_parent_buffer import (
     PendingParentBuffer,
     Replay,
 )
+from ..federation.space_item_dispatch import SpaceItemDispatch, parse_event_item
 from ..federation.space_scope import archive_refusal
 from ..infrastructure.event_bus import EventBus
 from ..utils.datetime import parse_iso8601_lenient
@@ -118,6 +120,7 @@ from .space_writer_cert_service import WRITER_CERT_FIELD, SpaceWriterCertService
 
 if TYPE_CHECKING:
     from ..domain.space import Space
+    from ..federation.federation_service import FederationService
     from ..federation.space_authorship import SpaceAuthorship
     from ..repositories.space_author_profile_repo import (
         AbstractSpaceAuthorProfileRepo,
@@ -145,6 +148,7 @@ class SpacePublicInbound:
         "_bus",
         "_crypto",
         "_gfs_media",
+        "_item_dispatch",
         "_items",
         "_mentions",
         "_own_instance_id",
@@ -194,6 +198,47 @@ class SpacePublicInbound:
         #: v_80 — keeps a relayed post's ``media_refs`` (its pictures in the
         #: GFS media cache, sealed under the space key) and fetches them.
         self._gfs_media: SpaceMediaGfsFetcher | None = None
+        #: v_97 — the one receiver of event-shaped items. ``None``: dropped.
+        self._item_dispatch: SpaceItemDispatch | None = None
+
+    def attach_to(self, federation: FederationService) -> None:
+        """v_97 — take ``SPACE_ITEM`` (a mesh space's item) and
+        ``SPACE_MENTION_NOTE`` (an item that mentions our people) through
+        the very door a channel item takes."""
+        federation._event_registry.register(
+            FederationEventType.SPACE_ITEM, self._on_space_item_event
+        )
+        federation._event_registry.register(
+            FederationEventType.SPACE_MENTION_NOTE, self._on_space_item_event
+        )
+
+    async def _on_space_item_event(self, event: FederationEvent) -> None:
+        """``{space_id, epoch, item}``: the routing space must be the one
+        the payload names; the item proves its own origin inside."""
+        p = event.payload if isinstance(event.payload, dict) else {}
+        space_id, epoch, item = p.get("space_id"), p.get("epoch"), p.get("item")
+        if (
+            not isinstance(space_id, str)
+            or (event.space_id and event.space_id != space_id)
+            or not isinstance(epoch, int)
+            or isinstance(epoch, bool)
+            or epoch < 0
+            or not isinstance(item, str)
+            or not item
+        ):
+            log.warning(
+                "space_public.inbound: malformed %s from %s — dropped",
+                event.event_type.value,
+                event.from_instance,
+            )
+            return
+        await self.handle_channel_item(
+            space_id, epoch=epoch, payload=item, sender=event.from_instance
+        )
+
+    def attach_item_dispatch(self, dispatch: SpaceItemDispatch) -> None:
+        """Wire the v_97 event-shaped item receiver."""
+        self._item_dispatch = dispatch
 
     def attach_gfs_media(self, fetcher: SpaceMediaGfsFetcher) -> None:
         """Wire the v_80 GFS media fetcher."""
@@ -254,7 +299,7 @@ class SpacePublicInbound:
         self._own_instance_id = own_instance_id
 
     async def handle_channel_item(
-        self, space_id: str, *, epoch: int, payload: str
+        self, space_id: str, *, epoch: int, payload: str, sender: str | None = None
     ) -> None:
         """An item relayed through a space's opaque channel (v_51 private,
         v_96 global) — the only GFS-borne space content this household
@@ -271,6 +316,9 @@ class SpacePublicInbound:
                 "event_type": SPACE_ITEM_EVENT_TYPE,
                 "epoch": epoch,
                 "payload": payload,
+                # v_97 — the household a SPACE_ITEM envelope came from (never
+                # set for a channel frame, which names no household).
+                "sender": sender,
             }
         )
 
@@ -506,8 +554,6 @@ class SpacePublicInbound:
                 space_id,
             )
             return
-        if archive_refusal(space, "") is not None:
-            return
         if self._writer_certs is None:
             return
         try:
@@ -534,6 +580,22 @@ class SpacePublicInbound:
             )
             return
         opened = pt
+        event_item = parse_event_item(opened)
+        if event_item is not None:
+            # v_97 — an event-shaped item: one receiver, the federation
+            # gates (the archived-space step included — a removal and the
+            # host's own write still land) and the event's own handler.
+            if self._item_dispatch is not None:
+                await self._item_dispatch.apply(
+                    space,
+                    epoch=epoch,
+                    item_type=event_item[0],
+                    inner=event_item[1],
+                    sender=frame.get("sender"),
+                )
+            return
+        if archive_refusal(space, "") is not None:
+            return
         if is_channel_authority(opened):
             # v_96 — an authority item on the space's opaque channel: the
             # inner carries the space authority signature (the frame has

@@ -89,16 +89,37 @@ from .writer_cert import MAX_WRITER_CERT_EPOCH
 #: post, a comment, an authority item …) travels inside the ciphertext.
 SPACE_ITEM_EVENT_TYPE: str = "space_item"
 
+#: v_97 — the ring class a publish names (GFS capability ``channel_ring``):
+#: how long the GFS keeps the item in the channel's ring. ``durable`` items
+#: stay up to :data:`RING_DURABLE_TTL_S`, ``ephemeral`` ones (a live location
+#: pin) up to :data:`RING_EPHEMERAL_TTL_S` (owner F1, 2026-11-27).
+RING_CLASS_DURABLE: str = "durable"
+RING_CLASS_EPHEMERAL: str = "ephemeral"
+RING_CLASSES: frozenset[str] = frozenset({RING_CLASS_DURABLE, RING_CLASS_EPHEMERAL})
+#: v_97 — the key a GFS sets on a fan-out frame of an item a v_97 household
+#: published (it signed a ``ring_class``): a v_96 socket does not take such
+#: a frame live (it gets the legacy event from that household instead).
+RING_CLASS_FIELD = "ring_class"
+RING_DURABLE_TTL_S: int = 24 * 3600
+RING_EPHEMERAL_TTL_S: int = 15 * 60
+
 #: Length bounds of an anonymous request's ``nonce`` (b64url of >= 12 random
 #: bytes).
 MIN_NONCE_CHARS: int = 16
 MAX_NONCE_CHARS: int = 64
 
-#: Upper bound on a channel item's ciphertext string (chars). A post's
-#: AES-GCM ciphertext base64-expanded is ~55 KiB at the post-length cap;
-#: media bytes ride separate blobs. Sits under the GFS body cap with room for
-#: the signature fields.
-MEMBER_PUBLISH_MAX_PAYLOAD_CHARS: int = 200 * 1024
+#: Upper bound on a channel item's ciphertext string (chars). In a GFS
+#: space the channel is every content change's only path (v_97), so it
+#: carries the largest live event any space allows — a page, up to
+#: ``relay_media_frame.RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES`` (~504 KiB) —
+#: signed, its writer cert inside, sealed and base64url'd: ~679 KiB. A
+#: post is ~55 KiB at its length cap; media bytes ride separate blobs.
+MEMBER_PUBLISH_MAX_PAYLOAD_CHARS: int = 704 * 1024
+
+#: The GFS's body cap for ``POST /gfs/channels/publish-anon``: one largest
+#: item plus its signature fields. Under the GFS's 1 MiB request cap and
+#: one cluster forward frame (``cluster_relay.RELAY_FORWARD_MAX_FRAME_BYTES``).
+CHANNEL_PUBLISH_MAX_BODY_BYTES: int = MEMBER_PUBLISH_MAX_PAYLOAD_CHARS + 16 * 1024
 
 #: Suite of the channel key — of ``channel_pk`` and of every statement it
 #: signs (registration, notice, unregister, pass, writer key cert).
@@ -828,9 +849,12 @@ class ChannelPublishAnonRequest:
     #: additive bind beyond the id (``None`` = omitted, older
     #: households). The server refuses a mismatch.
     gfs_key: str | None = None
+    #: v_97 (GFS capability ``channel_ring``) — how long the ring keeps the
+    #: item (:data:`RING_CLASSES`); ``None`` = omitted (durable). Signed.
+    ring_class: str | None = None
 
     def signing_body(self) -> dict:
-        return _with_gfs_key(
+        body = _with_gfs_key(
             self.gfs_key,
             {
                 "gfs_instance_id": self.gfs_instance_id,
@@ -843,6 +867,10 @@ class ChannelPublishAnonRequest:
                 "writer_sig_suite": self.writer_sig_suite,
             },
         )
+        # Present only when set: the exact bytes an older household signs.
+        if self.ring_class is not None:
+            body["ring_class"] = self.ring_class
+        return body
 
     def to_wire(self) -> dict:
         return {**self.signing_body(), "writer_sig": self.writer_sig}
@@ -852,8 +880,13 @@ class ChannelPublishAnonRequest:
 
     @classmethod
     def from_wire(cls, raw: object) -> ChannelPublishAnonRequest:
-        body = _exact_optional(raw, PUBLISH_ANON_KEYS, GFS_KEY_FIELD, "publish-anon")
+        body = _exact_optional(
+            raw, PUBLISH_ANON_KEYS, PUBLISH_ANON_OPTIONAL_KEYS, "publish-anon"
+        )
         _event_type(body)
+        ring_class = body.get("ring_class")
+        if ring_class is not None and ring_class not in RING_CLASSES:
+            raise InvalidChannelWire("invalid field: ring_class")
         return cls(
             gfs_key=_gfs_key(body),
             gfs_instance_id=_str(body, "gfs_instance_id", _MAX_ID_CHARS),
@@ -864,7 +897,12 @@ class ChannelPublishAnonRequest:
             payload=_payload(body),
             writer_sig=_str(body, "writer_sig"),
             writer_sig_suite=_str(body, "writer_sig_suite", _MAX_ID_CHARS),
+            ring_class=ring_class,
         )
+
+
+#: The optional, signed fields of a publish (v_97 adds the ring ones).
+PUBLISH_ANON_OPTIONAL_KEYS: frozenset[str] = GFS_KEY_FIELD | frozenset({"ring_class"})
 
 
 # ─── Fan-out frame ───────────────────────────────────────────────────────
@@ -907,3 +945,166 @@ class ChannelItemFrame:
             epoch=_epoch(raw),
             payload=_payload(raw),
         )
+
+
+# ─── v_97: the channel ring (GFS capability ``channel_ring``) ────────────
+#
+# Household → GFS frames on ``/gfs/ws`` (a socket whose hello listed
+# ``channel_ring``), and the GFS's answers. Nothing here names a space or a
+# household: the socket is the household, the channel id is random.
+
+CHANNEL_WATCH_FRAME: str = "channel_watch"
+CHANNEL_FETCH_FRAME: str = "channel_fetch"
+CHANNEL_FETCH_DONE_FRAME: str = "channel_fetch_done"
+CHANNEL_GAP_FRAME: str = "channel_gap"
+CHANNEL_HEADS_FRAME: str = "channel_heads"
+
+#: Channels one socket may watch at once.
+MAX_WATCHED_CHANNELS: int = 256
+#: Per fetch page.
+FETCH_PAGE_MAX_ITEMS: int = 500
+FETCH_PAGE_MAX_BYTES: int = 4 * 1024 * 1024
+#: A household's fetch request id (echoed back).
+MAX_FETCH_REQ_CHARS: int = 64
+#: ``ring_id`` — 64 random bits, lowercase hex.
+RING_ID_HEX_CHARS: int = 16
+_RING_ID = re.compile(r"^[0-9a-f]{16}$")
+#: Upper bound on a sequence number on the wire (2**53, JSON-safe).
+MAX_RING_SEQ: int = 2**53
+
+
+def valid_ring_id(value: object) -> str:
+    if not isinstance(value, str) or not _RING_ID.fullmatch(value):
+        raise InvalidChannelWire("invalid field: ring_id")
+    return value
+
+
+def _seq(raw: dict, name: str) -> int:
+    value = raw.get(name)
+    if not _is_int(value) or not 0 <= value <= MAX_RING_SEQ:  # type: ignore[operator]
+        raise InvalidChannelWire(f"invalid field: {name}")
+    return int(value)  # type: ignore[arg-type]
+
+
+def _channel_list(raw: dict, name: str) -> tuple[str, ...]:
+    value = raw.get(name, [])
+    if not isinstance(value, list) or len(value) > MAX_WATCHED_CHANNELS:
+        raise InvalidChannelWire(f"invalid field: {name}")
+    return tuple(dict.fromkeys(valid_channel_id(v) for v in value))
+
+
+@dataclass(slots=True, frozen=True)
+class ChannelWatch:
+    """``{"type": "channel_watch", "watch": [...], "unwatch": [...]}``."""
+
+    watch: tuple[str, ...]
+    unwatch: tuple[str, ...]
+
+    @classmethod
+    def from_wire(cls, raw: object) -> ChannelWatch:
+        body = _exact_optional(
+            raw,
+            frozenset({"type"}),
+            frozenset({"watch", "unwatch"}),
+            CHANNEL_WATCH_FRAME,
+        )
+        if body["type"] != CHANNEL_WATCH_FRAME:
+            raise InvalidChannelWire("not a channel_watch")
+        return cls(
+            watch=_channel_list(body, "watch"),
+            unwatch=_channel_list(body, "unwatch"),
+        )
+
+    def to_wire(self) -> dict:
+        return {
+            "type": CHANNEL_WATCH_FRAME,
+            "watch": list(self.watch),
+            "unwatch": list(self.unwatch),
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class ChannelFetch:
+    """``{"type": "channel_fetch", "channel_id", "since_seq", "ring_id"?,
+    "req"}`` — items after ``since_seq`` of the ring named ``ring_id``
+    (absent: the household holds no cursor yet)."""
+
+    channel_id: str
+    since_seq: int
+    req: str
+    ring_id: str | None = None
+
+    @classmethod
+    def from_wire(cls, raw: object) -> ChannelFetch:
+        body = _exact_optional(
+            raw,
+            frozenset({"type", "channel_id", "since_seq", "req"}),
+            frozenset({"ring_id"}),
+            CHANNEL_FETCH_FRAME,
+        )
+        if body["type"] != CHANNEL_FETCH_FRAME:
+            raise InvalidChannelWire("not a channel_fetch")
+        ring_id = body.get("ring_id")
+        return cls(
+            channel_id=valid_channel_id(body.get("channel_id")),
+            since_seq=_seq(body, "since_seq"),
+            req=_str(body, "req", MAX_FETCH_REQ_CHARS),
+            ring_id=valid_ring_id(ring_id) if ring_id is not None else None,
+        )
+
+    def to_wire(self) -> dict:
+        out: dict = {
+            "type": CHANNEL_FETCH_FRAME,
+            "channel_id": self.channel_id,
+            "since_seq": self.since_seq,
+            "req": self.req,
+        }
+        if self.ring_id is not None:
+            out["ring_id"] = self.ring_id
+        return out
+
+
+@dataclass(slots=True, frozen=True)
+class ChannelHead:
+    """One entry of a ``channel_heads`` ping / a fetch answer."""
+
+    channel_id: str
+    head_seq: int
+    ring_id: str
+
+    def to_wire(self) -> dict:
+        return {
+            "channel_id": self.channel_id,
+            "head_seq": self.head_seq,
+            "ring_id": self.ring_id,
+        }
+
+    @classmethod
+    def from_wire(cls, raw: object) -> ChannelHead:
+        if not isinstance(raw, dict):
+            raise InvalidChannelWire("channel head: expected a JSON object")
+        return cls(
+            channel_id=valid_channel_id(raw.get("channel_id")),
+            head_seq=_seq(raw, "head_seq"),
+            ring_id=valid_ring_id(raw.get("ring_id")),
+        )
+
+
+#: The keys a ring server adds to a fan-out frame — a position, never an
+#: identity (``seq`` counts the channel's items, ``ring_id`` is random).
+RING_POSITION_KEYS: frozenset[str] = frozenset({"seq", "ring_id"})
+
+
+def ring_frame(frame: dict, *, seq: int, ring_id: str) -> dict:
+    """A channel fan-out frame (:func:`channel_frame`) with its place in the
+    ring. A v_96 household ignores the extra keys."""
+    return {**frame, "seq": seq, "ring_id": ring_id}
+
+
+def ring_position(raw: dict) -> tuple[int, str] | None:
+    """``(seq, ring_id)`` of a relay frame from a ring, or ``None`` (a v_96
+    server, or malformed)."""
+    try:
+        return _seq(raw, "seq"), valid_ring_id(raw.get("ring_id"))
+    except InvalidChannelWire:
+        return None

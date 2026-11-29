@@ -68,7 +68,6 @@ from .domain.federation import (
     PairingStatus,
 )
 from .domain.gfs_channel import InvalidChannelWire, valid_channel_id
-from .domain.gfs_server import MAX_GFS_SERVERS
 from .domain.space import ContentAction, SpaceRole
 from .exception_text import describe_exception
 from .federation.auto_pair_coordinator import AutoPairCoordinator
@@ -88,6 +87,7 @@ from .federation.private_invite_handler import PrivateSpaceInviteHandler
 from .federation.route_discovery import RouteDiscoveryService
 from .federation.routed_envelope import SpaceRoutedHandler
 from .federation.space_authorship import SpaceAuthorship
+from .federation.space_item_dispatch import SpaceItemDispatch
 from .federation.sync import (
     BansExporter,
     BazaarExporter,
@@ -129,7 +129,7 @@ from .federation.sync.dm_history import (
     DmHistoryReceiver,
     DmHistoryScheduler,
 )
-from .federation.sync.space.file_gate import CatchUpFileGates, SpaceFileBudget
+from .federation.sync.space.file_gate import CatchUpFileGates, DirectUploadBudget
 from .federation.sync.space.host_contact import HostContact
 from .federation.sync.space.page_state import PageStateHasher
 from .federation.sync.space.pages import PAGE_KEY_WAIT_MAX, SyncPageService
@@ -284,6 +284,7 @@ from .repositories.space_author_profile_repo import SqliteSpaceAuthorProfileRepo
 from .repositories.space_bot_repo import SqliteSpaceBotRepo
 from .repositories.space_cover_repo import SqliteSpaceCoverRepo
 from .repositories.space_icon_repo import SqliteSpaceIconRepo
+from .repositories.space_item_outbox_repo import SqliteSpaceItemOutboxRepo
 from .repositories.space_key_repo import SqliteSpaceKeyRepo
 from .repositories.space_media_outbox_repo import SqliteSpaceMediaOutboxRepo
 from .repositories.space_media_ref_repo import SqliteSpaceMediaRefRepo
@@ -340,6 +341,7 @@ from .services.calendar_service import (
 from .services.call_service import CallSignalingService, StaleCallCleanupScheduler
 from .services.capabilities_outbound import CapabilitiesOutbound
 from .services.capability_resync import request_capability_resync
+from .services.channel_ring_client import ChannelRingClient
 from .services.child_protection_service import ChildProtectionService
 from .services.corner_service import CornerService
 from .services.dashboard_display_service import DashboardDisplayService
@@ -457,8 +459,14 @@ from .services.space_crypto_service import (
     SpaceContentEncryption,
 )
 from .services.space_gfs_needed_service import SpaceGfsNeededService
+from .services.space_item_outbox import SpaceItemOutbox
 from .services.space_listing_counts_service import SpaceListingCountsService
 from .services.space_location_outbound import SpaceLocationOutbound
+from .services.space_media_direct import (
+    SeatLinkReaper,
+    SpaceMediaDirect,
+    shares_a_seated_space,
+)
 from .services.space_media_gfs_fetcher import SpaceMediaGfsFetcher
 from .services.space_media_gfs_responder import SpaceMediaGfsResponder
 from .services.space_media_gfs_uploader import SpaceMediaGfsUploader
@@ -1350,32 +1358,38 @@ def _wire_space_authority_rotation(
 
 
 #: Channel frames one channel may bring this household per minute, before
-#: any decrypt / verify. A GFS admits at most 120 items a minute into a
-#: channel (cluster-wide, ``CHANNEL_PUBLISH_MAX_PER_MINUTE`` — this
-#: package does not import the server's), and a household may be seated on
-#: the same channel at every server on the space's list (at most
-#: :data:`MAX_GFS_SERVERS`), each pushing its own copy: 8 × 120. A returning
-#: household's queued backlog drains in a burst too — at most 250 relay rows
-#: per server, across every channel — so only four or more servers draining
-#: a full backlog of ONE channel in the same minute could reach it; a frame
-#: dropped here is caught up by space sync.
-GFS_CHANNEL_FRAMES_PER_MINUTE: int = 120 * MAX_GFS_SERVERS
+#: any decrypt / verify. v_97, sized for an ACTIVE 10 000-seat space (owner
+#: 2026-11-27): a GFS admits at most 1 200 items a minute into a channel
+#: (cluster-wide, ``CHANNEL_PUBLISH_MAX_PER_MINUTE`` — this package does not
+#: import the server's); the household reads a channel on one GFS (owner
+#: Q8 A: one seat, failover), and a ring fetch pages 500 items every 20 s —
+#: 1 500 a minute. A household watching the space gets BOTH on one key —
+#: live pushes at the channel's cap and the fetch of what it missed — so
+#: the budget is their sum (2 700) with room to spare: a viewer opening a
+#: busy space that is behind catches up instead of dropping fetched frames
+#: and gapping (10k review, finding 7). A frame dropped here keeps the ring
+#: cursor before it: it comes again on the next fetch (a copy from a second
+#: GFS is a duplicate anyway). Space sync heals the rest.
+GFS_CHANNEL_FRAMES_PER_MINUTE: int = 3_000
 
 #: Channel frames per minute across EVERY channel — the household-wide
 #: ceiling, as for every other relayed frame (``RELAY_ENVELOPE_INBOUND_LIMIT``).
 #: Charged only for a well-formed channel id with room left in its own
 #: budget, so a GFS inventing channel ids mints at most this many 32-hex
-#: per-channel keys a minute. Residual: ONE misbehaving GFS can spend this
-#: ceiling and so delay the channel frames of the household's other GFSs
-#: (it could already withhold its own); space sync heals.
-GFS_CHANNEL_FRAMES_PER_MINUTE_ALL: int = 3000
+#: per-channel keys a minute. Two channels at their full rate (four busy
+#: ones at the live cap); at 100 a second the decrypt + Ed25519 verify stays
+#: far below one core.
+#: Residual: ONE misbehaving GFS can spend this ceiling and so delay the
+#: channel frames of the household's other GFSs (it could already withhold
+#: its own); the ring fetch and space sync heal.
+GFS_CHANNEL_FRAMES_PER_MINUTE_ALL: int = 6_000
 
 #: The limiter keys: ``gfs_channel:<channel_id>`` and the household-wide one.
 GFS_CHANNEL_BUDGET_PREFIX: str = "gfs_channel:"
 GFS_CHANNEL_BUDGET_ALL: str = "gfs_channel:*"
 
 #: Idle per-channel keys are swept once the limiter holds this many keys:
-#: the household-wide ceiling keeps live channel keys under 3 000, so a sweep
+#: the household-wide ceiling keeps live channel keys under 6 000, so a sweep
 #: runs at most every couple of minutes however many ids a GFS invents.
 GFS_CHANNEL_BUDGET_SWEEP_AT: int = 8192
 
@@ -1420,8 +1434,10 @@ async def dispatch_gfs_relay_frame(
     *,
     gfs_channels: GfsChannelService | None = None,
     inbound_limiter: RateLimiter | None = None,
-) -> None:
-    """Route one inbound GFS fan-out frame to its consumer.
+) -> bool:
+    """Route one inbound GFS fan-out frame to its consumer. ``True`` when it
+    was handed on (applied, or held for its key / parent); ``False`` when it
+    was dropped here — the v_97 ring client then keeps its cursor before it.
 
     The only space content a GFS relays to a household is an opaque channel
     frame (v_51 private, v_96 global): it names a channel, never a space or
@@ -1437,19 +1453,20 @@ async def dispatch_gfs_relay_frame(
     """
     if "channel_id" not in frame:
         log.debug("gfs.relay: dropping a non-channel relay frame (legacy GFS)")
-        return
+        return False
     log.info(
         "gfs.relay.received: channel=%s event=%s",
         frame.get("channel_id"),
         frame.get("event_type"),
     )
     if gfs_channels is None:
-        return
+        return False
     if inbound_limiter is not None and not _gfs_channel_budget(
         inbound_limiter, frame.get("channel_id")
     ):
-        return
+        return False
     await gfs_channels.handle_frame(frame)
+    return True
 
 
 def _default_ice_servers(
@@ -1528,6 +1545,7 @@ def _build_repos(db: AsyncDatabase):
         cp=SqliteCpRepo(db),
         dm_routing=SqliteDmRoutingRepo(db),
         dm_media_outbox=SqliteDmMediaOutboxRepo(db),
+        space_item_outbox=SqliteSpaceItemOutboxRepo(db),
         space_media_outbox=SqliteSpaceMediaOutboxRepo(db),
         app=SqliteAppRepo(db),
         app_group=SqliteAppGroupRepo(db),
@@ -1727,7 +1745,11 @@ def _wire_federation_stack(
         federation_repo,
         get_max_seq=_get_max_seq,
         check_member=_check_member,
-        reject_reason=make_sync_reject_reason(space_repo, space_remote_member_repo),
+        reject_reason=make_sync_reject_reason(
+            space_repo,
+            space_remote_member_repo,
+            own_instance_id=lambda: federation_service.own_instance_id,
+        ),
         owner_statement_for=_owner_statement_for,
     )
     federation_service.attach_sync_manager(sync_manager)
@@ -2260,6 +2282,7 @@ def _wire_federation_stack(
         member_households=member_households,
     )
     space_location_outbound.wire()
+    app[K.space_location_outbound_key] = space_location_outbound
 
     # §23.8.7 — federate per-space zone CRUD to remote member instances.
     space_zone_outbound = SpaceZoneOutbound(
@@ -2436,7 +2459,7 @@ def _wire_federation_stack(
     # service ships the full BazaarListing payload + image bytes so
     # remote members see price / mode / photos / status, not just the
     # caption. See ``socialhome/services/bazaar_outbound.py``.
-    BazaarOutbound(
+    bazaar_outbound = BazaarOutbound(
         bus=bus,
         federation_service=federation_service,
         bazaar_repo=bazaar_repo,
@@ -2492,9 +2515,10 @@ def _wire_federation_stack(
     # for events newer than ``since``; we replay individual ``SPACE_*_CREATED``
     # events for posts, comments, tasks, pages, stickies, calendar events
     # and the gallery (albums, album deletes, items).
-    # v_92 — ONE file budget per (requester, space) across a resume's files
-    # and SPACE_MEDIA_WANTED.
-    file_budget = SpaceFileBudget()
+    # ONE direct upload budget across a resume's files, SPACE_MEDIA_WANTED
+    # and pieces asked for directly — sized to this household's uplink
+    # (``[federation] direct_upload_bytes_per_s``, owner 2026-11-28).
+    file_budget = DirectUploadBudget(bytes_per_s=config.direct_upload_bytes_per_s)
     space_sync_resume_provider = SpaceSyncResumeProvider(
         federation_service=federation_service,
         space_repo=space_repo,
@@ -2519,6 +2543,7 @@ def _wire_federation_stack(
 
     # A household the host's roster snapshot adds gets our recent rows.
     private_invite_handler.attach_space_resume(space_sync_resume_provider)
+    app[K.space_sync_resume_key] = space_sync_resume_provider
 
     # v_86 — which files of a row we ship: on a catch-up, as a non-host
     # household, our own people's files only; on a SPACE_MEDIA_WANTED,
@@ -2592,7 +2617,10 @@ def _wire_federation_stack(
     )
     # v_92 — a member household that views a space file it misses asks the
     # host (then a trusted helper) for it; we answer such requests too.
-    app[K.space_media_wanted_key] = _build_space_media_wanted(
+    (
+        app[K.space_media_wanted_key],
+        app[K.space_media_wanted_provider_key],
+    ) = _build_space_media_wanted(
         federation_service=federation_service,
         space_repo=space_repo,
         space_remote_member_repo=space_remote_member_repo,
@@ -2674,6 +2702,7 @@ def _wire_federation_stack(
         moment_reaction_counts=moment_reaction_counts,
         content_inbound=content_inbound,
         gallery_federation_outbound=gallery_federation_outbound,
+        bazaar_outbound=bazaar_outbound,
         page_federation_outbound=page_federation_outbound,
     )
 
@@ -2831,12 +2860,12 @@ def _build_space_media_wanted(
     space_remote_member_repo: SqliteSpaceRemoteMemberRepo,
     media_reference_repo: SqliteMediaReferenceRepo,
     file_gates: CatchUpFileGates,
-    file_budget: SpaceFileBudget,
+    file_budget: DirectUploadBudget,
     host_contact: HostContact,
     space_media_sync_service: SpaceMediaSyncService,
     own_instance_id: str,
     config: Config,
-) -> SpaceMediaWanted:
+) -> tuple[SpaceMediaWanted, SpaceMediaWantedProvider]:
     """v_92 ``SPACE_MEDIA_WANTED``: the requester the media route schedules
     on a miss (a helper only while ``host_contact`` shows the host silent),
     and the provider registered for the inbound event (the file gate
@@ -2879,7 +2908,7 @@ def _build_space_media_wanted(
     # Not only on view: every verified event of a space has the files of
     # its recent rows checked, and the ones that never arrived asked for.
     federation_service.attach_space_applied(wanted.applied)
-    return wanted
+    return wanted, provider
 
 
 def _build_page_files_reach_host(
@@ -2890,11 +2919,16 @@ def _build_page_files_reach_host(
     also over the GFS relay when the host takes binary relay frames (v_87).
     Only a household whose host's relay cannot carry the push (a v_80–86
     seat, a GFS without ``envelope_media``) hands them over through its GFS
-    media cache, which it needs an upload authorization for."""
+    media cache, which it needs an upload authorization for. v_97: a host
+    that takes a GFS space's files only from the cache gets them described
+    and queued in the durable outbox — sent once this household's grant
+    lands (the queue tells the author if it never does)."""
 
     async def _reach(space_id: str) -> bool:
         mode, host = await page_conflicts.mode(space_id)
         if mode is not PageMode.MEMBER or not host:
+            return True
+        if await uploader.cache_only(space_id, host):
             return True
         if not await uploader.is_relay_reader(host):
             return True
@@ -2933,6 +2967,16 @@ def _build_space_media_gfs(
         media_dir=media_dir,
     )
     uploader.attach_federation(federation_service)
+
+    async def _acting_hosts(space) -> list[str]:
+        return await acting_hosts(
+            space_repo,
+            repos.space_remote_member,
+            space,
+            own_instance_id=federation_service.own_instance_id,
+        )
+
+    uploader.attach_acting_hosts(_acting_hosts)
     fetcher = SpaceMediaGfsFetcher(
         refs_repo=repos.space_media_ref,
         space_crypto=space_crypto,
@@ -2959,6 +3003,9 @@ def _build_space_media_gfs(
         # A file this household reads from a GFS media cache is fetched
         # there (prefetch / on view), never asked for by the file check.
         wanted.attach_gfs_refs(repos.space_media_ref.get)
+    # v_97 — a file held here only as a descriptor is fetched before it is
+    # described again (no loss for a cache-only household).
+    uploader.attach_fetcher(fetcher)
     app[K.space_media_gfs_uploader_key] = uploader
     app[K.space_media_gfs_fetcher_key] = fetcher
     app[K.space_media_gfs_responder_key] = responder
@@ -3877,6 +3924,9 @@ def create_app(config: Config | None = None) -> web.Application:
     storage_quota = StorageQuotaService(
         media_path=config.media_path,
         quota_bytes=config.max_storage_bytes,
+        space_sync_bytes=config.space_sync_max_bytes,
+        # Owner 2026-11-28: an admin's storage settings survive a restart.
+        settings_repo=repos.instance_config,
     )
 
     # ── Backup (HA-mode only) ─────────────────────────────────────────────
@@ -3920,6 +3970,9 @@ def create_app(config: Config | None = None) -> web.Application:
     gfs_connection_service.attach_on_removed(
         public_space_discovery.on_connections_changed
     )
+    # v_97 — a join of a GFS-directory space needs a ring connection to a
+    # GFS whose directory lists it (firm consent).
+    space_service.attach_gfs_listing_sources(public_space_discovery.listed_on)
 
     # ── A space's member + follower counts (owner decision 2026-11-23) ───
     # Shown on the space page from the roster or the host's shared listing;
@@ -4804,7 +4857,11 @@ def create_app(config: Config | None = None) -> web.Application:
     # Who may name a stored file in a write (private albums D7, other
     # people's chat attachments, a space's photos): one guard for every
     # local write sink (``services/media_ref_guard.py``).
-    media_ref_guard = MediaRefGuard(repos.media_reference)
+    media_ref_guard = MediaRefGuard(
+        repos.media_reference, media_dir=pathlib.Path(config.media_path)
+    )
+    # Only a GFS space's writes get copies of files named elsewhere.
+    media_ref_guard.attach_spaces(repos.space)
     app[K.media_ref_guard_key] = media_ref_guard
     for guarded in (
         feed_service,
@@ -4891,6 +4948,8 @@ def create_app(config: Config | None = None) -> web.Application:
         repos.gfs_connection.attach_key_manager(key_manager)
         # The dashboard's tablet-cookie key is stored wrapped under it too.
         dashboard.settings.attach_key_manager(key_manager)
+        # Owner 2026-11-28 — the admin's saved storage settings.
+        await storage_quota.load()
 
         # 2. Identity bootstrap — generates row on first start, returns
         #    decrypted seed + public key + derived instance_id. When the
@@ -5150,6 +5209,19 @@ def create_app(config: Config | None = None) -> web.Application:
             writer_certs=writer_certs,
         )
         real_space_service.attach_member_gfs(gfs_member_publish)
+        gfs_member_publish.attach_items(
+            config=repos.instance_config,
+            mentions=SpaceMentionResolver(
+                space_repo, user_repo, repos.space_remote_member
+            ),
+            remote_members=repos.space_remote_member,
+        )
+        # v_97 — this household signs its space items as itself.
+        gfs_member_publish.attach_identity(
+            instance_id=real_instance_id,
+            identity_seed=identity.identity_seed,
+            identity_pk=identity.identity_public_key,
+        )
         _member = gfs_member_publish
 
         async def _announce_after_repin(space_id: str, gfs_id: str) -> object:
@@ -5173,6 +5245,31 @@ def create_app(config: Config | None = None) -> web.Application:
             key_manager=key_manager,
         )
         gfs_member_publish.attach_channels(gfs_channels)
+        # v_97 — a GFS space's content waits in a durable queue until every
+        # planned GFS took it (owner 2026-11-27: retry, never a fallback).
+        space_item_outbox = SpaceItemOutbox(repos.space_item_outbox)
+        space_item_outbox.attach(
+            sender=gfs_channels.deliver_item, planner=gfs_channels.planned_gfs_ids
+        )
+
+        async def _tell_unsent(space_id: str, author_user_id: str) -> None:
+            # An item naming nobody is the household admins' to see.
+            users = (
+                [author_user_id]
+                if author_user_id
+                else [u.user_id for u in await user_repo.list_active() if u.is_admin]
+            )
+            for user_id in users:
+                await ws_manager.broadcast_to_user(
+                    user_id, {"type": "space.unsent", "space_id": space_id}
+                )
+
+        space_item_outbox.attach_notify(_tell_unsent)
+        if (item_status := app.get(K.space_sync_status_key)) is not None:
+            space_item_outbox.attach_changed(item_status.outbox_changed)
+            item_status.attach_items_waiting(space_item_outbox.waiting)
+        gfs_member_publish.attach_outbox(space_item_outbox)
+        app[K.space_item_outbox_key] = space_item_outbox
         writer_certs.attach_channels(gfs_channels)
         gfs_channels.attach_space_service(real_space_service)
         gfs_channels.wire(bus)
@@ -5440,6 +5537,23 @@ def create_app(config: Config | None = None) -> web.Application:
         if space_public_inbound is not None:
             space_public_inbound.attach_authorship(fed.space_authorship)
             space_public_inbound.attach_pending_parents(fed.pending_parent_buffer)
+            # v_97 — event-shaped space items: verified here, then the same
+            # gates and handler as the federation event they replace.
+            space_public_inbound.attach_item_dispatch(
+                SpaceItemDispatch(
+                    federation=federation_service,
+                    writer_certs=writer_certs,
+                    own_instance_id=real_instance_id,
+                )
+            )
+            # v_97 — SPACE_ITEM / SPACE_MENTION_NOTE take the same door.
+            space_public_inbound.attach_to(federation_service)
+        # v_97 (owner F3) — shared pins are republished every 15 minutes.
+        await app[K.space_location_outbound_key].start()
+        if gfs_member_publish is not None:
+            # v_97 — a mesh space's change goes to v_97 member households as
+            # one sealed SPACE_ITEM (the legacy event to older ones).
+            federation_service.attach_item_sealer(gfs_member_publish.seal_event_item)
         nonlocal moderation_expiry_scheduler
         moderation_expiry_scheduler = ModerationExpiryScheduler(space_moderation)
         await moderation_expiry_scheduler.start()
@@ -5840,17 +5954,66 @@ def create_app(config: Config | None = None) -> web.Application:
             federation_service=federation_service,
             identity_seed=identity_seed,
         )
+        # Owner 2026-11-28 — "Storage for synced space files", the
+        # household's storage setting (0 = only what it opens).
+        # Synced files stay within the storage settings and the quota's
+        # free space; the household's own upload evicts them first.
+        space_media_fetcher.attach_storage(storage_quota)
+        storage_quota.attach_synced_files(
+            evict=space_media_fetcher.evict_for_upload,
+            changed=space_media_fetcher.settings_changed,
+        )
+        # Fable I6 — the host archive scan (at start, then every 15 min).
+        await space_media_fetcher.start()
+        # Owner 2026-11-28 — a file one reader wants (a catch-up, the host
+        # archive's scan, a view the cache missed) comes straight from a
+        # household that holds it, over a direct link; households met
+        # through a GFS may open one when seated together in a space.
+        space_media_direct = SpaceMediaDirect(
+            federation=federation_service,
+            spaces=space_repo,
+            seats=repos.space_remote_member,
+            media_dir=pathlib.Path(config.media_path),
+        )
+        space_media_fetcher.attach_direct(space_media_direct)
+        # v_97 — a file over 8 MiB comes piece by piece over the same link:
+        # the holder finds a piece by the on-demand rules (the responder),
+        # charges it to the SPACE_MEDIA_WANTED budget and sends it as
+        # SPACE_MEDIA_BLOB chunks, which the reader takes beside the file
+        # handler (a piece's chunk names no file, so that one ignores it).
+        space_media_direct.attach_finder(app[K.space_media_gfs_responder_key])
+        app[K.space_media_wanted_provider_key].attach_pieces(space_media_direct)
+        federation_service._event_registry.register(
+            FederationEventType.SPACE_MEDIA_BLOB, space_media_direct.on_piece_chunk
+        )
+
+        async def _shares_a_seated_space(instance_id: str) -> bool:
+            return await shares_a_seated_space(
+                space_repo, repos.space_remote_member, instance_id
+            )
+
+        federation_service.attach_direct_link_gate(_shares_a_seated_space)
+        # Idle direct links with seats close after 10 min (either side).
+        seat_link_reaper = SeatLinkReaper(federation_service)
+        app[K.seat_link_reaper_key] = seat_link_reaper
+        await seat_link_reaper.start()
         if gfs_channels is not None:
             # A private space with an opaque channel uploads under its
             # channel scope (the GFS never learns the space).
             space_media_uploader.attach_channels(gfs_channels)
+            space_media_fetcher.attach_channels(gfs_channels)
             # v_83 — a holder answers a channel request only for a seat it
             # holds on the asking GFS.
             app[K.space_media_gfs_responder_key].attach_channels(gfs_channels)
         space_post_outbound.attach_media_gfs(space_media_uploader)
         space_cal_service.attach_media_gfs(space_media_uploader)
         fed.gallery_federation_outbound.attach_media_gfs(space_media_uploader)
+        fed.bazaar_outbound.attach_media_gfs(space_media_uploader)
         fed.page_federation_outbound.attach_media_gfs(space_media_uploader)
+        # v_97 — a submission's files for a reviewer household that reads a
+        # GFS space from the cache only: described, uploaded, kept.
+        moderation_federation.attach_media_gfs(space_media_uploader)
+        moderation_federation.attach_gfs_media(space_media_fetcher)
         # …and the outbox skips a SPACE_MEDIA_BLOB push to one of them only
         # while its GFS is known to hold the file (every member is pushed
         # the rest, through the relay like any envelope).
@@ -5872,8 +6035,21 @@ def create_app(config: Config | None = None) -> web.Application:
         # §25.6: a stream to a link-joined member carries the records'
         # ``media_refs`` (sync line 80); the receiving side keeps them.
         app[K.space_sync_service_key].attach_media_gfs(space_media_uploader)
+        # v_97 — a replay to a cache-only household describes its files.
+        app[K.space_sync_resume_key].attach_media_gfs(space_media_uploader)
         app[K.space_sync_receiver_key].attach_gfs_media(space_media_fetcher)
-        await space_media_uploader.start()
+        if (item_outbox := app.get(K.space_item_outbox_key)) is not None:
+            # v_97 — every space file upload waits in the durable item queue
+            # (one row per blob or piece per GFS) and goes from there.
+            space_media_uploader.attach_outbox(item_outbox)
+            item_outbox.attach_media(space_media_uploader.deliver)
+        # v_97 — a live item's file described for the GFS cache is pushed
+        # only to the households that cannot read it there.
+        space_media_sync_service.attach_cache_readers(space_media_uploader.push_targets)
+        if gfs_member_publish is not None:
+            space_media_uploader.attach_legacy_window(
+                gfs_member_publish.in_legacy_window
+            )
         # Late-bind realtime into the federation inbound — the
         # DM_MEDIA_BLOB handler uses it to fan ``dm.media_ready``
         # frames to local participants when the full bytes for a
@@ -5950,8 +6126,12 @@ def create_app(config: Config | None = None) -> web.Application:
             media_inbound_handler=federation_service.handle_inbound_media_frame,
             app_inbound_handler=federation_service._app_inbound_handler,
             bus=bus,
+            rtc_enabled=config.federation_webrtc,
         )
         federation_service.attach_transport(fed_transport)
+        # Owner 2026-11-28 (decision C): a direct request to a household met
+        # through a GFS announces our own web address (https, public only).
+        federation_service.attach_web_base(platform_adapter.get_federation_base)
         # Platforms that push an ICE-server list after startup (the HA
         # adapters' ``web_rtc/ice_servers`` pull) release the transport's
         # first-handshake gate themselves when that list lands. Everyone
@@ -6106,8 +6286,8 @@ def create_app(config: Config | None = None) -> web.Application:
         # arrive without an HTTPS callback. SH→GFS REST stays unchanged.
         # Inbound relay frames are logged here today; integration into the
         # federation inbound pipeline is a follow-up.
-        async def _on_gfs_relay(frame: dict) -> None:
-            await dispatch_gfs_relay_frame(
+        async def _on_gfs_relay(frame: dict) -> bool:
+            return await dispatch_gfs_relay_frame(
                 frame,
                 gfs_channels=gfs_channels,
                 inbound_limiter=federation_service.inbound_limiter,
@@ -6137,6 +6317,12 @@ def create_app(config: Config | None = None) -> web.Application:
             # v_84 — a connection came up: retry approvals of "Ask to join"
             # that have not seated their person yet (own task, non-blocking).
             gfs_join_requests.resume_soon()
+            # v_97 — content items waiting for this GFS go now.
+            if (item_outbox := app.get(K.space_item_outbox_key)) is not None:
+                try:
+                    await item_outbox.expedite(gfs_id)
+                except Exception:
+                    log.exception("gfs: item queue expedite failed for %s", gfs_id)
             # v_89 — mailbox tickets: a household with none gets a batch now
             # rather than at its first daily slot. Fail-soft.
             try:
@@ -6266,6 +6452,23 @@ def create_app(config: Config | None = None) -> web.Application:
         # v_83 — a GFS asks this household for a space blob a reader missed.
         if (responder := app.get(K.space_media_gfs_responder_key)) is not None:
             gfs_ws_supervisor.attach_space_media_request_handler(responder.handle)
+        # v_97 — a GFS space's channel ring: watch while viewed (the host
+        # always), cursors per GFS, fetch on open, gaps → §25.6 catch-up.
+        if gfs_channels is not None:
+            ring_client = ChannelRingClient(
+                spaces=repos.space,
+                channels=gfs_channels,
+                config=repos.instance_config,
+                bus=bus,
+                own_instance_id=real_instance_id,
+            )
+            ring_client.attach_sender(gfs_ws_supervisor.send)
+            ring_client.attach_sync_scheduler(app[K.space_sync_scheduler_key])
+            gfs_ws_supervisor.attach_ring_handler(ring_client.on_frame)
+            # A seat's cursor starts at the head its subscribe answer names.
+            gfs_channels.attach_seat_listener(ring_client.seated)
+            await ring_client.start()
+            app[K.channel_ring_client_key] = ring_client
         await gfs_ws_supervisor.start()
         app[K.gfs_ws_supervisor_key] = gfs_ws_supervisor
         # A new active connection's push socket opens at once, not at the
@@ -6350,6 +6553,8 @@ def create_app(config: Config | None = None) -> web.Application:
             await gfs_member_publish.start()
         if gfs_channels is not None:
             await gfs_channels.start()
+        if (item_outbox := app.get(K.space_item_outbox_key)) is not None:
+            await item_outbox.start()
 
         # v_48: page drafts waiting for their host — flushed now, then on a
         # tick and whenever a host answers again.
@@ -6704,8 +6909,13 @@ def create_app(config: Config | None = None) -> web.Application:
             await gfs_info_refresh.stop()
         if gfs_reconcile_retry is not None:
             await gfs_reconcile_retry.stop()
+        if (pins := app.get(K.space_location_outbound_key)) is not None:
+            await pins.stop()
         if gfs_ws_supervisor is not None:
             await gfs_ws_supervisor.stop()
+        # After the sockets: no frame moves a cursor after its last flush.
+        if (ring_client := app.get(K.channel_ring_client_key)) is not None:
+            await ring_client.stop()
         # v_89 — the anonymous mailbox claim sockets and ticket loops.
         if (space_mailboxes := app.get(K.space_mailbox_service_key)) is not None:
             await space_mailboxes.stop()
@@ -6730,6 +6940,10 @@ def create_app(config: Config | None = None) -> web.Application:
         await gfs_connection_service.stop()
         if gfs_member_publish is not None:
             await gfs_member_publish.stop()
+        # The durable item queue keeps what waits on disk: its loop ends
+        # before the publish session closes.
+        if (item_outbox := app.get(K.space_item_outbox_key)) is not None:
+            await item_outbox.stop()
         if gfs_channels is not None:
             await gfs_channels.stop()
         gfs_publish_session = gfs_connection_service.publish_client()
@@ -6779,10 +6993,10 @@ def create_app(config: Config | None = None) -> web.Application:
         if (wanted := app.get(K.space_media_wanted_key)) is not None:
             await wanted.stop()
         await space_media_sync_service.stop()
-        if (uploader := app.get(K.space_media_gfs_uploader_key)) is not None:
-            await uploader.stop()
         if (fetcher := app.get(K.space_media_gfs_fetcher_key)) is not None:
             await fetcher.stop()
+        if (reaper := app.get(K.seat_link_reaper_key)) is not None:
+            await reaper.stop()
         if (responder := app.get(K.space_media_gfs_responder_key)) is not None:
             await responder.stop()
         await media_transcode_service.stop()

@@ -808,7 +808,7 @@ The canonical ``all`` sequence runs ``up → pair → traffic →
 calendar → verify → relay-pair → visibility → moment-reach → invite-redeem →
 invite-redeem-routed → remote-invite-routed → space-post-routed →
 mesh-member-cert → space-media-blob → space-gallery-media-blob →
-space-sync-catchup-media → sync-https-fallback → admin-promote-kick →
+space-sync-catchup-media → mesh-direct-fallback → sync-https-fallback → admin-promote-kick →
 app-session → remote-invite-decline → group-dm → federated-moderation →
 space-report → forwarded-role-change → page-concurrent-edit →
 admin-revoke-rotation → rotation-offline-catchup → space-chat → space-follow-paired →
@@ -817,7 +817,8 @@ space-reaction → space-poll-vote → replay →
 unpair → unpair-offline → gfs-up → gfs-pair → local-community →
 gfs-moment-profile → gfs-highlight-link → gfs-public-pages →
 gfs-moment-late-delete → gfs-join-request → gfs-space-follow →
-gfs-global-channel → gfs-follower-comment → gfs-space-bans → members-page-catchup → verify``
+gfs-global-channel → gfs-big-file → gfs-channel-flows → gfs-direct-catchup →
+gfs-direct-files → gfs-direct-pieces → gfs-direct-fallback → gfs-follower-comment → gfs-space-bans → members-page-catchup → verify``
 in that order. The tail brings the GFS up because ``local-community``'s
 last case (a GFS-only joiner), ``gfs-moment-profile`` and
 ``gfs-highlight-link`` need it; the closing ``verify`` runs the log
@@ -1144,8 +1145,10 @@ cert. e comments: a and b hold it — b over the channel (the GFS accepted e's
 ``POST /gfs/channels/publish-anon``) — and both name e from their roster
 (role ``subscriber``). a turns the switch off: exactly one rotation (a's
 content epoch + 1); once e holds the change, its next comment answers 403.
-e deletes its first comment with the switch off (204, owner decision F6): a
-and b drop it. The GFS log never holds the comment's text.
+With the switch off e can't delete its first comment either (403
+``SUBSCRIBER_READ_ONLY``, owner 2026-11-28 replacing decision F6) and a and b
+keep it; a turns the switch back on, e gets a reader cert again and its
+delete reaches a and b. The GFS log never holds the comment's text.
 
 ``space-follow-paired`` runs the same round on the paired path (follower b,
 host a) before b unfollows.
@@ -1188,9 +1191,13 @@ the space's opaque channel (a random ``channel_id``, a channel key derived
 from the space seed, registered anonymously). With the option ON, e
 (link-joined) AND b (paired, on the GFS) get grants with a pass — the step
 asserts the GFS seats exactly e and b, never the owner a. Then **a** is
-stopped: b posts over the channel and e receives it decrypted (its log shows
-``gfs.relay.received: channel=…``); e posts and b receives it **live** over
-the channel while a is still down (b's log shows the frame). Asserts the
+stopped: b posts over the channel; e — not watching it (v_97 sends items
+live only to a watched channel) — opens the space and pulls the post from
+the channel ring, decrypted (its log shows ``gfs.relay.received:
+channel=…``). This proves a seat's cursor starts at the ring head the
+subscribe answer named, not at the next frame (which skipped the post
+before). e posts and b opens the space and pulls it the same way while a is
+still down (b's log shows the frame). Asserts the
 WHOLE GFS log and its database files (``gfs.db*``) never contain the private
 space's id, its name or its authority public key (hex or base64url), nor
 either post's text — only the channel id. a restarts (bookmarked first) and
@@ -1827,9 +1834,14 @@ on the one wire that cannot fall back to a peer row — see below.
 
 ### ``gfs-media-on-demand`` — a picture that left the GFS cache comes back on a view (v_83)
 
-Prereqs: ``gfs-global-channel`` — member **b**'s photo in a's global space
-reached the follower **e** through the GFS media cache, under the space's
-opaque channel (since v_96 the cache's only scope). Since v_92 only a
+Prereqs: ``gfs-global-channel``. The host **a** adds a picture to its
+global space; member **b** and the follower **e** read it through the GFS
+media cache, under the space's opaque channel (since v_96 the cache's only
+scope). Then a goes away: a view the cache missed asks a holder directly
+first (owner 2026-11-28 routing), and a is the item's only direct holder
+for e, so e's view falls through to v_83. (b's own photo would come from b
+directly, with no on-demand ask — which is what made the step depend on an
+earlier step's backoff.) Since v_92 only a
 **follower** asks its GFS on demand; a member household asks the host and
 helpers with ``SPACE_MEDIA_WANTED`` instead (``gfs-space-healing``). The blob is expired exactly as the GFS
 store does it (``gfs_space_media`` row + ``data_dir/space_media/<blob>``
@@ -2231,8 +2243,8 @@ b then holds a ``subscriber`` seat in ``space_members`` and a holds it in
 ``space_remote_members``; a's post reaches b; b's post is refused (403).
 Then the follower comment round (v_96 P4, shared with ``gfs-follower-comment``):
 a turns follower comments on, b's reader-cert comment reaches a (named from
-a's roster), the switch off rotates once and refuses b's next comment (403),
-and b's delete of its own comment with the switch off reaches a.
+a's roster), the switch off rotates once and refuses b's next comment and
+its own delete (403); back on, b's delete of its own comment reaches a.
 ``DELETE /subscribe`` is b's own leave: a tombstones the seat and the
 content-key epoch (``space_keys``) does not move.
 
@@ -2264,6 +2276,93 @@ a ``join_contact``). e (paired with nobody) sees it ``gfs_followable``,
 
 Mini-chain: ``up, pair, space-follow-paired, gfs-up, gfs-pair,
 gfs-space-follow, verify, down``.
+
+### ``gfs-big-file`` — a file over 8 MiB through the GFS cache, in pieces (v_97)
+
+Owner 2026-11-27: in a GFS space every household takes the space's files
+from the GFS space media cache. In a's global space (from
+``gfs-global-channel``) member **b** posts a ~12 MiB file. The paired owner
+**a** and the GFS-only follower **e** each hold ONE ``sm1p`` descriptor row
+(the file's address, its size, the whole-file checksum as an ``sc-``
+content name), fetch the two 8 MiB pieces from the GFS on view and join
+them byte-identical (``joined 2 pieces from the GFS``). b's log shows the
+piece uploads from the durable queue; no household logs a
+``SPACE_MEDIA_BLOB`` or a ``space media wanted`` request for it (b's media
+outbox drops the push to v_97 households: ``from the GFS cache — no
+push``); the GFS holds full 8 MiB pieces under the channel scope. Prereq:
+``gfs-global-channel``. In ``all`` right after it.
+
+### The direct file exchange — one reader's file straight from a holder (owner 2026-11-28)
+
+The owner's routing rule: new content for many readers goes through the GFS
+media cache; a file only one reader wants (a catch-up's old file, the host
+archive's scan, a view the cache missed, a big file) comes over a direct
+WebRTC link from a household that holds it — the paired link, or one opened
+on demand with a household met only through the GFS (its offer / answer /
+ICE as sealed events through the relay). Every step checks the file
+byte-identical and, for each direct case, that the GFS got no on-demand ask
+for it and its media cache holds no new blob (nothing re-uploaded for one
+reader). The reader logs ``fetched directly from <holder>``; a dial logs
+``direct link to <id>: dialling (signalled through the GFS relay)`` or
+``(paired household)``.
+
+```bash
+python .claude/skills/federation-demo/harness.py gfs-direct-catchup   # after gfs-global-channel
+python .claude/skills/federation-demo/harness.py gfs-direct-files     # after gfs-direct-catchup
+python .claude/skills/federation-demo/harness.py gfs-direct-pieces    # after gfs-big-file + gfs-direct-catchup
+python .claude/skills/federation-demo/harness.py gfs-direct-admin     # after members-parity (GFS chain)
+python .claude/skills/federation-demo/harness.py gfs-direct-fallback  # after gfs-direct-pieces (WebRTC off)
+python .claude/skills/federation-demo/harness.py mesh-direct-fallback # after traffic + remote-invite-routed (all chain)
+```
+
+- ``gfs-direct-catchup`` — **(1)** a's old gallery file the cache let go
+  reaches the GFS-only follower e from the host a over a GFS-signalled link.
+- ``gfs-direct-files`` (both chains) — b adds two pictures to a's global
+  space. **(5) cache fallback**: a restarts without picture 2 while b is
+  offline; its archive scan finds no link to b and takes the file from the
+  cache. **(2) the delivering household while the host is away**: a down,
+  the cache let picture 1 go, e opens it — no link to a, so e gets it from
+  b. **(5) v_83 stream-through**: a back (still held off by e), b down, the
+  cache let picture 2 go (its last store aged past the 7-day fresh window):
+  e asks the GFS on demand, a streams it through, the GFS stores nothing.
+- ``gfs-direct-pieces`` (GFS chain, and the ``all`` command) — **(4)** the
+  ``gfs-big-file`` video (two 8 MiB pieces). e is restarted first: the
+  previous step took a and b down on purpose, so e still holds them backed
+  off for 15 min (a dead holder costs one wait; a skipped holder is logged
+  "skipped (backed off…"). The cache let every piece go,
+  e opens it and asks a for piece after piece over the link (the sealed
+  piece + its proof, checked as the GFS checks it). As soon as the first
+  piece is kept, e is SIGKILLed (the link drops mid-transfer); back up, the
+  next view fetches only the missing piece(s), joins and checks the file.
+  If the transfer already finished before the cut, the step says so.
+- ``gfs-direct-fallback`` (GFS chain, and the ``all`` command) — owner
+  2026-11-28 decisions B + D: a, b and e restart with ``[federation] webrtc
+  = false`` (the real config option, written into their ``socialhome.toml``).
+  The readers read through the GFS cache (a ``space_media_refs`` row), so
+  the v_92 missing-file sweep — it never asks for such a file — stays out
+  of it. **(1)** the host a adds a picture; b (paired with a, no relay peer
+  of a) reads it through the cache; the cache lets it go and b lost it: b
+  logs ``fetched directly from <a>`` — the host's answer as binary HTTPS
+  bodies to b's own inbox, the only leg left with no link and no relay;
+  **(2)** e (met through the GFS; its loopback ``http://`` address is
+  refused by the web-address guard, so it announces none) lost the big
+  video and opens it: its first holder, the host a, logs ``sent directly to
+  <e> (… bytes, over gfs_relay)`` — binary relay frames. Neither household
+  opens a WebRTC link, the GFS gets no on-demand ask and stores no new
+  blob. WebRTC is switched back on at the end.
+- ``mesh-direct-fallback`` (``all`` chain, after ``space-sync-catchup-media``)
+  — decision B in mesh spaces: **(1)** in b's ``traffic`` space (a, b, c all
+  paired) b and c run with WebRTC off; c lost b's picture and opens it — its
+  ``SPACE_MEDIA_WANTED`` reaches b and the answer comes as binary HTTPS bodies
+  to c's inbox, no link. **(2)** in c's ``remote-invite-routed`` space d is
+  mesh-only (no pairing, no seat — no session, so no link and no web address
+  yet; the sealed mesh handshake is a follow-up): d lost c's picture and
+  opens it — request and answer travel as ``SPACE_ROUTED`` through b.
+- ``gfs-direct-admin`` (GFS chain) — **(3) + (6)**: in the ``members-parity``
+  private space d was seated by the delegated admin b, so b acts as d's
+  host. a adds a picture, a goes offline, the cache lets it go, d opens it:
+  no link to a, so d gets it from b over the link the paired households
+  already hold — d logs no GFS-signalled dial for b.
 
 ### ``gfs-global-channel`` — a global space's members and followers on one channel (v_96, P3)
 

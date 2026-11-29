@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -23,21 +25,26 @@ from socialhome.crypto import (
     derive_instance_id,
     ed25519_public_key,
 )
-from socialhome.domain.federation import GfsConnection
+from socialhome.domain.federation import FederationEventType, GfsConnection
+from socialhome.domain.mention import Mention, MentionType
 from socialhome.domain.space import (
     JoinMode,
     Space,
     SpaceFeatures,
     SpaceType,
 )
-from socialhome.domain.space_item import ITEM_SIZE_BUCKETS
+from socialhome.domain.space_item import EVENT_ITEM_SIZE_BUCKETS, ITEM_SIZE_BUCKETS
 from socialhome.domain.writer_cert import WriterCert
+from socialhome.federation.space_item_dispatch import parse_event_item
 from socialhome.services.gfs_member_publish_service import (
+    LEGACY_WINDOW,
+    LEGACY_WINDOW_KEY_PREFIX,
     GfsMemberPublishService,
     _cert_lets,
     build_item_plaintext,
     parse_item_plaintext,
 )
+from socialhome.services.space_item_author import verify_signed_event_item
 from socialhome.writer_cert import bind_writer_users, sign_writer_cert
 
 SPACE_ID = "sp-pub"
@@ -79,6 +86,8 @@ class _Certs:
         self.holder = holder
         self.scope: str | None = scope
         self.users: list[str] = [AUTHOR]
+        #: A household whose comment set includes a follower (v_96).
+        self.reader = False
 
     async def own_cert(self, space_id, epoch) -> WriterCert | None:
         if self.scope is None:
@@ -89,6 +98,7 @@ class _Certs:
             epoch=epoch,
             instance_pk=self.holder.pk,
             scope=self.scope,
+            reader=self.reader,
         )
         return bind_writer_users(cert, space_seed=SPACE_SEED, user_ids=self.users)
 
@@ -100,9 +110,13 @@ class _Certs:
 @dataclass
 class _Spaces:
     spaces: dict[str, Space] = field(default_factory=dict)
+    channels: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     async def get(self, space_id):
         return self.spaces.get(space_id)
+
+    async def get_gfs_channel(self, space_id):
+        return self.channels.get(space_id, ("c" * 32, "pk"))
 
 
 class _Conns:
@@ -123,12 +137,16 @@ class _Channels:
         self.announced: list[tuple[str, str | None]] = []
         self.healed: list[str] = []
         self.channel = True
+        self.ring_classes: list = []
 
     async def plan(self, space_id):
         return [self.conn]
 
-    async def publish_sealed(self, space_id, epoch, ciphertext, targets):
+    async def publish_sealed(
+        self, space_id, epoch, ciphertext, targets, *, ring_class=None
+    ):
         self.sealed.append((space_id, epoch, ciphertext, targets))
+        self.ring_classes.append(ring_class)
         return targets
 
     async def on_rotation(self, space_id):
@@ -599,3 +617,499 @@ def test_a_reader_cert_publishes_only_what_the_follower_switches_allow(
     )
     assert _cert_lets(cert, AUTHOR, item_type, features) is ok
     assert not _cert_lets({"scope": "comment"}, AUTHOR, "comment", features)
+
+
+# ── v_97: sealing a space change as one event-shaped item ────────────────
+
+
+async def _sealing(world, *, channel: bool = False):
+    world["channels"].channel = channel
+    world["spaces"].spaces[SPACE_ID] = _space(
+        owner=world["owner"].instance_id, public=False
+    )
+    me = world["me"]
+    world["svc"].attach_identity(
+        instance_id=me.instance_id, identity_seed=me.seed, identity_pk=me.pk
+    )
+    return world["svc"]
+
+
+async def test_a_mesh_space_change_is_sealed_as_one_verifiable_item(world):
+    svc = await _sealing(world)
+    body = {"space_id": SPACE_ID, "task_id": "t-1", "title": "Milk"}
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, body
+    )
+    assert set(sealed.wire()) == {"space_id", "epoch", "item"}
+    assert (sealed.space_id, sealed.epoch, sealed.via_channel) == (SPACE_ID, 3, False)
+    opened = parse_event_item(world["crypto"].decrypt(sealed.item))
+    item_type, inner = opened
+    assert item_type == "space_task_created"
+    assert verify_signed_event_item(inner)
+    assert inner["origin_instance_id"] == world["me"].instance_id
+    assert (inner["body"], inner["epoch"], inner["space_id"]) == (body, 3, SPACE_ID)
+    assert WriterCert.from_wire(inner["writer_cert"]).scope == "write"
+    # Padded to a bucket: the size tells the bucket, not the content.
+    assert len(world["crypto"].decrypt(sealed.item)) in EVENT_ITEM_SIZE_BUCKETS
+
+
+async def test_nothing_is_sealed_that_cannot_be_an_item(world):
+    svc = await _sealing(world)
+    # A targeted / host type is no person item.
+    for kind in (
+        FederationEventType.SPACE_KEY_EXCHANGE_REKEY,
+        FederationEventType.SPACE_MEMBER_BANNED,
+    ):
+        assert await svc.seal_event_item(SPACE_ID, kind, {}) is None
+    # No identity attached.
+    bare = GfsMemberPublishService(
+        conn_repo=_Conns([]),  # type: ignore[arg-type]
+        space_repo=world["spaces"],  # type: ignore[arg-type]
+        space_crypto=world["crypto"],  # type: ignore[arg-type]
+        writer_certs=_Certs(world["me"]),  # type: ignore[arg-type]
+    )
+    assert (
+        await bare.seal_event_item(SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {})
+        is None
+    )
+
+
+async def test_no_cert_or_too_weak_a_cert_seals_nothing(world):
+    svc = await _sealing(world)
+    certs = svc._writer_certs
+    certs.scope = "comment"
+    # A post needs a write cert (M5: only the post-shaped types do).
+    assert (
+        await svc.seal_event_item(
+            SPACE_ID, FederationEventType.SPACE_POST_CREATED, {"space_id": SPACE_ID}
+        )
+        is None
+    )
+
+    async def none(*_a, **_k):
+        return None
+
+    certs.scope = None
+    certs.issue_for_instance = none
+    assert (
+        await svc.seal_event_item(
+            SPACE_ID, FederationEventType.SPACE_COMMENT_CREATED, {"space_id": SPACE_ID}
+        )
+        is None
+    )
+
+
+async def test_the_seed_holder_signs_its_own_cert(world):
+    svc = await _sealing(world)
+    certs = svc._writer_certs
+    certs.scope = None
+    issued: list[str] = []
+
+    async def issue(space_id, instance_id, *, epoch, instance_pk_hint):
+        issued.append(instance_id)
+        return sign_writer_cert(
+            space_seed=SPACE_SEED,
+            space_id=space_id,
+            epoch=epoch,
+            instance_pk=instance_pk_hint,
+            scope="write",
+        )
+
+    certs.issue_for_instance = issue
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+    )
+    assert sealed is not None and issued == [world["me"].instance_id]
+
+
+# ── v_97: a GFS space's items ride only its channel ──────────────────────
+
+
+class _Config:
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    async def get(self, key):
+        return self.data.get(key)
+
+    async def set(self, key, value):
+        self.data[key] = value
+
+
+class _Mentions:
+    async def resolve(self, space_id, content, *, author_id):
+        return tuple(
+            Mention(type=MentionType.USER, raw=f"@{w[1:]}", user_id=w[1:])
+            for w in content.split()
+            if w.startswith("@")
+        )
+
+
+class _Seats:
+    async def list_for_space(self, space_id):
+        return [
+            SimpleNamespace(user_id="anna", instance_id="hh-anna"),
+            SimpleNamespace(user_id="ben", instance_id="hh-ben"),
+        ]
+
+
+class _Outbox:
+    """Records what the sealer stores in the durable item queue."""
+
+    def __init__(self) -> None:
+        self.queued: list[dict] = []
+        self.failed: list[dict] = []
+        self.accept = True
+
+    async def queue(self, **kw):
+        self.queued.append(kw)
+        return self.accept
+
+    async def fail(self, **kw):
+        self.failed.append(kw)
+
+
+async def _gfs_space(world):
+    svc = await _sealing(world, channel=True)
+    world["outbox"] = _Outbox()
+    svc.attach_outbox(world["outbox"])  # type: ignore[arg-type]
+    svc.attach_items(
+        config=_Config(),  # type: ignore[arg-type]
+        mentions=_Mentions(),  # type: ignore[arg-type]
+        remote_members=_Seats(),  # type: ignore[arg-type]
+    )
+    return svc
+
+
+async def test_a_gfs_space_change_goes_on_its_channel_with_its_ring_class(world):
+    svc = await _gfs_space(world)
+    sealed = await svc.seal_event_item(
+        SPACE_ID,
+        FederationEventType.SPACE_LOCATION_UPDATED,
+        {"space_id": SPACE_ID, "user_id": "anna", "lat": 1.0, "lon": 2.0},
+    )
+    assert sealed.via_channel
+    # Stored in the durable queue for every planned GFS — not sent here.
+    assert world["channels"].sealed == []
+    (queued,) = world["outbox"].queued
+    assert queued["payload"] == sealed.item
+    assert queued["gfs_ids"] == ["conn-1"]
+    assert queued["ring_class"] == "ephemeral"
+    assert queued["author_user_id"] == "anna"
+    assert queued["supersede_key"] == "location:anna"
+    assert queued["delay_s"] == 0.0
+    # The first change on this household opens the 14-day legacy window.
+    assert sealed.legacy_window
+
+
+@pytest.mark.security
+async def test_a_location_off_is_durable_and_never_held(world):
+    """The "off" must outlive the pin it removes: a household that fetches
+    later still sees it, so the pin never stays on its map."""
+    svc = await _gfs_space(world)
+    await svc.seal_event_item(
+        SPACE_ID,
+        FederationEventType.SPACE_LOCATION_UPDATED,
+        {
+            "space_id": SPACE_ID,
+            "user_id": "anna",
+            "mode": "gps",
+            "lat": 1.0,
+            "lon": 2.0,
+        },
+    )
+    # Right after a pin: still goes at once (no pin pacing for an "off"),
+    # and it replaces a pin still waiting.
+    await svc.seal_event_item(
+        SPACE_ID,
+        FederationEventType.SPACE_LOCATION_UPDATED,
+        {"space_id": SPACE_ID, "user_id": "anna", "mode": "off"},
+    )
+    queued = world["outbox"].queued
+    assert [q["ring_class"] for q in queued] == ["ephemeral", "durable"]
+    assert [q["delay_s"] for q in queued] == [0.0, 0.0]
+    assert {q["supersede_key"] for q in queued} == {"location:anna"}
+
+
+async def test_a_pin_right_after_a_pin_waits_for_its_slot_in_the_queue(world):
+    svc = await _gfs_space(world)
+    for _ in range(2):
+        await svc.seal_event_item(
+            SPACE_ID,
+            FederationEventType.SPACE_LOCATION_UPDATED,
+            {"space_id": SPACE_ID, "user_id": "anna", "mode": "gps"},
+        )
+    first, second = world["outbox"].queued
+    assert first["delay_s"] == 0.0 and second["delay_s"] > 0.0
+
+
+@pytest.mark.security
+async def test_no_gfs_to_take_it_yet_still_queues_never_the_legacy_path(world):
+    """Owner 2026-11-27: GFS-space content waits — no plan yet (no grant)
+    is an item planned when due, never ``None`` (the legacy fan-out)."""
+    svc = await _gfs_space(world)
+
+    async def nothing(space_id):
+        return []
+
+    world["channels"].plan = nothing
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+    )
+    assert sealed is not None and sealed.via_channel
+    assert world["outbox"].queued[0]["gfs_ids"] == []
+
+
+@pytest.mark.security
+async def test_a_gfs_space_seal_failure_is_the_authors_never_the_legacy_path(
+    world, caplog
+):
+    svc = await _gfs_space(world)
+    world["svc"]._writer_certs.scope = None
+
+    async def none(*_a, **_k):
+        return None
+
+    world["svc"]._writer_certs.issue_for_instance = none
+    sealed = await svc.seal_event_item(
+        SPACE_ID,
+        FederationEventType.SPACE_CHAT_MESSAGE_CREATED,
+        {"space_id": SPACE_ID, "author": "anna", "content": "hi"},
+    )
+    assert sealed is not None and sealed.via_channel and sealed.item == ""
+    assert world["outbox"].queued == []
+    (failed,) = world["outbox"].failed
+    assert (failed["author_user_id"], failed["error"]) == ("anna", "seal_failed")
+    assert "no writer cert or content key" in caplog.text
+
+
+@pytest.mark.security
+async def test_an_exception_while_sealing_a_gfs_space_item_is_surfaced(
+    world, caplog, monkeypatch
+):
+    svc = await _gfs_space(world)
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(GfsMemberPublishService, "_seal_event", boom)
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+    )
+    assert sealed is not None and sealed.via_channel and sealed.item == ""
+    assert world["outbox"].failed[0]["error"] == "seal_failed"
+    assert "failed — not sent" in caplog.text
+
+
+@pytest.mark.security
+async def test_not_knowing_the_space_kind_is_surfaced_not_sent_as_legacy(
+    world, monkeypatch
+):
+    svc = await _gfs_space(world)
+
+    async def boom(*_a):
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(GfsMemberPublishService, "channel_space", boom)
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+    )
+    assert sealed is not None and sealed.via_channel
+    assert world["outbox"].failed
+
+
+async def test_a_refused_store_sends_nothing_and_the_author_was_told(world):
+    svc = await _gfs_space(world)
+    world["outbox"].accept = False
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+    )
+    assert sealed.via_channel and sealed.item == "" and sealed.notes == ()
+
+
+async def test_without_a_queue_a_gfs_space_item_is_surfaced(world, caplog):
+    svc = await _sealing(world, channel=True)
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+    )
+    assert sealed is not None and sealed.via_channel and sealed.item == ""
+    assert "no durable item queue" in caplog.text
+
+
+async def test_a_mesh_space_seal_error_keeps_the_legacy_path(world, monkeypatch):
+    """A mesh space's legacy event IS its durable per-household path."""
+    svc = await _sealing(world)
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(GfsMemberPublishService, "_seal_event", boom)
+    assert (
+        await svc.seal_event_item(
+            SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+        )
+        is None
+    )
+
+
+async def test_the_legacy_window_closes_after_fourteen_days(world):
+    svc = await _gfs_space(world)
+    old = (datetime.now(UTC) - LEGACY_WINDOW - timedelta(seconds=1)).isoformat()
+    svc._config.data[f"{LEGACY_WINDOW_KEY_PREFIX}{SPACE_ID}:{'c' * 32}"] = old
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+    )
+    assert sealed.via_channel and not sealed.legacy_window
+
+
+async def test_a_fresh_channel_opens_a_fresh_legacy_window(world):
+    """private_gfs ON, OFF, ON again (a new channel): members without a
+    seat yet get the legacy event again for 14 days."""
+    svc = await _gfs_space(world)
+    old = (datetime.now(UTC) - LEGACY_WINDOW - timedelta(seconds=1)).isoformat()
+    svc._config.data[f"{LEGACY_WINDOW_KEY_PREFIX}{SPACE_ID}:{'c' * 32}"] = old
+    world["spaces"].channels[SPACE_ID] = ("d" * 32, "pk")
+    sealed = await svc.seal_event_item(
+        SPACE_ID, FederationEventType.SPACE_TASK_CREATED, {"space_id": SPACE_ID}
+    )
+    assert sealed.via_channel and sealed.legacy_window
+
+
+async def test_a_mention_notifies_the_mentioned_household_at_once(world):
+    svc = await _gfs_space(world)
+    sealed = await svc.seal_event_item(
+        SPACE_ID,
+        FederationEventType.SPACE_CHAT_MESSAGE_CREATED,
+        {"space_id": SPACE_ID, "author": "x", "content": "@ben lunch"},
+    )
+    assert [iid for iid, _ in sealed.notes] == ["hh-ben"]
+    assert sealed.notes[0][1] == sealed.wire()
+
+
+async def test_an_edit_never_mentions_anew(world):
+    """Editing a message that names @ben would ring him twice: no note."""
+    svc = await _gfs_space(world)
+    sealed = await svc.seal_event_item(
+        SPACE_ID,
+        FederationEventType.SPACE_CHAT_MESSAGE_UPDATED,
+        {"space_id": SPACE_ID, "author": "x", "content": "@ben lunch at 1"},
+    )
+    assert sealed is not None and sealed.notes == ()
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        FederationEventType.SPACE_POST_CREATED,
+        FederationEventType.SPACE_POST_UPDATED,
+        FederationEventType.SPACE_POST_DELETED,
+        FederationEventType.SPACE_POST_REACTION,
+        FederationEventType.SPACE_COMMENT_CREATED,
+        FederationEventType.SPACE_COMMENT_UPDATED,
+        FederationEventType.SPACE_COMMENT_DELETED,
+    ],
+)
+async def test_posts_and_comments_ride_the_durable_queue_too(world, event_type):
+    """Owner 2026-11-27: one delivery path for ALL content of a GFS space —
+    posts and comments are space items in the durable queue (no in-memory
+    v1 publish, no legacy event to everyone outside the window)."""
+    svc = await _gfs_space(world)
+    sealed = await svc.seal_event_item(
+        SPACE_ID, event_type, {"space_id": SPACE_ID, "author": "x"}
+    )
+    assert sealed is not None and sealed.via_channel and sealed.item
+    [queued] = world["outbox"].queued
+    assert queued["event_type"] == event_type.value
+    assert world["outbox"].failed == []
+
+
+async def test_a_narrowed_audience_keeps_its_old_path(world):
+    svc = await _gfs_space(world)
+    assert (
+        await svc.seal_event_item(
+            SPACE_ID,
+            FederationEventType.SPACE_TASK_CREATED,
+            {"space_id": SPACE_ID},
+            whole_space=False,
+        )
+        is None
+    )
+    assert world["channels"].sealed == []
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        FederationEventType.SPACE_MEMBER_BANNED,
+        FederationEventType.SPACE_MEMBER_ROLE_CHANGED,
+        FederationEventType.SPACE_DISSOLVED,
+        FederationEventType.SPACE_CONFIG_CHANGED,
+    ],
+)
+async def test_a_gfs_space_host_statement_stays_the_event(world, event_type):
+    """Owner 2026-11-27 (option A): host statements keep their NEVER_DROP
+    event on every path until v_98 orders them — never sealed, never on the
+    channel, even for a seed holder."""
+    svc = await _gfs_space(world)
+
+    async def seed(space_id):
+        return SPACE_SEED
+
+    world["spaces"].get_space_seed = seed
+    assert (
+        await svc.seal_event_item(SPACE_ID, event_type, {"space_id": SPACE_ID}) is None
+    )
+    assert world["channels"].sealed == []
+
+
+async def test_a_mesh_space_host_statement_stays_the_event(world):
+    svc = await _sealing(world)
+    assert (
+        await svc.seal_event_item(
+            SPACE_ID,
+            FederationEventType.SPACE_CONFIG_CHANGED,
+            {"space_id": SPACE_ID},
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload"),
+    [
+        (
+            FederationEventType.SPACE_LOCATION_UPDATED,
+            {"space_id": SPACE_ID, "user_id": "u-a", "mode": "gps"},
+        ),
+        (
+            FederationEventType.SPACE_POLL_VOTE_CAST,
+            {"space_id": SPACE_ID, "post_id": "p1", "voter_user_id": "u-a"},
+        ),
+    ],
+)
+async def test_latest_only_state_keeps_its_event_on_the_mesh(
+    world, event_type, payload
+):
+    """A pin or a poll selection keeps the outbox's one-row-per-key rule
+    on the mesh: never a queued SPACE_ITEM trail."""
+    svc = await _sealing(world)
+    assert await svc.seal_event_item(SPACE_ID, event_type, payload) is None
+
+
+async def test_a_reader_flagged_cert_seals_nothing_a_follower_may_not_send(world):
+    """REGRESSION (Fable round 2, M5): a member + follower household holds a
+    reader-flagged comment cert; every receiver drops a chat message under
+    it, so it is never sealed (its author is told) — a comment still is,
+    while the space lets followers comment."""
+    svc = await _sealing(world)
+    svc._writer_certs.scope = "comment"
+    svc._writer_certs.reader = True
+    assert (
+        await svc.seal_event_item(
+            SPACE_ID,
+            FederationEventType.SPACE_CHAT_MESSAGE_CREATED,
+            {"space_id": SPACE_ID},
+        )
+        is None
+    )

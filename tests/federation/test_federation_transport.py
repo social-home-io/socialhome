@@ -33,6 +33,7 @@ from socialhome.domain.federation import (
 )
 from socialhome.federation import transport as transport_mod
 from socialhome.federation.gfs_relay_transport import RELAY_STATUS_TOO_LARGE
+from socialhome.federation.media_https_backoff import MediaPostResult
 from socialhome.federation.transport import (
     MAX_HANDSHAKE_RESTARTS,
     RTC_RETRY_BACKOFF_BASE_S,
@@ -45,6 +46,7 @@ from socialhome.federation.transport import (
     _ice_fingerprint,
     _RtcPeer,
 )
+from socialhome.federation.web_address import PublicOnlyResolver
 from socialhome.infrastructure.event_bus import EventBus
 
 # ─── Fakes ────────────────────────────────────────────────────────────────
@@ -513,6 +515,52 @@ async def test_send_falls_back_to_inbox_when_rtc_send_raises():
     assert https_inbox.calls
 
 
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+        FederationEventType.FEDERATION_RTC_ICE,
+    ],
+)
+async def test_rtc_signalling_never_rides_the_link_it_sets_up(event_type):
+    """REGRESSION (federation-demo ``gfs-direct-pieces``): the signalling
+    for a link never travels over that link's own DataChannel — a channel
+    to a household that just restarted still looks open here, swallows the
+    frame and the new handshake never completes."""
+    https_inbox = _RecordingHttpsInbox()
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=https_inbox,
+        signaling_send=_FakeSignaler(),
+    )
+    inst = _fake_instance("peer-sig")
+    peer = _RtcPeer(
+        instance_id=inst.id,
+        signaling=t._signaling_factory(inst.id),
+        inbound=t._inbound_factory(inst.id),
+    )
+
+    class _BufferingChannel:
+        def __init__(self):
+            self.sent = []
+            self.buffered_amount = 0
+
+        async def send(self, data, *, wait_for_drain: bool = True):
+            self.sent.append(data)
+
+    ch = _BufferingChannel()
+    peer._channel = ch  # type: ignore[attr-defined]
+    peer._open.set()  # type: ignore[attr-defined]
+    t._peers[inst.id] = peer  # type: ignore[attr-defined]
+    result = await t.send(
+        instance=inst,
+        envelope_dict={"msg_id": "x", "event_type": event_type.value},
+    )
+    assert ch.sent == []
+    assert result.via == "https" and https_inbox.calls
+
+
 @pytest.mark.parametrize("inbox_ok", [True, False])
 async def test_unpair_skips_open_datachannel_for_the_inbox_receipt(inbox_ok):
     """REGRESSION (federation-demo ``unpair-offline``: ``c was down yet
@@ -971,6 +1019,70 @@ async def test_start_offer_signals_offer_before_ice_candidates(monkeypatch):
     )
 
     await t.close_all()
+
+
+class _FailingSignaler(_FakeSignaler):
+    """The signalling send of *fail* event types does not go through live
+    (dropped: best effort, I7)."""
+
+    def __init__(self, fail):
+        super().__init__()
+        self.fail = set(fail)
+
+    async def __call__(self, to_instance_id, event_type, payload):
+        self.events.append((to_instance_id, event_type, payload))
+        return DeliveryResult(
+            instance_id=to_instance_id,
+            ok=event_type not in self.fail,
+            status_code=None,
+        )
+
+
+async def test_an_offer_that_did_not_go_aborts_the_handshake():
+    """Fable round 3, I7: an OFFER that did not go through live is never
+    queued (its candidates would be lost); the dialler drops the peer, so
+    the next send dials again (within the rebuild backoff)."""
+    signal = _FailingSignaler({FederationEventType.FEDERATION_RTC_OFFER})
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=signal,
+    )
+    t.mark_ice_primed()
+    await t._ensure_handshake(_fake_instance("peer-lost-offer"))
+    assert not t.has_peer("peer-lost-offer")
+    assert t._rtc_suppressed("peer-lost-offer")
+    await t.close_all()
+
+
+async def test_an_answer_that_did_not_go_aborts_the_handshake():
+    offerer_signal = _FakeSignaler()
+    offerer = FederationTransport(
+        own_instance_id="aaa-offerer",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=offerer_signal,
+    )
+    offerer.mark_ice_primed()
+    await offerer._ensure_handshake(_fake_instance("zzz-answerer"))
+    [offer] = [
+        p
+        for _to, et, p in offerer_signal.events
+        if et is FederationEventType.FEDERATION_RTC_OFFER
+    ]
+    signal = _FailingSignaler({FederationEventType.FEDERATION_RTC_ANSWER})
+    t = FederationTransport(
+        own_instance_id="zzz-answerer",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=signal,
+    )
+    t.mark_ice_primed()
+    await t.on_rtc_offer(from_instance="aaa-offerer", payload=offer)
+    assert [et for _to, et, _p in signal.events] == [
+        FederationEventType.FEDERATION_RTC_ANSWER
+    ]
+    assert not t.has_peer("aaa-offerer")
+    await t.close_all()
+    await offerer.close_all()
 
 
 # ─── Facade lifecycle ──────────────────────────────────────────────────────
@@ -1557,6 +1669,44 @@ async def test_glare_polite_side_rolls_back_and_accepts():
     assert answer_events, "Polite side must send an ANSWER after rollback"
 
     peer_b.close()
+
+
+async def test_an_offer_on_a_live_link_replaces_it(monkeypatch):
+    """REGRESSION (federation-demo ``gfs-direct-pieces``): the remote
+    household restarted and dials again while our old link to it still
+    looks open (its death not seen yet). Its OFFER starts a new session:
+    the old PeerConnection is closed at once and the peer no longer reads
+    as ready — so the ANSWER cannot go into the dead channel, and the old
+    channels' late "closed" can never mark the NEW link down."""
+    signal = _FakeSignaler()
+    peer, _ = await _make_peer("bbbb", "aaaa", signal=signal)
+    await peer.accept_offer(sdp=_STUB_SDP, from_instance="aaaa")
+    old_pc = peer._pc
+    peer._channel = object()  # type: ignore[attr-defined]
+    peer._open.set()  # type: ignore[attr-defined]
+    assert peer.is_ready
+    closed: list = []
+    real_close = old_pc.close  # type: ignore[union-attr]
+
+    def _close():
+        closed.append(True)
+        real_close()
+
+    monkeypatch.setattr(old_pc, "close", _close)
+    seen_ready: list[bool] = []
+    real_signal = peer._signaling  # type: ignore[attr-defined]
+
+    async def _spy(event_type, payload):
+        if event_type is FederationEventType.FEDERATION_RTC_ANSWER:
+            seen_ready.append(peer.is_ready)
+        await real_signal(event_type, payload)
+
+    peer._signaling = _spy  # type: ignore[attr-defined]
+    await peer.accept_offer(sdp=_STUB_SDP, from_instance="aaaa")
+    assert closed == [True]
+    assert peer._pc is not old_pc
+    assert seen_ready == [False]
+    peer.close()
 
 
 async def test_late_answer_after_rollback_is_ignored():
@@ -3548,3 +3698,288 @@ async def test_peer_sends_never_wait_on_the_drain_event(held: int) -> None:
 
     await asyncio.wait_for(_twice(), timeout=2.0)
     assert len(json_ch.sent) == len(media_ch.sent) == len(app_ch.sent) == 2
+
+
+# ── v_97 (owner 2026-11-28): a seat's direct link, opened on demand ────
+
+
+async def test_a_seat_with_an_open_link_takes_it_and_never_dials_on_its_own():
+    """A household met through a GFS: while a direct link opened on demand
+    is up, its events ride it; without one the relay, and a send never
+    starts a handshake (links to seats open only on demand)."""
+    https_inbox = _RecordingHttpsInbox()
+    relay = _RecordingRelay()
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=https_inbox,
+        gfs_relay=relay,
+        signaling_send=_FakeSignaler(),
+    )
+    inst = _link_joined_instance()
+    result = await t.send(instance=inst, envelope_dict={"msg_id": "m-1"})
+    assert result.via == "gfs_relay" and t._peers == {}
+
+    peer = _RtcPeer(
+        instance_id=inst.id,
+        signaling=t._signaling_factory(inst.id),
+        inbound=t._inbound_factory(inst.id),
+    )
+
+    class _FakeChannel:
+        def __init__(self):
+            self.sent = []
+            self.buffered_amount = 0
+
+        async def send(self, data, *, wait_for_drain: bool = True):
+            self.sent.append(data)
+
+    ch = _FakeChannel()
+    peer._channel = ch  # type: ignore[attr-defined]
+    peer._open.set()  # type: ignore[attr-defined]
+    t._peers[inst.id] = peer  # type: ignore[attr-defined]
+    result = await t.send(instance=inst, envelope_dict={"msg_id": "m-2"})
+    assert result.via == "rtc" and ch.sent
+    assert [c[1]["msg_id"] for c in relay.calls] == ["m-1"]
+    assert https_inbox.calls == []
+
+
+async def test_open_link_starts_the_handshake_once():
+    """``open_link`` dials a seat on demand (its signalling then goes as the
+    seat's own events, through the relay); a peer already there is left."""
+    signal = _FakeSignaler()
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        gfs_relay=_RecordingRelay(),
+        signaling_send=signal,
+    )
+    t.mark_ice_primed()
+    inst = _link_joined_instance()
+    await t.open_link(inst)
+    first = t._peers.get(inst.id)
+    assert first is not None
+    await t.open_link(inst)
+    assert t._peers[inst.id] is first
+    await t.close_all()
+
+
+async def test_a5_a_spent_seat_link_is_dialled_again():
+    """Fable A5: a link the other side closed is replaced on demand (once
+    per backoff floor), never waited on until it times out."""
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        gfs_relay=_RecordingRelay(),
+        signaling_send=_FakeSignaler(),
+    )
+    t.mark_ice_primed()
+    inst = _link_joined_instance()
+    await t.open_link(inst)
+    first = t._peers[inst.id]
+    first.close(announce=False)
+    assert first.is_spent
+    await t.open_link(inst)
+    second = t._peers[inst.id]
+    assert second is not first and t.has_peer(inst.id)
+    second.close(announce=False)
+    await t.open_link(inst)  # inside the floor: left as it is
+    assert t._peers[inst.id] is second
+    await t.close_all()
+
+
+# ─── chanK: N1 (offer floor), N8 (_close_pc announces), web addresses ─────
+
+
+def _live_peer(t: FederationTransport, iid: str) -> _RtcPeer:
+    peer = _RtcPeer(
+        instance_id=iid,
+        signaling=t._signaling_factory(iid),
+        inbound=t._inbound_factory(iid),
+    )
+    peer._channel = object()  # type: ignore[attr-defined]
+    peer._open.set()  # type: ignore[attr-defined]
+    t._peers[iid] = peer  # type: ignore[attr-defined]
+    return peer
+
+
+@pytest.mark.security
+async def test_n1_an_offer_replaces_a_live_link_at_most_once_per_floor(monkeypatch):
+    """N1: a household that restarted replaces our live link with its new
+    OFFER (gfs-direct-pieces) — but a second OFFER within the rebuild floor
+    (a stale queued one, a reordered glare one, a flood) is ignored and the
+    live link stays."""
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=_FakeSignaler(),
+    )
+    accepted: list[str] = []
+
+    async def _accept(self, *, sdp, from_instance):
+        accepted.append(from_instance)
+
+    monkeypatch.setattr(_RtcPeer, "accept_offer", _accept)
+    _live_peer(t, "peer-1")
+    offer = {"sdp": _STUB_SDP, "sdp_type": "offer"}
+    await t.on_rtc_offer(from_instance="peer-1", payload=offer)
+    await t.on_rtc_offer(from_instance="peer-1", payload=offer)
+    await t.on_rtc_offer(from_instance="peer-1", payload=offer)
+    assert accepted == ["peer-1"]
+    # Past the floor a new restart is taken again.
+    t._last_replace_at["peer-1"] -= RTC_RETRY_BACKOFF_BASE_S + 1  # type: ignore[attr-defined]
+    await t.on_rtc_offer(from_instance="peer-1", payload=offer)
+    assert accepted == ["peer-1", "peer-1"]
+
+
+@pytest.mark.security
+async def test_m7_an_empty_offer_never_spends_the_floor(monkeypatch):
+    """Fable round 3, M7: an OFFER without an SDP is dropped before it can
+    stamp the replace floor — so it never blocks the real restart."""
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=_FakeSignaler(),
+    )
+    accepted: list[str] = []
+
+    async def _accept(self, *, sdp, from_instance):
+        accepted.append(from_instance)
+
+    monkeypatch.setattr(_RtcPeer, "accept_offer", _accept)
+    _live_peer(t, "peer-1")
+    await t.on_rtc_offer(from_instance="peer-1", payload={"sdp": ""})
+    assert "peer-1" not in t._last_replace_at  # type: ignore[attr-defined]
+    await t.on_rtc_offer(
+        from_instance="peer-1", payload={"sdp": _STUB_SDP, "sdp_type": "offer"}
+    )
+    assert accepted == ["peer-1"]
+
+
+async def test_n1_an_offer_with_no_live_link_is_never_held_back(monkeypatch):
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=_FakeSignaler(),
+    )
+    accepted: list[str] = []
+
+    async def _accept(self, *, sdp, from_instance):
+        accepted.append(from_instance)
+
+    monkeypatch.setattr(_RtcPeer, "accept_offer", _accept)
+    offer = {"sdp": _STUB_SDP, "sdp_type": "offer"}
+    for _ in range(3):
+        await t.on_rtc_offer(from_instance="peer-2", payload=offer)
+    assert accepted == ["peer-2"] * 3
+
+
+async def test_n8_a_replaced_connection_announces_the_link_down():
+    """N8: ``_close_pc`` (a new OFFER replacing the PC, a polite rollback)
+    announces the link down after an announced open — so the replacing
+    PC's open is announced again."""
+    bus = EventBus()
+    received: list[PeerTransportChanged] = []
+
+    async def _record(e: PeerTransportChanged) -> None:
+        received.append(e)
+
+    bus.subscribe(PeerTransportChanged, _record)
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=_FakeSignaler(),
+        bus=bus,
+    )
+    peer = _RtcPeer(
+        instance_id="peer-n8",
+        signaling=t._signaling_factory("peer-n8"),
+        inbound=t._inbound_factory("peer-n8"),
+        bus=bus,
+    )
+    peer._open.set()
+    peer._loop = asyncio.get_running_loop()
+    await peer._publish_open_if_needed()
+    await peer._close_pc()
+    await asyncio.sleep(0)
+    assert [e.transport for e in received] == ["rtc", "https"]
+    assert peer._published_open is False  # type: ignore[attr-defined]
+    peer._open.set()
+    await peer._publish_open_if_needed()
+    assert [e.transport for e in received] == ["rtc", "https", "rtc"]
+
+
+class _MediaInbox:
+    def __init__(self) -> None:
+        self.urls: list[str] = []
+        self.receipts_asked: list[bool] = []
+
+    async def send_media(self, *, instance, body, want_receipt=False):
+        self.urls.append(instance.remote_inbox_url)
+        self.receipts_asked.append(want_receipt)
+        return MediaPostResult(ok=True, status_code=200)
+
+
+@pytest.mark.security
+async def test_a_web_address_goes_through_the_guarded_client_without_a_dial():
+    """Decision C: a body for an announced web address is POSTed by the
+    guarded inbox (public addresses only) to that address — and no RTC
+    handshake is kicked for the seat (its link opens only through its
+    gate)."""
+    signal = _FakeSignaler()
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=signal,
+        ice_prime_timeout_s=0.01,
+    )
+    guarded, plain = _MediaInbox(), _MediaInbox()
+    t._web_inbox = guarded  # type: ignore[assignment]
+    t._https_inbox = plain  # type: ignore[assignment]
+    seat = dataclasses.replace(
+        _fake_instance("seat-1"),
+        source=InstanceSource.SPACE_SESSION,
+        remote_inbox_url="",
+    )
+    url = "https://seat.example.org/federation/inbox/x"
+    answer = await t.send_media_https(
+        instance=seat, header_dict={"msg_id": "m"}, payload_bytes=b"x", web_address=url
+    )
+    assert answer.ok and guarded.urls == [url] and plain.urls == []
+    # I3: the answer's receipt is read — it proves the address.
+    assert guarded.receipts_asked == [True]
+    assert not t.has_peer("seat-1") and signal.events == []
+
+
+@pytest.mark.security
+async def test_a_bad_web_address_is_never_posted_to():
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=_FakeSignaler(),
+    )
+    guarded = _MediaInbox()
+    t._web_inbox = guarded  # type: ignore[assignment]
+    answer = await t.send_media_https(
+        instance=_fake_instance("seat-1"),
+        header_dict={"msg_id": "m"},
+        payload_bytes=b"x",
+        web_address="https://127.0.0.1/federation/inbox/x",
+    )
+    assert not answer.ok and guarded.urls == []
+
+
+async def test_the_guarded_client_resolves_public_addresses_only():
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=_FakeSignaler(),
+    )
+    session = await t._web_session.get()  # type: ignore[attr-defined]
+    try:
+        assert isinstance(
+            session.connector._resolver,  # type: ignore[union-attr]
+            PublicOnlyResolver,
+        )
+    finally:
+        await t.close_all()
+    assert session.closed

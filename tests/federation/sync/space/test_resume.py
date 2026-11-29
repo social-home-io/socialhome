@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import hashlib
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -38,7 +39,10 @@ from socialhome.domain.task import (
 from socialhome.domain.tombstone import SpaceRowTombstone
 from socialhome.federation.sync.space import file_gate as file_gate_mod
 from socialhome.federation.sync.space import resume as resume_mod
-from socialhome.federation.sync.space.file_gate import SpaceFileBudget
+from socialhome.federation.sync.space.file_gate import (
+    MAX_ASKED_FILE_BYTES,
+    DirectUploadBudget,
+)
 from socialhome.federation.sync.space.resume import (
     MAX_PER_RESOURCE,
     SpaceSyncResumeProvider,
@@ -1315,7 +1319,6 @@ async def test_a_resumes_files_are_bounded_in_bytes_and_count(tmp_path, monkeypa
     """The requester picks ``since``: one request pushes at most the shared
     (requester, space) budget's files and bytes of what is here — a file
     past the budget, or not here, is skipped."""
-    monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_BYTES", 100)
     monkeypatch.setattr(file_gate_mod, "BUDGET_MAX_FILES", 3)
     for name, size in (("a", 40), ("big", 500), ("b", 40), ("c", 10), ("d", 1)):
         (tmp_path / f"{name}.webp").write_bytes(b"x" * size)
@@ -1326,7 +1329,9 @@ async def test_a_resumes_files_are_bounded_in_bytes_and_count(tmp_path, monkeypa
         _image_post(1, at, "b.webp", "c.webp", "d.webp"),
     ]
     outbox = _FakeMediaOutbox()
-    provider = _bounded_provider(tmp_path, posts, outbox)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    budget.requester_bytes = 100
+    provider = _bounded_provider(tmp_path, posts, outbox, budget=budget)
     await provider.handle_request(
         _event("peer-a", {"space_id": "sp-1", "since": base.isoformat()})
     )
@@ -1336,14 +1341,40 @@ async def test_a_resumes_files_are_bounded_in_bytes_and_count(tmp_path, monkeypa
     assert shipped == ["api/media/a.webp", "api/media/b.webp", "api/media/c.webp"]
 
 
+def _sparse(path, size: int) -> None:
+    """A file of *size* bytes that takes no disk (a sparse file)."""
+    with open(path, "wb") as f:
+        f.truncate(size)
+
+
+async def test_a_resume_never_ships_a_file_too_big_to_ship_whole(tmp_path):
+    """Fable round 3, I2: a replayed row's 200 MiB file is skipped (read
+    whole it would pass the outbox's in-flight bound) — uncharged."""
+    _sparse(tmp_path / "big.webp", MAX_ASKED_FILE_BYTES + 1)
+    (tmp_path / "a.webp").write_bytes(b"x")
+    base = datetime(2026, 4, 1, tzinfo=UTC)
+    outbox = _FakeMediaOutbox()
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    provider = _bounded_provider(
+        tmp_path,
+        [_image_post(0, base + timedelta(minutes=1), "big.webp", "a.webp")],
+        outbox,
+        budget=budget,
+    )
+    await provider.handle_request(
+        _event("peer-a", {"space_id": "sp-1", "since": base.isoformat()})
+    )
+    assert [u for row in outbox.rows for u in row[3]] == ["api/media/a.webp"]
+    assert budget.take("peer-a", budget.requester_bytes - 1)
+
+
 async def test_a_resume_and_space_media_wanted_share_one_budget(tmp_path):
-    """ONE budget per (requester, space): files the household was already
+    """ONE direct upload budget: files the household was already
     sent on request (``SPACE_MEDIA_WANTED``) this window count against a
     resume's files too."""
     (tmp_path / "a.webp").write_bytes(b"x")
-    budget = SpaceFileBudget(clock=lambda: 0.0)
-    for _ in range(file_gate_mod.BUDGET_MAX_FILES):
-        assert budget.take("peer-a", "sp-1", 1)
+    budget = DirectUploadBudget(clock=lambda: 0.0)
+    assert budget.take("peer-a", budget.requester_bytes)
     base = datetime(2026, 4, 1, tzinfo=UTC)
     outbox = _FakeMediaOutbox()
     provider = _bounded_provider(
@@ -2010,3 +2041,55 @@ async def test_a_push_that_fails_never_raises(provider_factory):
         space_id="sp-1", instance_id="peer-a", since=since
     )
     assert unwired == 0
+
+
+class _CacheMedia:
+    """``peer-a`` reads the GFS space from the cache only; ``slow.webp``
+    is still on its way here."""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+
+    async def cache_only(self, space_id, instance_id):
+        return instance_id == "peer-a"
+
+    async def plan_for_reader(self, space_id, urls, instance_id, *, item_id):
+        self.items.append(item_id)
+        names = [u.rsplit("/", 1)[-1] for u in urls]
+        return SimpleNamespace(
+            refs=tuple(n for n in names if n != "slow.webp"),
+            pending=tuple(n for n in names if n == "slow.webp"),
+            wire=lambda: {n: {"blob_id": "b"} for n in names if n != "slow.webp"},
+        )
+
+
+async def test_a_cache_only_household_gets_replayed_files_described(provider_factory):
+    """v_97 (owner rule B) — a replay to a household that reads the GFS
+    space from the cache only describes each row's files (it gets no push
+    and asks for none): posts, and a page with its open sides. A row whose
+    file is still on its way here is not replayed without its descriptor
+    (the §25.6 catch-up brings it); a paired household of a mesh space
+    keeps the push."""
+    base = datetime(2026, 4, 1, tzinfo=UTC)
+    posts = [
+        dataclasses.replace(
+            _post(0, base + timedelta(minutes=1)), image_urls=("api/media/a.webp",)
+        ),
+        dataclasses.replace(
+            _post(1, base + timedelta(minutes=2)), image_urls=("api/media/slow.webp",)
+        ),
+    ]
+    page = dataclasses.replace(
+        _page(0, (base + timedelta(minutes=3)).isoformat()),
+        content="![p](api/media/pg.webp)",
+    )
+    provider, fed, _ = provider_factory(posts=posts, pages=[page], members=["peer-a"])
+    media = _CacheMedia()
+    provider.attach_media_gfs(media)
+    await provider.handle_request(
+        _event("peer-a", {"space_id": "sp-1", "since": base.isoformat()}),
+    )
+    by_id = {s["payload"]["id"]: s["payload"] for s in fed.sent}
+    assert by_id["p-0"]["media_refs"] == {"a.webp": {"blob_id": "b"}}
+    assert "p-1" not in by_id
+    assert by_id[page.id]["media_refs"] == {"pg.webp": {"blob_id": "b"}}

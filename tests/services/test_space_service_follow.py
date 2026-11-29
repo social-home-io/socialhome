@@ -571,6 +571,7 @@ async def test_a_follow_over_the_gfs_passes_the_role_through(stack):
     gfs_join.host_of_listing = AsyncMock(return_value=HOST)
     gfs_join.request_join = AsyncMock(return_value="rq-gfs")
     stack.svc._gfs_join = gfs_join
+    stack.svc.attach_gfs_connection_service(_RingGfs())
     rid = await stack.svc.request_join_remote(
         "sp-remote",
         applicant_user_id=fan.user_id,
@@ -585,6 +586,17 @@ async def test_a_follow_over_the_gfs_passes_the_role_through(stack):
 
 
 # ── follow_space ──────────────────────────────────────────────────────────
+
+
+class _RingGfs:
+    """A household connected to a GFS that proves ``channel_ring`` (v_97:
+    joining or following a GFS space needs one)."""
+
+    async def ring_connected(self, only=None) -> bool:
+        return True
+
+    async def server_targets(self, space_id):
+        return None
 
 
 async def _remote_stub(stack, space_id="sp-remote", *, allow_subscribers=True):
@@ -631,6 +643,7 @@ async def test_following_a_hosted_space_without_followers_is_refused(stack):
 
 async def test_following_a_space_hosted_elsewhere_sends_a_follow_request(stack):
     await _remote_stub(stack)
+    stack.svc.attach_gfs_connection_service(_RingGfs())
     fan = await stack.provision("fan")
     got = await stack.svc.follow_space(fan.user_id, "sp-remote")
     assert got == {"subscribed": False, "pending": True}
@@ -653,6 +666,7 @@ async def test_a_paired_follow_waits_briefly_then_asks_again(stack):
     lives 15 minutes, so a dropped follow is not stuck "pending" for days:
     after that a new follow asks again."""
     await _remote_stub(stack)
+    stack.svc.attach_gfs_connection_service(_RingGfs())
     fan = await stack.provision("fan")
     await stack.svc.follow_space(fan.user_id, "sp-remote")
     (sent,) = _join_request_sends(stack)
@@ -690,6 +704,7 @@ async def test_following_a_listed_space_asks_the_listings_host(stack):
         )
     )
     stack.svc.attach_public_space_directory(listings)
+    stack.svc.attach_gfs_connection_service(_RingGfs())
     got = await stack.svc.follow_space(fan.user_id, "sp-listed")
     assert got == {"subscribed": False, "pending": True}
     (sent,) = _join_request_sends(stack)
@@ -735,6 +750,7 @@ async def test_following_a_space_only_a_gfs_lists_asks_through_the_gfs(stack):
     gfs_join.host_of_listing = AsyncMock(return_value=HOST)
     gfs_join.request_join = AsyncMock(return_value="rq-gfs")
     stack.svc._gfs_join = gfs_join
+    stack.svc.attach_gfs_connection_service(_RingGfs())
     got = await stack.svc.follow_space(fan.user_id, "sp-gfs")
     assert got == {"subscribed": False, "pending": True}
     kwargs = gfs_join.request_join.await_args.kwargs

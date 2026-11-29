@@ -16,7 +16,9 @@ from __future__ import annotations
 import json
 import logging
 import zlib
+from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -35,6 +37,7 @@ from socialhome.domain.events import (
     SpaceContentKeyImported,
     SpacePostCreated,
 )
+from socialhome.domain.federation import FederationEvent, FederationEventType
 from socialhome.domain.file_hashes import FileHash
 from socialhome.domain.post import Comment, CommentType, Post, PostType
 from socialhome.domain.space import (
@@ -2576,3 +2579,145 @@ async def test_a_channel_item_that_beats_its_rekey_lands_once_the_key_does(item_
     got = await item_env["post_repo"].get("post-1")
     assert got is not None and got[1].content == "member-published content"
     assert len(item_env["events"]) == 1
+
+
+# ── v_97: an event-shaped item goes to the one receiver ──────────────────
+
+
+class _RecordingDispatch:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+        self.senders: list = []
+
+    async def apply(self, space, *, epoch, item_type, inner, sender=None) -> bool:
+        self.calls.append((space.id, epoch, item_type, inner))
+        self.senders.append(sender)
+        return True
+
+
+async def test_an_event_shaped_item_reaches_the_item_dispatch(item_env):
+    dispatch = _RecordingDispatch()
+    item_env["inbound"].attach_item_dispatch(dispatch)
+    inner = {"item_type": "space_task_created", "body": {"task_id": "t"}}
+    frame = await _item_frame(item_env, inner=inner, item_type="space_task_created")
+    await _relay(item_env["inbound"], frame)
+    ((space_id, epoch, item_type, got),) = dispatch.calls
+    assert (space_id, item_type) == ("sp-1", "space_task_created")
+    assert epoch == frame["epoch"]
+    assert got["body"] == {"task_id": "t"}
+    # Nothing went down the v1 path.
+    assert await item_env["post_repo"].get("post-1") is None
+    # A channel frame names no household: no sender to compare.
+    assert dispatch.senders == [None]
+
+
+async def test_an_event_shaped_item_without_a_dispatch_is_dropped(item_env):
+    inner = {"item_type": "space_task_created", "body": {}}
+    frame = await _item_frame(item_env, inner=inner, item_type="space_task_created")
+    await _relay(item_env["inbound"], frame)
+    assert item_env["events"] == []
+
+
+async def test_an_event_shaped_item_into_an_archived_space_reaches_the_gates(
+    item_env,
+):
+    """The archived-space decision for an item is the federation gate's
+    (a removal and the host's own write still land) — never a blanket
+    drop before the item is even read."""
+    space = await item_env["space_repo"].get("sp-1")
+    await item_env["space_repo"].save(replace(space, archived=True))
+    dispatch = _RecordingDispatch()
+    item_env["inbound"].attach_item_dispatch(dispatch)
+    inner = {"item_type": "space_post_deleted", "body": {"post_id": "p"}}
+    frame = await _item_frame(item_env, inner=inner, item_type="space_post_deleted")
+    await _relay(item_env["inbound"], frame)
+    assert [c[2] for c in dispatch.calls] == ["space_post_deleted"]
+
+
+class _Registry:
+    def __init__(self) -> None:
+        self.handlers: dict = {}
+
+    def register(self, event_type, handler) -> None:
+        self.handlers[event_type] = handler
+
+
+def _item_event(event_type, payload, *, space_id="sp-1"):
+    return FederationEvent(
+        msg_id="m",
+        event_type=event_type,
+        from_instance="peer",
+        to_instance="us.home",
+        timestamp=datetime.now(UTC).isoformat(),
+        payload=payload,
+        space_id=space_id,
+    )
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    [FederationEventType.SPACE_ITEM, FederationEventType.SPACE_MENTION_NOTE],
+)
+async def test_space_item_and_mention_note_take_the_channel_door(item_env, event_type):
+    """v_97 — a mesh space's SPACE_ITEM (and a mention note) is opened by the
+    very code a channel item is: decrypt, then the one receiver."""
+    dispatch = _RecordingDispatch()
+    inbound = item_env["inbound"]
+    inbound.attach_item_dispatch(dispatch)
+    fed = SimpleNamespace(_event_registry=_Registry())
+    inbound.attach_to(fed)
+    handler = fed._event_registry.handlers[event_type]
+    inner = {"item_type": "space_task_created", "body": {"task_id": "t"}}
+    frame = await _item_frame(item_env, inner=inner, item_type="space_task_created")
+    payload = {"space_id": "sp-1", "epoch": frame["epoch"], "item": frame["payload"]}
+    await handler(_item_event(event_type, payload))
+    assert [c[2] for c in dispatch.calls] == ["space_task_created"]
+    # The envelope's sender goes along: the receiver requires it to be the
+    # item's origin (nobody forwards another household's item).
+    assert dispatch.senders == ["peer"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"space_id": "sp-other", "epoch": 1, "item": "x"},
+        {"space_id": "sp-1", "epoch": "1", "item": "x"},
+        {"space_id": "sp-1", "epoch": True, "item": "x"},
+        {"space_id": "sp-1", "epoch": -1, "item": "x"},
+        {"space_id": "sp-1", "epoch": 1, "item": ""},
+        {"space_id": 3, "epoch": 1, "item": "x"},
+    ],
+)
+async def test_a_malformed_space_item_is_dropped(item_env, payload):
+    dispatch = _RecordingDispatch()
+    inbound = item_env["inbound"]
+    inbound.attach_item_dispatch(dispatch)
+    fed = SimpleNamespace(_event_registry=_Registry())
+    inbound.attach_to(fed)
+    handler = fed._event_registry.handlers[FederationEventType.SPACE_ITEM]
+    await handler(_item_event(FederationEventType.SPACE_ITEM, payload))
+    assert dispatch.calls == []
+
+
+@pytest.mark.security
+async def test_a_host_statement_on_the_channel_is_never_applied(item_env):
+    """Owner 2026-11-27 (option A): host statements keep their NEVER_DROP
+    event until v_98 orders them, so nothing applies one that arrives on the
+    channel — even under a valid space authority signature."""
+    dispatch = _RecordingDispatch()
+    item_env["inbound"].attach_item_dispatch(dispatch)
+    inner = {
+        "authority_kind": "space_event",
+        "item_type": "space_member_banned",
+        "space_id": "sp-1",
+        "body": {"space_id": "sp-1", "user_id": "u-x"},
+    }
+    epoch = await item_env["crypto"].get_current_epoch("sp-1")
+    plaintext = channel_authority_plaintext(
+        inner, space_id="sp-1", epoch=epoch, space_seed=item_env["space_kp"].private_key
+    )
+    sealed_epoch, ct = await item_env["crypto"].encrypt("sp-1", plaintext)
+    await item_env["inbound"].handle_channel_item(
+        "sp-1", epoch=sealed_epoch, payload=ct
+    )
+    assert dispatch.calls == []

@@ -1087,3 +1087,58 @@ async def test_a_gfs_reached_follower_is_queued_media_like_a_member(
     )
     rows = await outbox.list_for_correlation("p-1")
     assert {r.target_instance_id for r in rows} == {"peer-a", "peer-b"}
+
+
+async def test_a_gfs_spaces_file_is_never_pushed_to_a_cache_reader(
+    db, outbox, tmp_path
+):
+    """v_97 (owner 2026-11-27): a GFS space's files reach a v_97
+    household only through the GFS cache — live, catch-up or asked-for rows
+    alike (the uploader's ``push_targets`` decides)."""
+    await _seed_space(db)
+    (tmp_path / "img-1.webp").write_bytes(b"x" * 64)
+    fed = _fed()
+    fed.send_media_chunk = AsyncMock(return_value=_OK)
+    svc = SpaceMediaSyncService(outbox=outbox, federation=fed, media_dir=tmp_path)
+    asked: list[tuple[str, list[str]]] = []
+
+    async def readers(space_id, targets):
+        asked.append((space_id, list(targets)))
+        return [t for t in targets if t != "peer-b"]
+
+    svc.attach_cache_readers(readers)
+    await svc.enqueue_for_blob(
+        space_id="sp-1",
+        correlation_id="p-1",
+        target_instance_ids=["peer-b", "peer-a"],
+        media_urls=["api/media/img-1.webp", "api/media/img-2.webp"],
+    )
+    # Review M4: asked once per call, not once per file.
+    assert asked == [("sp-1", ["peer-b", "peer-a"])]
+    await svc.flush_once()
+    sent_to = {c.kwargs["to_instance_id"] for c in fed.send_media_chunk.call_args_list}
+    assert sent_to == {"peer-a"}
+    # A catch-up row (``push``) is filtered the same way.
+    await svc.enqueue_for_blob(
+        space_id="sp-1",
+        correlation_id="p-2",
+        target_instance_ids=["peer-b"],
+        media_urls=["api/media/img-1.webp"],
+        push=True,
+    )
+    assert len(asked) == 2
+    assert await outbox.list_for_correlation("p-2") == []
+    # A row the household asked for by SPACE_MEDIA_WANTED (``asked``) is
+    # queued: it asks only for a file it holds no descriptor for.
+    await svc.enqueue_for_blob(
+        space_id="sp-1",
+        correlation_id="p-3",
+        target_instance_ids=["peer-b"],
+        media_urls=["api/media/img-1.webp"],
+        push=True,
+        asked=True,
+    )
+    assert len(asked) == 2
+    assert [r.target_instance_id for r in await outbox.list_for_correlation("p-3")] == [
+        "peer-b"
+    ]

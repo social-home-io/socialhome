@@ -8,6 +8,8 @@ imports, so ``_RtcPeer`` builds against the stub PeerConnection.
 
 from __future__ import annotations
 
+import asyncio
+
 import aiolibdatachannel as rtc
 import orjson
 import pytest
@@ -15,6 +17,7 @@ import pytest
 from socialhome.domain.federation import PairingStatus, RemoteInstance
 from socialhome.federation import app_framing as af
 from socialhome.federation import media_framing as mf
+from socialhome.federation import transport as tmod
 from socialhome.federation.transport import FederationTransport, _RtcPeer
 
 pytestmark = pytest.mark.asyncio
@@ -317,3 +320,51 @@ async def test_facade_reports_the_negotiated_media_message_limit():
     assert t.media_max_message_size("peer-1") is None  # not open yet
     peer._media_open.set()
     assert t.media_max_message_size("peer-1") == 262144
+
+
+# ─── v_97: waiting for room on the link (a piece never leaves it) ─────────
+
+
+async def test_wait_media_room_waits_for_the_buffer_to_drain(monkeypatch):
+    """A holder sends a piece only over the link: over the HWM it waits for
+    the buffer to fall under half of it (polled — the drain event is not
+    reliable, see SEND_HWM_BYTES) instead of falling through elsewhere."""
+    monkeypatch.setattr(tmod, "MEDIA_ROOM_POLL_S", 0.001)
+    peer = _peer()
+    ch = _ScriptedChannel()
+    ch.buffered_amount = 1 << 21
+    peer._media_channel = ch
+    peer._media_open.set()
+
+    async def _drain():
+        await asyncio.sleep(0.01)
+        ch.buffered_amount = 0
+
+    task = asyncio.create_task(_drain())
+    assert await peer.wait_media_room(timeout_s=5.0) is True
+    await task
+
+
+async def test_wait_media_room_false_on_timeout_or_closed(monkeypatch):
+    monkeypatch.setattr(tmod, "MEDIA_ROOM_POLL_S", 0.001)
+    peer = _peer()
+    assert await peer.wait_media_room(timeout_s=0.01) is False  # not open
+    ch = _ScriptedChannel()
+    ch.buffered_amount = 1 << 21
+    peer._media_channel = ch
+    peer._media_open.set()
+    assert await peer.wait_media_room(timeout_s=0.02) is False  # never drains
+
+
+async def test_facade_wait_media_room_needs_a_peer():
+    t = FederationTransport(
+        own_instance_id="self",
+        https_inbox=object(),
+        signaling_send=_noop_signaling,
+    )
+    assert await t.wait_media_room("peer-1", timeout_s=0.01) is False
+    peer = _peer()
+    peer._media_channel = _ScriptedChannel()
+    peer._media_open.set()
+    t._peers["peer-1"] = peer
+    assert await t.wait_media_room("peer-1", timeout_s=0.01) is True

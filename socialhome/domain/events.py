@@ -1544,6 +1544,20 @@ class SpaceSyncDeferred(DomainEvent):
 
 
 @dataclass(slots=True, frozen=True)
+class SpaceChannelActivity(DomainEvent):
+    """v_97 — a GFS space's channel ring holds ``unread`` items this
+    household has not fetched yet (a heads ping above its cursor; ``0``
+    once it caught up). Local only: the realtime layer sends the space's
+    members a ``space.activity`` frame (the badge), and the first activity
+    after a quiet spell is one contentless "New activity in {space}"
+    notification (owner F6)."""
+
+    space_id: str
+    unread: int
+    occurred_at: datetime = field(default_factory=_now)
+
+
+@dataclass(slots=True, frozen=True)
 class SpaceSyncStateChanged(DomainEvent):
     """What a member sees about a space it does not host changed (up to
     date, catching up, behind, host offline, never — read-time
@@ -2773,6 +2787,29 @@ class AppUninstalled(DomainEvent):
 
     app_id: str
     min_age: int = 0
+    occurred_at: datetime = field(default_factory=_now)
+
+
+@dataclass(slots=True, frozen=True)
+class GfsConnectionAsked(DomainEvent):
+    """Owner 2026-11-28 — a person who can't connect the household asked
+    its admins to ("Ask an admin of your household"): joining or following
+    *space_id* needs a GFS connection the household lacks. Published by
+    :meth:`SpaceService.ask_admins_to_connect`; each of ``recipients`` (the
+    household's admins) gets one "Needs you" row per space, opening the
+    Connect flow (``gfs_url``, the GFS to connect, when one is known).
+    Local only — nothing leaves the household."""
+
+    space_id: str
+    space_name: str
+    requested_by: str
+    #: ``join`` or ``follow`` — what the person wants to do.
+    action: str = "join"
+    #: The GFS to connect: its host name for the words, its address for
+    #: the Connect flow (both empty when none is known — the admin picks).
+    gfs: str = ""
+    gfs_url: str = ""
+    recipients: tuple[str, ...] = ()
     occurred_at: datetime = field(default_factory=_now)
 
 

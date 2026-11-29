@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ....domain.bazaar_faq import (
@@ -11,7 +12,6 @@ from ....domain.bazaar_faq import (
     entry_from_wire,
 )
 from ....domain.federation import FederationEvent
-from ....domain.file_hashes import parse_file_hashes
 from ....domain.post import (
     BAZAAR_MAX_IMAGES,
     BazaarBid,
@@ -20,8 +20,9 @@ from ....domain.post import (
     BazaarStatus,
 )
 from ....domain.space_media_fields import item_media_urls
+from ....domain.space_media_sync import SyncHint, SyncSource, parse_moment
 from ....services.inbound_media_store import space_media_refs
-from .receiver_base import VERIFIED_ROW, ReceiverBase
+from .receiver_base import ReceiverBase
 from .stream_health import HeldBack
 
 if TYPE_CHECKING:
@@ -29,6 +30,9 @@ if TYPE_CHECKING:
     from ....repositories.bazaar_repo import AbstractBazaarRepo
 
 log = logging.getLogger(__name__)
+
+#: A listing no longer active: its photos are fetched on view.
+_ENDED = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class BazaarMixin(ReceiverBase):
@@ -54,22 +58,24 @@ class BazaarMixin(ReceiverBase):
         for r in records:
             listing = _bazaar_listing_from_record(r, space_id)
             if listing is not None:
-                # The provider ships the photos (catch-up): its names.
+                # The provider ships the photos (catch-up): its names; in a
+                # GFS space (v_97) the record's descriptor names them for
+                # the GFS cache — only for a listing new here, or from the
+                # host. v_85 — the host's hashes only.
                 held_listing = await self._bazaar_repo.get_listing(listing.post_id)
-                held = (
-                    item_media_urls("bazaar", held_listing)
-                    if held_listing is not None
-                    else []
-                )
-                # v_85 — the host's hashes only.
-                hashes = parse_file_hashes(r) if bazaar_from_host else None
-                names = await self._media_names.localize_held(
+                names = await self._localize_record(
                     space_id,
-                    provider,
+                    r,
+                    listing.post_id,
                     item_media_urls("bazaar", listing),
-                    held=held,
-                    hashes=hashes,
-                    verified=VERIFIED_ROW.get() == (space_id, provider),
+                    provider=provider,
+                    takes_descriptor=held_listing is None or bazaar_from_host,
+                    held=(
+                        item_media_urls("bazaar", held_listing)
+                        if held_listing is not None
+                        else None
+                    ),
+                    from_host=bazaar_from_host,
                 )
                 listing = names.item("bazaar", listing)
                 try:
@@ -83,6 +89,16 @@ class BazaarMixin(ReceiverBase):
                             space_id,
                         )
                     else:
+                        # Photos sync while the listing is active.
+                        await self._keep_media(
+                            names,
+                            SyncHint(
+                                SyncSource.BAZAAR,
+                                until=parse_moment(listing.end_time)
+                                if listing.status is BazaarStatus.ACTIVE
+                                else _ENDED,
+                            ),
+                        )
                         await _apply_bazaar_faq(
                             self._bazaar_repo, listing.post_id, r.get("faq")
                         )

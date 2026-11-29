@@ -166,17 +166,9 @@ _ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
             "GFS cache (live content)",
             "catch-up records carry media_refs for a cache reader",
         ),
-        "socialhome/services/page_federation_outbound.py": (
-            "GFS cache (live content)",
-            "a page version's media_refs for a cache reader",
-        ),
         "socialhome/services/page_proposal_forwarder.py": (
             "GFS cache (live content)",
             "a proposal's files via the cache when the host takes no frames",
-        ),
-        "socialhome/services/space_media_refs.py": (
-            "GFS cache (live content)",
-            "a live item's media_refs for a cache reader",
         ),
     },
     "reads_from_gfs": {
@@ -343,7 +335,23 @@ _COUNTS: dict[str, dict[str, int]] = {
         # +1 (P10, transport): reaches_host_directly — a GFS seat is no
         # paired path to the host, so the media fetch goes through the GFS
         # (by path, never by role).
-        "socialhome/federation/federation_service.py": 20,
+        # +3 (v_97, transport, owner 2026-11-28): a direct link to a
+        # household met through a GFS opens only through the shared-seat
+        # gate (open_direct_link, its RTC signalling), and only such a link
+        # is closed when idle (close_seat_link) — a paired link stays.
+        # +2 (Fable A3/A4, transport): an OFFER from a seat counts as a seat
+        # link on the answering side, and open_direct_link counts its own.
+        # +1 (final review M3, transport): a seat link is tracked from the
+        # dial, so one that comes up after the wait is still capped / reaped.
+        # −2: open_direct_link reads the seat class once (its gate, its dial
+        # log line, its cap / reap tracking).
+        # +1 (owner 2026-11-28 decision C, seat): a web address is exchanged
+        # only with a seat — the one row with no inbox URL of its own
+        # (``_confirmed_seat``, used to announce ours and keep theirs).
+        # +1 (Fable round 3, M3, transport): a kept web address is used only
+        # while the household is still a seat — one that paired since takes
+        # its pairing's inbox URL (``_send_media_direct``).
+        "socialhome/federation/federation_service.py": 26,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
         "socialhome/federation/routed_envelope.py": 1,
@@ -369,10 +377,8 @@ _COUNTS: dict[str, dict[str, int]] = {
     "is_relay_reader": {
         "socialhome/app.py": 1,
         "socialhome/federation/sync/space/provider.py": 3,
-        "socialhome/services/page_federation_outbound.py": 1,
         "socialhome/services/page_proposal_forwarder.py": 1,
         "socialhome/services/space_media_gfs_uploader.py": 2,
-        "socialhome/services/space_media_refs.py": 1,
     },
     "reads_from_gfs": {
         "socialhome/services/space_media_gfs_uploader.py": 1,

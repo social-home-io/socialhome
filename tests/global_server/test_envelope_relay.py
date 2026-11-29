@@ -18,6 +18,7 @@ import orjson
 import pytest
 
 from socialhome.crypto import derive_instance_id
+from socialhome.domain.gfs_channel import RING_CLASS_FIELD
 from socialhome.global_server import envelope_relay as envelope_relay_mod
 from socialhome.global_server import ws_registry as ws_registry_mod
 from socialhome.global_server.domain import ClientInstance
@@ -66,8 +67,15 @@ class _FakeRegistry:
         self.sent.append((instance_id, payload))
         return True
 
+    async def send_direct(self, instance_id: str, payload: dict) -> bool:
+        # The drain's path (never watch-filtered); same fake behaviour.
+        return await self.send(instance_id, payload)
+
     def is_connected(self, instance_id: str) -> bool:
         return instance_id in self.online
+
+    def skips_live(self, instance_id: str, payload: dict) -> bool:
+        return False
 
     def takes_media(self, instance_id: str) -> bool:
         # v_87 media frames: none of these sockets listed ``envelope_media``.
@@ -793,6 +801,12 @@ async def test_live_pushes_run_concurrently_but_bounded(wiring, monkeypatch):
     peak = 0
 
     class _Slow:
+        def is_connected(self, instance_id):
+            return True
+
+        def skips_live(self, instance_id, payload):
+            return False
+
         async def send(self, instance_id, payload):
             nonlocal in_flight, peak
             in_flight += 1
@@ -1325,3 +1339,33 @@ async def test_without_an_audience_nothing_is_forwarded(wiring):
 async def test_queue_relay_many_with_no_targets_writes_nothing(wiring):
     _fed, _queue_repo, _registry, relay = wiring
     assert await relay.queue_relay_many([], _item()) == 0
+
+
+async def test_a_ring_seat_that_does_not_watch_costs_no_send(wiring, monkeypatch):
+    """v_97 — a 10 000-seat fan-out sorts its seats before scheduling any
+    push: an unwatched ring socket counts as reached (the ring holds the
+    item), a seat with no socket here goes offline, only the rest is sent."""
+    _fed, _queue_repo, registry, relay = wiring
+    registry.online.update({"ring-idle", "watcher"})
+    monkeypatch.setattr(
+        registry, "skips_live", lambda iid, payload: iid == "ring-idle", raising=False
+    )
+    reached = await relay.fan_out_relay(
+        ["ring-idle", "watcher", "elsewhere"], queue_ok=set(), frame=_item()
+    )
+    assert reached == 2
+    assert [t for t, _p in registry.sent] == ["watcher"]
+
+
+async def test_a_v97_publishers_item_is_never_queued_per_seat(wiring):
+    """M6 — a frame marked ``ring_class`` (a v_97 publisher's item) waits
+    for no offline seat: a ring household fetches it from the ring, a v_96
+    one gets the publisher's legacy event."""
+    _fed, queue_repo, _registry, relay = wiring
+    target = "recipient2home2222222222222222aa"
+    await relay.fan_out_relay(
+        [target], queue_ok={target}, frame={**_item(), RING_CLASS_FIELD: "durable"}
+    )
+    assert await queue_repo.count_for(target) == 0
+    await relay.fan_out_relay([target], queue_ok={target}, frame=_item())
+    assert await queue_repo.count_for(target) == 1

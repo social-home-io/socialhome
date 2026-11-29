@@ -45,6 +45,7 @@ from socialhome.federation.media_envelope import (
     build_media_envelope,
     encode_media_body,
 )
+from socialhome.federation.web_address import check_web_receipt
 from socialhome.routes.federation import (
     MEDIA_INBOX_RATE_LIMIT,
     MEDIA_INBOX_RATE_WINDOW_S,
@@ -142,7 +143,13 @@ async def test_a_binary_frame_is_validated_and_dispatched(client, env):
     with _dispatch() as dispatch:
         r = await _post(client, encode_media_body(header, sealed))
     assert r.status == 200
-    assert (await r.json()) == {"status": "ok"}
+    # I3: a validated binary body is answered with the receipt proving the
+    # inbox holds the pair's key.
+    answer = await r.json()
+    assert answer["status"] == "ok"
+    assert check_web_receipt(
+        env["session_key"], header["msg_id"], answer["web_receipt"]
+    )
     [event] = [c.args[0] for c in dispatch.await_args_list]
     assert event.event_type is FederationEventType.DM_MEDIA_BLOB
     assert event.media_bytes == raw
@@ -420,7 +427,13 @@ async def test_a_binary_frame_crosses_the_relay(client, env, relay):
             headers=_HEADERS_THE_RELAY_DROPS,
         )
     assert r.status == 200
-    assert (await r.json()) == {"status": "ok"}
+    # Home Assistant's inbox relay mirrors the answer body: the receipt
+    # works through it (the web-address ownership proof).
+    answer = await r.json()
+    assert answer["status"] == "ok"
+    assert check_web_receipt(
+        env["session_key"], header["msg_id"], answer["web_receipt"]
+    )
     assert dispatch.await_args.args[0].media_bytes == raw
 
 

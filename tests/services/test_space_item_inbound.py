@@ -997,22 +997,31 @@ async def test_a_follower_edit_over_the_gfs_follows_the_comment_switch(env):
 
 
 @pytest.mark.parametrize("member", [True, False])
-async def test_a_follower_deletes_its_own_comment_after_the_switch_is_off(env, member):
-    """Owner decision F6 (2026-11-23): an author may ALWAYS delete their own
-    comment, a follower included, with the comment switch off — decided on
-    authorship (the stored comment's author), not on the switch."""
+async def test_a_followers_own_delete_follows_the_comment_switch(env, member):
+    """Owner 2026-11-28 (replacing F6): "If comments get disabled for
+    followers, they also can't remove it anymore." With the comment switch
+    off the follower's own delete is not applied; with it on, it is."""
     cid = _cid()
     await _switches(env, comment=True, react=False)
     assert await _apply(
         env, "comment", _comment(env, cid), member=True, authorship=_FollowerSeat()
     )
-    await _switches(env, comment=False, react=False)
+    await _switches(env, comment=False, react=True)
     seats = _FollowerSeat()
-    assert await _apply(
+    assert not await _apply(
         env, "comment_delete", _cdel(env, cid), member=member, authorship=seats
     )
+    assert not (await env["posts"].get_comment(cid)).deleted
+    assert all(not kw["subscriber_ok"] for _k, kw in seats.calls)
+    await _switches(env, comment=True, react=False)
+    assert await _apply(
+        env,
+        "comment_delete",
+        _cdel(env, cid),
+        member=member,
+        authorship=_FollowerSeat(),
+    )
     assert (await env["posts"].get_comment(cid)).deleted
-    assert seats.calls and all(kw["subscriber_ok"] for _k, kw in seats.calls)
 
 
 @pytest.mark.parametrize("member", [True, False])

@@ -60,7 +60,7 @@ import hmac
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from typing import Literal
@@ -83,7 +83,9 @@ from ..domain.gfs_mailbox import (
 )
 from ..domain.gfs_server import GfsServer
 from ..domain.gfs_space_media import (
+    MAX_PIECED_FILE_BYTES,
     MEDIA_SCOPES,
+    PIECE_PROOF_HEADER,
     SCOPE_CHANNEL,
     SPACE_MEDIA_AUTH_HEADER,
     SPACE_MEDIA_CAPABILITY,
@@ -110,6 +112,7 @@ from ..domain.space import (
     normalize_join_mode,
 )
 from ..domain.space_place import place_pin_of, place_pin_wire
+from ..federation.gfs_relay_transport import normalize_gfs_base
 from ..federation.keywrap_seal import KEM_SUITE_X25519
 from ..gfs_client_status import (
     CLIENT_STATUSES,
@@ -163,11 +166,12 @@ def _envelope_multi_cap(entry: object) -> int:
 
 def _space_media_limit(
     caps: dict,
-) -> tuple[int, frozenset[str], int | None, int | None] | None:
-    """``(max_blob_bytes, scopes, ttl_s, on_demand_wait_s)`` of a verified
-    ``space_media`` capability entry (``ttl_s`` / ``on_demand_wait_s``
-    ``None`` when absent or malformed), or ``None`` when the entry is
-    absent / malformed."""
+) -> tuple[int, frozenset[str], int | None, int | None, int] | None:
+    """``(max_blob_bytes, scopes, ttl_s, on_demand_wait_s, pieces)`` of a
+    verified ``space_media`` capability entry (``ttl_s`` /
+    ``on_demand_wait_s`` ``None`` when absent or malformed; ``pieces``: it
+    keeps the 8 MiB pieces of a larger file, v_97), or ``None`` when the
+    entry is absent / malformed."""
     entry = caps.get(SPACE_MEDIA_CAPABILITY)
     if not isinstance(entry, dict):
         return None
@@ -190,7 +194,17 @@ def _space_media_limit(
         and 0 < wait <= MAX_ON_DEMAND_WAIT_S
         else None
     )
-    return limit, frozenset(scopes) & MEDIA_SCOPES, ttl_s, wait_s
+    pieces = entry.get("pieces") is True
+    share = entry.get("space_max_bytes")
+    # v_97 — a file in pieces may take at most half of a channel's share.
+    if not pieces:
+        file_max = 0
+    elif isinstance(share, int) and not isinstance(share, bool) and share > 0:
+        file_max = share // 2
+    else:
+        file_max = MAX_PIECED_FILE_BYTES
+
+    return limit, frozenset(scopes) & MEDIA_SCOPES, ttl_s, wait_s, file_max
 
 
 #: Characters of a *remote-authored* error body that may be interpolated
@@ -521,6 +535,7 @@ class GfsConnectionService:
         "_authority_rotation",
         "_caps_warned",
         "_change_lock",
+        "_channel_ring",
         "_cover_repo",
         "_encrypted_moment_media",
         "_encrypted_moments",
@@ -673,7 +688,7 @@ class GfsConnectionService:
         # server that proved it; absent = not proven (re-probed, never a
         # sticky no).
         self._space_media: dict[
-            str, tuple[int, frozenset[str], int | None, int | None]
+            str, tuple[int, frozenset[str], int | None, int | None, int]
         ] = {}
         # …and ``moment_reactions`` (v_68): the GFS takes a follower's sealed
         # reaction and pushes it to the author's household only.
@@ -689,6 +704,9 @@ class GfsConnectionService:
         # of a space that takes follows but no requests (invite-only with
         # followers on). Such a contact goes only to a server that proved it.
         self._subscriber_seats: dict[str, bool] = {}
+        #: GFS id → proved ``channel_ring`` (v_97: per-channel ring, watch /
+        #: fetch / heads, signed ``ring_class`` on publish).
+        self._channel_ring: dict[str, bool] = {}
         #: GFS id → proved ``listing_counts`` (folds a listing's signed
         #: ``member_count`` / ``follower_count`` into the bytes it verifies).
         self._listing_counts: dict[str, bool] = {}
@@ -940,6 +958,7 @@ class GfsConnectionService:
             self._moment_counts,
             self._join_contact,
             self._subscriber_seats,
+            self._channel_ring,
             self._listing_counts,
             self._private_channels,
             self._addressee_key,
@@ -2600,6 +2619,41 @@ class GfsConnectionService:
             self._subscriber_seats,
         )
 
+    async def ring_connected(self, only: Collection[str] | None = None) -> bool:
+        """v_97 — whether this household holds at least one active GFS
+        connection that proves ``channel_ring`` — among the connection ids
+        in ``only`` when given (the GFSs a space is listed on): what joining
+        a GFS space needs (``docs/protocol/space-items.md`` › joining)."""
+        for conn in await self._repo.list_active():
+            if only is not None and conn.id not in only:
+                continue
+            if conn.status == "active" and await self.channel_ring_supported(conn):
+                return True
+        return False
+
+    async def ring_connected_at(self, gfs_url: str) -> bool:
+        """v_97 — whether this household's active connection to the GFS at
+        ``gfs_url`` (its base URL, as an invite link names it) proves
+        ``channel_ring``."""
+        want = normalize_gfs_base(gfs_url)
+        ids = {
+            c.id
+            for c in await self._repo.list_active()
+            if normalize_gfs_base(c.inbox_url or "") == want
+        }
+        return bool(ids) and await self.ring_connected(only=ids)
+
+    async def channel_ring_supported(self, conn: GfsConnection) -> bool:
+        """Whether *conn*'s GFS proved ``channel_ring`` on /gfs/info (v_97).
+
+        Gates everything this household does with a channel's ring there:
+        the signed ``ring_class`` publish field (an older
+        GFS refuses unknown publish keys) and the ring client's watch /
+        fetch frames (``docs/protocol/space-items.md``)."""
+        return await self._signed_capability_supported(
+            conn, "channel_ring", self._channel_ring, block=True
+        )
+
     async def sealed_highlight_stream_supported(self, conn: GfsConnection) -> bool:
         """Whether *conn*'s GFS proved ``sealed_highlight_stream`` on
         /gfs/info.
@@ -2619,8 +2673,12 @@ class GfsConnectionService:
         conn: GfsConnection,
         name: str,
         cache: dict[str, bool],
+        *,
+        block: bool = False,
     ) -> bool:
         """Whether *conn*'s GFS proved capability *name* under a VALID signature.
+        *block*: the capability may be a non-empty object naming its limits
+        (v_97 ``channel_ring``) as well as ``true``.
 
         Answered from the RAM cache when warm, probed once on a cold miss, and suppressed for
         :data:`GFS_INFO_NEGATIVE_TTL_S` after an unreachable probe. Only a
@@ -2645,7 +2703,8 @@ class GfsConnectionService:
         if info is None:
             return False
         caps = self._verified_capabilities(conn, info)
-        if caps is None or caps.get(name) is not True:
+        value = None if caps is None else caps.get(name)
+        if value is not True and not (block and isinstance(value, dict) and value):
             return False
         cache[conn.id] = True
         return True
@@ -4030,6 +4089,20 @@ class GfsConnectionService:
         cached = self._space_media.get(conn.id)
         return cached[2] if cached is not None else None
 
+    async def space_media_pieces(self, conn: GfsConnection) -> bool:
+        """Whether *conn*'s GFS proved (signed ``space_media.pieces``, v_97)
+        that it keeps the 8 MiB pieces of a file larger than one blob — a
+        pieced file is uploaded only there."""
+        return await self.space_media_file_max(conn) > 0
+
+    async def space_media_file_max(self, conn: GfsConnection) -> int:
+        """The largest file in pieces *conn*'s GFS keeps (v_97: half its
+        signed ``space_max_bytes``), ``0`` when it keeps no pieces."""
+        if conn.id not in self._space_media:
+            await self.space_media_max_blob(conn)  # one probe on a cold miss
+        cached = self._space_media.get(conn.id)
+        return cached[4] if cached is not None else 0
+
     async def space_media_on_demand_wait(self, conn: GfsConnection) -> int | None:
         """How long *conn*'s GFS lets a ``wanted`` request wait (its signed
         ``space_media.on_demand.wait_s``, v_83), or ``None`` when it proved
@@ -4086,6 +4159,7 @@ class GfsConnectionService:
         *,
         upload_auth: str | None = None,
         decline_reason: str = "not_held",
+        piece_proof: str | None = None,
     ) -> int | None:
         """Answer a GFS's ``space_media_request`` (v_83): ``PUT
         /gfs/media/serve/{ticket}`` with *blob* (and, for a re-upload, the
@@ -4128,6 +4202,9 @@ class GfsConnectionService:
             headers["Content-Type"] = "application/octet-stream"
             if upload_auth:
                 headers[SPACE_MEDIA_AUTH_HEADER] = upload_auth
+            if piece_proof:
+                # v_97 — a piece (sm1p): the GFS checks it by its proof.
+                headers[PIECE_PROOF_HEADER] = piece_proof
             async with client.put(
                 base,
                 data=blob,
@@ -4172,6 +4249,7 @@ class GfsConnectionService:
         blob_id: str,
         blob: bytes,
         auth_header: str,
+        piece_proof: str | None = None,
     ) -> int | None:
         """``PUT /gfs/media/{blob_id}`` — the one scope-free path; the scope
         (a listed space, or a private space's opaque channel) rides only
@@ -4185,6 +4263,9 @@ class GfsConnectionService:
             SPACE_MEDIA_AUTH_HEADER: auth_header,
             "Content-Type": "application/octet-stream",
         }
+        if piece_proof:
+            # v_97 — a piece (sm1p): the GFS checks it by its proof.
+            headers[PIECE_PROOF_HEADER] = piece_proof
         try:
             async with self.anon_session(conn) as client:
                 if client is None:

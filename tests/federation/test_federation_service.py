@@ -33,6 +33,7 @@ from socialhome.domain.events import (
     PeerUnpaired,
 )
 from socialhome.domain.federation import (
+    DELIVERY_ERROR_DROPPED,
     DELIVERY_ERROR_HOST_HOP,
     DELIVERY_ERROR_MESH_DEFER_FULL,
     DELIVERY_ERROR_MESH_DEFERRED,
@@ -58,11 +59,15 @@ from socialhome.domain.media_chunking import (
     media_chunk_bytes,
 )
 from socialhome.domain.outbox import OutboxEntry
+from socialhome.domain.space_item import LEGACY_TWIN_FIELD, SealedItem
 from socialhome.federation import FederationService, routed_crypto
 from socialhome.federation import federation_service as federation_service_mod
 from socialhome.federation import media_framing as _mf
 from socialhome.federation.encoder import FederationEncoder
-from socialhome.federation.federation_service import UNPAIR_SEND_RACE_S
+from socialhome.federation.federation_service import (
+    UNPAIR_SEND_RACE_S,
+    sends_as_item,
+)
 from socialhome.federation.invite_bootstrap import RELAY_THROTTLE_COOLDOWN_S
 from socialhome.federation.media_envelope import (
     build_media_envelope as _build_media_envelope,
@@ -80,11 +85,13 @@ from socialhome.federation.media_https_backoff import (
     MediaHttpsBackoff,
     MediaPostResult,
 )
+from socialhome.federation.relay_pacer import RelayPacer
 from socialhome.federation.routed_envelope import SpaceRoutedHandler
 from socialhome.federation.transport import (
     FederationTransport,
     _TransportSendResult,
 )
+from socialhome.federation.web_address import check_web_receipt, web_receipt
 from socialhome.hardening import DEFAULT_JSON_MAX_BYTES
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
@@ -1845,6 +1852,66 @@ async def test_broadcast_to_space_members_filters_non_members():
 
 
 @pytest.mark.asyncio
+async def test_a_real_broadcast_splits_into_one_item_and_the_legacy_event():
+    """v_97 end to end through the REAL ``broadcast_to_space_members``: a
+    v_97 member gets the SPACE_ITEM, an older one the event, and the split's
+    own sends never split again (no recursion)."""
+    import os
+
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    new_inst, _ = _make_remote_instance(
+        km, peer_kp=generate_identity_keypair(), session_key=os.urandom(32)
+    )
+    old_inst, _ = _make_remote_instance(
+        km, peer_kp=generate_identity_keypair(), session_key=os.urandom(32)
+    )
+    await fed_repo.save_instance(new_inst)
+    await fed_repo.save_instance(old_inst)
+    await fed_repo.set_proto_version(new_inst.id, 97)
+    await fed_repo.set_proto_version(old_inst.id, 96)
+    fed_repo.add_space_member("sp", new_inst.id)
+    fed_repo.add_space_member("sp", old_inst.id)
+    mock_resp = AsyncMock()
+    mock_resp.status = 200
+    mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_resp.__aexit__ = AsyncMock(return_value=False)
+    mock_http = MagicMock()
+    mock_http.post = MagicMock(return_value=mock_resp)
+    svc, _ = _make_service(
+        federation_repo=fed_repo,
+        outbox_repo=InMemoryOutboxRepo(),
+        key_manager=km,
+        http_client=mock_http,
+    )
+    seals: list[bool] = []
+
+    async def seal(space_id, event_type, payload, *, whole_space):
+        seals.append(whole_space)
+        return SealedItem(space_id=space_id, epoch=1, item="ct")
+
+    svc.attach_item_sealer(seal)
+    real = FederationService.broadcast_to_space_members
+    sent: list[tuple] = []
+
+    async def spy(self, space_id, event_type, payload, **kw):
+        sent.append((event_type, sorted(kw.get("only_instances") or [])))
+        return await real(self, space_id, event_type, payload, **kw)
+
+    with patch.object(FederationService, "broadcast_to_space_members", spy):
+        result = await svc.broadcast_to_space_members(
+            "sp", FederationEventType.SPACE_TASK_CREATED, {"space_id": "sp"}
+        )
+    assert seals == [True]
+    assert sent == [
+        (FederationEventType.SPACE_TASK_CREATED, []),
+        (FederationEventType.SPACE_ITEM, [new_inst.id]),
+        (FederationEventType.SPACE_TASK_CREATED, [old_inst.id]),
+    ]
+    assert (result.attempted, result.succeeded) == (2, 2)
+
+
+@pytest.mark.asyncio
 async def test_broadcast_to_space_members_skips_banned():
     """Banned peers are excluded even if they are space members."""
     km = _make_kek_manager()
@@ -2794,6 +2861,13 @@ class _CaptureMediaTransport:
         self.json_envelopes.append(envelope_dict)
         return types.SimpleNamespace(ok=True, via="rtc", status_code=None, error=None)
 
+    async def wait_media_room(self, instance_id: str, *, timeout_s: float) -> bool:
+        self.waited = timeout_s
+        return self.media_ready and self.room
+
+    room = True
+    waited: float | None = None
+
 
 def _svc_with(own_kp, repo, km) -> FederationService:
     return FederationService(
@@ -2933,6 +3007,368 @@ async def test_send_media_chunk_uses_binary_when_peer_supports():
     assert "bytes_b64" not in meta
     assert meta["media_aead_suite"] == MEDIA_AEAD_SUITE_AESGCM_256
     assert meta["chunk_sha256"] == _b64url_encode(hashlib.sha256(raw).digest())
+
+
+_PIECE_META = {
+    "space_id": "sp",
+    "piece": {"blob": "a" * 64, "proof": "p"},
+    "chunk_index": 0,
+    "chunk_count": 1,
+    "final": True,
+}
+
+
+class _DirectTransport(_CaptureMediaTransport):
+    """Every leg of a direct exchange, recorded: the channel, the HTTPS
+    inbox (a paired URL or an announced web address) and the GFS relay."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.https: list[tuple[str, str | None]] = []
+        self.https_ok = True
+        self.relayed: list[str] = []
+        self.relay_ok = True
+        #: The receiving household's key: the inbox's receipt (I3).
+        self.prove: bytes | None = None
+        #: Relay answers in order before ``relay_ok`` (I4).
+        self.relay_answers: list[tuple[bool, int | None]] = []
+        #: A failed HTTPS answer's status (default 503).
+        self.https_fail_status: int | None = 503
+
+    async def send_media_https(
+        self, *, instance, header_dict, payload_bytes, web_address=None
+    ):
+        self.https.append((instance.remote_inbox_url, web_address))
+        receipt = None
+        if self.prove is not None:
+            receipt = web_receipt(self.prove, header_dict["msg_id"])
+        return MediaPostResult(
+            ok=self.https_ok,
+            status_code=200 if self.https_ok else self.https_fail_status,
+            receipt=receipt,
+        )
+
+    async def relay_media_ready(self, instance):
+        return True
+
+    async def send_media_relay(self, *, instance, header_dict, payload_bytes):
+        self.relayed.append(instance.id)
+        if self.relay_answers:
+            return self.relay_answers.pop(0)
+        return self.relay_ok, 202 if self.relay_ok else 503
+
+
+def _direct_pair(*, seat=False, channel=True):
+    p = _paired(peer_proto_version=OURS)
+    cap = _DirectTransport()
+    cap.media_ready = channel
+    p.svc_a.attach_transport(cap)
+    p.cap = cap
+    if seat:
+        p.repo_a._instances[p.b_id] = dataclasses.replace(
+            p.repo_a._instances[p.b_id],
+            source=InstanceSource.SPACE_SESSION,
+            remote_inbox_url="",
+            relay_via="https://gfs.example.org",
+        )
+    return p
+
+
+async def _direct_send(p, raw=b"sealed-piece" * 40, *, relay_wait_s=None):
+    return await p.svc_a.send_media_direct(
+        to_instance_id=p.b_id,
+        event_type=FederationEventType.SPACE_MEDIA_BLOB,
+        payload=_PIECE_META,
+        raw_chunk=raw,
+        space_id="sp",
+        timeout_s=7.0,
+        relay_wait_s=relay_wait_s,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_relay_chunk_is_waited_out_within_its_budget(monkeypatch):
+    """Fable round 3, I4: a GFS 429 on the relay leg of a direct exchange
+    is waited out in short steps within the chunk's budget — the piece is
+    not cut mid-way."""
+    monkeypatch.setattr(federation_service_mod, "RELAY_THROTTLE_RETRY_S", 0.01)
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.relay_answers = [(False, 429), (False, 429)]
+    assert await _direct_send(p, relay_wait_s=1.0) == "gfs_relay"
+    assert p.cap.relayed == [p.b_id] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_chunk_reserves_the_pacer_once(monkeypatch):
+    """Round-4 M7: the chunk's bytes are reserved once — its 429 retries
+    do not push every later chunk further back."""
+    monkeypatch.setattr(federation_service_mod, "RELAY_THROTTLE_RETRY_S", 0.01)
+    p = _direct_pair(seat=True, channel=False)
+    reserved: list[int] = []
+
+    class _CountingPacer(RelayPacer):
+        __slots__ = ()
+
+        def reserve(self, size: int, *, max_wait_s: float) -> float | None:
+            reserved.append(size)
+            return 0.0
+
+    p.svc_a._relay_pacer = _CountingPacer()
+    p.cap.relay_answers = [(False, 429), (False, 429)]
+    assert await _direct_send(p, relay_wait_s=1.0) == "gfs_relay"
+    assert p.cap.relayed == [p.b_id] * 3
+    assert len(reserved) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_relay_that_stays_throttled_gives_up_at_the_budget(monkeypatch):
+    monkeypatch.setattr(federation_service_mod, "RELAY_THROTTLE_RETRY_S", 0.01)
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.relay_ok = False
+    p.cap.relay_answers = [(False, 429)] * 1000
+    assert await _direct_send(p, relay_wait_s=0.05) is None
+    assert 1 < len(p.cap.relayed) < 1000
+    # Without a budget (the outbox's own sends) a 429 is answered at once.
+    q = _direct_pair(seat=True, channel=False)
+    q.cap.relay_answers = [(False, 429)]
+    assert await _direct_send(q) is None
+    assert q.cap.relayed == [q.b_id]
+
+
+@pytest.mark.asyncio
+async def test_the_relay_leg_is_paced_to_the_gfs_media_budget():
+    """The relay leg reserves its bytes first: a chunk that would wait
+    longer than its budget is not sent at all."""
+    p = _direct_pair(seat=True, channel=False)
+    p.svc_a._relay_pacer = RelayPacer(bytes_per_s=1024)
+    raw = b"x" * 4096
+    assert await _direct_send(p, raw=raw, relay_wait_s=0.5) == "gfs_relay"
+    assert await _direct_send(p, raw=raw, relay_wait_s=0.5) is None
+    assert p.cap.relayed == [p.b_id]
+
+
+ANNOUNCED = "https://b.example.org/federation/inbox/seat-b"
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_takes_the_link_first():
+    """Owner 2026-11-28 (decision B): (1) the direct WebRTC link — waiting
+    for room on its media channel — and nothing else when it takes it."""
+    p = _direct_pair()
+    assert await _direct_send(p) == "rtc"
+    assert p.cap.media is not None and p.cap.waited == 7.0
+    assert p.cap.https == [] and p.cap.relayed == [] and p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_then_a_paired_households_web_address():
+    """(2) no link: the paired household's own inbox URL, binary over HTTPS
+    — never a JSON chunk."""
+    p = _direct_pair(channel=False)
+    assert await _direct_send(p) == "https"
+    assert p.cap.https == [("http://peer.example.com/fed/inbox", None)]
+    assert p.cap.json_envelopes == [] and p.cap.relayed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_to_a_seat_takes_its_announced_address():
+    """(2) for a household met through a GFS: the web address it announced
+    for itself (decision C), before the relay."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = p.session
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "https"
+    assert p.cap.https == [("", ANNOUNCED)]
+    assert p.cap.relayed == [] and p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("prove", [None, b"k" * 32], ids=["no-receipt", "wrong-key"])
+async def test_an_announced_address_that_cannot_prove_the_household_is_refused(
+    prove,
+):
+    """Fable round 3, I3: any endpoint answering 2xx (a reflector, another
+    service) is not the household's — without a receipt under the pair's
+    session key the chunk goes over the relay, the address is refused for
+    that household, and nothing marks the household reachable."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = prove
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.cap.https == [("", ANNOUNCED)] and p.cap.relayed == [p.b_id]
+    assert p.b_id not in p.repo_a.reachable_calls
+    # Never POSTed there again — and not taken again when re-announced.
+    assert await _direct_send(p) == "gfs_relay"
+    assert len(p.cap.https) == 1
+    assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 405, 413])
+async def test_an_announced_address_that_refuses_the_body_is_refused(status):
+    """Round-4 M2: an endpoint that is not an inbox (another service the
+    announcement aimed us at) mostly answers 4xx, not 2xx — that proves
+    nothing either: the address is refused for the household like a 2xx
+    without a receipt, so it gets at most one POST a minute whatever it
+    answers, not one per backoff round."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.https_ok, p.cap.https_fail_status = False, status
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "gfs_relay"
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.cap.https == [("", ANNOUNCED)]
+    assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("status", [429, 500, 503, None])
+async def test_an_unproven_address_is_refused_on_any_answer_without_a_receipt(
+    status,
+):
+    """Round-5 I1: until an address has proven the household once, any
+    answer but a valid receipt refuses it — a third party answering 429 or
+    5xx would otherwise be POSTed again on every backoff round."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.https_ok, p.cap.https_fail_status = False, status
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.svc_a._web_addresses.get(p.b_id) is None
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.cap.https == [("", ANNOUNCED)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+@pytest.mark.parametrize("status", [429, 500, 503, None])
+async def test_a_proven_inbox_that_is_busy_or_down_keeps_its_address(status):
+    """Once its receipt checked, a busy (429) or down (5xx / no answer)
+    inbox is backed off, not refused."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = p.session
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "https"
+    p.cap.https_ok, p.cap.https_fail_status = False, status
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.svc_a._web_addresses.get(p.b_id) == ANNOUNCED
+    assert p.svc_a._web_addresses.proven(p.b_id, ANNOUNCED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_a_household_that_pairs_later_drops_its_announced_address():
+    """M3: the announced address is a seat's only — checked at use, so a
+    household that is paired by now takes its pairing's inbox URL."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = p.session
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    p.repo_a._instances[p.b_id] = dataclasses.replace(
+        p.repo_a._instances[p.b_id],
+        source=InstanceSource.MANUAL,
+        remote_inbox_url="http://peer.example.com/fed/inbox",
+    )
+    assert await _direct_send(p) == "https"
+    assert p.cap.https == [("http://peer.example.com/fed/inbox", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_to_a_seat_without_an_address_takes_the_relay():
+    """(3) no link and no web address: one binary frame through the GFS
+    relay (v_87) — never JSON."""
+    p = _direct_pair(seat=True, channel=False)
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.cap.https == [] and p.cap.relayed == [p.b_id]
+    assert p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_falls_from_a_dead_address_to_the_relay():
+    p = _direct_pair(seat=True, channel=False)
+    await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    p.cap.https_ok = False
+    assert await _direct_send(p)
+    assert p.cap.https == [("", ANNOUNCED)] and p.cap.relayed == [p.b_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_send_media_direct_reports_a_chunk_no_leg_took():
+    """Nothing took it (relay refused): ``False`` — the caller stops; no
+    JSON chunk is ever tried."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.relay_ok = False
+    assert not await _direct_send(p)
+    assert p.cap.json_envelopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_a_full_link_goes_on_to_the_next_leg():
+    p = _direct_pair()
+    p.cap.room = False
+    p.cap.media_returns = False
+    assert await _direct_send(p)
+    assert p.cap.https == [("http://peer.example.com/fed/inbox", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_a_web_address_is_kept_for_a_seat_only():
+    """Decision C: only a confirmed seat's own announcement is kept — a
+    paired household's address is its row's inbox URL, never replaced by
+    an announcement; a bad address is never kept."""
+    p = _direct_pair()
+    assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert not await p.svc_a.note_web_address("stranger", ANNOUNCED)
+    seat = _direct_pair(seat=True)
+    assert not await seat.svc_a.note_web_address(
+        seat.b_id, "https://10.0.0.2/federation/inbox/x"
+    )
+    assert not await seat.svc_a.note_web_address(seat.b_id, None)
+    assert await seat.svc_a.note_web_address(seat.b_id, ANNOUNCED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_our_web_address_goes_to_a_seat_only_and_only_a_public_https_one():
+    p = _direct_pair(seat=True)
+
+    async def _base():
+        return "https://a.example.org/federation/inbox"
+
+    assert await p.svc_a.own_web_address(p.b_id) is None  # no base wired
+    p.svc_a.attach_web_base(_base)
+    seat_inbox = p.repo_a._instances[p.b_id].local_inbox_id
+    assert (
+        await p.svc_a.own_web_address(p.b_id)
+        == f"https://a.example.org/federation/inbox/{seat_inbox}"
+    )
+    assert await p.svc_a.own_web_address("stranger") is None
+    paired = _direct_pair()
+    paired.svc_a.attach_web_base(_base)
+    assert await paired.svc_a.own_web_address(paired.b_id) is None
+
+    async def _lan():
+        return "http://192.168.1.5:8099/federation/inbox"
+
+    p.svc_a.attach_web_base(_lan)
+    assert await p.svc_a.own_web_address(p.b_id) is None
+
+    async def _idn():
+        return "https://bücher.example/federation/inbox"
+
+    p.svc_a.attach_web_base(_idn)
+    assert (
+        await p.svc_a.own_web_address(p.b_id)
+        == f"https://xn--bcher-kva.example/federation/inbox/{seat_inbox}"
+    )
 
 
 @pytest.mark.asyncio
@@ -6512,7 +6948,9 @@ class _CaptureHttpsMediaTransport(_CaptureMediaTransport):
         self.https_media: list[tuple[dict, bytes]] = []
         self.https_result = MediaPostResult(ok=True, status_code=200)
 
-    async def send_media_https(self, *, instance, header_dict, payload_bytes):
+    async def send_media_https(
+        self, *, instance, header_dict, payload_bytes, web_address=None
+    ):
         self.https_media.append((header_dict, payload_bytes))
         return self.https_result
 
@@ -6705,7 +7143,9 @@ async def test_https_frame_round_trips_through_the_inbox_pipeline():
     res = await p.svc_b.handle_inbound_media_https(
         p.inbox_id, _encode_media_body(header, sealed)
     )
-    assert res == {"status": "ok"}
+    assert res["status"] == "ok"
+    # I3: the answer proves the inbox holds the pair's key for this envelope.
+    assert check_web_receipt(p.session, header["msg_id"], res["web_receipt"])
     [event] = p.received
     assert event.event_type is FederationEventType.SPACE_MEDIA_BLOB
     assert event.media_bytes == raw
@@ -6859,7 +7299,11 @@ async def test_https_frame_from_a_banned_household_is_dropped():
     res = await p.svc_b.handle_inbound_media_https(
         p.inbox_id, _mf.encode_body(header, sealed)
     )
-    assert res == {"status": "ok"}  # the uniform answer, no ban oracle
+    # The uniform answer, no ban oracle: the same receipt every validated
+    # body gets (I3).
+    assert res["status"] == "ok" and set(res) == {"status", "web_receipt"}
+    msg_id = orjson.loads(header)["msg_id"]
+    assert check_web_receipt(p.session, msg_id, res["web_receipt"])
     assert p.received == []
 
 
@@ -7461,3 +7905,269 @@ async def test_peer_moment_look_high_keeps_the_farthest_look_since_our_start():
     svc.note_unpaired("peer-a")
     assert svc.peer_moment_look_high("peer-a") is None
     assert svc.peer_moment_look_hops("peer-a") is None
+
+
+# ── v_97: a mesh space's change as one space item ────────────────────────
+
+
+def test_only_a_person_change_the_same_for_everyone_goes_as_an_item():
+    E = FederationEventType
+    assert sends_as_item(E.SPACE_TASK_CREATED)
+    assert sends_as_item(E.SPACE_CHAT_MESSAGE_CREATED)
+    # A per-peer payload stays the event.
+    assert not sends_as_item(E.SPACE_TASK_CREATED, per_peer=lambda *a: None)
+    # Control never does (owner 2026-11-27): host statements stay on the
+    # per-household guaranteed path; neither do secrets or media.
+    for control in (
+        E.SPACE_MEMBER_BANNED,
+        E.SPACE_MEMBER_ROLE_CHANGED,
+        E.SPACE_DISSOLVED,
+        E.SPACE_CONFIG_CHANGED,
+        E.SPACE_MEMBER_JOINED,
+    ):
+        assert not sends_as_item(control)
+    assert not sends_as_item(E.SPACE_KEY_EXCHANGE_REKEY)
+    assert not sends_as_item(E.SPACE_MEDIA_BLOB)
+
+
+class _ItemFed:
+    """Just enough of FederationService for ``_broadcast_as_item``."""
+
+    _broadcast_as_item = FederationService._broadcast_as_item
+
+    def __init__(self, members, v97, sealed) -> None:
+        self._own_instance_id = "me"
+        self._members = members
+        self._v97 = v97
+        self.calls: list[tuple] = []
+
+        self.whole: list[bool] = []
+
+        async def seal(space_id, event_type, payload, *, whole_space):
+            self.whole.append(whole_space)
+            return sealed
+
+        self._item_sealer = seal
+
+        class _Repo:
+            async def list_member_instance_ids(_self, space_id):
+                return list(members)
+
+        self._federation_repo = _Repo()
+
+    async def space_member_supports(self, iid, *, min_version):
+        assert min_version == 97
+        return iid in self._v97
+
+    async def broadcast_to_space_members(self, space_id, event_type, payload, **kw):
+        self.calls.append((event_type, payload, kw))
+        ok = [DeliveryResult(instance_id=i, ok=True) for i in kw["only_instances"]]
+        return BroadcastResult(
+            attempted=len(ok), succeeded=len(ok), failed=0, results=tuple(ok)
+        )
+
+
+async def test_v97_members_get_one_item_and_older_ones_the_event():
+    sealed = SealedItem(space_id="sp", epoch=3, item="ct")
+    fed = _ItemFed(["me", "a97", "b96", "c97"], {"a97", "c97"}, sealed)
+    payload = {"space_id": "sp", "task_id": "t"}
+    result = await fed._broadcast_as_item(
+        "sp",
+        FederationEventType.SPACE_TASK_CREATED,
+        payload,
+        min_proto_version=None,
+        legacy_payload={"old": 1},
+        legacy_below=50,
+    )
+    (item_call, legacy_call) = fed.calls
+    assert item_call == (
+        FederationEventType.SPACE_ITEM,
+        sealed.wire(),
+        {"only_instances": ["a97", "c97"], "as_item": False},
+    )
+    assert fed.whole == [True]
+    assert legacy_call[0] is FederationEventType.SPACE_TASK_CREATED
+    assert legacy_call[1] == payload
+    assert legacy_call[2]["only_instances"] == ["b96"]
+    assert legacy_call[2]["legacy_payload"] == {"old": 1}
+    assert (result.attempted, result.succeeded) == (3, 3)
+
+
+@pytest.mark.security
+async def test_a_sealer_that_raises_never_falls_back_to_the_legacy_fan_out():
+    """Owner 2026-11-27: no legacy fan-out for GFS-space content — the
+    sealer handles its own failures (the author is told); a raise is a bug
+    that surfaces, never a send of the event to every household."""
+    fed = _ItemFed(["a97"], {"a97"}, None)
+
+    async def boom(*a, **kw):
+        raise ValueError("unserialisable payload")
+
+    fed._item_sealer = boom
+    with pytest.raises(ValueError):
+        await fed._broadcast_as_item(
+            "sp",
+            FederationEventType.SPACE_TASK_CREATED,
+            {},
+            min_proto_version=None,
+            legacy_payload=None,
+            legacy_below=None,
+        )
+    assert fed.calls == []
+
+
+@pytest.mark.security
+async def test_a_gfs_space_item_that_failed_goes_to_no_v97_household():
+    """The sealer could not seal or store it (its author was told): only the
+    members below v_97 get the event, as always — no v_97 household does."""
+    sealed = SealedItem(space_id="sp", epoch=0, item="", via_channel=True)
+    fed = await _gfs_broadcast(sealed)
+    ((event_type, _payload, kw),) = fed.calls
+    assert event_type is FederationEventType.SPACE_TASK_CREATED
+    assert kw["only_instances"] == ["b96"]
+
+
+async def test_without_a_seal_the_caller_sends_the_event_to_everyone():
+    fed = _ItemFed(["a97"], {"a97"}, None)
+    assert (
+        await fed._broadcast_as_item(
+            "sp",
+            FederationEventType.SPACE_TASK_CREATED,
+            {},
+            min_proto_version=None,
+            legacy_payload=None,
+            legacy_below=None,
+        )
+        is None
+    )
+    assert fed.calls == []
+
+
+async def _gfs_broadcast(sealed, *, only=None):
+    fed = _ItemFed(["me", "a97", "b96", "c97"], {"a97", "c97"}, sealed)
+    await fed._broadcast_as_item(
+        "sp",
+        FederationEventType.SPACE_TASK_CREATED,
+        {"space_id": "sp"},
+        min_proto_version=None,
+        legacy_payload=None,
+        legacy_below=None,
+        only_instances=only,
+        whole_space=only is None,
+    )
+    return fed
+
+
+async def test_a_gfs_space_item_rides_its_channel_and_only_old_members_get_the_event():
+    sealed = SealedItem(space_id="sp", epoch=3, item="ct", via_channel=True)
+    fed = await _gfs_broadcast(sealed)
+    ((event_type, _payload, kw),) = fed.calls
+    assert event_type is FederationEventType.SPACE_TASK_CREATED
+    assert kw["only_instances"] == ["b96"]
+
+
+async def test_in_the_legacy_window_every_member_also_gets_the_event():
+    sealed = SealedItem(
+        space_id="sp", epoch=3, item="ct", via_channel=True, legacy_window=True
+    )
+    fed = await _gfs_broadcast(sealed)
+    ((_t, _p, kw),) = fed.calls
+    assert kw["only_instances"] == ["a97", "b96", "c97"]
+
+
+async def test_in_the_legacy_window_a_v97_member_gets_the_items_id_to_dedupe():
+    """M10 — the event a v_97 member also gets in the window names the item
+    (so the receiver applies one of the two); a v_96 member's event is as
+    always, without the field."""
+    sealed = SealedItem(
+        space_id="sp",
+        epoch=3,
+        item="ct",
+        via_channel=True,
+        legacy_window=True,
+        item_id="ab" * 16,
+    )
+    fed = await _gfs_broadcast(sealed)
+    by_target = {tuple(kw["only_instances"]): payload for _t, payload, kw in fed.calls}
+    assert by_target[("b96",)] == {"space_id": "sp"}
+    assert by_target[("a97", "c97")] == {
+        "space_id": "sp",
+        LEGACY_TWIN_FIELD: "ab" * 16,
+    }
+
+
+async def test_mention_notes_go_to_v97_mentioned_households_only():
+    note = {"space_id": "sp", "epoch": 3, "item": "ct"}
+    sealed = SealedItem(
+        space_id="sp",
+        epoch=3,
+        item="ct",
+        via_channel=True,
+        notes=(("a97", note), ("b96", note)),
+    )
+    fed = await _gfs_broadcast(sealed)
+    notes = [c for c in fed.calls if c[0] is FederationEventType.SPACE_MENTION_NOTE]
+    assert notes == [
+        (
+            FederationEventType.SPACE_MENTION_NOTE,
+            note,
+            {"only_instances": ["a97"], "as_item": False},
+        )
+    ]
+
+
+async def test_a_narrowed_audience_is_never_the_whole_space():
+    fed = await _gfs_broadcast(
+        SealedItem(space_id="sp", epoch=3, item="ct"), only=["a97"]
+    )
+    assert fed.whole == [False]
+    ((event_type, _p, kw),) = fed.calls
+    assert event_type is FederationEventType.SPACE_ITEM
+    assert kw["only_instances"] == ["a97"]
+
+
+async def test_note_replay_id_takes_only_reserved_namespaces():
+    """A key an envelope ``msg_id`` could also be is refused outright."""
+    svc = object.__new__(FederationService)
+    with pytest.raises(ValueError):
+        await FederationService.note_replay_id(svc, "plain-uuid-like-id")
+
+
+@pytest.mark.asyncio
+async def test_n2_a_failed_ice_candidate_is_dropped_never_queued_or_held_against():
+    """N2: a trickled ICE candidate that does not go through at once is
+    dropped — no outbox row, and the paired household is NOT marked
+    unreachable (its red dot stays off for a lost candidate)."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _session_key = _make_remote_instance(km, peer_kp=generate_identity_keypair())
+    await fed_repo.save_instance(inst)
+    mock_http = MagicMock()
+    mock_http.post = MagicMock(side_effect=Exception("connection refused"))
+    svc, _ = _make_service(
+        federation_repo=fed_repo,
+        outbox_repo=outbox_repo,
+        key_manager=km,
+        http_client=mock_http,
+    )
+    result = await svc.send_event(
+        to_instance_id=inst.id,
+        event_type=FederationEventType.FEDERATION_RTC_ICE,
+        payload={"candidate": "c", "sdp_mid": "0"},
+    )
+    assert result.ok is False and result.error == DELIVERY_ERROR_DROPPED
+    assert inst.id not in fed_repo.unreachable_calls
+    assert outbox_repo.enqueued == []
+    # I7: nor an OFFER / ANSWER — the dialler aborts and dials again.
+    for et in (
+        FederationEventType.FEDERATION_RTC_OFFER,
+        FederationEventType.FEDERATION_RTC_ANSWER,
+    ):
+        result = await svc.send_event(
+            to_instance_id=inst.id,
+            event_type=et,
+            payload={"sdp": "v=0", "sdp_type": "offer"},
+        )
+        assert result.ok is False and result.error == DELIVERY_ERROR_DROPPED
+    assert outbox_repo.enqueued == []

@@ -68,10 +68,14 @@ gallery_service_key: AppKey = AppKey("gallery_service")
 #: and the fetcher (reader; ``GET /api/media/{name}`` fetch-on-view).
 space_media_gfs_uploader_key: AppKey = AppKey("space_media_gfs_uploader")
 space_media_gfs_fetcher_key: AppKey = AppKey("space_media_gfs_fetcher")
+#: v_97 — closes idle direct links with households met through a GFS.
+seat_link_reaper_key: AppKey = AppKey("seat_link_reaper")
 space_media_gfs_responder_key: AppKey = AppKey("space_media_gfs_responder")
 #: v_92 — asks the host (then a trusted helper) for a space file this member
 #: household misses (``GET /api/media/{name}`` miss, ``SPACE_MEDIA_WANTED``).
 space_media_wanted_key: AppKey = AppKey("space_media_wanted")
+#: v_92 — answers an inbound ``SPACE_MEDIA_WANTED`` (v_97: a piece too).
+space_media_wanted_provider_key: AppKey = AppKey("space_media_wanted_provider")
 gallery_repo_key: AppKey = AppKey("gallery_repo")
 gallery_on_this_day_service_key: AppKey = AppKey("gallery_on_this_day_service")
 gallery_favourites_service_key: AppKey = AppKey("gallery_favourites_service")
@@ -109,6 +113,7 @@ pairing_cancel_service_key: AppKey = AppKey("pairing_cancel_service")
 space_sync_service_key: AppKey = AppKey("space_sync_service")
 space_sync_receiver_key: AppKey = AppKey("space_sync_receiver")
 space_sync_scheduler_key: AppKey = AppKey("space_sync_scheduler")
+space_sync_resume_key: AppKey = AppKey("space_sync_resume")
 space_sync_status_key: AppKey = AppKey("space_sync_status")
 sync_page_service_key: AppKey = AppKey("sync_page_service")
 dm_history_provider_key: AppKey = AppKey("dm_history_provider")
@@ -177,6 +182,12 @@ gfs_connection_repo_key: AppKey = AppKey("gfs_connection_repo")
 #: The owner's choice of GFSs for a global space + the members' signed list.
 gfs_server_selection_service_key: AppKey = AppKey("gfs_server_selection_service")
 gfs_ws_supervisor_key: AppKey = AppKey("gfs_ws_supervisor")
+#: v_97 — the household side of the GFS channel ring (watch, cursors, fetch).
+channel_ring_client_key: AppKey = AppKey("channel_ring_client")
+#: v_97 — the durable queue of a GFS space's content items (migration 0158).
+space_item_outbox_key: AppKey = AppKey("space_item_outbox")
+#: v_97 — the space pin fan-out (its 15-minute keepalive).
+space_location_outbound_key: AppKey = AppKey("space_location_outbound")
 #: v_89 — this household's GFS mailboxes (one per GFS) and member directory.
 space_mailbox_service_key: AppKey = AppKey("space_mailbox_service")
 space_member_directory_key: AppKey = AppKey("space_member_directory")

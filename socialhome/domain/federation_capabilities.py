@@ -1669,7 +1669,32 @@ from __future__ import annotations
 #:   household gets no hop-4–5 copy and ignores ``moment_look_hops`` (its
 #:   upgrade resync asks for it once it reaches v_96). Not space-scoped. Labelled "Choose how far
 #:   your moments go".
-OURS: int = 96
+#: * **v_97** (2026-11-27) — **space items** (``docs/protocol/
+#:   space-items.md``, owner-approved design 2026-11-27): every content
+#:   change travels as one sealed, author-signed item (v2 inner,
+#:   ``space-item-author:v2:``; host statements — roster, bans, config,
+#:   keys — stay on the guaranteed per-household path by design),
+#:   received through one door (``SpaceItemDispatch``) that runs the same
+#:   gates and handler as the event it replaces. New event types
+#:   ``SPACE_ITEM`` (a mesh space's item to a member household) and
+#:   ``SPACE_MENTION_NOTE`` (the same item to a mentioned household). A GFS
+#:   space carries its items only on its channel (GFS capability
+#:   ``channel_ring``). An item stores the very rows its event stores (no
+#:   page suite bump); v_97 is a ``SYNC_RECORD_LINES`` entry because a GFS
+#:   space's streamed records now carry their files' descriptors.
+#:   **Fallback**: a member household below v_97 gets the legacy event
+#:   (``broadcast_to_space_members`` splits the audience) for one release
+#:   window; v_98 removes the legacy fan-out. Space-scoped. Labelled
+#:   "Space content travels as one space item". Same release (owner
+#:   2026-11-28): households met only through a GFS and seated together in
+#:   a shared space may open a direct WebRTC link on demand (its RTC
+#:   signalling as sealed events through the relay), used for single-reader
+#:   file fetches (``MIN_FOR_DIRECT_SEAT_LINK``); a v_96 seat keeps the GFS.
+#:   A file in pieces (> 8 MiB) may come over such a link piece by piece
+#:   (``MIN_FOR_DIRECT_PIECES``: a ``piece`` request on
+#:   ``SPACE_MEDIA_WANTED``, the sealed piece + its proof back as
+#:   ``SPACE_MEDIA_BLOB`` chunks); an older holder is not asked for one.
+OURS: int = 97
 
 
 class FederationCapability:
@@ -2417,6 +2442,21 @@ class FederationCapability:
     #: one per space per 10 min); an older one refuses the event at its
     #: peer-class step, so it gets nothing, as before.
     MIN_FOR_SESSION_SYNC_REFUSAL = 96
+    #: v_97 — space items: ``SPACE_ITEM`` / ``SPACE_MENTION_NOTE`` and the
+    #: v2 inner (``docs/protocol/space-items.md``). A member household at or
+    #: above it gets a content change as one item; one
+    #: below it the legacy event.
+    MIN_FOR_SPACE_ITEMS = 97
+    #: v_97 (owner 2026-11-28) — households met only through a GFS may
+    #: hold a direct WebRTC link (signalled through the GFS relay), used for
+    #: single-reader file fetches (``services/space_media_direct``).
+    MIN_FOR_DIRECT_SEAT_LINK = 97
+    #: v_97 (coordinator 2026-11-28, the owner's routing rule) — a holder
+    #: at or above it answers a ``piece`` request on ``SPACE_MEDIA_WANTED``
+    #: (one sealed piece of a file over 8 MiB + its proof, as
+    #: ``SPACE_MEDIA_BLOB`` chunks over the direct link). Below it the
+    #: requester takes the pieces from the GFS cache / v_83.
+    MIN_FOR_DIRECT_PIECES = 97
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
     # here. Capability exchange happens *after* pairing completes, so
@@ -2787,6 +2827,10 @@ CAPABILITY_FEATURES: list[tuple[int, str]] = [
         FederationCapability.MIN_FOR_MOMENT_REACH,
         "Choose how far your moments go",
     ),
+    (
+        FederationCapability.MIN_FOR_SPACE_ITEMS,
+        "Space content travels as one space item",
+    ),
 ]
 
 
@@ -2988,6 +3032,8 @@ CAPABILITY_FEATURE_KEYS: dict[str, str] = {
     "Follow spaces with one seat on every path": "subscriber_seats",
     # MIN_FOR_MOMENT_REACH
     "Choose how far your moments go": "moment_reach",
+    # MIN_FOR_SPACE_ITEMS
+    "Space content travels as one space item": "space_items",
 }
 
 
@@ -3124,6 +3170,10 @@ SPACE_SCOPED_MIN_VERSIONS: frozenset[int] = frozenset(
         # so it refuses followers' relayed comments and reactions; its people
         # cannot follow.
         FederationCapability.MIN_FOR_SUBSCRIBER_SEATS,
+        # A behind member household gets every change of the space as the
+        # legacy event, one release window long; it cannot read a GFS
+        # space's items on its channel.
+        FederationCapability.MIN_FOR_SPACE_ITEMS,
     }
 )
 

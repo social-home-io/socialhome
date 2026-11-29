@@ -907,8 +907,10 @@ This is plaintext the GFS stores. What bounds it:
 3. **Bounded.** Kept 30 days, one row per (author, moment), only while
    someone follows that author there, ≤ 1 000 per author; pushed only to a
    household that follows the author, only what it could have missed.
-4. **Households met via the GFS still never talk directly.** The
-   certificate travels author → GFS → follower like every public delete.
+4. **The certificate travels author → GFS → follower** like every
+   public delete. Following an author's moments seats nobody in a shared
+   space, so it opens no direct link (see "Households met through a GFS
+   may connect directly", owner-approved 2026-11-28).
 
 ### Sign-off: "delete removes saved copies" is best effort (v_66)
 
@@ -1022,8 +1024,10 @@ What the GFS learns, and what it doesn't:
    household only; `from_instance` is F, which the GFS authenticated and A
    learns from the signed reaction anyway. The GFS tells F nothing back —
    not whether A was online, reached on another node or queued.
-3. **Households met through the GFS still never talk directly.** F posts to
-   the GFS the moment came on and nowhere else; A answers nothing.
+3. **F posts to the GFS the moment came on and nowhere else; A answers
+   nothing.** A moment reaction seats nobody in a shared space, so it opens
+   no direct link (see "Households met through a GFS may connect directly",
+   owner-approved 2026-11-28).
 4. **The author decides on the signed reaction alone** — the same checks as
    a routed reaction, plus: the household the GFS authenticated is the
    reactor's own, and the moment is public. The GFS can withhold or delay a
@@ -1205,7 +1209,8 @@ receives none of the member-only data (zones, location, chat, proposals,
 sync pages) the existing role checks keep from it; the GFS reads nothing it
 relays and still cannot forge an item; the follower set it sees is the
 channel's seats (the channel carries no space id on the wire); households
-met through a GFS still never talk directly; non-member households on the
+met through a GFS connect directly only as the 2026-11-28 sign-off below
+allows (seated together in a shared space); non-member households on the
 mesh still see only `SPACE_ROUTED` ciphertext. Anything that lets a
 follower write more, or read member-only data, is a §2-principle change
 needing a new sign-off.
@@ -1244,6 +1249,64 @@ report naming the channel id — the owner mints an unrelated channel at its
 next authority rotation or heal, so a drop is undone at once unless the GFS
 kept a per-channel registrant identity it deliberately doesn't keep, and
 every report would leave the GFS a stored channel ↔ space link.
+
+### Sign-off: space items on the channel ring (v_97, owner-approved 2026-11-27)
+
+**Owner-approved 2026-11-27** (design `channel-items-design`: sign-offs 1–4
+with Q1–Q8, sign-offs 5–7 with F1–F8). Since v_97 every space change is one
+sealed space item ([`protocol/space-items.md`](./protocol/space-items.md)):
+a GFS space carries all of them on its opaque channel, and each channel
+keeps a ring at the GFS from which households pull what they missed. What
+that concedes, exactly:
+
+1. **A location pin rides the channel too** — as ciphertext under the space
+   content key, padded like every item, never readable by the GFS. The GFS
+   sees that an `ephemeral` item went by (a 15-minute ring class), which a
+   location pin and its 15-minute keepalive are. "People's locations are
+   never shared by design" still holds: the pin goes only to the space's
+   members (followers included, as members), as before; the GFS gains no
+   location, only the item's size bucket and timing.
+2. **Joining a GFS space needs a GFS registration.** A household must be
+   registered on at least one of the space's listed GFSs before it joins
+   (consent up front in the join dialog: "Connect and join" / "Ask an
+   admin" / "Cancel" — Cancel sends nothing). This replaces "a member can
+   decline to connect to the GFS" for GFS spaces; mesh spaces need no GFS.
+3. **The owner takes a channel seat** in a GFS space, like every member
+   (until v_97 it only published). The GFS learns one more seated household
+   for the channel — the owner's — which it could already link by IP and
+   timing (sign-off "members know who follows", item 3).
+4. **The ring class and the 2 KiB bucket are visible to the GFS.** A
+   publish says `durable` or `ephemeral`, and the smallest buckets are now
+   1 KiB and 2 KiB, so the GFS learns which items are short-lived and that
+   small items are small. It learns no item type and no content.
+5. **The GFS learns who is watching, and when households fetch.** A
+   household tells the GFS which channels it is watching (a person has the
+   space open, plus 2 minutes) and fetches from the ring when a space is
+   opened. The GFS therefore learns, per seated household and channel,
+   viewing periods and fetch times — not which person, and still not which
+   space the channel is. The host's household always watches.
+6. **A mention note reveals its timing.** An item that mentions people in
+   another household also goes to that household's mailbox at once
+   (`SPACE_MENTION_NOTE`, the item's ciphertext): the GFS sees a mailbox
+   envelope at the moment of a channel publish, so it can link "this channel
+   item mentioned someone behind this mailbox". It never sees who or what.
+7. **The ring keeps ciphertext for up to 24 h** (15 min for ephemeral
+   items), one copy per channel (not per seat), bounded per channel and per
+   server (8 GiB). The owner signed off 64 MiB / 32 768 items per channel;
+   the later owner instruction to size every limit for an active
+   10 000-seat space (2026-11-27) raised the shipped defaults to 256 MiB /
+   131 072 items per channel (`ChannelRingConfig`; still 24 h at most,
+   oldest dropped first) — flagged for a fresh sign-off in the PR. Until v_97 a GFS queued a copy per
+   offline seat for 24 h; it now keeps one per channel for everyone.
+
+What does not change: the GFS reads nothing it relays and cannot forge an
+item (author signature + writer cert inside the ciphertext, or the space
+authority signature for a removal); host statements never ride the
+channel — they stay on the per-household guaranteed path; the channel
+carries no space id;
+non-member households on the mesh still see only `SPACE_ROUTED`
+ciphertext; no delivery depends on a role. Anything that lets the GFS read
+an item, keep it longer, or link a channel to a space is a new §2 change.
 
 ### Mailbox tickets hide a household among its epoch's households
 
@@ -1604,3 +1667,94 @@ pattern is gone.
 - §11 (instance pairing) — for the no-third-party-trust posture
 - §24.11 (inbound validation pipeline) — for "fail closed on crypto"
 - §25.8 / §25.8.21 (post-quantum migration + encryption-first)
+
+### Sign-off: households met through a GFS may connect directly (owner-approved 2026-11-28)
+
+**PRINCIPLE CHANGE.** Until 2026-11-28 households that met only through a
+GFS (a seat from an invite link or the space directory,
+`InstanceSource.SPACE_SESSION`) never talked directly: every byte between
+them went through the GFS relay, and neither learned the other's IP
+address. The owner changed that for feature parity with paired households:
+
+- **Standard behaviour, no setting.** Two households seated together in a
+  shared space — members, moderators, admins, the owner and followers
+  alike — may open a direct WebRTC link (the federation PeerConnection,
+  `fed-v1` + `fed-media-v1`). **Both see each other's IP address** (and
+  whatever TURN relays, if a TURN server is configured).
+- **Signalling through the GFS, sealed.** The offer, answer and ICE
+  candidates are ordinary federation events (`FEDERATION_RTC_*`), signed and
+  encrypted under the pair's session keys and carried by the GFS relay like
+  any other event between the two. The GFS sees that two of its households
+  exchanged a few envelopes — what it already sees of their traffic — and
+  never the SDP, the candidates or the addresses inside.
+- **Who may link to whom.** Each side takes the signalling only from a
+  household at v_97 that holds a live seat in a space a local person is
+  seated in (`shares_a_seated_space`); anything else is dropped with an INFO
+  line. No shared seat (a moment follower, a household that left or was
+  removed), no link. A link is opened on demand only (never by an ordinary
+  send), closed again when idle for 10 minutes, and at most 8 such links
+  are kept. Any shared seat qualifies — not only the acting hosts (owner
+  2026-11-28, review A8): a household seated with us in a shared space may
+  open one, within those caps.
+- **Members may learn who fetched a file from them** (owner 2026-11-28,
+  review A7: "it's fine to trust people inside the space as long as
+  outside is hidden"). A view the GFS cache missed asks the acting hosts
+  first, then the household that delivered the item — so that household
+  can learn which household opened its file, and its IP. Nobody outside
+  the space learns either.
+- **What it carries.** Anything a paired link does: once up, events
+  between the two ride it before the relay. Its first use is the owner's
+  media routing (2026-11-28): a file only one reader wants (a catch-up, a
+  newcomer's gallery, a file the GFS cache let go, the host archive's scan)
+  is fetched directly from a household that holds it (`SPACE_MEDIA_WANTED`
+  over the link, the bytes on `fed-media-v1`), never re-uploaded into the
+  GFS cache for one reader. New content many households read still goes
+  through the GFS cache once.
+- **Members of a shared space may learn each other's web address**
+  (owner 2026-11-28, an extension of this sign-off). A direct exchange
+  goes WebRTC → the other household's own web address (HTTPS) → the GFS
+  relay (in a mesh space: the mesh route). So a household met through a
+  GFS announces its federation inbox address inside the sealed, signed
+  request it sends a holder (`SPACE_MEDIA_WANTED` `web_address`); the
+  holder POSTs the answer's binary frames there. The rules
+  (`federation/web_address.py`, a test for each): only the address that
+  household announced for itself, kept for it alone, in memory for an hour,
+  never relayed; `https://` only, a public name or a public IP literal, an
+  inbox path, at most 512 characters; every connection resolves the name
+  again and refuses it if ANY answer is private, loopback, link-local,
+  CGNAT, multicast, reserved or unspecified (IPv4-mapped / NAT64 / 6to4 /
+  Teredo included), so DNS rebinding and redirects onto internal names
+  fail; the host must be plain ASCII in the form the client connects to,
+  and the socket factory refuses any non-public address at connect time
+  (IP literals included); at most one same-host redirect; the inbox timeout
+  and body cap; a household may move its address at most once a minute; at
+  most 1 024 kept. **The address must prove it is the household's:** the
+  inbox answers each binary body with a MAC over the envelope's id under
+  the pair's session key (`web_receipt`). An address that has not proven
+  itself yet is refused for that household on any other answer; a proven
+  one on a 2xx without it or a 4xx other than 429. Its media then takes
+  the relay — one POST that proved nothing per household per minute
+  (plus the few already in flight when it answers), so no household can aim another's media at a third party. Only
+  port 443 or an unprivileged one (≥ 1024) is taken, with no query. A
+  household on a LAN or `http://` address announces
+  nothing (its answers take the relay). What the holder learns is the
+  address it would learn from a WebRTC link anyway.
+- **An operator may turn WebRTC off** (`[federation] webrtc = false`, owner
+  2026-11-28): for a network that blocks it. Every direct exchange then
+  takes the web address or the relay (the household still announces and
+  uses web addresses — only the link is off).
+- **Abuse bounds.** A household can make us open at most one
+  PeerConnection; a re-dial after a closed link is accepted once per
+  backoff floor, and an OFFER replaces a live link at most once per floor;
+  the holder's direct upload budget (owner 2026-11-28: its
+  `direct_upload_bytes_per_s`, default 6 MiB/s, over a 10-minute window,
+  one requester at most half; a requested piece paid for before any work,
+  and at most 16 misses per requester per window) bounds what one
+  household can pull; the file gate decides what a holder may ship at all.
+
+What does not change: the GFS still reads nothing it relays; a household
+that met another only through moments, or that holds no seat in a shared
+space, still never connects directly; non-member households on the mesh
+still see only `SPACE_ROUTED` ciphertext; people's locations still leave a
+household only under the per-pair switches (a direct link carries no
+location by itself).

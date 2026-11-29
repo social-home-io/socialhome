@@ -1159,7 +1159,7 @@ acts on bound inside the author signature:
 | `post_delete` | generic (`space_item_author`) | `write` | the post's author only | `posts` access level |
 | `comment` | generic | `comment` (`write` implies it) | anyone whose cert binds them; id owner-bound to them | live writer seat on the origin, or a follower seat while `allow_subscriber_comment` is on |
 | `comment_edit` | generic — full snapshot | `comment` | the comment's author only | as for `comment` (own row) |
-| `comment_delete` | generic | `comment` (a follower's `reader` cert carries it whatever the switches, v_96) | the comment's author only | the author's live seat of any role — a follower's too, whatever `allow_subscriber_comment` says (owner decision F6, v_96) |
+| `comment_delete` | generic | `comment` (a follower's `reader` cert carries it only while `allow_subscriber_comment` is on — owner 2026-11-28, replacing F6) | the comment's author only | the author's live writer seat, or a follower seat while `allow_subscriber_comment` is on (owner 2026-11-28) |
 | `reaction_add` / `reaction_remove` | generic | `comment` | the reactor | live writer seat, or a follower seat while `allow_subscriber_react` is on |
 | `author_profile` (v_60) | generic — the profile in the signed `content` | `comment` | the author, about themself only (`item_target == post_id == author_user_id`) | — (kept, never a seat; see [Author profiles for followers](#author-profiles-for-followers-v_60)) |
 
@@ -1924,6 +1924,33 @@ under the server-wide cap).
 6. **The owner replaces a channel another key holder moved past it**
    (self-heal above).
 
+### The channel ring (GFS capability `channel_ring`, v_97)
+
+The channel carries a space's **content** only; control (bans, roles,
+dissolve, config, roster, keys) stays on the per-household guaranteed path
+— see [two kinds of space, two kinds of message](./space-items.md#two-kinds-of-space-two-kinds-of-message-owner-approved-2026-11-27).
+
+A GFS that lists `channel_ring` in its signed `/gfs/info` block keeps one
+ring of recent items per channel (64 MiB / 32 768 items / 24 h, 15 min for
+`ephemeral` items, 8 GiB per server with fair eviction; GFS migration 0034
+adds `gfs_channel_ring` and `head_seq` / `ring_id` / `ring_bytes` on
+`gfs_channels`). A household socket that says `channel_ring` in its hello
+gets live items only for the channels it **watches** (`channel_watch`), a
+`channel_heads` ping every 15 minutes when something moved, and pulls the
+rest with
+`channel_fetch` (pages ≤ 500 items / 4 MiB; `channel_gap` when its cursor is
+no longer in the ring). Every watch and fetch needs a live seat on the
+channel at an open epoch — the same seat check as a push. A socket without
+`channel_ring` keeps the v_96 push-everything behaviour and its offline
+copies during the release window. The full protocol, the household side and
+the cost math are in [space items](./space-items.md).
+
+**GFS spaces.** Since v_97 a space with a channel (a global space, a private
+space with `private_gfs` ON) carries every item only on the channel; the
+owner takes a seat too, and joining needs a GFS registration on one of the
+listed servers (a consent dialog). A global space cannot become public while
+households reachable only through a GFS remain (`409 GLOBAL_GFS_MEMBERS`).
+
 ### Owner-chosen channel servers (v_57)
 
 **The owner picks.** A private space with `private_gfs` ON lives on the
@@ -2334,7 +2361,37 @@ blob_id = lowercase hex of SHA-256( b"sm1|" + scope_kind + b"|" + scope_id + b"|
 
 (`domain/gfs_space_media.space_media_address`; a scope id never contains
 `|`, so the input parses one way only; test vectors in
-`tests/domain/test_gfs_space_media.py`). The GFS recomputes it on upload from
+`tests/domain/test_gfs_space_media.py`).
+
+**Pieces of a larger file (address suite `sm1p`, v_97).** A file over one
+blob (8 MiB, up to the 200 MiB upload cap) is split by its household into
+fixed 8 MiB pieces, each sealed as its own blob. Its address is derived,
+never hashed from the piece:
+
+```
+file_addr  = SHA-256( b"sm1p|" + scope_kind + b"|" + scope_id + b"|" + h_0 ‖ … ‖ h_{N-1} )   (h_i = SHA-256(ciphertext of piece i), raw 32 bytes)
+piece_addr = SHA-256( b"sm1p|piece|" + file_addr + b"|" + decimal(i) )
+```
+
+An upload (and an on-demand serve, below) of piece *i* carries a
+**piece proof** in `X-SH-Space-Media-Piece`: base64url canonical JSON
+`{"manifest": [h_0 … h_{N-1}], "index": i}` (2 ≤ N ≤ 25, each a lowercase
+SHA-256 hex, `0 ≤ i < N`, ≤ 8 KiB; anything else `400` before any body
+is read). The GFS checks `SHA-256(body) == h_i`, the manifest → `file_addr`
+→ the asked `piece_addr` (`domain/gfs_space_media.check_piece`), else
+`422 blob_id_mismatch` — so, as for `sm1`, no other bytes can ever sit at a
+real piece address: a forged manifest only derives another file's
+addresses, and a valid piece replayed under another manifest lands at
+another address nobody's item names. The proof is unsigned (it proves
+itself); the claim says `addr_suite: "sm1p"` (signed), and an `sm1` claim
+is always checked as a content address, whatever header rides along. An
+unknown address suite is refused (`UnsupportedSpaceMediaAddrSuite`); `sm1p`
+is never a content address (`space_media_address` refuses it). A GFS
+advertises `"pieces": true` in its signed `space_media` block only when a
+whole piece fits its blob cap; a household sends pieces only there. One
+file takes at most half of a scope's `space_max_bytes`: the GFS adds up
+the stored pieces its manifest names and refuses a piece past it
+(`413 file_over_share`). The GFS recomputes it on upload from
 the claim's scope and refuses a mismatch (`422 blob_id_mismatch`); a reader
 checks it with the scope id it knows. **Why:** with a bare content hash, a
 follower who saw a blob's address (it rides in the item, before the
@@ -2364,6 +2421,7 @@ the routes below, the capability, the sweep and the admin counts.
 | Method | Path | |
 |---|---|---|
 | `PUT` | `/gfs/media/{blob_id}` | One encrypted blob, the raw body, for the scope the signed claim names — a space's opaque channel (`channel_id` = 32 hex; the only scope since v_96). The scope never rides in the URL (security review F3: a channel id must not land in an access log or a proxy). `blob_id` = the scope-bound address of the body (above; `422 blob_id_mismatch` otherwise), size = a padded bucket + 28 bytes (`moment_public_media.PAD_BUCKETS`, ≤ 8 MiB + overhead). `201 {stored: true}`; the scope's retry is `200 {stored: false, status: "already_stored"}`, never an error. **`already_stored` does not extend the blob's expiry** (it keeps the expiry of the scope's first upload): a household must not assume a fresh TTL from it. `503 space_media_disabled` while the operator has the cache off. |
+| `PUT` (piece) | `/gfs/media/{blob_id}` | v_97 — the same route for a piece of a larger file: the claim's `addr_suite` is `sm1p` and the `X-SH-Space-Media-Piece` proof places the body at `blob_id` (above). |
 | `GET` | `/gfs/media/{blob_id}` | Anyone, no credentials: the ciphertext, `application/octet-stream`, `nosniff`, `Access-Control-Allow-Origin: *`, `Cache-Control: public, max-age=3600, immutable`; `404` with `no-store` for unknown, expired, evicted or a banned space's blob. |
 | `POST` | `/gfs/media/{blob_id}/delete` | The scope's seed holder deletes one of the scope's blobs: `{scope, scope_id, ts, sig, sig_suite}` (the signature covers scope, scope id, blob and `ts`); `{deleted}` (`false` for another scope's blob). Taken once: an exact replay is the uniform 403. |
 
@@ -2613,6 +2671,15 @@ the moment media store), `routes/space_media.py`, the reused checks in
 
 ### Space media on demand (v_83)
 
+**Pieces (v_97).** A holder asked for a piece of a larger file (the hint
+names `filename#i/N`) answers `PUT /gfs/media/serve/{ticket}` with that
+piece and its `X-SH-Space-Media-Piece` proof; the GFS verifies the body
+against it exactly as an upload (`verify` → `check_piece`) before a reader
+gets the last byte, and stores it under the holder's `sm1p` upload
+authorization in `cache` mode. A malformed proof is `422 bad_piece_proof`
+before any body is read; without a proof the body is checked as an `sm1`
+content address.
+
 **Purpose.** The cache keeps a blob for its TTL at most and evicts the least
 recently fetched first; after that every reader missed it for good. Now a
 reader that misses a blob **when a person views it** asks the GFS, and the
@@ -2676,8 +2743,10 @@ for another node's re-upload share one poll of the shared cache, which ends
 as soon as that node's claim ends. And a hint sealed more than 600 s ago is refused (`bad_hint`), which
 bounds replay. It sends only a file that a **live** row of the space shows
 (`MediaReferenceRepo.live_in_space`: a post, comment, listing, event, page
-or album item not deleted — never one only a moderation queue or an edit history
-still names), so a deleted item's picture never comes back.
+or album item not deleted — a live page with its version history and open
+conflict sides (v_97: its members see them) — never one only a moderation
+queue or a closed snapshot still names, never a deleted page's), so a
+deleted item's picture never comes back.
 
 **Hints.** A session keeps up to 4 distinct reader hints (the opener's
 first, then those of readers who joined). On `bad_hint` the GFS retries the

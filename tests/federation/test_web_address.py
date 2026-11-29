@@ -1,0 +1,473 @@
+"""A household's web address announced to a household met through a GFS
+(owner 2026-11-28, decision C) — every SSRF guard has a test here."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+
+import pytest
+
+from socialhome.federation import web_address as mod
+from socialhome.federation.web_address import (
+    RECEIPT_SUITE_HMAC_SHA256,
+    SUPPORTED_RECEIPT_SUITES,
+    PublicOnlyResolver,
+    UnsupportedReceiptSuite,
+    WebAddresses,
+    check_web_address,
+    check_web_receipt,
+    is_public_ip,
+    parse_web_receipt,
+    web_receipt,
+)
+from socialhome.peer_url import InvalidPeerUrlError
+
+pytestmark = pytest.mark.security
+
+GOOD = "https://home.example.org/federation/inbox/abc123"
+
+
+def test_a_public_https_address_is_taken():
+    assert check_web_address(GOOD) == GOOD
+    assert check_web_address("https://93.184.216.34/federation/inbox/x")
+
+
+@pytest.mark.parametrize("port", [443, 1024, 8443, 65535])
+def test_the_https_port_or_an_unprivileged_one_is_taken(port):
+    url = f"https://home.example.org:{port}/federation/inbox/x"
+    assert check_web_address(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://home.example.org/federation/inbox/x",  # not https
+        "ftp://home.example.org/x",
+        "https://user:pw@home.example.org/x",  # credentials
+        "https://home.example.org",  # no inbox path
+        "https://home.example.org/",
+        "https://localhost/federation/inbox/x",
+        "https://127.0.0.1/federation/inbox/x",
+        "https://10.0.0.5/federation/inbox/x",
+        "https://192.168.1.2/federation/inbox/x",
+        "https://169.254.169.254/latest/meta-data",  # link-local (cloud metadata)
+        "https://[::1]/federation/inbox/x",
+        "https://[fe80::1]/federation/inbox/x",
+        "https://[::ffff:127.0.0.1]/federation/inbox/x",  # v4-mapped loopback
+        "https://224.0.0.1/federation/inbox/x",  # multicast
+        "https://240.0.0.1/federation/inbox/x",  # reserved
+        "https://0.0.0.0/federation/inbox/x",  # unspecified
+        "https://100.64.0.1/federation/inbox/x",  # shared address space (CGNAT)
+        "https://home.local/federation/inbox/x",  # mDNS: a LAN name
+        "https://router/federation/inbox/x",  # a single-label name
+        "https://home.example.org/x\n",  # control characters
+        "https://home.example.org/" + "a" * 600,  # too long
+        # Round-4 M3: a well-known service port (SMTP, SSH, Redis on a
+        # privileged one…) is never an inbox; neither is a fragment.
+        "https://home.example.org:25/federation/inbox/x",
+        "https://home.example.org:22/federation/inbox/x",
+        "https://home.example.org:80/federation/inbox/x",
+        "https://home.example.org:1023/federation/inbox/x",
+        "https://home.example.org/federation/inbox/x#frag",
+        "https://home.example.org/federation/inbox/x#",
+        # Round-5 M-c: no query, no dot segments.
+        "https://home.example.org/federation/inbox/x?a=b",
+        "https://home.example.org/x/../../admin",
+        "https://home.example.org/federation/./inbox/x",
+        # Round-5 re-review M5: dot segments in the form the client sends.
+        "https://home.example.org/x/%2e%2e/%2E%2e/admin",
+        "https://home.example.org/a/%2e/b/inbox",
+        # Round-5 M-d: deprecated IPv6 site-local.
+        "https://[fec0::1]/federation/inbox/x",
+        "",
+        None,
+        42,
+    ],
+)
+def test_anything_else_is_refused(url):
+    with pytest.raises(InvalidPeerUrlError):
+        check_web_address(url)
+
+
+@pytest.mark.parametrize(
+    ("ip", "public"),
+    [
+        ("93.184.216.34", True),
+        ("2606:2800:220:1:248:1893:25c8:1946", True),
+        ("127.0.0.1", False),
+        ("10.1.2.3", False),
+        ("172.16.0.1", False),
+        ("192.168.0.1", False),
+        ("169.254.1.1", False),
+        ("100.64.1.1", False),
+        ("224.0.0.251", False),
+        ("255.255.255.255", False),
+        ("0.0.0.0", False),
+        ("::1", False),
+        ("fc00::1", False),
+        ("fe80::1", False),
+        ("ff02::1", False),
+        ("::ffff:10.0.0.1", False),
+        ("64:ff9b::7f00:1", False),  # NAT64 of 127.0.0.1
+        ("not-an-ip", False),
+    ],
+)
+def test_is_public_ip(ip, public):
+    assert is_public_ip(ip) is public
+
+
+class _Inner:
+    def __init__(self, hosts):
+        self.hosts = hosts
+        self.closed = False
+
+    async def resolve(self, host, port=0, family=socket.AF_INET):
+        return [
+            {
+                "hostname": host,
+                "host": h,
+                "port": port,
+                "family": socket.AF_INET,
+                "proto": 0,
+                "flags": 0,
+            }
+            for h in self.hosts
+        ]
+
+    async def close(self):
+        self.closed = True
+
+
+async def test_the_resolver_hands_out_public_addresses_only():
+    resolver = PublicOnlyResolver(_Inner(["93.184.216.34"]))
+    got = await resolver.resolve("home.example.org", 443)
+    assert [r["host"] for r in got] == ["93.184.216.34"]
+
+
+@pytest.mark.parametrize(
+    "hosts",
+    [["10.0.0.1"], ["93.184.216.34", "127.0.0.1"], ["169.254.169.254"], []],
+)
+async def test_the_resolver_refuses_a_name_with_any_private_answer(hosts):
+    """DNS rebinding: a name that answers with ANY private, loopback,
+    link-local, multicast or reserved address is refused whole — at every
+    connection (redirects included), not only when it was announced."""
+    with pytest.raises(OSError):
+        await PublicOnlyResolver(_Inner(hosts)).resolve("evil.example", 443)
+
+
+async def test_the_resolver_closes_its_inner_resolver():
+    inner = _Inner(["93.184.216.34"])
+    await PublicOnlyResolver(inner).close()
+    assert inner.closed
+
+
+# ── The store: only what that household announced, bounded, rate-limited ──
+
+
+def test_an_announced_address_is_kept_for_that_household_only():
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    assert store.note("seat-a", GOOD)
+    assert store.get("seat-a") == GOOD
+    assert store.get("seat-b") is None
+
+
+def test_a_bad_address_is_never_kept():
+    store = WebAddresses(clock=lambda: 0.0)
+    assert not store.note("seat-a", "https://127.0.0.1/federation/inbox/x")
+    assert store.get("seat-a") is None
+
+
+def test_an_address_expires():
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    store.note("seat-a", GOOD)
+    now[0] += mod.WEB_ADDRESS_TTL_S + 1
+    assert store.get("seat-a") is None
+
+
+def test_a_household_changes_its_address_at_most_once_a_minute():
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", GOOD)
+    assert not store.note("seat-a", other)  # too soon
+    assert store.get("seat-a") == GOOD
+    # The same address again only refreshes its lifetime.
+    now[0] += 10
+    assert store.note("seat-a", GOOD)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    assert store.get("seat-a") == other
+
+
+def test_the_store_is_bounded(monkeypatch):
+    monkeypatch.setattr(mod, "MAX_WEB_ADDRESSES", 2)
+    store = WebAddresses(clock=lambda: 0.0)
+    for name in ("a", "b", "c"):
+        store.note(name, GOOD)
+    assert store.get("a") is None
+    assert store.get("c") == GOOD
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Unicode that yarl / IDNA normalise into an IP literal: aiohttp then
+        # skips the resolver, so the check must see the normalised host.
+        "https://１２７.0.0.1/federation/inbox/x",  # full-width digits
+        "https://①②⑦.0.0.1/federation/inbox/x",  # circled digits
+        "https://127。0。0。1/federation/inbox/x",  # ideographic full stops
+        "https://１０.0.0.5/federation/inbox/x",
+        "https://９３.184.216.34/federation/inbox/x",  # even a public one
+        "https://bücher.example/federation/inbox/x",  # send the IDNA form
+        # Numeric shorthands the C resolver reads as an IPv4 address.
+        "https://127.1/federation/inbox/x",
+        "https://0x7f.0.0.1/federation/inbox/x",
+        "https://0177.0.0.1/federation/inbox/x",
+        "https://2130706433/federation/inbox/x",
+        "https://93.184.216.034/federation/inbox/x",
+        "https://home.example.123/federation/inbox/x",  # numeric last label
+        "https://home.example.0x7f/federation/inbox/x",
+    ],
+)
+def test_a_host_that_normalises_to_an_address_is_refused(url):
+    """Fable round 3, I1: the host is canonicalised (ASCII only, the form
+    the client connects to) BEFORE the public-address check."""
+    with pytest.raises(InvalidPeerUrlError):
+        check_web_address(url)
+
+
+def test_an_idna_name_is_taken():
+    url = "https://xn--bcher-kva.example/federation/inbox/x"
+    assert check_web_address(url) == url
+
+
+@pytest.mark.parametrize(
+    "sockaddr",
+    [
+        ("127.0.0.1", 443),
+        ("10.0.0.1", 443),
+        ("169.254.169.254", 443),
+        ("::1", 443, 0, 0),
+        ("::ffff:127.0.0.1", 443, 0, 0),
+    ],
+)
+def test_the_socket_factory_refuses_a_non_public_address(sockaddr):
+    """The last line: whatever the URL parser or the resolver did, the
+    socket is never opened towards a non-public address."""
+    family = socket.AF_INET6 if len(sockaddr) == 4 else socket.AF_INET
+    with pytest.raises(OSError):
+        mod.public_socket((family, socket.SOCK_STREAM, 6, "", sockaddr))
+
+
+def test_the_socket_factory_opens_a_public_one():
+    sock = mod.public_socket(
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+    )
+    try:
+        assert sock.family == socket.AF_INET
+    finally:
+        sock.close()
+
+
+async def test_the_session_never_skips_the_guards():
+    """An IP literal skips aiohttp's resolver; the connector's socket
+    factory still refuses it."""
+    holder = mod.WebAddressSession()
+    try:
+        session = await holder.get()
+        connector = session.connector
+        assert isinstance(connector._resolver, PublicOnlyResolver)
+        assert connector._socket_factory is mod.public_socket
+        assert session.trust_env is False  # no proxy from the environment
+    finally:
+        await holder.close()
+
+
+async def test_a_post_to_loopback_through_the_session_never_connects():
+    """A listener on loopback sees no connection at all."""
+    seen: list[int] = []
+
+    async def _accept(reader, writer):
+        seen.append(1)
+        writer.close()
+
+    server = await asyncio.start_server(_accept, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    holder = mod.WebAddressSession()
+    try:
+        session = await holder.get()
+        with pytest.raises(OSError):
+            async with session.post(f"https://127.0.0.1:{port}/x", data=b"x"):
+                pass
+        await asyncio.sleep(0.05)
+        assert seen == []
+    finally:
+        await holder.close()
+        server.close()
+        await server.wait_closed()
+
+
+def test_forget_drops_an_address():
+    store = WebAddresses(clock=lambda: 0.0)
+    store.note("seat-a", GOOD)
+    store.forget("seat-a")
+    assert store.get("seat-a") is None
+
+
+# ── Ownership proof (Fable round 3, I3) ─────────────────────────────────
+
+KEY = bytes(range(32))
+
+
+def test_a_receipt_proves_the_pair_key_over_that_envelope():
+    receipt = web_receipt(KEY, "msg-1")
+    assert receipt["suite"] == RECEIPT_SUITE_HMAC_SHA256
+    assert RECEIPT_SUITE_HMAC_SHA256 in SUPPORTED_RECEIPT_SUITES
+    assert check_web_receipt(KEY, "msg-1", receipt)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        {},
+        "yes",
+        {"suite": RECEIPT_SUITE_HMAC_SHA256},
+        {"suite": RECEIPT_SUITE_HMAC_SHA256, "mac": 42},
+        {"suite": RECEIPT_SUITE_HMAC_SHA256, "mac": "not-base64!"},
+        {"mac": "AAAA"},  # no suite: never a default
+    ],
+)
+def test_anything_but_a_receipt_proves_nothing(answer):
+    assert not check_web_receipt(KEY, "msg-1", answer)
+
+
+def test_a_receipt_for_another_key_or_envelope_proves_nothing():
+    receipt = web_receipt(KEY, "msg-1")
+    assert not check_web_receipt(bytes(32), "msg-1", receipt)
+    assert not check_web_receipt(KEY, "msg-2", receipt)
+
+
+def test_an_unknown_receipt_suite_is_refused():
+    receipt = {**web_receipt(KEY, "msg-1"), "suite": "hmac-sha3"}
+    with pytest.raises(UnsupportedReceiptSuite):
+        parse_web_receipt(receipt)
+    assert not check_web_receipt(KEY, "msg-1", receipt)
+
+
+def test_a_refused_address_is_not_taken_again_and_bounds_changes():
+    """An address that answered without proof is refused for that
+    household for the address's lifetime, and a new one waits the change
+    gap — one unproven POST per household per minute at most."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    assert store.note("seat-a", GOOD)
+    store.refuse("seat-a", GOOD)
+    assert store.get("seat-a") is None
+    assert not store.note("seat-a", GOOD)
+    other = "https://other.example.org/federation/inbox/x"
+    assert not store.note("seat-a", other)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    assert not store.note("seat-b", "x") and store.note("seat-b", GOOD)
+    now[0] += mod.WEB_ADDRESS_TTL_S
+    store.refuse("seat-a", other)
+    now[0] += mod.WEB_ADDRESS_TTL_S + 1
+    assert store.note("seat-a", other)
+
+
+def test_alternating_addresses_stay_refused_for_their_lifetime():
+    """Round-4 M1: every address a household could not prove stays refused
+    for :data:`WEB_ADDRESS_TTL_S` — alternating two of them does not clear
+    the first."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", GOOD)
+    store.refuse("seat-a", GOOD)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    store.refuse("seat-a", other)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert not store.note("seat-a", GOOD)
+    assert not store.note("seat-a", other)
+    now[0] += mod.WEB_ADDRESS_TTL_S
+    assert store.note("seat-a", GOOD)
+
+
+def test_the_refused_addresses_of_a_household_are_bounded(monkeypatch):
+    monkeypatch.setattr(mod, "MAX_REFUSED_PER_HOUSEHOLD", 2)
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    urls = [f"https://h{i}.example.org/federation/inbox/x" for i in range(3)]
+    for url in urls:
+        store.refuse("seat-a", url)
+        now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    # The oldest refusal went first; the newer two still hold.
+    assert store.note("seat-a", urls[0])
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert not store.note("seat-a", urls[1])
+    assert not store.note("seat-a", urls[2])
+
+
+def test_an_address_is_proven_until_it_changes():
+    """Round-5 I1: the store remembers that an address proved the household
+    once; re-announcing it keeps that, a new address starts unproven."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    assert store.note("seat-a", GOOD)
+    assert not store.proven("seat-a", GOOD)
+    store.prove("seat-a", GOOD)
+    assert store.proven("seat-a", GOOD)
+    assert store.note("seat-a", GOOD) and store.proven("seat-a", GOOD)
+    # A proof for an address that is no longer the household's counts nothing.
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", other)
+    assert not store.proven("seat-a", other)
+    store.prove("seat-a", GOOD)
+    assert not store.proven("seat-a", other)
+
+
+def test_proven_is_judged_for_the_address_that_answered():
+    """Round-5 re-review M1: a late answer from an old address is judged by
+    that address, not by the household's newer, proven one."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", GOOD)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    store.prove("seat-a", other)
+    assert store.proven("seat-a", other)
+    assert not store.proven("seat-a", GOOD)
+
+
+def test_a_late_refusal_of_an_old_address_keeps_the_current_one():
+    """Round-5 re-review M2."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    other = "https://other.example.org/federation/inbox/x"
+    assert store.note("seat-a", GOOD)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", other)
+    store.prove("seat-a", other)
+    store.refuse("seat-a", GOOD)
+    assert store.get("seat-a") == other
+    assert not store.note("seat-a", GOOD)
+
+
+def test_a_valid_receipt_lifts_a_refusal_of_that_address():
+    """Round-5 re-review M3: a concurrent send refused the address, then a
+    receipt from it lands — the receipt is the proof."""
+    store = WebAddresses(clock=lambda: 0.0)
+    assert store.note("seat-a", GOOD)
+    store.refuse("seat-a", GOOD)
+    store.prove("seat-a", GOOD)
+    # Taken again at the household's next announcement (every direct
+    # request carries it), not refused for an hour.
+    assert store.note("seat-a", GOOD)

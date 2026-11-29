@@ -388,6 +388,16 @@ any member, and an envelope still naming the type is refused at the §24.11
 parse step as unknown. The space-keyed `space_post_public` relay is gone with
 it; see [discovery.md](./discovery.md#since-v_96-space-content-reaches-a-gfs-only-through-a-channel).
 
+**Space items (v_97)** — `SPACE_ITEM` (one sealed, author-signed space
+item, `{space_id, epoch, item}`) carries every content change of a mesh space
+to a v_97 member household; `SPACE_MENTION_NOTE` (same shape) brings an item
+that mentions someone to that person's household at once. In a GFS space
+every item rides only the channel. Each item applies through the same gates
+and handler as the event it replaces; see [space items](./space-items.md). Content rides
+items; control (bans, roles, dissolve, config, roster, keys) never does —
+it stays on the per-household guaranteed path ([two kinds of space, two
+kinds of message](./space-items.md#two-kinds-of-space-two-kinds-of-message-owner-approved-2026-11-27)).
+
 ## Flow — create + join
 
 ```mermaid
@@ -702,26 +712,27 @@ switches there either. Both hold on every path, `SPACE_ROUTED` included.
   admin, carries no `reader` flag, so only the epoch ending retires it.
   Turning a switch on rotates nothing; each follower household that can be
   issued a cert gets it at once (credentials only).
-- **An author may always delete their own comment** (owner decision
-  F6, 2026-11-23), a follower included: deleting one's own comment never
-  needs `allow_subscriber_comment`, and a cert the rotation retired does
-  not block it. The receiver decides on authorship — the stored comment's
-  author is the deleting person, bound to a live seat of the sending
-  household — not on the switch, on every path:
-  - **federation, mesh (`SPACE_ROUTED`) and the GFS relay:** the household's
-    signed envelope and the author's live `subscriber` seat are the proof
-    (the §24.11 writer gate admits `SPACE_COMMENT_DELETED` for it with no
-    switch; the handler deletes only a comment that author wrote). No cert
-    is needed, so this works after the rotation that retired it;
-  - **the channel:** a `reader` cert still held (comment off, react on)
-    carries `comment_delete` whatever the switches say
-    (`reader_cert_permits`); a follower holding no cert any more reaches
-    the members over federation, and the owner relays the removal onto
-    the channel as it does every applied removal;
+- **A follower deletes its own comment only while followers may comment**
+  (owner 2026-11-28, replacing decision F6: "If comments or reactions get
+  disabled for followers, they also can't remove it anymore"). Deleting
+  one's own comment is writing, like editing it: a follower needs
+  `allow_subscriber_comment` (a reaction's removal already needed
+  `allow_subscriber_react`). Members, moderators, admins and the owner are
+  unaffected. On every path:
+  - **federation, mesh (`SPACE_ROUTED`) and the GFS relay:** the §24.11
+    writer gate admits a follower household's `SPACE_COMMENT_DELETED` only
+    with the comment switch on, bound to the author's live `subscriber`
+    seat; the handler deletes only a comment that author wrote, and holds a
+    mixed (member + follower) household's follower to the same switch;
+  - **the channel:** a `reader` cert carries `comment_delete` only with the
+    comment switch on (`reader_cert_permits`); a follower with every switch
+    off holds no cert and sends nothing;
   - **sync:** a streamed `comments_deleted` record is the live delete's
-    rule (the author's household, any live seat);
-  - **locally:** `DELETE …/comments/{cid}` needs a seat of any role for
-    the author's own comment.
+    rule (helpers are moderators, never followers);
+  - **locally:** `DELETE …/comments/{cid}` of the author's own comment needs
+    the comment right, else `403 SUBSCRIBER_READ_ONLY` (a clean error,
+    nothing dropped silently); the SPA shows Delete greyed out with a short
+    reason while the switch is off.
   A left (tombstoned) follower deletes nothing over federation, like any
   former member. Editing stays behind the switch, and so does a delete
   of a comment the receiver never held (the early-delete tombstone, and
@@ -960,10 +971,10 @@ The rule, precisely:
   is exhaustive over the enum and pinned by a test, so a new space event
   type is refused-by-default until somebody classifies it.
 - **The opt-ins:** `SPACE_COMMENT_CREATED` and the author's own
-  `SPACE_COMMENT_UPDATED`, when the space has `allow_subscriber_comment`
-  on, (v_93) `SPACE_POST_REACTION`, when it has `allow_subscriber_react`
-  on, and (v_96, owner decision F6) the author's own
-  `SPACE_COMMENT_DELETED` always — each only when the payload's acting
+  `SPACE_COMMENT_UPDATED` and `SPACE_COMMENT_DELETED` (owner 2026-11-28,
+  replacing decision F6), when the space has `allow_subscriber_comment`
+  on, and (v_93) `SPACE_POST_REACTION`, when it has
+  `allow_subscriber_react` on — each only when the payload's acting
   user (`author` / `user_id`) names a live `subscriber` seat of that same
   household (an edit / delete carries the comment's `author` for this; the
   handler still checks the row is that author's). Neither flag covers the
@@ -1050,10 +1061,9 @@ the v_34 and v_36 rows in [`capabilities.md`](./capabilities.md)).
 A **read-only (`subscriber`) seat authors nothing**, with the two opt-ins
 the Follower gate already has: a comment, when the space turned
 `allow_subscriber_comment` on, and a reaction on a post (v_93), when it
-turned `allow_subscriber_react` on. Editing its own comment needs the
-same comment right as writing one; deleting its own comment needs only the
-seat (v_96, owner decision F6) — see [Comments and
-reactions](#comments-and-reactions).
+turned `allow_subscriber_react` on. Editing or deleting its own comment
+needs the same comment right as writing one (owner 2026-11-28, replacing
+decision F6) — see [Comments and reactions](#comments-and-reactions).
 
 **A reaction is the reactor's own** (`SPACE_POST_REACTION`, v_93): the
 named `user_id` must hold a live seat on the sending household — a writer
@@ -1672,7 +1682,10 @@ dropping it:
   heard the re-join yet) keeps its copy. The two times come from different
   clocks; skew only decides whether the copy is archived — the host still
   holds no live seat for the household, streams it nothing and refuses its
-  writes.
+  writes. Only the space's **owner** household answers `removed`: a member
+  asked instead (a sync helper while the host is away) drops the BEGIN
+  silently, because the requester takes a terminal answer from the owner
+  alone.
 - `reason="not_seated"` (migration 0093) — the host has no record of the
   requester at all, or its join is still in flight (a live seat whose
   `space_instances` row has not landed yet, or a merely accepted
@@ -1683,8 +1696,9 @@ dropping it:
   drop the unknown reason.
 
 The `dissolved`/`removed` split is an existence signal: a peer that asks
-about an *existing* space it isn't a member of learns the space exists
-(`removed`) rather than getting silence. That signal is gated behind a
+about an *existing* space it isn't a member of learns from its owner that
+the space exists (`removed`) rather than getting silence; any other
+household stays silent. That signal is gated behind a
 **confirmed, Ed25519-authenticated** peer, an **unguessable** `space_id`
 (`uuid4().hex`, 122-bit) the peer must already hold, and the **5/h
 per-peer+space rate limit** — so it can't be used to enumerate or

@@ -30,6 +30,7 @@ from socialhome.domain.gfs_channel import (
     ChannelPublishAnonRequest,
     ChannelSubscribeRequest,
     ChannelUnsubscribeRequest,
+    valid_ring_id,
 )
 from socialhome.gfs_channel import (
     channel_pk_of,
@@ -53,12 +54,19 @@ from socialhome.global_server.app_keys import (
     gfs_ws_registry_key,
 )
 from socialhome.global_server.channels import (
+    CHANNEL_ANON_MAX_BYTES_PER_MINUTE_PER_ADDRESS,
     CHANNEL_ANON_MAX_PER_MINUTE_PER_ADDRESS,
+    CHANNEL_ANON_PER_NODE_FLOOR,
+    CHANNEL_PUBLISH_MAX_BYTES_PER_MINUTE,
     CHANNEL_PUBLISH_MAX_PER_MINUTE,
+    CHANNEL_PUBLISH_MAX_PER_MINUTE_LEGACY,
     CHANNEL_PUBLISH_MAX_PER_MINUTE_PER_WRITER_KEY,
     CHANNEL_REGISTER_MAX_PER_MINUTE_PER_IP,
     CHANNEL_ROUTE_MAX_PER_MINUTE_PER_IP,
+    FAN_OUT_TARGETS_TTL_S,
     SUBSCRIBE_NOT_YET_RETRY_S,
+    ByteBudget,
+    ChannelBusy,
     ChannelRateLimited,
     _is_channel_path,
 )
@@ -160,7 +168,12 @@ def _subscribe_body(ch: _Channel, h: _Household, epoch: int, *, passport=None) -
 
 
 def _anon_body(
-    ch: _Channel, epoch: int, *, writer_seed: bytes | None = None, ts: str = ""
+    ch: _Channel,
+    epoch: int,
+    *,
+    writer_seed: bytes | None = None,
+    ts: str = "",
+    ring_class: str | None = None,
 ) -> dict:
     grant = ch.writer(epoch)
     seed = writer_seed or b64url_decode(grant.writer_seed)
@@ -173,6 +186,7 @@ def _anon_body(
         payload=CT,
         writer_sig="",
         writer_sig_suite="ed25519",
+        ring_class=ring_class,
     )
     return sign_publish_anon(req, writer_seed=seed).to_wire()
 
@@ -634,6 +648,8 @@ async def test_publish_fans_out_an_identity_free_frame(gfs) -> None:
         # No publisher is known, so every seat — the publisher's too — gets
         # it (the household drops its own echo).
         echo = await asyncio.wait_for(pub_ws.receive_json(), timeout=5)
+    ring_id = frame.pop("ring_id")
+    echo.pop("ring_id")
     assert (
         frame
         == echo
@@ -643,9 +659,13 @@ async def test_publish_fans_out_an_identity_free_frame(gfs) -> None:
             "event_type": "space_item",
             "epoch": 3,
             "payload": CT,
+            # v_97 — its place in the channel's ring (a v_96 household
+            # ignores the two keys).
+            "seq": 1,
         }
     )
-    assert set(frame) - {"type"} == CHANNEL_FRAME_KEYS
+    assert valid_ring_id(ring_id) == ring_id
+    assert set(frame) - {"type", "seq"} == CHANNEL_FRAME_KEYS
     for leak in (gfs.member.instance_id, SPACE_ID, SPACE_PK.hex()):
         assert leak not in json.dumps(frame)
 
@@ -712,7 +732,7 @@ async def test_anonymous_publish_under_the_pinned_writer_key(gfs) -> None:
     assert resp.status == 200, await resp.text()
     queued = await _queued(gfs, gfs.other)
     assert len(queued) == 1
-    assert set(queued[0].sealed) == CHANNEL_FRAME_KEYS
+    assert set(queued[0].sealed) == CHANNEL_FRAME_KEYS | {"seq", "ring_id"}
     # An exact replay is refused.
     await _refused(await gfs.post("/gfs/channels/publish-anon", json=body))
 
@@ -786,17 +806,18 @@ async def test_one_key_holder_spreading_over_addresses_cannot_exceed_the_channel
 
 
 @pytest.mark.security
-async def test_one_key_holder_needs_eight_addresses_to_fill_the_channel(gfs) -> None:
-    """F5-b: one writer-key holder spreading over addresses can no longer
-    spend the channel's whole minute from four of them — each address takes
-    an eighth, so seven leave an honest writer at least one address's share,
-    and only eight (IPv6: eight /64s) fill the channel."""
+async def test_one_key_holder_needs_five_addresses_to_fill_the_channel(gfs) -> None:
+    """F5-b, resized for an active 10 000-seat space (v_97): each address
+    takes a fifth of the channel's minute, so four leave an honest writer
+    at least one address's share, and only five (IPv6: five /64s) fill
+    the channel."""
     await _ready(gfs, epoch=3)
     svc = gfs.app_[gfs_channel_service_key]
     per_addr = CHANNEL_ANON_MAX_PER_MINUTE_PER_ADDRESS
     cap = CHANNEL_PUBLISH_MAX_PER_MINUTE
-    assert per_addr * 8 == cap
-    for a in range(7):
+    assert (per_addr, cap) == (240, 1_200)
+    assert per_addr * 5 == cap
+    for a in range(4):
         for _ in range(per_addr):
             await svc.publish_anon(_anon_req(gfs.ch), client_ip=f"10.0.0.{a}")
         with pytest.raises(ChannelRateLimited):
@@ -816,7 +837,10 @@ async def test_channel_limits_are_cluster_wide(gfs) -> None:
     await _ready(gfs, epoch=3)
     svc = gfs.app_[gfs_channel_service_key]
     svc._nodes = lambda: 4
-    per_addr = -(-CHANNEL_ANON_MAX_PER_MINUTE_PER_ADDRESS // 4)
+    # v_97 (owner Q5 B): never below the per-node floor.
+    per_addr = max(
+        CHANNEL_ANON_PER_NODE_FLOOR, -(-CHANNEL_ANON_MAX_PER_MINUTE_PER_ADDRESS // 4)
+    )
     for _ in range(per_addr):
         await svc.publish_anon(_anon_req(gfs.ch), client_ip="203.0.113.7")
     with pytest.raises(ChannelRateLimited):
@@ -1083,3 +1107,183 @@ async def test_ten_thousand_offline_seats_at_a_full_relay_queue(gfs, monkeypatch
     assert max(queued.values()) <= 2
     assert len(queued) >= _SCALE_SEATS - 1
     assert elapsed < 10, elapsed
+
+
+# ── v_97: sized for an active 10 000-seat space ──────────────────────────
+
+
+def test_every_byte_budget_admits_one_largest_item_per_node_a_minute() -> None:
+    """Fable review I5: on a 4-node GFS a byte budget's node share can be
+    under one largest item (a ~504 KiB page sealed: up to
+    MEMBER_PUBLISH_MAX_PAYLOAD_CHARS) — the page would 429 forever once
+    anything else was published. The service's budgets floor each node's
+    share at one such item; the second within the minute is still refused."""
+    from socialhome.domain.gfs_channel import MEMBER_PUBLISH_MAX_PAYLOAD_CHARS
+
+    big = MEMBER_PUBLISH_MAX_PAYLOAD_CHARS
+    budget = ByteBudget(1024 * 1024, floor=big)
+    assert budget.allow("k", 2_000, 4, now=0.0)
+    assert budget.allow("k", big - 2_000, 4, now=1.0)
+    assert not budget.allow("k", 1, 4, now=2.0)
+    assert budget.allow("k", big, 4, now=61.5)
+    # Without a floor the node share (256 KiB) holds, as before.
+    plain = ByteBudget(1024 * 1024)
+    assert plain.allow("k", 2_000, 4, now=0.0)
+    assert not plain.allow("k", big - 2_000, 4, now=1.0)
+
+
+@pytest.mark.security
+async def test_one_address_cannot_spend_the_channels_shared_bytes(gfs) -> None:
+    """A quarter of the channel's byte budget per address: one household
+    uploading large items can't roll the ring for everyone."""
+    await _ready(gfs, epoch=3)
+    svc = gfs.app_[gfs_channel_service_key]
+    assert CHANNEL_ANON_MAX_BYTES_PER_MINUTE_PER_ADDRESS * 4 == (
+        CHANNEL_PUBLISH_MAX_BYTES_PER_MINUTE
+    )
+    svc._anon_ip_bytes = ByteBudget(2 * len(CT))
+    for _ in range(2):
+        await svc.publish_anon(_anon_req(gfs.ch), client_ip="203.0.113.7")
+    with pytest.raises(ChannelRateLimited):
+        await svc.publish_anon(_anon_req(gfs.ch), client_ip="203.0.113.7")
+    await svc.publish_anon(_anon_req(gfs.ch), client_ip="198.51.100.9")
+
+
+async def test_a_busy_channel_resolves_its_seats_once_per_few_seconds(gfs) -> None:
+    """At 20 items a second a 10 000-seat channel must not read every seat
+    per item: the seats are reused for FAN_OUT_TARGETS_TTL_S, refreshed at
+    once by a seat taken here."""
+    await _ready(gfs)
+    svc = gfs.app_[gfs_channel_service_key]
+    await _seat_many(gfs, 2)
+    assert len(await svc.audience_targets(gfs.ch.id)) == 2
+    db = gfs.app_[gfs_db_key]
+    await db.enqueue(
+        "INSERT INTO client_instances(instance_id, public_key, status,"
+        " relay_seen_at) VALUES(?, ?, 'active', ?)",
+        ("f" * 32, "00" * 32, int(time.time())),
+    )
+    await db.enqueue(
+        "INSERT INTO gfs_channel_subscribers(channel_id, instance_id,"
+        " pass_epoch, joined_at) VALUES(?, ?, 3, ?)",
+        (gfs.ch.id, "f" * 32, int(time.time())),
+    )
+    assert len(await svc.audience_targets(gfs.ch.id)) == 2
+    real = svc._clock
+    svc._clock = lambda: real() + FAN_OUT_TARGETS_TTL_S + 1
+    assert len(await svc.audience_targets(gfs.ch.id)) == 3
+
+
+# ── Review of the 10k sizing (Fable, 2026-11-27) ──────────────────────────
+
+
+@pytest.mark.security
+async def test_a_request_the_address_is_refused_never_spends_the_channel(gfs) -> None:
+    """Finding 2: one address past its byte budget must not drain the bytes
+    every writer of the channel shares."""
+    await _ready(gfs, epoch=3)
+    svc = gfs.app_[gfs_channel_service_key]
+    svc._anon_ip_bytes = ByteBudget(2 * len(CT))
+    svc._byte_budget = ByteBudget(3 * len(CT))
+    for _ in range(2):
+        await svc.publish_anon(_anon_req(gfs.ch), client_ip="203.0.113.7")
+    for _ in range(20):
+        with pytest.raises(ChannelRateLimited):
+            await svc.publish_anon(_anon_req(gfs.ch), client_ip="203.0.113.7")
+    # The third unit of the channel's bytes is still there for another one.
+    await svc.publish_anon(_anon_req(gfs.ch), client_ip="198.51.100.9")
+
+
+@pytest.mark.security
+async def test_a_busy_refusal_spends_no_budget(gfs, monkeypatch) -> None:
+    await _ready(gfs, epoch=3)
+    svc = gfs.app_[gfs_channel_service_key]
+    svc._byte_budget = ByteBudget(len(CT))
+    fan_out = gfs.app_[gfs_fan_out_key]
+    monkeypatch.setattr(type(fan_out), "has_room", lambda self, key: False)
+    for _ in range(5):
+        with pytest.raises(ChannelBusy):
+            await svc.publish_anon(_anon_req(gfs.ch), client_ip="203.0.113.7")
+    monkeypatch.setattr(type(fan_out), "has_room", lambda self, key: True)
+    await svc.publish_anon(_anon_req(gfs.ch), client_ip="203.0.113.7")
+
+
+@pytest.mark.security
+async def test_a_channel_with_non_ring_seats_keeps_the_v96_cap(gfs) -> None:
+    """Finding 4: a v_96 seat gets every item pushed (or queued), so the
+    ring sizing never applies while one is seated."""
+    await _ready(gfs, epoch=3)
+    await _seat_many(gfs, 1)  # recently seen, no channel_ring
+    svc = gfs.app_[gfs_channel_service_key]
+    cap = CHANNEL_PUBLISH_MAX_PER_MINUTE_LEGACY
+    for i in range(cap):
+        await svc.publish_anon(_anon_req(gfs.ch), client_ip=f"10.{i // 50}.0.{i % 50}")
+    with pytest.raises(ChannelRateLimited):
+        await svc.publish_anon(_anon_req(gfs.ch), client_ip="192.0.2.250")
+    assert cap < CHANNEL_PUBLISH_MAX_PER_MINUTE
+
+
+async def test_a_re_subscribe_never_forces_a_seat_refill(gfs, monkeypatch) -> None:
+    """Finding 3: a seat re-subscribing (hostile, or an epoch wave) can't
+    make every item read every seat again."""
+    await _ready(gfs)
+    await _seat(gfs, gfs.member)
+    svc = gfs.app_[gfs_channel_service_key]
+    repo = svc._channels
+    reads = {"n": 0}
+    real = type(repo).list_targets
+
+    async def counting(self, *args, **kwargs):
+        reads["n"] += 1
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(repo), "list_targets", counting)
+    assert gfs.member.instance_id in await svc.audience_targets(gfs.ch.id)
+    for _ in range(20):
+        await _seat(gfs, gfs.member)
+        await svc.audience_targets(gfs.ch.id)
+    assert reads["n"] == 1
+    # A NEW seat still shows at once.
+    await _seat(gfs, gfs.other)
+    assert gfs.other.instance_id in await svc.audience_targets(gfs.ch.id)
+    assert reads["n"] == 2
+
+
+async def test_a_refill_racing_a_seat_change_is_not_kept(gfs, monkeypatch) -> None:
+    """Finding 12: a refill that read the seats before a change landed must
+    not hide that change for the cache's lifetime."""
+    await _ready(gfs)
+    await _seat(gfs, gfs.member)
+    svc = gfs.app_[gfs_channel_service_key]
+    repo = svc._channels
+    real = type(repo).list_targets
+    raced = {"done": False}
+
+    async def racing(self, *args, **kwargs):
+        got = await real(self, *args, **kwargs)
+        if not raced["done"]:
+            raced["done"] = True
+            await _seat(gfs, gfs.other)  # lands while the refill reads
+        return got
+
+    monkeypatch.setattr(type(repo), "list_targets", racing)
+    first = await svc.audience_targets(gfs.ch.id)
+    assert gfs.other.instance_id not in first
+    assert gfs.other.instance_id in await svc.audience_targets(gfs.ch.id)
+
+
+@pytest.mark.security
+async def test_i2_a_v96_seat_never_slows_a_ring_publish(gfs) -> None:
+    """Final review I2: a ring publish is never pushed to or queued for a
+    v_96 seat, so one such seat (an honest old household, or a follower
+    saying a v_96 hello) never puts the channel on the v_96 cap."""
+    await _ready(gfs, epoch=3)
+    await _seat_many(gfs, 1)  # recently seen, no channel_ring
+    svc = gfs.app_[gfs_channel_service_key]
+    for i in range(CHANNEL_PUBLISH_MAX_PER_MINUTE_LEGACY + 5):
+        await svc.publish_anon(
+            ChannelPublishAnonRequest.from_wire(
+                _anon_body(gfs.ch, 3, ring_class="durable")
+            ),
+            client_ip=f"10.{i // 50}.0.{i % 50}",
+        )

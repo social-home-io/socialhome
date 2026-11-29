@@ -131,6 +131,7 @@ from ..domain.gfs_channel import (
     canonical,
 )
 from ..domain.space import SpaceType
+from ..domain.space_item_outbox import QueuedSpaceItem
 from ..domain.writer_key import WRITER_KEY_SUITE_ED25519
 from ..gfs_channel import (
     bind_grant,
@@ -150,7 +151,7 @@ from ..infrastructure.key_manager import KeyManagerError
 from ..outbound_fetch import OutboundFetchRefused
 from ..task_drain import wait_tasks_done
 from .gfs_connection_service import GfsConnectionService
-from .gfs_http import refused_gfs_key
+from .gfs_http import read_body_capped, refused_gfs_key
 from .gfs_publish_retry import (
     GfsPublish,
     GfsPublishRetryQueue,
@@ -190,6 +191,8 @@ class _SyncScheduler(Protocol):
 
 
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
+#: The most of a GFS answer read for its JSON (a subscribe answer's ring head).
+_ANSWER_MAX_BYTES: int = 4096
 
 #: First wait before a pending unregister is sent again to a server that
 #: just failed it — unreachable or refusing alike; doubles per failure up to
@@ -298,6 +301,7 @@ class GfsChannelService:
         "_remote_members",
         "_retire_tried",
         "_retry",
+        "_seat_listener",
         "_seated",
         "_space_service",
         "_spaces",
@@ -367,6 +371,8 @@ class GfsChannelService:
         #: Told each connection's capability once a reconnect read it
         #: (:meth:`GfsServerSelectionService.capability_known`).
         self._capability_hook: Callable[..., Awaitable[object]] | None = None
+        #: v_97 — told the ring head a seat starts at (the ring client).
+        self._seat_listener: Callable[[str, str, dict], Awaitable[None]] | None = None
         self._stopping = False
         self._stop = asyncio.Event()
 
@@ -380,6 +386,14 @@ class GfsChannelService:
         """The roster-snapshot sender that distributes a new channel's
         grants (``send_roster_snapshot``)."""
         self._space_service = space_service
+
+    def attach_seat_listener(
+        self, listener: Callable[[str, str, dict], Awaitable[None]]
+    ) -> None:
+        """v_97 — ``(gfs_id, channel_id, subscribe answer)`` after every seat
+        taken: the ring client starts the seat's cursor at the head the GFS
+        names there (``ChannelRingClient.seated``)."""
+        self._seat_listener = listener
 
     def attach_capability_hook(self, hook: Callable[..., Awaitable[object]]) -> None:
         """Wire the settling of provisionally adopted channel servers."""
@@ -1003,6 +1017,15 @@ class GfsChannelService:
         grant (v_51 peers only) — after a channel was created outside a
         rotation. ``also`` names a household whose ``space_instances`` row
         may not have landed yet (the seat that triggered the creation)."""
+        # v_97 (owner sign-off 3) — the owner reads its GFS space from the
+        # channel like every member: its seat, right after the notice that
+        # opened the channel (a rotation seats it in ``on_rotation``).
+        space = await self._spaces.get(space_id)
+        if space is not None and space.owner_instance_id == self._own_instance_id:
+            try:
+                await self.subscribe(space_id)
+            except Exception:
+                log.exception("gfs.channel: the owner's seat failed")
         sender = getattr(self._space_service, "send_roster_snapshot", None)
         if sender is None:
             return 0
@@ -1195,7 +1218,13 @@ class GfsChannelService:
             # after its own (anonymous) notice it would be the first
             # identified subscribe on the new epoch. It renews when the
             # members do — on the rekey (:meth:`on_rekey_sent`).
-            return await self.announce_epoch(space_id)
+            announced = await self.announce_epoch(space_id)
+            space = await self._spaces.get(space_id)
+            if space is not None and space.owner_instance_id == self._own_instance_id:
+                # v_97 — the owner's seat moves to the new epoch (a "not
+                # yet" is retried from the queue until the notice landed).
+                self._spawn(self.subscribe(space_id), "owner-seat")
+            return announced
         except Exception:
             log.exception("gfs.channel: rotation hook failed")
             return 0
@@ -1329,6 +1358,10 @@ class GfsChannelService:
                         done += 1
                     if result == "created":
                         await self.distribute(space.id)
+                    if result in ("created", "kept"):
+                        # v_97 — the owner reads its GFS space's channel
+                        # like every member: its own seat.
+                        await self.subscribe(space.id, only=gfs_id)
                 else:
                     # A delegated admin that rotated and stopped before
                     # its rekey went out: its own seat is renewed with
@@ -1895,6 +1928,28 @@ class GfsChannelService:
             return None
         return await self.own_grant(space_id, epoch)
 
+    async def ring_connections(
+        self, space_id: str
+    ) -> tuple[str, list[GfsConnection]] | None:
+        """v_97 — ``(channel_id, connections)`` this household reads the
+        space's channel ring on: the channel's servers (the owner's chosen
+        and confirmed ones, else our grant's) that we are connected to and
+        that prove ``channel_ring``. ``None`` for a space with no channel
+        here."""
+        space = await self._spaces.get(space_id)
+        stored = await self._spaces.get_gfs_channel(space_id)
+        if space is None or stored is None or not channel_on(space):
+            return None
+        gfs_ids = await self._channel_gfs_ids(space)
+        if not gfs_ids and space.owner_instance_id == self._own_instance_id:
+            gfs_ids = await self._grant_gfs_ids(space)
+        conns = [
+            c
+            for c in await self._capable_in(gfs_ids)
+            if await self._gfs.channel_ring_supported(c)
+        ]
+        return stored[0], conns
+
     async def has_channel(self, space_id: str) -> bool:
         """Whether this private space currently uses a channel here (the
         owner's own, or a member's grant)."""
@@ -1902,15 +1957,51 @@ class GfsChannelService:
 
     # ── Seats (identified, like a follower) ──────────────────────────────
 
+    async def seat_grant(self, space_id: str) -> GfsChannelGrant | None:
+        """The grant we take our seat with: our stored one, or — the OWNER,
+        which holds none (v_97, owner sign-off 3: the owner takes a seat in
+        its own GFS space like every member) — the publisher grant it
+        derives from its seed, with a pass for its own key."""
+        grant = await self.current_grant(space_id)
+        if grant is not None:
+            return grant
+        space = await self._spaces.get(space_id)
+        if (
+            space is None
+            or space.owner_instance_id != self._own_instance_id
+            # Fable M3: never a seat for a space gone or off the GFS.
+            or space.dissolved
+            or not channel_on(space)
+        ):
+            return None
+        epoch = await self._crypto.get_current_epoch(space_id)
+        found = await self._channel_seed(space)
+        if epoch is None or found is None:
+            return None
+        published = await self._publisher_grant(space_id, epoch)
+        if published is None:
+            return None
+        channel_id, channel_seed = found
+        return replace(
+            published,
+            channel_pass=issue_channel_pass(
+                channel_seed=channel_seed,
+                channel_id=channel_id,
+                epoch=published.channel_epoch,
+                instance_pk=self._own_pk,
+            ),
+        )
+
     async def subscribe(self, space_id: str, *, only: str | None = None) -> int:
         """Take our fan-out seat on the channel's servers with the current
-        grant's pass. Fail-soft per server. Returns how many accepted."""
+        grant's pass (the owner's: :meth:`seat_grant`). Fail-soft per
+        server. Returns how many accepted."""
         space = await self._spaces.get(space_id)
         if space is None or not channel_on(space):
             # Defence in depth: never a seat for a space whose stored option
             # is OFF (or that is no longer global), whatever grant we hold.
             return 0
-        grant = await self.current_grant(space_id)
+        grant = await self.seat_grant(space_id)
         if grant is None or grant.channel_pass is None:
             # A publish-only member never takes a seat.
             return 0
@@ -1939,7 +2030,7 @@ class GfsChannelService:
         it is still the current one (a replay for an older grant is dropped:
         the newer grant subscribes itself)."""
         space = await self._spaces.get(space_id)
-        grant = await self.current_grant(space_id)
+        grant = await self.seat_grant(space_id)
         if (
             space is None
             or not channel_on(space)
@@ -1961,6 +2052,7 @@ class GfsChannelService:
             channel_pass=grant.channel_pass,
         )
         sig = sign_ed25519(self._own_seed, canonical(req.signing_payload()))
+        answers: list[dict] = []
         outcome = await self._post(
             self._gfs.client(),
             f"{conn.inbox_url}{CHANNEL_SUBSCRIBE_ROUTE}",
@@ -1968,9 +2060,15 @@ class GfsChannelService:
             conn,
             queued=True,
             log_refusal=False,  # judged below: superseded or a fault
+            answer=answers,
         )
         if outcome.kind == "delivered":
             self._seated.add((space_id, grant.channel_id, grant.epoch))
+            if self._seat_listener is not None and answers:
+                try:
+                    await self._seat_listener(conn.id, grant.channel_id, answers[0])
+                except Exception:
+                    log.warning("gfs.channel: seat listener failed", exc_info=True)
         elif outcome.kind == "permanent":
             now = await self.current_grant(space_id)
             if now is None or (now.channel_id, now.epoch) != (
@@ -2166,6 +2264,71 @@ class GfsChannelService:
                 accepted.append(conn)
         return accepted
 
+    async def planned_gfs_ids(self, space_id: str) -> list[str] | None:
+        """v_97 — the durable item queue's planner: the ids of the servers
+        a content item of *space_id* goes to now (:meth:`plan`; ``[]`` —
+        none yet, e.g. no grant), or ``None`` when the space no longer has
+        a channel here."""
+        space = await self._spaces.get(space_id)
+        if space is None or not channel_on(space):
+            return None
+        return [t.id for t in await self.plan(space_id)]
+
+    async def deliver_item(self, row: QueuedSpaceItem) -> PublishOutcome:
+        """v_97 — ONE attempt to put a queued content item on ``row.gfs_id``
+        (the durable queue, :mod:`.space_item_outbox`, owns every retry —
+        never the in-memory one). ``gone`` when that server no longer
+        serves the space's channel (not on the owner's list, not named by
+        the grant, no ``private_channels``, the connection removed) or the
+        space has no channel here any more; ``stale`` when we can't
+        publish at the item's epoch any more (our grant for it is gone);
+        ``permanent`` when the server refused it for good; ``transient`` while the server is
+        down, busy (429, honoured) or of unknown capability."""
+        space = await self._spaces.get(row.space_id)
+        if space is None or not channel_on(space) or row.payload is None:
+            return PublishOutcome.gone()
+        grant = await self._publisher_grant(row.space_id, row.epoch)
+        if grant is None or grant.writer_key is None:
+            return PublishOutcome.stale()
+        item = GfsPublish(
+            space_id=row.space_id,
+            event_type=_KIND_ANON,
+            payload={
+                "epoch": row.epoch,
+                "payload": row.payload,
+                "ring_class": row.ring_class,
+            },
+        )
+        if is_listing_target_id(row.gfs_id):
+            candidates = await self._anon_candidates(row.space_id, grant)
+            if candidates is None:
+                # The owner's list is not known right now: wait for it.
+                return PublishOutcome.transient()
+            conn = next((t for t in candidates if t.id == row.gfs_id), None)
+            if conn is None:
+                return PublishOutcome.gone()
+            if not await self._gfs.private_channels_supported(conn):
+                if self._gfs.capability_unknown(conn):
+                    return PublishOutcome.transient()
+                return PublishOutcome.gone()
+            return await self._send(conn, item)
+        stored = await self._conn_repo.get(row.gfs_id)
+        if stored is None:
+            return PublishOutcome.gone()
+        if stored.status != "active":
+            return PublishOutcome.transient()
+        if not await self._gfs.private_channels_supported(stored):
+            # A cold capability cache (a restart while the GFS is down) is
+            # no verdict: wait. Only a known "no" drops the copy.
+            if self._gfs.capability_unknown(stored):
+                return PublishOutcome.transient()
+            return PublishOutcome.gone()
+        if stored.id not in {
+            t.id for t in await self._anon_targets(row.space_id, grant)
+        }:
+            return PublishOutcome.gone()
+        return await self._send(stored, item)
+
     async def _post_item(
         self, conn: GfsConnection, space_id: str, data: dict
     ) -> PublishOutcome:
@@ -2181,6 +2344,9 @@ class GfsChannelService:
             or not channel_on(space)
         ):
             return PublishOutcome.permanent()
+        ring = await self._gfs.channel_ring_supported(conn)
+        raw_class = data.get("ring_class")
+        ring_class = raw_class if isinstance(raw_class, str) else None
         req = sign_publish_anon(
             ChannelPublishAnonRequest(
                 gfs_instance_id=conn.gfs_instance_id,
@@ -2192,6 +2358,9 @@ class GfsChannelService:
                 payload=str(data["payload"]),
                 writer_sig="",
                 writer_sig_suite=WRITER_KEY_SUITE_ED25519,
+                # v_97 — the ring fields, only to a server that proved
+                # ``channel_ring`` (an older one refuses unknown keys).
+                ring_class=ring_class if ring else None,
             ),
             writer_seed=b64url_decode(grant.writer_key.writer_seed),
         )
@@ -2232,6 +2401,18 @@ class GfsChannelService:
             # epoch's, or (a delegated admin whose own rekey is still going
             # out) the one before. Reading only: no seat is taken here.
             grant = await self._delegate_grant(space_id)
+            if grant is None:
+                # The OWNER holds no grant: it reads with the publish-only
+                # one it derives from its seed (the same channel offset).
+                # Without it, the owner never took an item from its own
+                # channel — every other household's content reached it only
+                # by the legacy event (v_97 review: posts after the window).
+                epoch = await self._crypto.get_current_epoch(space_id)
+                grant = (
+                    await self._publisher_grant(space_id, epoch)
+                    if epoch is not None
+                    else None
+                )
             if grant is None or grant.channel_id != item.channel_id:
                 continue
             content_epoch = item.epoch - grant.epoch_offset
@@ -2252,10 +2433,13 @@ class GfsChannelService:
         *,
         queued: bool = False,
         log_refusal: bool = True,
+        answer: list[dict] | None = None,
     ) -> PublishOutcome:
         """One POST. *queued*: the caller's retry queue honours a 429 (it is
         backpressure, logged at INFO; the queue's give-up is the WARNING) —
-        every other failure, and any 429 nobody retries, is a WARNING."""
+        every other failure, and any 429 nobody retries, is a WARNING.
+        *answer*: a delivered POST's JSON object answer is appended to it
+        (at most :data:`_ANSWER_MAX_BYTES` read)."""
         try:
             async with client.post(
                 url, json=body, allow_redirects=False, timeout=_HTTP_TIMEOUT
@@ -2277,6 +2461,14 @@ class GfsChannelService:
                         outcome.kind,
                         url.rsplit("/", 1)[-1],
                     )
+                if answer is not None and outcome.kind == "delivered":
+                    raw = await read_body_capped(resp, url=url, limit=_ANSWER_MAX_BYTES)
+                    try:
+                        data = orjson.loads(raw) if raw is not None else None
+                    except orjson.JSONDecodeError:
+                        data = None
+                    if isinstance(data, dict):
+                        answer.append(data)
                 return outcome
         except (TimeoutError, aiohttp.ClientError) as exc:
             log.warning(
