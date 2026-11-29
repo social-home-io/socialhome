@@ -2527,11 +2527,11 @@ def _wire_federation_stack(
         space_repo=space_repo, roster_authority=_roster_authority
     )
     space_sync_service.attach_file_gates(file_gates)
-    # v_92 — a resume from a household that is not the roster authority
-    # (a trusted helper while the host is offline) carries only its own
-    # people's rows and their files, to member households only.
+    # v_92 — a resume from a household that does not own the space (a
+    # trusted helper while the host is offline, a seed-holding delegated
+    # admin too) carries only its own people's rows and their files, to
+    # seated households only.
     space_sync_resume_provider.attach_row_scope(
-        _roster_authority,
         own_members=_own_members,
         # Helpers replay to every seated household, followers included
         # (P10): a follower syncs like a member.

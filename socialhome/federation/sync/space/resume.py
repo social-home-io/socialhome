@@ -215,7 +215,6 @@ class SpaceSyncResumeProvider(FileHashesMixin):
         "_member_gate",
         "_own_members",
         "_page_repo",
-        "_roster_authority",
         "_space_calendar_repo",
         "_space_poll_repo",
         "_space_post_repo",
@@ -271,26 +270,32 @@ class SpaceSyncResumeProvider(FileHashesMixin):
         self._gallery_repo = gallery_repo
         #: v_92 — whose rows we replay, and to whom (:meth:`attach_row_scope`;
         #: ``None``: every row, to every member household).
-        self._roster_authority: Callable[[str], Awaitable[bool]] | None = None
         self._own_members: Callable[[str], Awaitable[set[str]]] | None = None
         self._member_gate: Callable[[str, str], Awaitable[bool]] | None = None
 
     def attach_row_scope(
         self,
-        roster_authority: Callable[[str], Awaitable[bool]],
         *,
         own_members: Callable[[str], Awaitable[set[str]]],
         member_gate: Callable[[str, str], Awaitable[bool]],
     ) -> None:
-        """Wire whose rows a replay carries, and to whom (v_92): the roster
-        authority (``roster_authority(space_id)``) replays every row to any
-        household of the space (a follower gets what a member gets, P10); any other
-        household — a trusted helper asked while the host is offline —
-        replays only its own people's rows (``own_members(space_id)``) and
-        their files, and only to a household holding a seat — a follower's
-        included (``member_gate(space_id, household)``,
-        ``SpaceWriterHouseholds.may_receive``)."""
-        self._roster_authority = roster_authority
+        """Wire whose rows a replay carries, and to whom (v_92): the space's
+        OWNER replays every row to any household of the space (a follower
+        gets what a member gets, P10); any other household — a trusted
+        helper asked while the host is offline, a seed-holding delegated
+        admin included — replays only its own people's rows
+        (``own_members(space_id)``) and their files, and only to a household
+        holding a seat — a follower's included (``member_gate(space_id,
+        household)``, ``SpaceWriterHouseholds.may_receive``).
+
+        Why the owner alone: every receiver takes other people's rows only
+        from a household acting as ITS host (``acts_as_host``: the owner, or
+        the delegated admin that invited that very household), and a
+        delegated admin cannot tell which households it invited. The helper
+        ``SPACE_SYNC_RESUME`` never goes to a requester's acting host
+        anyway (``trusted_helpers`` excludes them); a seed-holding admin
+        that replayed everyone's rows had them refused by every member it
+        did not invite (GFS chain log audit, 2026-11-29)."""
         self._own_members = own_members
         self._member_gate = member_gate
 
@@ -400,14 +405,10 @@ class SpaceSyncResumeProvider(FileHashesMixin):
         §319.6 resync paths (:meth:`replay_space_to` /
         :meth:`replay_calendar_to`) run this check before any
         ``_replay_*`` call so a resync request can't bypass it. A household
-        that is not the roster authority (a v_92 helper) serves the seated
+        that does not own the space (a v_92 helper) serves the seated
         households the gate names — every seat, a follower's included (P10).
         """
-        if (
-            self._member_gate is not None
-            and self._roster_authority is not None
-            and not await self._roster_authority(space_id)
-        ):
+        if self._member_gate is not None and not await self._owns(space_id):
             return await self._member_gate(space_id, instance_id)
         peers = await self._space_repo.list_member_instances(space_id)
         return instance_id in peers
@@ -511,16 +512,25 @@ class SpaceSyncResumeProvider(FileHashesMixin):
         await self._ship_media(space_id, instance_id, media)
         return sent
 
+    async def _owns(self, space_id: str) -> bool:
+        """We are the space's owner — the one household every receiver
+        takes everyone's rows from (:meth:`attach_row_scope`)."""
+        space = await self._space_repo.get(space_id)
+        return (
+            space is not None
+            and space.owner_instance_id == self._federation.own_instance_id
+        )
+
     async def _own_rows_only(self, space_id: str) -> frozenset[str] | None:
         """The people whose rows we replay: everyone (``None``) as the
-        space's roster authority (the host, or a seed-holding delegated
-        admin), else only our own people — every receiver takes other
-        people's rows only from the household acting as host
-        (``receiver_base._acts_as_host``), so sending them is wasted bytes. Not
-        wired (``None``): every row, as before."""
-        if self._roster_authority is None or self._own_members is None:
+        space's owner, else only our own people — a receiver takes other
+        people's rows only from a household acting as ITS host
+        (``acts_as_host``), which a delegated admin is only for the
+        households it invited (:meth:`attach_row_scope`). Not wired
+        (``None``): every row, as before."""
+        if self._own_members is None:
             return None
-        if await self._roster_authority(space_id):
+        if await self._owns(space_id):
             return None
         return frozenset(await self._own_members(space_id))
 
