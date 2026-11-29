@@ -537,14 +537,21 @@ class SpaceInviteTokenRedeemCoordinator:
             log.warning("invite bootstrap: building our card failed", exc_info=True)
             return None
 
-    async def seat_directory_member(self, card: MemberCard) -> None:
+    async def seat_directory_member(
+        self, card: MemberCard, *, via_mesh: bool = False
+    ) -> None:
         """A lazy ``space_session`` seat for a household the space's host
         listed in its member directory (v_89): from its verified card's
         key-wrap key, static-static session keys, no round-trip and no
         address (``relay_via`` empty — it is reached at its mailbox or
         through the host, never instance-addressed). Both ends derive the
         same keys: the lower instance id takes the redeemer's side. Never
-        replaces a confirmed row (:meth:`_seat_space_session_instance`)."""
+        replaces a confirmed row (:meth:`_seat_space_session_instance`).
+
+        ``via_mesh`` (v_98): the card came in a ``SPACE_SEAT_CARD``
+        handshake over the mesh (:mod:`~socialhome.federation.mesh_seat`) —
+        the same seat, marked so it is sent to over the mesh while no
+        direct link is up."""
         await self._seat_space_session_instance(
             instance_id=card.instance_id,
             display_name="",
@@ -553,6 +560,7 @@ class SpaceInviteTokenRedeemCoordinator:
             keywrap_sig=card.keywrap_sig,
             proto_version=card.proto_version,
             is_redeemer=self._federation.own_instance_id < card.instance_id,
+            via_mesh=via_mesh,
         )
 
     async def seat_redeemed_member(
@@ -2767,6 +2775,7 @@ class SpaceInviteTokenRedeemCoordinator:
         proto_version: int,
         is_redeemer: bool,
         gfs_url: str = "",
+        via_mesh: bool = False,
     ) -> bool:
         """Persist the counterpart as a **space-scoped** instance row.
         Returns whether a seat row was written (``False``: an existing
@@ -2888,6 +2897,7 @@ class SpaceInviteTokenRedeemCoordinator:
                 share_home=False,
                 proto_version=proto_version,
                 paired_at=now,
+                seat_via_mesh=via_mesh,
             )
         )
         if pending is not None:

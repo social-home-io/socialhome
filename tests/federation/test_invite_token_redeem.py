@@ -43,6 +43,7 @@ from socialhome.domain.federation import (
     PairingStatus,
 )
 from socialhome.domain.federation_capabilities import OURS, FederationCapability
+from socialhome.domain.member_card import MemberCard
 from socialhome.domain.space import (
     JoinMode,
     Space,
@@ -74,6 +75,7 @@ from socialhome.federation.invite_token_redeem import (
     SpaceInviteTokenRedeemCoordinator,
 )
 from socialhome.federation.keywrap_seal import seal_to_keywrap
+from socialhome.federation.member_card import build_card
 from socialhome.rate_limiter import RateLimiter
 from socialhome.repositories.space_remote_member_repo import SpaceRemoteMember
 from socialhome.services.gfs_relay_inbound import DEFERRED_RESPONSE, GfsRelayInbound
@@ -4095,3 +4097,49 @@ async def test_a_step_up_ack_keeps_our_seats_own_fields_and_announces_it():
     assert saved.joined_at == "2026-01-01T00:00:00+00:00"
     published = [c.args[0] for c in coord._bus.publish.await_args_list]
     assert any(type(e).__name__ == "SpaceMemberJoined" for e in published)
+
+
+# ─── v_98: mesh seats ─────────────────────────────────────────────────────
+
+
+def _party_card(party: _Party) -> MemberCard:
+    return build_card(
+        instance_id=party.instance_id,
+        identity_seed=party.seed,
+        identity_pk=party.identity_pk,
+        keywrap_pk=party.keywrap_pub,
+        keywrap_sig=party.keywrap_sig,
+        proto_version=FederationCapability.MIN_FOR_MESH_SEAT,
+        rev=1,
+        mailbox=None,
+    )
+
+
+async def test_a_mesh_seat_holds_the_same_keys_on_both_sides():
+    """Both households seat each other from the other's card (v_98): the
+    static-static keys mirror whichever side seats first, and each row says
+    it is a mesh seat (sent to over the mesh while no link is up)."""
+    env = _bootstrap_pair()
+    await env.redeemer.seat_directory_member(
+        _party_card(env.issuer_party), via_mesh=True
+    )
+    await env.issuer.seat_directory_member(
+        _party_card(env.redeemer_party), via_mesh=True
+    )
+    km = _FakeKeyManager()
+    r_row = env.redeemer_repo.saved[0]
+    i_row = env.issuer_repo.saved[0]
+    for row in (r_row, i_row):
+        assert row.source is InstanceSource.SPACE_SESSION
+        assert row.status is PairingStatus.CONFIRMED
+        assert row.seat_via_mesh is True
+        assert row.relay_via is None and row.remote_inbox_url == ""
+        assert row.proto_version == FederationCapability.MIN_FOR_MESH_SEAT
+    assert km.decrypt(r_row.key_self_to_remote) == km.decrypt(i_row.key_remote_to_self)
+    assert km.decrypt(i_row.key_self_to_remote) == km.decrypt(r_row.key_remote_to_self)
+
+
+async def test_a_directory_seat_is_no_mesh_seat():
+    env = _bootstrap_pair()
+    await env.redeemer.seat_directory_member(_party_card(env.issuer_party))
+    assert env.redeemer_repo.saved[0].seat_via_mesh is False
