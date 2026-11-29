@@ -299,8 +299,9 @@ sending household was sent it for. Both blob types share
     (`file_gate.DirectUploadBudget`: the holder's rate over 10 min, one
     requester at most half — see "Direct exchange: transport order and
     limits"); a file past the budget, or one that isn't here, is skipped;
-  - a household that is not the roster authority (a v_92 helper) replays
-    only its own people's rows and ships only their files;
+  - a household that does not own the space (a v_92 helper, a
+    seed-holding delegated admin too) replays only its own people's rows
+    and ships only their files;
   - one replay per (household, space) per `RESUME_COOLDOWN_S` (30 min);
     a sooner request is dropped. The window sits in the replay itself
     (`replay_space_to` / `replay_calendar_to`), so `SPACE_SYNC_RESUME`
