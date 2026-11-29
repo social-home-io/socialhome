@@ -1330,9 +1330,13 @@ is full, every new address from that household is refused until an entry
 expires (fail closed); after a refusal no other address is taken from that
 household for a minute; nothing marks the household reachable. Holder-wide:
 at most one unproven probe in flight per host, at most 60 unproven probes
-an hour across all households, and a host refused for 2 households is not
+an hour across all households and 4 for any one household (an address
+change starts a new probe), and a host refused for 2 households is not
 probed for any other unproven household for an hour (a household already
-proven there keeps working). So what a household can aim at a third party
+proven there keeps working; two households refused at one host can so
+keep it unprobed for others — availability only, their media takes the
+relay). The probe is an ordinary capabilities announcement at the
+receiver (it records our version). So what a household can aim at a third party
 is one ~1.5 KiB probe per host, never media:
 
 | Case | Before (round 5) | Now |

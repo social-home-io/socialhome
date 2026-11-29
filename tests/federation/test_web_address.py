@@ -362,7 +362,7 @@ def test_an_unknown_receipt_suite_is_refused():
 def test_a_refused_address_is_not_taken_again_and_bounds_changes():
     """An address that answered without proof is refused for that
     household for the address's lifetime, and a new one waits the change
-    gap — one unproven POST per household per minute at most."""
+    gap."""
     now = [0.0]
     store = WebAddresses(clock=lambda: now[0])
     assert store.note("seat-a", GOOD)
@@ -419,6 +419,26 @@ def test_a_full_refused_list_refuses_every_new_address(monkeypatch):
     # Once the oldest refusal expires there is room again.
     now[0] = mod.WEB_ADDRESS_TTL_S + 1
     assert store.note("seat-a", urls[2])
+
+
+def test_a_late_refusal_past_the_cap_drops_no_older_one(monkeypatch):
+    """Fail closed holds when a late refusal of an old address takes the
+    list past the cap: no refusal leaves before its hour."""
+    monkeypatch.setattr(mod, "MAX_REFUSED_PER_HOUSEHOLD", 2)
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    urls = [f"https://h{i}.example.org/federation/inbox/x" for i in range(3)]
+    assert store.note("seat-a", urls[0])
+    store.refuse("seat-a", urls[0])
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", urls[1])
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    store.refuse("seat-a", urls[1])
+    # A late refusal of an address taken before the list filled.
+    store.refuse("seat-a", urls[2])
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    for url in urls:
+        assert not store.note("seat-a", url)
 
 
 def test_refusals_are_kept_per_host():
@@ -517,10 +537,14 @@ async def test_one_unproven_probe_in_flight_per_host():
     first = asyncio.create_task(store.ensure_proven("seat-a", a, slow))
     await asyncio.sleep(0)
 
+    calls: list[str] = []
+
     async def never() -> bool:  # pragma: no cover — must not run
-        raise AssertionError("second probe in flight")
+        calls.append("probed")
+        return False
 
     assert not await store.ensure_proven("seat-b", b, never)
+    assert calls == []
     assert store.get("seat-b") == b  # declined, not refused
     gate.set()
     assert await first
@@ -574,10 +598,14 @@ async def test_a_host_refused_for_two_households_is_refused_for_all_unproven():
     url = f"https://{host}/federation/inbox/seat-c"
     assert store.note("seat-c", url)
 
+    calls: list[str] = []
+
     async def never() -> bool:  # pragma: no cover — must not run
-        raise AssertionError("probed a host refused for two households")
+        calls.append("probed")
+        return False
 
     assert not await store.ensure_proven("seat-c", url, never)
+    assert calls == []
     # The proven household is not blocked.
     assert await store.ensure_proven("seat-ok", proven, never)
     now[0] += mod.WEB_ADDRESS_TTL_S + 1
@@ -642,3 +670,69 @@ def test_a_valid_receipt_lifts_a_refusal_of_that_address():
     # Taken again at the household's next announcement (every direct
     # request carries it), not refused for an hour.
     assert store.note("seat-a", GOOD)
+
+
+async def test_one_household_cannot_spend_the_holders_probe_budget():
+    """Fable round 6 (I1): a household rotating paths on its own host gets
+    at most :data:`MAX_PROBES_PER_HOUSEHOLD_HOUR` probes — the rest of the
+    holder-wide budget stays for the others."""
+    now = [0.0]
+    store = _probe_store(now)
+    probes: list[str] = []
+
+    async def probe() -> bool:
+        probes.append("x")
+        return True
+
+    for i in range(mod.MAX_PROBES_PER_HOUSEHOLD_HOUR + 2):
+        url = f"https://attacker.example.org/federation/inbox/{i}"
+        assert store.note("seat-a", url)
+        await store.ensure_proven("seat-a", url, probe)
+        now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S + 1
+    assert len(probes) == mod.MAX_PROBES_PER_HOUSEHOLD_HOUR
+    assert store.note("seat-b", GOOD)
+    assert await store.ensure_proven("seat-b", GOOD, probe)
+
+
+async def test_an_address_on_a_host_refused_mid_probe_is_never_probed():
+    """Fable round 6 (M2): /b taken while the probe of /a on the same host
+    was in flight is refused with it — one probe per host per household."""
+    now = [mod.WEB_ADDRESS_MIN_CHANGE_S]
+    store = _probe_store(now)
+    a = "https://victim.example.org/federation/inbox/a"
+    b = "https://victim.example.org/federation/inbox/b"
+    assert store.note("seat-a", a)
+    gate = asyncio.Event()
+
+    async def fail() -> bool:
+        await gate.wait()
+        return False
+
+    first = asyncio.create_task(store.ensure_proven("seat-a", a, fail))
+    await asyncio.sleep(0)
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert store.note("seat-a", b)
+    gate.set()
+    assert not await first
+
+    again: list[str] = []
+
+    async def record() -> bool:
+        again.append(b)
+        return False
+
+    assert not await store.ensure_proven("seat-a", b, record)
+    assert again == [] and store.get("seat-a") is None
+
+
+async def test_a_probe_that_was_never_sent_refuses_nothing():
+    """Fable round 6 (M4): ``None`` — nothing could be sealed here — says
+    nothing about the address."""
+    store = _probe_store([0.0])
+    assert store.note("seat-a", GOOD)
+
+    async def unsent() -> None:
+        return None
+
+    assert not await store.ensure_proven("seat-a", GOOD, unsent)
+    assert store.get("seat-a") == GOOD

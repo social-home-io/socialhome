@@ -1736,7 +1736,8 @@ address. The owner changed that for feature parity with paired households:
   anything else refuses its host for that household for an hour (at most 8
   hosts, then every new address from it is refused — fail closed), and a
   proven one is refused on a 2xx without a receipt or a 4xx other than
-  429. The holder caps probes too: one in flight per host, 60 an hour, and
+  429. The holder caps probes too: one in flight per host, 60 an hour (4 for
+  any one household), and
   none to a host that could not prove two households. Its media then takes
   the relay — one ~1.5 KiB probe per host, never media, so no household can
   aim another's media at a third party. Only

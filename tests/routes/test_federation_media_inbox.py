@@ -42,6 +42,11 @@ from socialhome.domain.space import JoinMode, Space, SpaceFeatures, SpaceType
 from socialhome.federation import FederationService
 from socialhome.federation import media_framing as mf
 from socialhome.federation.encoder import FederationEncoder
+from socialhome.federation.inbound_validator import (
+    ACCEPTED_RESPONSE,
+    InboundPipeline,
+    drop,
+)
 from socialhome.federation.media_envelope import (
     build_media_envelope,
     encode_media_body,
@@ -491,6 +496,38 @@ async def test_a_paired_households_json_envelope_gets_no_receipt(client, env):
         r = await _post(client, body)
     assert r.status == 200
     assert await r.json() == {"status": "ok"}
+
+
+@pytest.mark.security
+async def test_a_seats_dropped_envelope_answers_like_a_dispatched_one(client, env):
+    """A validated envelope a gate after decrypt dropped gets the receipt
+    too — the answer must not tell a drop from a dispatch
+    (``ACCEPTED_RESPONSE``)."""
+    await _as_seat(env)
+    body, msg_id = _json_envelope_with_id(
+        env, FederationEventType.INSTANCE_CAPABILITIES_UPDATED, {"proto_version": 1}
+    )
+    svc = env["fed_svc"]
+    svc._inbound_pipeline = _dropping_pipeline(svc)
+    try:
+        with _dispatch() as dispatch:
+            r = await _post(client, body)
+    finally:
+        svc._inbound_pipeline = None
+    assert r.status == 200
+    answer = await r.json()
+    assert check_web_receipt(env["session_key"], msg_id, answer.pop("web_receipt"))
+    assert answer == dict(ACCEPTED_RESPONSE)
+    dispatch.assert_not_awaited()
+
+
+def _dropping_pipeline(svc) -> InboundPipeline:
+    """The real inbox pipeline, then a gate that drops the event."""
+
+    async def drop_step(ctx) -> None:
+        drop(ctx, "test-drop")
+
+    return InboundPipeline([*svc._build_inbound_pipeline()._steps, drop_step])
 
 
 @pytest.mark.security

@@ -55,7 +55,8 @@ test_web_address.py``):
   no other address is taken from that household for
   :data:`WEB_ADDRESS_MIN_CHANGE_S`; nothing marks the household reachable.
   Holder-wide: one unproven probe in flight per host,
-  :data:`MAX_PROBES_PER_HOUR` an hour, and no probe to a host that could
+  :data:`MAX_PROBES_PER_HOUR` an hour (:data:`MAX_PROBES_PER_HOUSEHOLD_HOUR`
+  for one household), and no probe to a host that could
   not prove :data:`HOST_REFUSED_HOUSEHOLDS` households.
 * **Bounded.** The POST has the inbox timeout and the media body cap
   (``HTTPS_MEDIA_MAX_BODY_BYTES``); a household may change its address at
@@ -110,6 +111,8 @@ WEB_ADDRESS_TIMEOUT_S: float = 15.0
 WEB_PROBE_TIMEOUT_S: float = 10.0
 #: Unproven probes this household sends in an hour, across every household.
 MAX_PROBES_PER_HOUR: int = 60
+#: …and for any one household (an address change starts a new probe).
+MAX_PROBES_PER_HOUSEHOLD_HOUR: int = 4
 #: A host that could not prove this many households is not probed for any
 #: other unproven household for :data:`WEB_ADDRESS_TTL_S`.
 HOST_REFUSED_HOUSEHOLDS: int = 2
@@ -419,8 +422,8 @@ class WebAddresses:
         self._probes: dict[tuple[str, str], asyncio.Future[bool]] = {}
         #: Hosts with an unproven probe in flight (at most one each).
         self._probing_hosts: set[str] = set()
-        #: When the probes of the last hour started (holder-wide cap).
-        self._probe_times: deque[float] = deque()
+        #: (started at, household) of the probes of the last hour.
+        self._probe_times: deque[tuple[float, str]] = deque()
 
     def _live_refused(self, instance_id: str, now: float) -> dict[str, float]:
         """*instance_id*'s refused hosts still within their lifetime."""
@@ -498,15 +501,17 @@ class WebAddresses:
         self,
         instance_id: str,
         address: str,
-        probe: Callable[[], Awaitable[bool]],
+        probe: Callable[[], Awaitable[bool | None]],
     ) -> bool:
         """Whether media may go to *address* for *instance_id*: only once it
         proved the household (round 6). An unproven address gets ONE
         *probe* — a small sealed envelope whose answer must carry a valid
         receipt — shared by every chunk that asks meanwhile. Within
         :data:`WEB_PROBE_TIMEOUT_S` a ``True`` proves it; anything else
-        refuses it. The holder-wide caps (:meth:`_may_probe`) decline a
-        probe — the chunk takes the next leg — without refusing anything."""
+        refuses it, except ``None`` (the probe never left this household:
+        nothing to judge the address by). The caps (:meth:`_may_probe`)
+        decline a probe — the chunk takes the next leg — without refusing
+        anything."""
         if self.get(instance_id) != address:
             return False
         if self.proven(instance_id, address):
@@ -516,18 +521,24 @@ class WebAddresses:
         if pending is not None:
             return await asyncio.shield(pending)
         host = web_host(address)
+        if host in self._live_refused(instance_id, self._clock()):
+            # Taken while a probe of the same host was in flight, which
+            # then failed: refused with it, never probed a second time.
+            self.forget(instance_id)
+            return False
         if not self._may_probe(instance_id, host):
             return False
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._probes[key] = future
         self._probing_hosts.add(host)
-        self._probe_times.append(self._clock())
+        self._probe_times.append((self._clock(), instance_id))
         ok = False
         settled = False
         try:
             async with asyncio.timeout(WEB_PROBE_TIMEOUT_S):
-                ok = bool(await probe())
-            settled = True
+                outcome = await probe()
+            ok = outcome is True
+            settled = outcome is not None
         except TimeoutError:
             settled = True
             log.info("web address of %s: the probe timed out", instance_id)
@@ -553,17 +564,24 @@ class WebAddresses:
         return ok
 
     def _may_probe(self, instance_id: str, host: str) -> bool:
-        """The holder-wide caps on unproven probes: one in flight per host,
-        :data:`MAX_PROBES_PER_HOUR` across every household, and none to a
+        """The caps on unproven probes: one in flight per host,
+        :data:`MAX_PROBES_PER_HOUR` across every household and
+        :data:`MAX_PROBES_PER_HOUSEHOLD_HOUR` for one (so one household
+        rotating addresses cannot spend everyone's budget), and none to a
         host that could not prove :data:`HOST_REFUSED_HOUSEHOLDS` households
         within :data:`WEB_ADDRESS_TTL_S`."""
         now = self._clock()
-        while self._probe_times and now - self._probe_times[0] > 3600.0:
+        while self._probe_times and now - self._probe_times[0][0] > 3600.0:
             self._probe_times.popleft()
         if host in self._probing_hosts:
             reason = "a probe to that host is in flight"
         elif len(self._probe_times) >= MAX_PROBES_PER_HOUR:
             reason = "the hourly probe budget is spent"
+        elif (
+            sum(1 for _at, who in self._probe_times if who == instance_id)
+            >= MAX_PROBES_PER_HOUSEHOLD_HOUR
+        ):
+            reason = "its hourly probe budget is spent"
         elif len(self._host_refusals(host, now)) >= HOST_REFUSED_HOUSEHOLDS:
             reason = "its host could not prove other households"
         else:
@@ -622,10 +640,10 @@ class WebAddresses:
         refused = self._refused.setdefault(instance_id, OrderedDict())
         refused.pop(host, None)
         refused[host] = now
-        # A full list already refuses every new address (:meth:`note`), so
-        # dropping the oldest here keeps it full: still fail closed.
-        while len(refused) > MAX_REFUSED_PER_HOUSEHOLD:
-            refused.popitem(last=False)
+        # Never dropped before its hour (fail closed): a full list already
+        # refuses every new address (:meth:`note`), so it can grow past the
+        # cap only by the few late refusals of addresses taken before it
+        # filled (re-review M2) — at most one per address it once took.
         self._refused.move_to_end(instance_id)
         while len(self._refused) > MAX_WEB_ADDRESSES:
             self._refused.popitem(last=False)
@@ -639,6 +657,7 @@ class WebAddresses:
 __all__ = [
     "HOST_REFUSED_HOUSEHOLDS",
     "MAX_PROBES_PER_HOUR",
+    "MAX_PROBES_PER_HOUSEHOLD_HOUR",
     "MAX_REFUSED_PER_HOUSEHOLD",
     "MAX_WEB_ADDRESSES",
     "MAX_WEB_ADDRESS_CHARS",

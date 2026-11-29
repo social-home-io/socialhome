@@ -4190,13 +4190,14 @@ class FederationService:
         transport: FederationTransport,
         instance: RemoteInstance,
         address: str,
-    ) -> bool:
+    ) -> bool | None:
         """Whether *address* proves it is *instance*'s inbox (round 6): POST
         it one ordinary sealed ``INSTANCE_CAPABILITIES_UPDATED`` envelope
         (~1.5 KiB, our version only) and require the JSON inbox's answer to
         carry a valid ``web_receipt`` over its ``msg_id`` — which only the
-        household holding our pair key can make. The policy (single flight,
-        timeout, refusals, holder-wide caps) is
+        household holding our pair key can make; ``None`` when nothing could
+        be sealed (nothing was sent, so the address is not judged). The
+        policy (single flight, timeout, refusals, caps) is
         :meth:`~socialhome.federation.web_address.WebAddresses.ensure_proven`."""
         try:
             session_key = self._key_manager.decrypt(instance.key_self_to_remote)
@@ -4206,7 +4207,7 @@ class FederationService:
                 instance.id,
                 exc_info=True,
             )
-            return False
+            return None
         envelope = self._seal_envelope(
             instance,
             event_type=FederationEventType.INSTANCE_CAPABILITIES_UPDATED,
@@ -4214,7 +4215,7 @@ class FederationService:
             space_id=None,
         )
         if envelope is None:
-            return False
+            return None
         answer = await transport.send_web_probe(
             instance=instance, envelope_dict=envelope, web_address=address
         )
@@ -5716,21 +5717,18 @@ class FederationService:
         ctx = InboundContext(raw_body=raw_body, inbox_id=inbox_id)
         result = await pipeline.run(ctx)
 
-        # Early-response means a step (e.g. idempotency) short-circuited.
-        if ctx.early_response is not None:
-            return result
-
-        # Dispatch the validated event.
-        if ctx.event is not None:
+        # Early-response means a step (e.g. idempotency) short-circuited —
+        # always after the signature check and the decrypt (``drop``).
+        if ctx.early_response is None and ctx.event is not None:
+            # Dispatch the validated event.
             await self._dispatch_event(ctx.event)
 
-        if (
-            ctx.instance is not None
-            and ctx.instance.source is InstanceSource.SPACE_SESSION
-        ):
+        if getattr(ctx.instance, "source", None) is InstanceSource.SPACE_SESSION:
             # Round 6: a household met through a GFS proves the web address
             # it announced with one small envelope before any media goes
-            # there — the same receipt a media body gets.
+            # there — the same receipt a media body gets, for every
+            # validated envelope whatever the gates after decrypt decided
+            # (a dropped one must answer like a dispatched one).
             return {**result, **self._web_receipt_for(ctx)}
         return result
 
@@ -5910,7 +5908,7 @@ class FederationService:
         except Exception:
             log.warning(
                 "web receipt for %s not made: session key unreadable",
-                ctx.instance.id,
+                getattr(ctx.instance, "from_instance", "?"),
                 exc_info=True,
             )
             return {}

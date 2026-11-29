@@ -3279,8 +3279,7 @@ async def test_an_announced_address_that_refuses_the_body_is_refused(status):
     """Round-4 M2: an endpoint that is not an inbox (another service the
     announcement aimed us at) mostly answers 4xx, not 2xx — that proves
     nothing either: the address is refused for the household like a 2xx
-    without a receipt, so it gets at most one POST a minute whatever it
-    answers, not one per backoff round."""
+    without a receipt — once proven (round 6), a 4xx refuses it too."""
     p = _direct_pair(seat=True, channel=False)
     p.cap.prove = p.session
     assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
