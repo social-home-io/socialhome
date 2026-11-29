@@ -17,6 +17,7 @@ import { api, ApiError } from '@/api'
 import { t, isOne } from '@/i18n/i18n'
 import { showToast } from '@/components/Toast'
 import { undoableDelete } from '@/utils/undoableDelete'
+import { saveBlob } from '@/utils/download'
 import { personLabel } from '@/utils/names'
 
 export interface BulkResult { done: string[]; refused: string[] }
@@ -112,20 +113,6 @@ export function deleteLaterWithUndo(
       onCommitted()
     },
   })
-}
-
-/** Hand a blob to the browser as a saved file. */
-export function saveBlob(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.rel = 'noopener'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  // Give the browser a moment to start the download before freeing it.
-  setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
 /** Save photos and videos as stored: one as itself, several as a ZIP

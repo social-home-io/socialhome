@@ -3,9 +3,11 @@
 Two surfaces:
 
 * Per-event download — :class:`CalendarEventIcsView` returns one VEVENT
-  for ``GET /api/calendars/events/{id}.ics``. Member-only via the
-  standard auth flow (session cookie or bearer token), so the URL is
-  shared like any other API URL.
+  for ``GET /api/calendars/events/{id}/export.ics``, as an attachment
+  named after the event. Member-only via the standard auth flow (bearer
+  token, or the ingress headers under haos): the SPA fetches it through
+  its ``api`` client and saves the Blob — a plain link navigation would
+  carry no bearer and get 401 in standalone / ha.
 
 * Per-(user, space) subscribable feed — :class:`SpaceCalendarFeedView`
   returns a multi-VEVENT VCALENDAR for the next 90 days at
@@ -30,26 +32,47 @@ from ..serialization.ics import (
     serialize_event,
     serialize_feed,
 )
+from ..services.gallery_download import content_disposition
 from ..services.space_member_guard import seat_of
 from .base import BaseView
 from .calendar import event_access
 
+#: The longest event title kept in a download's file name.
+_FILENAME_MAX_CHARS = 80
 
-def _ics_response(payload: bytes, *, request: web.BaseRequest) -> web.Response:
-    """Render an .ics body with proper headers + ETag conditional GET."""
+
+def ics_filename(summary: str) -> str:
+    """The file name an event downloads as: its title without control
+    characters or path separators (it lands in a header and on disk),
+    capped, ``event`` when nothing is left."""
+    cleaned = "".join(
+        " " if ch in "/\\" or not ch.isprintable() else ch for ch in summary
+    )
+    stem = " ".join(cleaned.split())[:_FILENAME_MAX_CHARS].strip(" .")
+    return f"{stem or 'event'}.ics"
+
+
+def _ics_response(
+    payload: bytes, *, request: web.BaseRequest, filename: str | None = None
+) -> web.Response:
+    """Render an .ics body with proper headers + ETag conditional GET.
+    *filename*: served as an attachment under that name."""
     etag = feed_etag(payload)
     inm = request.headers.get("If-None-Match")
     if inm and inm == etag:
         return web.Response(status=304, headers={"ETag": etag})
+    headers = {
+        "ETag": etag,
+        # 15 min — calendar clients honour this and skip refetches.
+        "Cache-Control": "private, max-age=900",
+    }
+    if filename is not None:
+        headers["Content-Disposition"] = content_disposition(filename)
     return web.Response(
         body=payload,
         content_type="text/calendar",
         charset="utf-8",
-        headers={
-            "ETag": etag,
-            # 15 min — calendar clients honour this and skip refetches.
-            "Cache-Control": "private, max-age=900",
-        },
+        headers=headers,
     )
 
 
@@ -74,7 +97,9 @@ class CalendarEventIcsView(BaseView):
             user_id=ctx.user_id,
         )
         payload = serialize_event(event, reminders=reminders)
-        return _ics_response(payload, request=self.request)
+        return _ics_response(
+            payload, request=self.request, filename=ics_filename(event.summary)
+        )
 
 
 class SpaceCalendarFeedView(BaseView):

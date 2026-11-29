@@ -3245,6 +3245,7 @@
   "event.starts": "Empieza:",
   "event.ends": "Termina:",
   "event.add_to_calendar": "Añadir a mi calendario",
+  "event.add_to_calendar_failed": "No se pudo descargar el archivo del calendario. Inténtalo de nuevo.",
   "event.recurring_chip": "Se repite {freq}",
   "event.span.until": "hasta las {time}",
   "event.host_hint_capped": "Las confirmaciones de asistencia de los miembros necesitan tu aprobación.",

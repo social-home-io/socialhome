@@ -20510,7 +20510,12 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   border-radius: var(--sh-radius-sm);
   color: var(--sh-text-muted);
   text-decoration: none;
+  font: inherit;
   font-size: 0.9em;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  min-height: 36px;
   margin-inline-start: auto;
 }
 .sh-event-card-ics:hover,

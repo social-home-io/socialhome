@@ -13,6 +13,8 @@
 import { useState } from 'preact/hooks'
 import type { ComponentChildren } from 'preact'
 import { t } from '@/i18n/i18n'
+import { showToast } from '@/components/Toast'
+import { downloadFile } from '@/utils/download'
 
 export interface EventOverflowMenuProps {
   /** Calendar event id — used to build the .ics download URL. */
@@ -29,6 +31,20 @@ export interface EventOverflowMenuProps {
    *  example). Defaults to ``true`` so existing call sites
    *  (CalendarPage detail row) keep their behaviour. */
   showIcsItem?: boolean
+}
+
+/** Save one event as an ``.ics`` file — fetched with the caller's auth
+ *  (bearer or ingress), never a bare link: that carried no bearer and got
+ *  401 in standalone / ha. */
+export async function downloadEventIcs(eventId: string): Promise<void> {
+  try {
+    await downloadFile(
+      `/api/calendars/events/${encodeURIComponent(eventId)}/export.ics`,
+      'event.ics',
+    )
+  } catch {
+    showToast(t('event.add_to_calendar_failed'), 'error')
+  }
 }
 
 export function EventOverflowMenu({
@@ -58,20 +74,17 @@ export function EventOverflowMenu({
         <div class="sh-post-menu" role="menu">
           {children}
           {showIcsItem && (
-            <a
+            <button
+              type="button"
               role="menuitem"
-              // Relative URL (no leading slash) so the browser resolves
-              // it against ``<base href>``. ``download`` makes the
-              // browser fetch the URL directly (not the SPA router), so
-              // an absolute ``/api/...`` would skip the HA Supervisor
-              // ingress prefix and 404. Same class as #303.
-              href={`api/calendars/events/${eventId}/export.ics`}
-              download
               onMouseDown={(e) => e.preventDefault()}
-              onClick={close}
+              onClick={() => {
+                close()
+                void downloadEventIcs(eventId)
+              }}
             >
               {t('event.add_to_calendar')}
-            </a>
+            </button>
           )}
         </div>
       )}

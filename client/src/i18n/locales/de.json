@@ -3223,6 +3223,7 @@
   "event.starts": "Beginn:",
   "event.ends": "Ende:",
   "event.add_to_calendar": "Zu meinem Kalender hinzufügen",
+  "event.add_to_calendar_failed": "Die Kalenderdatei konnte nicht heruntergeladen werden. Versuch es noch einmal.",
   "event.recurring_chip": "Wiederholt sich {freq}",
   "event.span.until": "bis {time}",
   "event.host_hint_capped": "Zusagen von Mitgliedern brauchen deine Freigabe.",

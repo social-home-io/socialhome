@@ -837,6 +837,48 @@ await check('event-delete-removes-card', async () => {
   return { problems, ...result }
 })
 
+// 5a'. "Add to my calendar" saves the event's .ics through the api client
+//     (ingress headers here, the bearer in standalone / ha) — under the
+//     prefix, 200, never a bare link navigation (that got 401 outside
+//     haos and would skip the prefix with an absolute path).
+await check('event-ics-download', async () => {
+  const problems = []
+  const start = new Date(Date.now() + 4 * 86400_000)
+  start.setUTCHours(18, 0, 0, 0)
+  const ev = await asUser('alice', 'POST', `/api/spaces/${ids.spaceId}/calendar/events`, { json: {
+    summary: 'Ingress picnic', start: start.toISOString(), end: new Date(start.getTime() + 3600_000).toISOString(),
+    announce_in_feed: true,
+  } })
+  const eventId = ev.id ?? ev.event?.id
+  const result = { eventId }
+  const np = await newPage('desktop')
+  try {
+    const p = np.page
+    await p.goto(APP + `spaces/${ids.spaceId}`, { waitUntil: 'load' })
+    await settled(p)
+    const btn = `.sh-event-card[data-event-id="${eventId}"] button.sh-event-card-ics`
+    await step('the event card\'s "Add to my calendar" button', p.waitForSelector(btn))
+    const navigations = []
+    p.on('framenavigated', f => { if (f === p.mainFrame()) navigations.push(f.url()) })
+    const [resp] = await Promise.all([
+      p.waitForResponse(r => r.url().includes(`/api/calendars/events/${eventId}/export.ics`), { timeout: STEP_TIMEOUT }),
+      p.click(btn),
+    ])
+    result.url = resp.url()
+    result.status = resp.status()
+    result.disposition = resp.headers()['content-disposition'] || null
+    if (resp.status() !== 200) problems.push(`export.ics answered ${resp.status()}`)
+    if (!resp.url().startsWith(APP)) problems.push(`export.ics left the ingress prefix: ${resp.url()}`)
+    if (!(result.disposition || '').includes('Ingress picnic.ics')) problems.push(`no attachment name: ${result.disposition}`)
+    if (navigations.length) problems.push(`the click navigated the page: ${navigations.join(', ')}`)
+    await p.screenshot({ path: path.join(SHOTS, 'event-ics-download-desktop.png') })
+  } finally {
+    await np.ctx.close()
+    activePage = page
+  }
+  return { problems, ...result }
+})
+
 // 5b. Every album and photo has its own address: the album card and a
 //     tile are links under the prefix, the viewer's address survives a
 //     reload, Esc / Back step out again — never outside the prefix.
