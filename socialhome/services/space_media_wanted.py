@@ -203,8 +203,16 @@ class _HostContact(Protocol):
     def is_silent(self, space_id: str) -> bool: ...
 
 
+#: v_98 — how long a request to a member we hold no row for waits for a
+#: direct link to come up (as ``SpaceMediaDirect.DIRECT_LINK_WAIT_S``); none
+#: is no reason not to ask — the mesh route carries it then.
+REPLY_LINK_WAIT_S: float = 20.0
+
+
 class _Federation(Protocol):
     async def reaches_host_directly(self, space_id: str) -> bool: ...
+
+    async def open_direct_link(self, instance_id: str, *, timeout_s: float) -> bool: ...
 
     async def direct_request_fields(self, holder: str) -> dict: ...
 
@@ -630,6 +638,15 @@ class SpaceMediaWanted:
             for host in await self._current(hosts):
                 if await self._send(host, space_id, payload):
                     return taken | names
+        if hosts:
+            # The host is away and no helper took it: like a direct fetch in
+            # a GFS space (owner 2026-11-28, A7 — members may learn who
+            # opened their file), the household of each item's author holds
+            # its own people's files. v_98: a member we hold no row for is
+            # asked too — over a direct link when one comes up.
+            by_author = await self._ask_authors(space_id, files)
+            if by_author:
+                return taken | by_author
         log.info(
             "space media wanted: the host of space %s is away and no helper at "
             "v_%d took %d file(s) — they wait for the catch-up",
@@ -706,7 +723,12 @@ class SpaceMediaWanted:
         # Decision C: a household met through a GFS may answer to our web
         # address before the relay; v_98 — one we hold no row for answers
         # under the reply key this request carries (and to that address).
-        payload = {**payload, **await self._federation.direct_request_fields(to)}
+        fields = await self._federation.direct_request_fields(to)
+        if REPLY_KEY_FIELD in fields:
+            # v_98 — a member we hold no row for: dial it first (bounded),
+            # so the request and its answer may take a direct link.
+            await self._federation.open_direct_link(to, timeout_s=REPLY_LINK_WAIT_S)
+        payload = {**payload, **fields}
         result = await self._federation.send_with_mesh_fallback(
             to_instance_id=to,
             event_type=FederationEventType.SPACE_MEDIA_WANTED,

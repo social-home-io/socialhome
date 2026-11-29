@@ -10384,6 +10384,27 @@ def cmd_mesh_direct() -> None:
         ):
             raise SystemExit(f"{step}: {label} holds a row for its counterpart")
 
+    # Each must know the other at v_98 (its mesh claim) before a link is
+    # allowed: the claim rides the capabilities announcement over the mesh,
+    # which the sync scheduler sends each new mesh-only member household at
+    # startup and then every 30 min — a restart makes it now.
+    for label in ("c", "d"):
+        _restart_with_webrtc(state, label, True, plain=True, http_only=True)
+    deadline = time.monotonic() + 180.0
+    while time.monotonic() < deadline:
+        known = [
+            _rows(
+                label,
+                "SELECT MAX(proto_version) FROM space_instances WHERE instance_id = ?",
+                (other["instance_id"],),
+            )
+            for label, other in (("c", d), ("d", c))
+        ]
+        if all(r and (r[0][0] or 0) >= 98 for r in known):
+            break
+        time.sleep(3.0)
+    else:
+        raise SystemExit(f"{step}: c and d never learned each other's v_98 claim")
     # d adds a picture while the host is up (the item reaches c through it);
     # then the host goes down, so the file can only come from d.
     name, data = _mesh_picture(state, "d", "c", space_id, what=step)
@@ -10392,7 +10413,28 @@ def cmd_mesh_direct() -> None:
         # 1. A direct link without a row.
         (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
         c_off = _log_size("c")
-        _view_until_held("c", {name: data}, timeout=240.0)
+        try:
+            _view_until_held("c", {name: data}, timeout=240.0)
+        except SystemExit:
+            # What c did, before the finally below restarts it.
+            for label in ("c", "d"):
+                needles = (
+                    "direct link",
+                    "space media",
+                    "reply key",
+                    "direct answer",
+                    "fed RTC",
+                    "SPACE_ROUTED",
+                )
+                lines = [
+                    ln
+                    for ln in _log_lines_matching(label, "", offset=c_off if label == "c" else 0)
+                    if any(n in ln for n in needles)
+                ]
+                print(f"  --- {label} ({len(lines)} lines) ---")
+                for ln in lines[-40:]:
+                    print(f"  {label}| {ln.rstrip()[:240]}")
+            raise
         if not _log_lines_matching(
             "c",
             f"direct link to {d['instance_id']}: dialling (signalled over the mesh)",

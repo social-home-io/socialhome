@@ -175,10 +175,20 @@ class _Fed:
     async def reaches_host_directly(self, space_id):
         return self.direct
 
+    #: Households we hold no row for (v_98: a reply key, a dial first).
+    rowless: set[str] = field(default_factory=set)
+    dialled: list[str] = field(default_factory=list)
+
     async def direct_request_fields(self, holder):
-        # Decision C (a seat): our web address; a rowless holder's reply
-        # key is FederationService's (tested there).
+        # Decision C (a seat): our web address; a rowless holder gets a
+        # reply key (its shape is FederationService's, tested there).
+        if holder in self.rowless:
+            return {"reply_key": {"suite": "x25519-hkdf-sha256-v1"}}
         return {"web_address": self.address} if self.address else {}
+
+    async def open_direct_link(self, instance_id, *, timeout_s):
+        self.dialled.append(instance_id)
+        return False
 
     async def space_member_supports(self, instance_id, *, min_version):
         return self.versions.get(instance_id, 0) >= min_version
@@ -1043,6 +1053,35 @@ async def test_the_host_that_misses_a_file_asks_the_items_author_household():
     await w.drain()
     assert [s[0] for s in fed.sent] == ["hh-d"]
     assert fed.sent[0][2]["files"] == [{"item": "p1", "name": a}]
+
+
+async def test_with_the_host_away_and_no_helper_a_member_asks_the_author():
+    """v_98 (owner 2026-11-28, A7, as a direct fetch in a GFS space): a
+    member whose host is away and that no helper served asks the household
+    of the item's author — one we hold no row for is dialled first and gets
+    a reply key, so the answer may take a direct link."""
+    a = _sc("a")
+    refs = _Refs({a: [(SPACE, "p1", "t")]})
+    refs.owners = {"p1": "u-d"}
+    fed = _Fed({HOST: V92, "hh-d": V92}, fail={HOST}, rowless={"hh-d"})
+    seats = _Seats([], seats=[("hh-d", "u-d")])
+    w = _wanted(refs=refs, seats=seats, fed=fed)
+    w.schedule(a)
+    await w.drain()
+    assert [s[0] for s in fed.sent] == [HOST, "hh-d"]
+    assert fed.dialled == ["hh-d"]
+    assert "reply_key" in fed.sent[1][2]
+
+
+async def test_a_host_that_answers_keeps_the_author_out_of_it():
+    a = _sc("a")
+    refs = _Refs({a: [(SPACE, "p1", "t")]})
+    refs.owners = {"p1": "u-d"}
+    fed = _Fed({HOST: V92, "hh-d": V92})
+    w = _wanted(refs=refs, seats=_Seats([], seats=[("hh-d", "u-d")]), fed=fed)
+    w.schedule(a)
+    await w.drain()
+    assert [s[0] for s in fed.sent] == [HOST] and fed.dialled == []
 
 
 async def test_a_sender_bound_name_is_asked_of_the_items_author_household_only():
