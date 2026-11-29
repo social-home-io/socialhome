@@ -105,15 +105,22 @@ class _FakeFederation:
 
 
 class _FakeSpaceRepo:
-    def __init__(self, members: list[str]) -> None:
+    def __init__(
+        self, members: list[str], *, owner: str = "the-host", seed: bytes | None = None
+    ) -> None:
         self._members = members
+        self._owner = owner
+        self._seed = seed
+
+    async def get_space_seed(self, space_id: str) -> bytes | None:
+        return self._seed
 
     async def list_member_instances(self, space_id: str) -> list[str]:
         return list(self._members)
 
     async def get(self, space_id: str):
-        # Hosted elsewhere: this provider is a member household.
-        return SimpleNamespace(id=space_id, owner_instance_id="the-host")
+        # Hosted elsewhere by default: this provider is a member household.
+        return SimpleNamespace(id=space_id, owner_instance_id=self._owner)
 
 
 class _FakePostRepo:
@@ -1506,9 +1513,10 @@ async def test_send_request_reaches_a_helper_over_the_mesh_or_its_mailbox(
     ]
 
 
-def _helper_provider(*, authority: bool):
+def _helper_provider(*, authority: bool, seed: bytes | None = None):
     """A moderator household's resume provider over rows of its own person
-    (alice) and of another household's (bob)."""
+    (alice) and of another household's (bob). *authority*: this household
+    OWNS the space (the only household that replays every row)."""
     base = datetime(2026, 4, 1, tzinfo=UTC)
     at = base + timedelta(minutes=1)
     ours = _image_post(0, at, "sd-a.webp", "sc-a.webp")
@@ -1545,19 +1553,21 @@ def _helper_provider(*, authority: bool):
         ],
     )
     fed = _FakeFederation()
+    fed.own_instance_id = "us"
     outbox = _FakeMediaOutbox()
     provider = SpaceSyncResumeProvider(
         federation_service=fed,
         # "peer-a" holds a member seat; "follower" only follows (its
         # household is in ``space_instances`` all the same).
-        space_repo=_FakeSpaceRepo(["peer-a", "follower"]),
+        space_repo=_FakeSpaceRepo(
+            ["peer-a", "follower"],
+            owner="us" if authority else "the-host",
+            seed=seed,
+        ),
         space_post_repo=_FakePostRepo(posts=[ours, theirs], comments=comments),
         space_task_repo=tasks,
         media_sync=outbox,
     )
-
-    async def _authority(space_id: str) -> bool:
-        return authority
 
     async def _own(space_id: str) -> set[str]:
         return {"alice"}
@@ -1565,7 +1575,7 @@ def _helper_provider(*, authority: bool):
     async def _writer_seat(space_id: str, instance_id: str) -> bool:
         return instance_id == "peer-a"
 
-    provider.attach_row_scope(_authority, own_members=_own, member_gate=_writer_seat)
+    provider.attach_row_scope(own_members=_own, member_gate=_writer_seat)
     return provider, fed, outbox, base
 
 
@@ -1596,8 +1606,8 @@ async def test_a_non_authority_resume_sends_only_its_own_peoples_rows():
 async def test_a_follower_only_household_gets_nothing_from_a_helper(authority):
     """A helper gates on a writer (member) seat — the §25.6 provider's and
     SPACE_MEDIA_WANTED's ``may_receive`` — so a household that only follows
-    gets nothing from it. The roster authority keeps its own gate (a
-    follower gets its subset there)."""
+    gets nothing from it. The owner keeps its own gate (a follower gets its
+    subset there)."""
     provider, fed, outbox, base = _helper_provider(authority=authority)
     sent = await provider.handle_request(
         _event("follower", {"space_id": "sp-1", "since": base.isoformat()})
@@ -1607,7 +1617,40 @@ async def test_a_follower_only_household_gets_nothing_from_a_helper(authority):
         assert fed.sent == [] and outbox.rows == []
 
 
-async def test_the_roster_authority_resume_replays_every_row():
+async def test_a_seed_holding_admin_that_does_not_own_the_space_replays_only_its_own_rows():
+    """GFS chain log audit: a delegated admin household holds the space
+    seed, so it is the roster authority — yet only the owner and the admin
+    that invited a household act as that household's host
+    (``acts_as_host``). A member the admin did not invite asked it, as a
+    trusted helper while the owner was offline, for a resume; it replayed
+    the owner's gallery item and the member refused it ("names … who is
+    not a member of the sending household"). Only the OWNER replays every
+    row: holding the seed is not enough."""
+    provider, fed, _outbox, base = _helper_provider(authority=False, seed=b"\x07" * 32)
+    await provider.handle_request(
+        _event("peer-a", {"space_id": "sp-1", "since": base.isoformat()})
+    )
+    authors = {
+        (s["payload"].get("author") or s["payload"].get("created_by"))
+        for s in fed.sent
+        if s["type"] is not FederationEventType.SPACE_TASK_DELETED
+    }
+    assert authors == {"alice"}
+
+
+async def test_a_resync_of_a_non_owner_carries_only_its_own_rows():
+    """The §319.6 ``space:<id>`` resync (``since`` = the epoch) shares the
+    resume's scope: a household that does not own the space — holding the
+    seed or not — replays its own people's rows only."""
+    provider, fed, _outbox, _base = _helper_provider(authority=False, seed=b"\x07" * 32)
+    sent = await provider.replay_space_to(
+        space_id="sp-1", instance_id="peer-a", since="1970-01-01T00:00:00+00:00"
+    )
+    assert sent > 0
+    assert _posts_to(fed, "peer-a") == ["p-0"]
+
+
+async def test_the_owner_resume_replays_every_row():
     provider, fed, _outbox, base = _helper_provider(authority=True)
     await provider.handle_request(
         _event("peer-a", {"space_id": "sp-1", "since": base.isoformat()})
@@ -1956,7 +1999,7 @@ async def test_a_push_that_fails_never_raises(provider_factory):
     async def _boom(*_args):
         raise RuntimeError("db gone")
 
-    provider.attach_row_scope(_boom, own_members=_boom, member_gate=_boom)
+    provider.attach_row_scope(own_members=_boom, member_gate=_boom)
     failed = await provider.push_own_rows_to(
         space_id="sp-1", instance_id="peer-a", since=since
     )

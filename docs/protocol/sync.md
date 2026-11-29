@@ -242,7 +242,7 @@ bounded on every path; an older file arrives on view
 covers, gallery items, the host's pages — ship from the replaying household
 within ONE budget per (requester, space) that `SPACE_MEDIA_WANTED` shares:
 50 files / 32 MiB per 30 minutes (`file_gate.SpaceFileBudget`). A household
-that is not the roster authority ships only the files of the rows it
+that does not own the space ships only the files of the rows it
 replays — its own people's.
 
 ### Host offline: trusted helpers (v_92)
@@ -316,13 +316,16 @@ BEGIN that found no route is never answered either, so the same 120 s wait
 reaches a helper. One incremental BEGIN per 30-min tick stays under the
 host's 5 / h per (household, space).
 
-Rights do not grow. A household that is not the space's roster authority
-answers only a household holding a seat in its roster mirror — a
+Rights do not grow. A household that does not own the space — a
+seed-holding delegated admin included — answers only a household holding a
+seat in its roster mirror — a
 follower's included (P10; `SpaceWriterHouseholds.may_receive` with
 `SEAT_ROLES`); a follower gets from a helper what a member gets,
 replays **only its own people's rows** (tombstones by its own people's
 deletes) — every receiver takes other people's rows only from the
-household acting as host (`_acts_as_host`) — and ships **only those rows'
+household acting as ITS host (`acts_as_host`: the owner, or the delegated
+admin that invited that household, which the admin itself cannot tell) —
+and ships **only those rows'
 files**, within the shared (requester, space) budget. Other people's files
 come on view (`SPACE_MEDIA_WANTED`). Album deletes are replayed as before
 (they name no deleter; the receiver judges them by
