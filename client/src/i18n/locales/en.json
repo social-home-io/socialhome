@@ -3015,6 +3015,7 @@
   "capability.subscriber_seats": "Follow spaces with one seat on every path",
   "capability.moment_reach": "Choose how far your moments go",
   "capability.space_items": "Space content travels as one space item",
+  "capability.mesh_seats": "Files directly between unpaired space members",
   "settings.tab.security": "Security",
   "settings.security.signing_in": "Signing in",
   "settings.security.signing_in_hint": "Only you use this. Nobody else sees your sign-in username.",

@@ -111,6 +111,7 @@ CONFIRMS_PAIRING_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
         FederationEventType.SPACE_POST_DELETED,
         FederationEventType.SPACE_MEDIA_BLOB,
         FederationEventType.SPACE_MEDIA_WANTED,
+        FederationEventType.SPACE_SEAT_CARD,
         FederationEventType.SPACE_POST_REACTION,
         FederationEventType.SPACE_COMMENT_CREATED,
         FederationEventType.SPACE_COMMENT_UPDATED,

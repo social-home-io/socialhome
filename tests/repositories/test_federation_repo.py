@@ -1718,3 +1718,38 @@ async def test_save_pending_instance_replaces_an_unpair_tombstone(env):
     assert got.status is PairingStatus.PENDING_RECEIVED
     assert got.local_inbox_id == "pair-inbox"
     assert await _side_row_counts(env.db, "peer-t") == (0, 0, 0, 0)
+
+
+# ─── Mesh seats (migration 0160) ─────────────────────────────────────────
+
+
+async def test_mesh_seat_flag_defaults_off_and_round_trips(env):
+    await env.fed_repo.save_instance(_seat_row("peer-m"))
+    got = await env.fed_repo.get_instance("peer-m")
+    assert got is not None and got.seat_via_mesh is False
+    await env.fed_repo.save_instance(replace(_seat_row("peer-m"), seat_via_mesh=True))
+    got = await env.fed_repo.get_instance("peer-m")
+    assert got is not None and got.seat_via_mesh is True
+
+
+async def test_mesh_seat_flag_is_stored_as_null_when_off(env):
+    """NULL-default column: a row from before 0160, or any other seat,
+    holds NULL — never a backfilled 0."""
+    await env.fed_repo.save_instance(_seat_row("peer-n"))
+    row = await env.db.fetchone(
+        "SELECT seat_via_mesh FROM remote_instances WHERE id=?", ("peer-n",)
+    )
+    assert row is not None and row[0] is None
+
+
+async def test_pairing_a_mesh_seat_clears_the_flag(env):
+    """A mesh seat the people then pair is a pairing: its envelopes take
+    the paired path, never the mesh rule."""
+    await env.fed_repo.save_instance(
+        replace(_seat_row("peer-s"), share_home=False, seat_via_mesh=True)
+    )
+    await env.fed_repo.create_pairing(_session("tok-a", "pair-inbox"))
+    assert await env.fed_repo.upgrade_seat_instance(_pair_row("peer-s"), token="tok-a")
+    got = await env.fed_repo.get_instance("peer-s")
+    assert got.source is InstanceSource.MANUAL
+    assert got.seat_via_mesh is False

@@ -1694,7 +1694,22 @@ from __future__ import annotations
 #:   (``MIN_FOR_DIRECT_PIECES``: a ``piece`` request on
 #:   ``SPACE_MEDIA_WANTED``, the sealed piece + its proof back as
 #:   ``SPACE_MEDIA_BLOB`` chunks); an older holder is not asked for one.
-OURS: int = 97
+#: * **v_98** (2026-11-29) — **mesh seats** (owner-approved design
+#:   2026-11-29, ``docs/protocol/media.md``): two member households of a
+#:   space that reach each other only over the mesh (neither paired nor
+#:   seated through a GFS) seat each other on demand, when a direct file
+#:   fetch is about to ask a holder the reader holds no row for. New event
+#:   type ``SPACE_SEAT_CARD`` (``{space_id, card, nonce}`` and the answer
+#:   ``{…, answer: true}``) that only ever travels as a ``SPACE_ROUTED``
+#:   inner, carrying the existing member card (no new crypto shape); both
+#:   sides check the other holds a live seat in the space and a local
+#:   person does too, then seat it from the card (static-static keys,
+#:   ``remote_instances.seat_via_mesh``, migration 0160). A mesh seat with
+#:   no live direct link is sent to as ``SPACE_ROUTED``. **Fallback**: a
+#:   holder below v_98 (by its mesh claim) is never asked; the fetch keeps
+#:   the mesh route as before. Space-scoped. Labelled "Direct files
+#:   between members met over the mesh".
+OURS: int = 98
 
 
 class FederationCapability:
@@ -2457,6 +2472,12 @@ class FederationCapability:
     #: ``SPACE_MEDIA_BLOB`` chunks over the direct link). Below it the
     #: requester takes the pieces from the GFS cache / v_83.
     MIN_FOR_DIRECT_PIECES = 97
+    #: v_98 (owner 2026-11-29) — two member households that reach each
+    #: other only over the mesh seat each other on demand
+    #: (``SPACE_SEAT_CARD`` as a ``SPACE_ROUTED`` inner,
+    #: :mod:`socialhome.federation.mesh_seat`) for a direct file fetch. A
+    #: holder below it (by its mesh claim) is never asked.
+    MIN_FOR_MESH_SEAT = 98
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
     # here. Capability exchange happens *after* pairing completes, so
@@ -2831,6 +2852,10 @@ CAPABILITY_FEATURES: list[tuple[int, str]] = [
         FederationCapability.MIN_FOR_SPACE_ITEMS,
         "Space content travels as one space item",
     ),
+    (
+        FederationCapability.MIN_FOR_MESH_SEAT,
+        "Files directly between unpaired space members",
+    ),
 ]
 
 
@@ -3034,6 +3059,8 @@ CAPABILITY_FEATURE_KEYS: dict[str, str] = {
     "Choose how far your moments go": "moment_reach",
     # MIN_FOR_SPACE_ITEMS
     "Space content travels as one space item": "space_items",
+    # MIN_FOR_MESH_SEAT
+    "Files directly between unpaired space members": "mesh_seats",
 }
 
 
@@ -3174,6 +3201,9 @@ SPACE_SCOPED_MIN_VERSIONS: frozenset[int] = frozenset(
         # legacy event, one release window long; it cannot read a GFS
         # space's items on its channel.
         FederationCapability.MIN_FOR_SPACE_ITEMS,
+        # A behind member household is never seated over the mesh: a file
+        # it holds keeps the mesh route, never a direct link.
+        FederationCapability.MIN_FOR_MESH_SEAT,
     }
 )
 

@@ -487,3 +487,33 @@ def test_the_sync_page_push_reaches_every_member_path_and_goes_multi():
     assert t in MULTI_EVENT_TYPES
     assert t not in MULTI_SEND_EXCLUDED_EVENT_TYPES
     assert t in SPACE_READER_EVENT_TYPES
+
+
+# ─── v_98: mesh seats ─────────────────────────────────────────────────────
+
+
+def test_mesh_seat_card_is_a_single_recipient_seat_event():
+    """``SPACE_SEAT_CARD`` (v_98) — a seat's repeat request is in its
+    vocabulary, and it never rides a multi frame (one recipient)."""
+    assert FederationEventType.SPACE_SEAT_CARD.value == "space_seat_card"
+    assert FederationEventType.SPACE_SEAT_CARD in SPACE_SESSION_ALLOWED_EVENT_TYPES
+    assert FederationEventType.SPACE_SEAT_CARD in MULTI_SEND_EXCLUDED_EVENT_TYPES
+
+
+def test_join_answers_and_private_invite_accept_reach_a_seat():
+    """v_98 peer-class audit: a household seated with us (now also over the
+    mesh) still gets the answer to the join request it sent, and its
+    acceptance of our private invite still reaches us. Each goes to one
+    household, never on a multi frame."""
+    for t in (
+        FederationEventType.SPACE_PRIVATE_INVITE_ACCEPT,
+        FederationEventType.SPACE_JOIN_REQUEST_APPROVED,
+        FederationEventType.SPACE_JOIN_REQUEST_DENIED,
+    ):
+        assert t in SPACE_SESSION_ALLOWED_EVENT_TYPES
+        assert t in MULTI_SEND_EXCLUDED_EVENT_TYPES
+        assert t not in MULTI_EVENT_TYPES
+
+
+def test_remote_instance_is_no_mesh_seat_by_default():
+    assert _peer().seat_via_mesh is False

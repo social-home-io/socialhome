@@ -1120,8 +1120,8 @@ INSERT INTO remote_instances(
     remote_pq_algorithm, remote_pq_identity_pk, sig_suite,
     intro_relay_enabled, relay_via, remote_keywrap_pk,
     home_lat, home_lon, paired_at, created_at,
-    last_reachable_at, unreachable_since, share_home, gfs_relay
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?, datetime('now')),?,?,?,?)
+    last_reachable_at, unreachable_since, share_home, gfs_relay, seat_via_mesh
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?, datetime('now')),?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
     display_name=excluded.display_name,
     remote_identity_pk=excluded.remote_identity_pk,
@@ -1148,7 +1148,10 @@ ON CONFLICT(id) DO UPDATE SET
     home_lon=excluded.home_lon,
     paired_at=excluded.paired_at,
     last_reachable_at=excluded.last_reachable_at,
-    unreachable_since=excluded.unreachable_since
+    unreachable_since=excluded.unreachable_since,
+    -- How the seat was made (v_98, migration 0160): a re-seat writes its
+    -- own; NULL for anything but a mesh seat.
+    seat_via_mesh=excluded.seat_via_mesh
     -- ``share_home`` and ``gfs_relay`` are local opt-ins with their own
     -- targeted setters; a rebuild-and-save never overwrites them.
 """
@@ -1179,6 +1182,7 @@ def _instance_params(inst: RemoteInstance) -> tuple:
         inst.unreachable_since,
         int(inst.share_home),
         int(inst.gfs_relay),
+        1 if inst.seat_via_mesh else None,
     )
 
 
@@ -1208,7 +1212,9 @@ UPDATE remote_instances SET
     home_lon=?,
     paired_at=?,
     last_reachable_at=?,
-    unreachable_since=?"""
+    unreachable_since=?,
+    -- A confirmation is a pairing, never a mesh seat (v_98).
+    seat_via_mesh=NULL"""
 
 _PROMOTE_PENDING_SQL = (
     _PROMOTE_SET_SQL
@@ -1348,4 +1354,5 @@ def _row_to_instance(row: dict | None) -> RemoteInstance | None:
         share_home=bool_col(row.get("share_home", 1)),
         capabilities_seen_at=row.get("capabilities_seen_at"),
         gfs_relay=bool_col(row.get("gfs_relay", 0)),
+        seat_via_mesh=bool(row.get("seat_via_mesh")),
     )

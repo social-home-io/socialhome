@@ -1,0 +1,41 @@
+-- 0160 — ``remote_instances.seat_via_mesh``: a space seat made over the mesh
+-- (v_98, owner-approved design 2026-11-29).
+--
+-- Two member households of a space that reach each other only through other
+-- households (neither paired nor seated through a GFS) seat each other on
+-- demand when one is about to fetch a file directly from the other
+-- (``SPACE_SEAT_CARD`` as a ``SPACE_ROUTED`` inner, ``federation/mesh_seat``).
+-- The seat is an ordinary ``space_session`` row made from the household's
+-- member card (static-static keys, no relay, no inbox URL). While no direct
+-- link is up, an envelope for it must go over the mesh as ``SPACE_ROUTED`` —
+-- never to the GFS relay or a mailbox it has none of — and that one rule in
+-- ``FederationService.send_event`` (and the outbox) must know which seats it
+-- applies to, across restarts.
+--
+-- CLAUDE.md "audit before a migration":
+--
+-- 1. Audited every path that touches these rows: the seat writers
+--    (``SpaceInviteTokenRedeemCoordinator._seat_space_session_instance``:
+--    sealed-redeem seats carry ``relay_via`` = the GFS of the redeem;
+--    directory seats (v_89) carry none and are reached at a GFS mailbox from
+--    the card the host's directory holds, or through the host), the sends
+--    (``send_event`` → ``FederationTransport.send``: a seat goes to its link,
+--    else the GFS relay; ``send_with_mesh_fallback``: a seat with no relay
+--    goes through the host hop), the outbox (``_redeliver_envelope``: every
+--    seat row through the GFS relay), the seat-ended path
+--    (``end_space_session_if_unused`` → ``revoke_space_session_if_orphaned``)
+--    and the pairing upgrade (``upgrade_seat_instance``). None records how a
+--    seat was made.
+-- 2. Alternatives rejected: deriving it from "a seat with no ``relay_via``"
+--    (a v_89 directory seat looks the same, and must keep its mailbox / host
+--    hop); "no card in the host's directory" (a read per send, and a card can
+--    arrive later for the same household); a new ``InstanceSource`` value
+--    (every peer-class, social-peer and seat check in the code reads
+--    ``space_session`` — a new value would drift past each of them, the
+--    parallel-special-case risk CLAUDE.md warns of); keeping it in memory (a
+--    restart would send a mesh seat's queued rows to a relay it has none of).
+-- 3. Smallest change: one additive NULL column, no default, no backfill, no
+--    index (read on the row already fetched for every send). NULL means "not
+--    a mesh seat" — exactly what every row from before this migration is; a
+--    pairing that replaces the seat writes NULL back.
+ALTER TABLE remote_instances ADD COLUMN seat_via_mesh INTEGER;

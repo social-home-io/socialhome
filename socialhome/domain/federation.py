@@ -225,6 +225,13 @@ class FederationEventType(str, enum.Enum):
     #: (≤ 50 entries; ``name`` is the ``sc-`` content name). The answer is
     #: ordinary ``SPACE_MEDIA_BLOB`` pushes (``services/space_media_wanted``).
     SPACE_MEDIA_WANTED = "space_media_wanted"
+    #: v_98 — two member households of a space that reach each other only
+    #: over the mesh seat each other on demand (``federation/mesh_seat``):
+    #: ``{space_id, card, nonce}`` and the answer ``{space_id, card, nonce,
+    #: answer: true}``, all inside the payload. Travels ONLY as a
+    #: ``SPACE_ROUTED`` inner (origin-signed, sealed end to end); ``card``
+    #: is the household's own member card (v_89).
+    SPACE_SEAT_CARD = "space_seat_card"
     #: v_93 — a member's reaction on a space post, added or removed, to
     #: every member household: ``{space_id, post_id, user_id, emoji, action:
     #: "add" | "remove", at}`` (all inside the encrypted payload). ``at`` is
@@ -917,6 +924,22 @@ SPACE_SESSION_ALLOWED_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
         FederationEventType.SPACE_INVITE_TOKEN_REDEEM,
         FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
         FederationEventType.SPACE_INVITE_TOKEN_REDEEM_DENY,
+        # ── Answers to what a household asked before it was seated ──
+        #: v_98 peer-class audit: a mesh seat is made on demand, so a
+        #: household may become a seat while its join request or its
+        #: acceptance of a private invite is still on its way. The host's
+        #: answer to a request it sent (one household, the requester), and
+        #: its acceptance of an invitation we sent it (authorized by the
+        #: invitation's token and the proven invitee — never by the
+        #: sender's class), still arrive. Asking to join stays out.
+        FederationEventType.SPACE_JOIN_REQUEST_APPROVED,
+        FederationEventType.SPACE_JOIN_REQUEST_DENIED,
+        FederationEventType.SPACE_PRIVATE_INVITE_ACCEPT,
+        #: v_98 — the mesh seat handshake itself (``federation/mesh_seat``):
+        #: a repeat request from a household already seated over the mesh
+        #: (the holder re-sends its card, seats nothing new). Taken only as
+        #: a ``SPACE_ROUTED`` inner.
+        FederationEventType.SPACE_SEAT_CARD,
     }
 )
 #: Deliberately **excluded**, for the record: every DM / presence / call /
@@ -967,6 +990,12 @@ MULTI_SEND_EXCLUDED_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
         FederationEventType.SPACE_INVITE_TOKEN_REDEEM,
         FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
         FederationEventType.SPACE_INVITE_TOKEN_REDEEM_DENY,
+        #: v_98 — one household's join answer, an invitation's acceptance,
+        #: and the mesh seat handshake.
+        FederationEventType.SPACE_JOIN_REQUEST_APPROVED,
+        FederationEventType.SPACE_JOIN_REQUEST_DENIED,
+        FederationEventType.SPACE_PRIVATE_INVITE_ACCEPT,
+        FederationEventType.SPACE_SEAT_CARD,
         # ── Key material ──
         #: The content-key handshake and rekey are sealed to one household;
         #: a multi frame opens under the very key they deliver.
@@ -1260,6 +1289,10 @@ SPACE_READER_EVENT_TYPES: frozenset[FederationEventType] = frozenset(
         #: seated household may send it — since v_97 a follower too, over a
         #: direct link to a holder (a file or one piece of a big file).
         FederationEventType.SPACE_MEDIA_WANTED,
+        #: v_98 — a mesh seat handshake writes no space content; its
+        #: handler checks both households hold a live seat (a follower's
+        #: household may fetch a file directly too).
+        FederationEventType.SPACE_SEAT_CARD,
         # ── Directory + moderation ──
         FederationEventType.SPACE_DIRECTORY_SYNC,
         #: A report is *about* content, not content: the whole point is
@@ -1400,6 +1433,12 @@ class RemoteInstance:
     #: rows — a :data:`InstanceSource.SPACE_SESSION` peer is relay-only by
     #: construction. The routes it may use are :class:`PeerGfsRoute` rows.
     gfs_relay: bool = False
+    #: v_98 — a :data:`InstanceSource.SPACE_SESSION` seat made over the
+    #: mesh (``SPACE_SEAT_CARD``, migration 0160): a member household of a
+    #: shared space we reach only through other households. With no live
+    #: direct link, :meth:`FederationService.send_event` sends to it as
+    #: ``SPACE_ROUTED`` (never the GFS relay it has none of).
+    seat_via_mesh: bool = False
 
     def is_reachable(self) -> bool:
         return self.unreachable_since is None
