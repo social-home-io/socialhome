@@ -8,9 +8,11 @@ database; :func:`tests.app_draw_network.settle` carries the sealed
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 import os
+from uuid import uuid4
 
 import pytest
 
@@ -903,3 +905,94 @@ async def test_without_late_joiners_draw_names_changes_nothing_for_joins(net):
     await settle(net)
     table = await hub.group_repo.get(sid)
     assert table.state == "playing" and table.late_join is False
+
+
+def _inline(net) -> None:
+    """Deliver every send inline, as the HTTPS inbox does: the sender's
+    ``send_event`` returns only once the receiver has handled it."""
+
+    def make(fed):
+        async def send_event(*, to_instance_id, event_type, payload, **_kw):
+            net.sent.append((fed.own_instance_id, to_instance_id, payload))
+            await net.homes[to_instance_id].app_fed.on_inbound_event(
+                FederationEvent(
+                    msg_id=uuid4().hex,
+                    event_type=event_type,
+                    from_instance=fed.own_instance_id,
+                    to_instance=to_instance_id,
+                    timestamp="2026-10-31T12:00:00+00:00",
+                    payload=dict(payload),
+                )
+            )
+
+        return send_event
+
+    for home in net.homes.values():
+        home.fed.send_event = make(home.fed)
+
+
+async def test_a_draw_over_an_inline_transport_does_not_deadlock(net):
+    """Regression: a step held its session lock across its sends. Over
+    the HTTPS inbox a send waits for the receiver's handler, which needs
+    the receiver's lock — held by a step of its own waiting to send back:
+    hub and household waited on each other until the 10 s timeout."""
+    sid = await draw_table(net, PEOPLE)
+    _inline(net)
+    hub = net.homes["hub"]
+
+    async def run() -> None:
+        await hub.draw.start(app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"))
+        await settle(net)
+
+    await asyncio.wait_for(run(), timeout=30)
+    _circle_ok(await _results(net, sid))
+
+
+async def test_steps_leave_in_order_after_the_lock_is_released(net, monkeypatch):
+    sid = await draw_table(net, PEOPLE)
+    hub = net.homes["hub"]
+    draw = hub.draw
+    lock = draw._lock(sid)
+    table = await hub.group_repo.get(sid)
+    sent: list[tuple[str, str]] = []
+
+    async def send_to(_self, _table, to, payload):
+        assert not lock.locked(), "a step went out under the session lock"
+        sent.append((to, payload["step"]))
+
+    monkeypatch.setattr(type(hub.groups), "send_to", send_to)
+    async with draw._locked(sid):
+        await draw._send(table, "b", "mixers", {"n": 1})
+        await draw._send(table, "c", "mix", {"n": 2})
+        await draw._send(table, "d", "list", {"n": 3})
+        assert sent == []
+    assert sent == [("b", "mixers"), ("c", "mix"), ("d", "list")]
+    # A step that fails part-way still sends what it queued (as before).
+    sent.clear()
+    with pytest.raises(DrawWireError):
+        async with draw._locked(sid):
+            await draw._send(table, "b", "reveals", {})
+            raise DrawWireError("late refusal")
+    assert sent == [("b", "reveals")]
+    # Outside a locked section a step goes out at once.
+    await draw._send(table, "c", "commits", {})
+    assert sent[-1] == ("c", "commits")
+
+
+async def test_a_queued_step_is_a_snapshot(net, monkeypatch):
+    """What a step queues is what it said then — a later change to the
+    state it came from doesn't reach the wire."""
+    sid = await draw_table(net, PEOPLE)
+    hub = net.homes["hub"]
+    table = await hub.group_repo.get(sid)
+    sent: list[dict] = []
+
+    async def send_to(_self, _table, _to, payload):
+        sent.append(payload)
+
+    monkeypatch.setattr(type(hub.groups), "send_to", send_to)
+    body = {"keys": [{"pub": "x"}]}
+    async with hub.draw._locked(sid):
+        await hub.draw._send(table, "b", "mixers", body)
+        body["keys"][0]["pub"] = "changed"
+    assert sent[0]["keys"] == [{"pub": "x"}]

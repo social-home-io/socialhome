@@ -79,9 +79,13 @@ from __future__ import annotations
 
 import asyncio
 import binascii
+import contextvars
 import itertools
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
@@ -930,6 +934,13 @@ def judge_void(
     return sorted(culprits)
 
 
+#: The draw steps a :meth:`AppDrawService._locked` section sends — held
+#: until its session lock is released (``None`` outside one).
+_OUTBOX: ContextVar[list[tuple[GroupSession, str, dict]] | None] = ContextVar(
+    "app_draw_outbox", default=None
+)
+
+
 class AppDrawService:
     """The gift draw engine: the hub's rounds and each household's own
     steps. An :class:`~socialhome.app_engines.registry.AppEngine`."""
@@ -998,8 +1009,37 @@ class AppDrawService:
             self._locks[session_id] = lock
         return lock
 
+    @asynccontextmanager
+    async def _locked(self, session_id: str) -> AsyncIterator[None]:
+        """The session's lock — every draw step sent inside it waits and
+        leaves, in order, once the lock is released (also when the section
+        fails part-way: what it said before stands, as each step is saved
+        first). A send can wait for the receiver to handle it (the HTTPS
+        inbox dispatches before it answers), and that handler takes the
+        receiver's own lock — held by a step of its own that waits to send
+        back here. Never sending under the lock keeps two households from
+        waiting on each other."""
+        outbox: list[tuple[GroupSession, str, dict]] = []
+        token = _OUTBOX.set(outbox)
+        flush = True
+        try:
+            async with self._lock(session_id):
+                yield
+        except asyncio.CancelledError:
+            flush = False  # torn down: no sends while cancelling
+            raise
+        finally:
+            _OUTBOX.reset(token)
+            if flush:
+                for table, to_instance, payload in outbox:
+                    await self._deliver(table, to_instance, payload)
+
     def _spawn(self, coro: Any) -> None:
-        task = asyncio.get_running_loop().create_task(coro)
+        # Never inside a caller's locked section: a task's own sends go out
+        # at once (or in its own section), not into an outbox already sent.
+        ctx = contextvars.copy_context()
+        ctx.run(_OUTBOX.set, None)
+        task = asyncio.get_running_loop().create_task(coro, context=ctx)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -1042,8 +1082,8 @@ class AppDrawService:
     async def _send(
         self, table: GroupSession, to_instance: str, step: str, body: dict
     ) -> None:
-        """One draw step to *to_instance* — this household's own steps run
-        in a task of their own (after the caller's lock is released)."""
+        """One draw step to *to_instance* — inside a :meth:`_locked`
+        section it waits (as it reads now) until the lock is released."""
         payload = {
             "app_id": table.app_id,
             "session_id": table.session_id,
@@ -1053,6 +1093,19 @@ class AppDrawService:
             "step": step,
             **body,
         }
+        outbox = _OUTBOX.get()
+        if outbox is not None:
+            # A snapshot: the state it came from may still change in the
+            # section.
+            outbox.append((table, to_instance, orjson.loads(orjson.dumps(payload))))
+            return
+        await self._deliver(table, to_instance, payload)
+
+    async def _deliver(
+        self, table: GroupSession, to_instance: str, payload: dict
+    ) -> None:
+        """*payload* on its way — this household's own steps run in a task
+        of their own."""
         if to_instance == self._own:
             self._spawn(self._local(table.session_id, payload))
             return
@@ -1113,12 +1166,12 @@ class AppDrawService:
         if step in DRAW_TO_HUB_STEPS and p.get("relayed") is not True:
             if not is_hub:
                 raise DrawWireError("not the hub")
-            async with self._lock(table.session_id):
+            async with self._locked(table.session_id):
                 await self._hub_step(table, sender, str(step), gen, round_no, p)
             return
         if sender != table.hub_instance:
             raise DrawWireError("not from the hub")
-        async with self._lock(table.session_id):
+        async with self._locked(table.session_id):
             await self._participant_step(table, str(step), gen, round_no, p)
 
     # ─── The hub ──────────────────────────────────────────────────────
@@ -2981,7 +3034,7 @@ class AppDrawService:
 
     async def _table_changed(self, session_id: str, *, gone: str | None = None) -> None:
         try:
-            async with self._lock(session_id):
+            async with self._locked(session_id):
                 table = await self._repo.get(session_id)
                 if table is None:
                     return
@@ -3261,7 +3314,7 @@ class AppDrawService:
         table, user = await self._host(app_id, session_id, actor_user_id)
         if not isinstance(settings, dict):
             raise AppDrawSettingsError()
-        async with self._lock(session_id):
+        async with self._locked(session_id):
             st = await self._load(session_id)
             hub = st.get("hub")
             if hub is not None and hub["phase"] in _RUNNING:
@@ -3306,7 +3359,7 @@ class AppDrawService:
         )
         if not dc.card_fits(probe):
             raise AppDrawWishTooLongError()
-        async with self._lock(session_id):
+        async with self._locked(session_id):
             st = await self._load(session_id)
             wishes = st.setdefault("wishes", {})
             updates = st.setdefault("wish_updates", {})
@@ -3377,7 +3430,7 @@ class AppDrawService:
             dc.Person(seat=e.seat, instance=e.instance, user=e.user) for e in seated
         ]
         names = {(e.instance, e.user): e.name for e in seated}
-        async with self._lock(session_id):
+        async with self._locked(session_id):
             st = await self._load(session_id)
             settings = DrawSettings.from_wire(st.get("settings") or {})
             if not pairs_fit(settings.pairs, frozenset(p.seat for p in people)):

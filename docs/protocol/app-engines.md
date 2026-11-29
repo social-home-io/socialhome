@@ -457,7 +457,11 @@ No call returns a result; the app's sandboxed frame can't reach the API.
 `socialhome/routes/app_engines.py`,
 `socialhome/repositories/app_engine_state_repo.py`, migration
 `0138_app_engine_state.sql`; `AppGroupService` routes the `engine` verb and
-table changes to the registry. Tests: `tests/app_engines/`,
+table changes to the registry. Each household handles a table's steps one at
+a time under its session lock, and every step it sends waits until that lock
+is released (in order, after the state is saved): over the HTTPS inbox a send
+returns only once the receiver has handled it, so sending under the lock
+would leave hub and household each waiting for the other's lock. Tests: `tests/app_engines/`,
 `tests/protocol/test_app_engine_draw.py` (security — including every attack
 of the first independent review), `tests/routes/test_app_engines.py`.
 
