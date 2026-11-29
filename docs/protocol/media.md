@@ -1519,20 +1519,23 @@ the same direct exchange as everyone else, without any row being made.
 
 **The reply key.** The reader's `SPACE_MEDIA_WANTED` (a routed inner,
 sealed and origin-signed) carries `reply_key: {suite, pk, inbox}` — a fresh
-X25519 key and a random 32-hex inbox id — and, when it has a public https
+X25519 key and a random 32-hex inbox id (one live pair per holder) — and, when it has a public https
 address, `web_address: <base>/<inbox>`. The holder keeps it (only for a
 household it holds no row for, after the seat gate) and seals each answer
 frame exactly as #1439 does, under `HKDF-SHA256(X25519(holder ephemeral,
 reader key), salt = inbox)` as the session key, adding three plaintext
-routing fields: `reply_to` (the inbox id), `reply_eph_pk`, `identity_pk`.
+routing fields: `reply_key_suite`, `reply_to` (the inbox id), `reply_eph_pk`,
+`identity_pk`.
 The reader resolves the frame — on the HTTPS inbox by the inbox id, on a
 link by `reply_to` — to a transient row of its own request, only when the
 sender is the household it asked, its identity key derives to its id and
 the event is a media chunk or the address probe; the unchanged §24.11 chain
 then checks timestamp, signature, replay, decrypt, ban and gates. A wrong
-routing field opens nothing (another request, another key). Forward secrecy
-per request. Bounds: 256 reader keys (8 per holder), 512 holder keys, each
-for 15 min; a full table refuses a new key (the fetch keeps the mesh
+routing field opens nothing (another request, another key). Forward secrecy:
+the holder's ephemeral is fresh per request; the reader's key lives at most
+15 min after its last request to that holder. Bounds: 256 reader keys (one per holder, renewed by each
+request — so its address stays the same and stays proven), 512 holder
+keys (one per requester), each for 15 min after its last request; a full table refuses a new key (the fetch keeps the mesh
 route), it never evicts a live one.
 
 **Replay.** Every routed leg to a v_98 target carries `sealed.sent_at`,

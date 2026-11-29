@@ -147,6 +147,7 @@ from .host_equivalence import acting_hosts, serves_as_host
 from .inbound_retry import InboundRetry
 from .inbound_validator import (
     RESERVED_REPLAY_PREFIXES,
+    ROUTED_REPLAY_PREFIX,
     TRANSPORT_GFS_RELAY,
     InboundContext,
     InboundPipeline,
@@ -932,6 +933,11 @@ class FederationService:
         """v_98 — a frame on a link to a household we hold no row for: the
         transient row of the request it names (``reply_to``), when that
         request was made to that household."""
+        if ctx.transport or ctx.multi_frame:
+            # Only a frame on a live link (Fable round 2 I2): never the GFS
+            # relay, a mailbox or a multi frame — a reply key is never for
+            # them.
+            return None
         inbox = self._reply_keys.inbox_for_frame(ctx.instance_id or "", ctx.envelope)
         if inbox is None:
             return None
@@ -2362,15 +2368,13 @@ class FederationService:
     # ─── Lifecycle ────────────────────────────────────────────────────────
 
     async def claim_routed(self, origin: str, route_id: str) -> bool:
-        """v_98, the replay fix — whether the forward leg *route_id* from
-        *origin* is new to us; recorded in the durable §24.11 replay cache
-        (the window that covers a relay queue, kept over a restart) so a
-        second copy is refused. ``True`` the first time only."""
-        key = f"routed:{route_id}"
-        if self._replay_cache.seen(key, from_instance=origin, now=datetime.now(UTC)):
-            return False
-        await self._federation_repo.insert_replay_id(key)
-        return True
+        """v_98, the replay fix — whether the forward leg *route_id* (from
+        *origin*, which signed it) is new to us: claimed through
+        :meth:`note_replay_id` in its reserved namespace (an envelope
+        ``msg_id`` there is refused at parse, Fable round 2 I3), durable over
+        a restart for the relay window. ``True`` the first time only."""
+        del origin  # the route id is random and origin-signed
+        return not await self.note_replay_id(f"{ROUTED_REPLAY_PREFIX}{route_id}")
 
     async def warm_replay_cache(self) -> None:
         """Load recent replay-cache entries from the DB into memory.
@@ -4191,7 +4195,14 @@ class FederationService:
             return False
         try:
             inst = await self._confirmed_seat(instance_id)
-            if inst is None and self._reply_keys.answer_key(instance_id) is not None:
+            if (
+                inst is None
+                and self._reply_keys.answer_key(instance_id) is not None
+                and await self._federation_repo.get_instance(
+                    instance_id, include_unpairing=True
+                )
+                is None
+            ):
                 # v_98 — a member household we hold no row for that sent a
                 # reply key with this request (:meth:`note_reply_key`).
                 return self._web_addresses.note(instance_id, url)

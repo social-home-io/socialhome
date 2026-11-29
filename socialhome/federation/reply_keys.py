@@ -27,14 +27,16 @@ instance id, §4.1.2), only for a media chunk or the address probe. Every
 decrypt, ban, gates) then runs unchanged, and the ``web_receipt`` is made
 under the same key.
 
-Bounds: :data:`MAX_PENDING` reader keys (:data:`MAX_PER_HOLDER` per
-holder), :data:`MAX_ANSWER_KEYS` holder keys, each for
-:data:`REPLY_KEY_TTL_S`. A full table refuses a new request's key (the
+Bounds: :data:`MAX_PENDING` reader keys (one per holder, renewed by each
+request to it, so its web address stays the same and stays proven),
+:data:`MAX_ANSWER_KEYS` holder keys (one per requester), each for
+:data:`REPLY_KEY_TTL_S` after its last request. A full table refuses a new request's key (the
 fetch keeps the mesh route) — never evicts a live one.
 """
 
 from __future__ import annotations
 
+import logging
 import secrets
 import time
 from collections import OrderedDict
@@ -57,6 +59,8 @@ from . import routed_crypto
 if TYPE_CHECKING:
     from ..infrastructure.key_manager import KeyManager
 
+log = logging.getLogger(__name__)
+
 #: The one suite: X25519 between the reader's request key and the holder's
 #: ephemeral, HKDF-SHA256 to a 32-byte key used as the pair session key is.
 REPLY_KEY_SUITE_X25519_HKDF: str = "x25519-hkdf-sha256-v1"
@@ -73,6 +77,8 @@ REPLY_KEY_FIELD: str = "reply_key"
 #: The answer's plaintext routing fields (the signature does not cover them;
 #: none needs it: a wrong one opens nothing — see the module doc).
 REPLY_TO_FIELD: str = "reply_to"
+#: The suite the answer was sealed under (it must be the request's).
+REPLY_SUITE_FIELD: str = "reply_key_suite"
 REPLY_EPH_FIELD: str = "reply_eph_pk"
 IDENTITY_PK_FIELD: str = "identity_pk"
 
@@ -89,7 +95,6 @@ REPLY_KEY_EVENT_TYPES: frozenset[str] = frozenset(
 #: piece's send is capped at 10 min) plus a margin.
 REPLY_KEY_TTL_S: float = 15 * 60.0
 MAX_PENDING: int = 256
-MAX_PER_HOLDER: int = 8
 MAX_ANSWER_KEYS: int = 512
 
 _INFO = b"socialhome/direct-reply/v1"
@@ -135,8 +140,12 @@ def parse_reply_key(field: object) -> tuple[str, str]:
 @dataclass(slots=True)
 class _Pending:
     priv: str
+    pub: str
     holder: str
     expires: float
+    suite: str
+    #: Whether an answer under this key was taken (logged once).
+    answered: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -162,20 +171,26 @@ class ReplyKeys:
     # ── Reader side ────────────────────────────────────────────────────
 
     def mint(self, holder: str) -> dict | None:
-        """A fresh ``reply_key`` field for a request to *holder*, or
-        ``None`` when the table is full (overall or for that holder) — the
-        request then goes without one and the answer keeps the mesh
-        route."""
+        """The ``reply_key`` field for a request to *holder*: ONE live key
+        and inbox per holder (Fable round 2 I1 — a stable web address
+        ``<base>/<inbox>`` the #1441 guards keep proven), its lifetime
+        renewed by each request; the holder's fresh ephemeral per request
+        still makes every answer's key its own. ``None`` when the table is
+        full of other holders' live keys — the request then goes without
+        one and the answer keeps the mesh route."""
         now = time.monotonic()
         self._prune(now)
-        if len(self._pending) >= MAX_PENDING or (
-            sum(1 for p in self._pending.values() if p.holder == holder)
-            >= MAX_PER_HOLDER
-        ):
+        for inbox, pending in self._pending.items():
+            if pending.holder == holder:
+                pending.expires = now + REPLY_KEY_TTL_S
+                return {"suite": pending.suite, "pk": pending.pub, "inbox": inbox}
+        if len(self._pending) >= MAX_PENDING:
             return None
         priv, pub = routed_crypto.generate_ephemeral_keypair()
         inbox = secrets.token_hex(_INBOX_HEX // 2)
-        self._pending[inbox] = _Pending(priv, holder, now + REPLY_KEY_TTL_S)
+        self._pending[inbox] = _Pending(
+            priv, pub, holder, now + REPLY_KEY_TTL_S, REPLY_KEY_SUITE_X25519_HKDF
+        )
         return {"suite": REPLY_KEY_SUITE_X25519_HKDF, "pk": pub, "inbox": inbox}
 
     def instance_for(self, inbox: str, envelope: dict) -> RemoteInstance | None:
@@ -197,6 +212,9 @@ class ReplyKeys:
             return None
         if envelope.get(REPLY_TO_FIELD) != inbox:
             return None
+        if envelope.get(REPLY_SUITE_FIELD) != pending.suite:
+            # Every answer names its suite; never a default (round 2 M4).
+            return None
         try:
             identity = bytes.fromhex(str(envelope.get(IDENTITY_PK_FIELD) or ""))
             if derive_instance_id(identity) != sender:
@@ -208,6 +226,13 @@ class ReplyKeys:
             )
         except ValueError, TypeError:
             return None
+        if not pending.answered:
+            pending.answered = True
+            log.info(
+                "direct answer from %s under the reply key of request %s",
+                sender,
+                inbox[:8],
+            )
         wrapped = self._key_manager.encrypt(key)
         return RemoteInstance(
             id=pending.holder,
@@ -244,15 +269,13 @@ class ReplyKeys:
         pk, inbox = parse_reply_key(field)
         now = time.monotonic()
         self._prune(now)
-        self._answers.pop(requester, None)
-        if len(self._answers) >= MAX_ANSWER_KEYS:
-            return None
         priv, eph = routed_crypto.generate_ephemeral_keypair()
+        # Derived first: a malformed key never costs the live one (M1).
+        key = derive_reply_key(my_priv_b64=priv, peer_pub_b64=pk, inbox=inbox)
+        if requester not in self._answers and len(self._answers) >= MAX_ANSWER_KEYS:
+            return None
         answer = AnswerKey(
-            key=derive_reply_key(my_priv_b64=priv, peer_pub_b64=pk, inbox=inbox),
-            inbox=inbox,
-            eph_pk=eph,
-            expires=now + REPLY_KEY_TTL_S,
+            key=key, inbox=inbox, eph_pk=eph, expires=now + REPLY_KEY_TTL_S
         )
         self._answers[requester] = answer
         return answer
@@ -265,6 +288,7 @@ class ReplyKeys:
     def routing_fields(self, answer: AnswerKey, own_identity_pk: bytes) -> dict:
         """The plaintext fields an answer under *answer* carries."""
         return {
+            REPLY_SUITE_FIELD: REPLY_KEY_SUITE_X25519_HKDF,
             REPLY_TO_FIELD: answer.inbox,
             REPLY_EPH_FIELD: answer.eph_pk,
             IDENTITY_PK_FIELD: own_identity_pk.hex(),

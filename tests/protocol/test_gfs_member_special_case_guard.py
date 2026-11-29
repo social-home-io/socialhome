@@ -64,6 +64,10 @@ _ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
             "seat",
             "creates the seat row from an invite link",
         ),
+        "socialhome/federation/reply_keys.py": (
+            "transport",
+            "v_98: the transient, seat-shaped row a reply-key answer is checked against",
+        ),
         "socialhome/federation/inbound_validator.py": (
             "validator",
             "the peer-class step: what a seat may send",
@@ -354,9 +358,14 @@ _COUNTS: dict[str, dict[str, int]] = {
         # +1 (round 6, seat): the JSON inbox answers a seat's envelope with
         # the web receipt — the probe that proves the address it announced
         # (``handle_inbound_envelope``); a paired household announces none.
-        "socialhome/federation/federation_service.py": 27,
+        # +1 (v_98, transport): the transient row of a reply-key answer to a
+        # member we hold no row for is seat-shaped (``_answer_instance``).
+        "socialhome/federation/federation_service.py": 28,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
+        # v_98 (transport): the transient, seat-shaped row of a reply-key
+        # answer (``ReplyKeys.instance_for``).
+        "socialhome/federation/reply_keys.py": 1,
         "socialhome/federation/routed_envelope.py": 1,
         "socialhome/federation/sync/space/scheduler.py": 1,
         "socialhome/federation/transport.py": 6,

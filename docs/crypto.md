@@ -491,7 +491,7 @@ key's 300 s, which closes as households upgrade.
 hold no row for is the #1439 media frame under a key its request carried
 instead of a pair session key. The request (`SPACE_MEDIA_WANTED`, a routed
 inner — sealed, origin-signed) names `reply_key: {suite, pk, inbox}`: a
-fresh X25519 public key and a random 128-bit inbox id. The holder derives
+X25519 public key and a random 128-bit inbox id (one pair per holder, renewed by each request to it, so the reader's web address for it stays the same). The holder derives
 `HKDF-SHA256(X25519(holder_eph, pk), salt = inbox, info =
 "socialhome/direct-reply/v1")` (32 bytes) and uses it exactly as a session
 key: the envelope's `encrypted_payload` and the AES-256-GCM chunk
@@ -502,8 +502,10 @@ routing fields name the request (`reply_to`), the holder's ephemeral
 `from_instance`). Each is unsigned and needs not be: a changed one selects
 another request or derives another key, so nothing opens. Receivers check
 the suite against `SUPPORTED_REPLY_KEY_SUITES` and raise
-`UnsupportedReplyKeySuite` for anything else — no default. Forward secrecy
-per request (both halves in memory, 15 min). PQ lever: a
+`UnsupportedReplyKeySuite` for anything else — no default; every answer
+names its suite (`reply_key_suite`), which must be the request's. Forward
+secrecy: the holder's ephemeral is fresh per request; the reader's half
+lives in memory at most 15 min after its last request to that holder. PQ lever: a
 `x25519+mlkem768` sibling suite with the KEM ciphertext in the request.
 
 A target that cannot open a routed envelope (its private half died with

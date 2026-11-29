@@ -436,10 +436,15 @@ class _InboxInstance:
 #: by the raw string, so an envelope ``msg_id`` in one of them is refused —
 #: otherwise any signed sender could claim another household's item (or its
 #: legacy twin) at a receiver before it arrives.
+#: v_98 — a routed forward leg's route id, claimed once at its target
+#: (``SpaceRoutedHandler``, the replay fix).
+ROUTED_REPLAY_PREFIX: str = "routed:"
+
 RESERVED_REPLAY_PREFIXES: tuple[str, ...] = (
     ITEM_REPLAY_PREFIX,
     "gfs-join:",
     "invite-bootstrap:",
+    ROUTED_REPLAY_PREFIX,
 )
 
 

@@ -109,16 +109,27 @@ def test_an_unknown_inbox_gets_no_row():
     assert reader.instance_for("not-an-inbox", env) is None
 
 
-def test_the_reader_table_is_bounded_and_refuses_rather_than_evicts(monkeypatch):
-    monkeypatch.setattr(rk, "MAX_PER_HOLDER", 2)
-    monkeypatch.setattr(rk, "MAX_PENDING", 3)
+def test_one_live_key_per_holder_renewed_by_each_request(monkeypatch):
+    """Round 2 I1: one key and inbox per holder — its web address stays the
+    same (the #1441 guards keep it proven), its lifetime renewed."""
+    now = [1000.0]
+    monkeypatch.setattr(rk.time, "monotonic", lambda: now[0])
     reader = rk.ReplyKeys(_km())
     first = reader.mint("h1")
-    assert reader.mint("h1") is not None
-    assert reader.mint("h1") is None  # per holder
+    now[0] += rk.REPLY_KEY_TTL_S - 1
+    assert reader.mint("h1") == first
+    now[0] += rk.REPLY_KEY_TTL_S - 1
+    assert reader.mint("h1") == first  # still live: renewed
+    assert reader.mint("h2") != first
+
+
+def test_the_reader_table_is_bounded_and_refuses_rather_than_evicts(monkeypatch):
+    monkeypatch.setattr(rk, "MAX_PENDING", 2)
+    reader = rk.ReplyKeys(_km())
+    first = reader.mint("h1")
     assert reader.mint("h2") is not None
-    assert reader.mint("h3") is None  # overall
-    assert first["inbox"] in reader._pending  # nothing live was evicted
+    assert reader.mint("h3") is None  # full: refused
+    assert reader.mint("h1") == first  # a live one is never evicted
 
 
 def test_keys_lapse_after_their_ttl(monkeypatch):
@@ -144,11 +155,37 @@ def test_the_holder_table_is_bounded(monkeypatch):
     assert holder.note("r1", field) is not None
 
 
-def test_each_request_gets_its_own_key():
+def test_a_malformed_renewal_never_costs_the_live_key():
+    """Round 2 M1: the key is derived before the live one is replaced."""
+    holder = rk.ReplyKeys(_km())
+    field = rk.ReplyKeys(_km()).mint(HOLDER)
+    live = holder.note("r1", field)
+    with pytest.raises((ValueError, TypeError)):
+        holder.note("r1", {**field, "pk": "AAAA"})
+    assert holder.answer_key("r1") == live
+
+
+def test_an_answer_names_its_suite_and_it_must_be_the_requests():
     reader = rk.ReplyKeys(_km())
-    a, b = reader.mint(HOLDER), reader.mint(HOLDER)
-    assert a["inbox"] != b["inbox"] and a["pk"] != b["pk"]
-    priv, _pub = routed_crypto.generate_ephemeral_keypair()
-    k1 = rk.derive_reply_key(my_priv_b64=priv, peer_pub_b64=a["pk"], inbox=a["inbox"])
-    k2 = rk.derive_reply_key(my_priv_b64=priv, peer_pub_b64=a["pk"], inbox=b["inbox"])
+    field = reader.mint(HOLDER)
+    env, _ = _answer_envelope(reader, field)
+    assert env[rk.REPLY_SUITE_FIELD] == rk.REPLY_KEY_SUITE_X25519_HKDF
+    assert reader.instance_for(field["inbox"], env) is not None
+    del env[rk.REPLY_SUITE_FIELD]
+    assert reader.instance_for(field["inbox"], env) is None
+    env[rk.REPLY_SUITE_FIELD] = "x25519-hkdf-sha512-v9"
+    assert reader.instance_for(field["inbox"], env) is None
+
+
+def test_each_answer_gets_its_own_key():
+    """The holder's ephemeral is fresh per request: two answers to the same
+    request key never share a key."""
+    field = rk.ReplyKeys(_km()).mint(HOLDER)
+    holder = rk.ReplyKeys(_km())
+    k1 = holder.note("r", field).key
+    k2 = holder.note("r", field).key
     assert k1 != k2 and len(k1) == 32
+    priv, _pub = routed_crypto.generate_ephemeral_keypair()
+    a = rk.derive_reply_key(my_priv_b64=priv, peer_pub_b64=field["pk"], inbox="a" * 32)
+    b = rk.derive_reply_key(my_priv_b64=priv, peer_pub_b64=field["pk"], inbox="b" * 32)
+    assert a != b

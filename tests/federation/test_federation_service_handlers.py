@@ -3178,6 +3178,30 @@ async def test_a_routed_forward_leg_is_claimed_once_durably(svc):
     svc._federation_repo.insert_replay_id.assert_awaited_once_with("routed:route-1")
 
 
+def test_the_routed_claim_namespace_is_reserved():
+    """Round 2 I3: an envelope msg_id ``routed:<id>`` is refused at parse,
+    so no signed sender can pre-claim a route id it saw relayed."""
+    assert fed_mod.ROUTED_REPLAY_PREFIX in fed_mod.RESERVED_REPLAY_PREFIXES
+
+
+@pytest.mark.parametrize(
+    ("transport", "multi"),
+    [("gfs_relay", False), ("", True)],
+    ids=["relay", "multi"],
+)
+def test_the_reply_key_fallback_is_only_for_a_live_link(svc, transport, multi):
+    """Round 2 I2: never the GFS relay, a mailbox or a multi frame."""
+    svc._reply_keys = MagicMock()
+    ctx = SimpleNamespace(
+        transport=transport,
+        multi_frame=multi,
+        instance_id="peer-1",
+        envelope={"reply_to": "a" * 32},
+    )
+    assert svc._reply_key_frame_instance(ctx) is None
+    svc._reply_keys.inbox_for_frame.assert_not_called()
+
+
 async def test_m2_a_candidate_from_a_rowless_member_counts_as_a_link(svc, monkeypatch):
     """An ICE candidate may mint the peer on its own: it is counted (cap,
     reaper) like an OFFER."""

@@ -4436,3 +4436,11 @@ async def test_i3_a_replay_is_claimed_only_after_the_gates_passed():
     frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
     await c.handler.receive_direct(a.instance_id, frame)
     assert c.dispatched == [] and not c.fed.__dict__.get("claimed")
+
+
+def test_only_a_minted_route_id_is_claimed_durably():
+    """Round 2 M2: a route id of another shape is never stored for a day."""
+    assert routed_envelope_mod._is_route_id("ab" * 16)
+    assert not routed_envelope_mod._is_route_id("x" * 4000)
+    assert not routed_envelope_mod._is_route_id("")
+    assert not routed_envelope_mod._is_route_id("é" * 8)

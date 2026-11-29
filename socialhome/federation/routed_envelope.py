@@ -278,6 +278,13 @@ def one_hop_frame(
     }
 
 
+def _is_route_id(route_id: str) -> bool:
+    """A route id short and plain enough to claim durably (Fable round 2
+    M2: never an arbitrary string kept for a day). ``send_routed`` mints
+    32 hex."""
+    return 0 < len(route_id) <= 64 and route_id.isascii() and route_id.isprintable()
+
+
 def _b64_len(n: int) -> int:
     """Characters of *n* bytes as unpadded base64url."""
     return -(-n * 4 // 3)
@@ -1398,7 +1405,9 @@ class SpaceRoutedHandler:
                 # v_98, the replay fix: a forward leg is taken once, in the
                 # durable §24.11 replay cache (25 h, kept over a restart) —
                 # recorded only once its gates passed (Fable I3).
-                if not await self._federation.claim_routed(path[0], route_id):
+                if not _is_route_id(
+                    route_id
+                ) or not await self._federation.claim_routed(path[0], route_id):
                     log.warning(
                         "SPACE_ROUTED route_id=%s: already taken; dropping (replay)",
                         route_id[:8],
