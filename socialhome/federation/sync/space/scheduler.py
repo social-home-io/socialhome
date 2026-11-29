@@ -752,9 +752,11 @@ class SpaceSyncScheduler:
         the mesh sweep now, so a household that joined mid-run gets our
         version claim — and a v_98 direct link is let in — without waiting
         for the next 30-minute tick. The same pass, not a new path: one
-        household at a time, those told this process skipped, the
-        slow-down for households no route reaches kept. Nudges while a
-        pass runs coalesce into one more pass. Sync: only starts it."""
+        household at a time, those told this process skipped. A nudged pass
+        tries only households never tried yet: one an earlier attempt
+        failed for stays on the tick's slow-down, so frequent joins never
+        probe it more often. Nudges while a pass runs coalesce into one more
+        pass. Sync: only starts it."""
         if self._mesh_announce is None or self._stop.is_set():
             return
         task = self._mesh_announce_task
@@ -768,16 +770,10 @@ class SpaceSyncScheduler:
 
     async def _nudged_mesh_announce(self) -> None:
         while not self._stop.is_set():
-            await self._tick_mesh_announce()
+            await self._tick_mesh_announce(nudged=True)
             if not self._mesh_announce_again:
                 return
             self._mesh_announce_again = False
-
-    async def drain_mesh_announce(self) -> None:
-        """Wait for a nudged pass (tests)."""
-        task = self._mesh_announce_task
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
 
     def wire(self) -> None:
         """Subscribe to the bus events we act on. Idempotent."""
@@ -1713,17 +1709,20 @@ class SpaceSyncScheduler:
         except Exception:  # pragma: no cover — fail-soft
             log.debug("mesh incremental BEGIN failed", exc_info=True)
 
-    async def _tick_mesh_announce(self) -> int:
+    async def _tick_mesh_announce(self, *, nudged: bool = False) -> int:
         """Announce our version to each mesh-only household of our spaces
         not yet reached this process: the hosts of the spaces we joined and
         the member households of every space one of our people is a member
-        of. Returns how many are still pending. Never raises."""
+        of. Returns how many are still pending. Never raises. ``nudged``
+        (:meth:`nudge_mesh_announce`): households an attempt already failed
+        for are left to the tick. One pass at a time: a tick waits for a
+        nudged pass under way (the same work it would do itself)."""
         if self._mesh_announce is None:
             return 0
         async with self._mesh_announce_lock:
-            return await self._mesh_announce_pass()
+            return await self._mesh_announce_pass(nudged=nudged)
 
-    async def _mesh_announce_pass(self) -> int:
+    async def _mesh_announce_pass(self, *, nudged: bool) -> int:
         """:meth:`_tick_mesh_announce` under its lock."""
         assert self._mesh_announce is not None
         pending = 0
@@ -1753,6 +1752,8 @@ class SpaceSyncScheduler:
             if household in self._mesh_announced:
                 continue
             failed = self._mesh_announce_failed.get(household, 0)
+            if nudged and failed:
+                continue
             slow = failed >= MAX_MESH_ANNOUNCE_ATTEMPTS
             if slow and (failed + 1 - MAX_MESH_ANNOUNCE_ATTEMPTS) % (
                 MESH_ANNOUNCE_SLOW_EVERY

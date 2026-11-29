@@ -135,8 +135,10 @@ host's snapshot gives a household its **first** `space_instances` row here,
 the handler nudges the scheduler (`SpaceSyncScheduler.nudge_mesh_announce`),
 which runs the sweep's own announcement pass right away — the same
 sequential pass, so the households told this process are skipped, one
-discovery at a time, a household no route reaches slows down as before,
-and nudges during a pass coalesce into one more. A claim only counts on a
+discovery at a time, and nudges during a pass coalesce into one more. A
+nudged pass tries only households never tried yet: one an attempt failed
+for stays on the tick's slow-down, so frequent joins never probe it more
+often. A claim only counts on a
 household that holds a row for the sender, so whichever side gets its row
 last tells the other and that one answers (a rise): both know each other's
 version. No timer, nothing new on the wire. Cost per join of a household
@@ -146,7 +148,7 @@ it one claim and it sends each of them one (≤ 2·M claims + ≤ 2·M answers,
 route first costs one route discovery (`SPACE_FIND_ROUTE` to each of the
 sender's P mesh-capable peers, forwarded up to 3 hops: ≈ P·P′ small
 envelopes; a miss arms the 30 s negative cooldown, and after 3 misses the
-household is tried only on every 8th pass). So a join costs ≤ 2·M discoveries
+household is tried only on every 8th tick). So a join costs ≤ 2·M discoveries
 spread over M + 1 households, each running them one at a time — exactly
 what their next sweep did before, now and once, never more: a household
 told this process is skipped, a later seat of a known household, a paired
@@ -154,8 +156,12 @@ one, or one already in another space with us nudges nothing, and a forged roster
 entry (only a seed holder can sign one) costs what the 30-minute sweep
 already spends on it. *Residual:* a household that left a space hosted
 elsewhere keeps its stale member rows (and the versions on them); if it
-rejoins with a co-member while both keep running, that co-member learns
-its version again only when the rejoiner restarts (its startup sweep). (Earlier only the member
+rejoins with a co-member while both keep running, the rejoiner gains no
+new row (no nudge), and the co-member — which dropped the rejoiner's rows
+and so its version — is nudged but already told the rejoiner this
+process, and the rejoiner (holding the co-member's version) does not
+answer a claim that raises nothing. The co-member learns the version
+again when the rejoiner restarts (its startup sweep). (Earlier only the member
 announced, and only to the host: the host's version stayed unknown to a
 mesh-only member, whose gated broadcasts — a `SPACE_POST_REACTION`, a
 bazaar listing — therefore skipped the host.) Cost: one ~0.3 KiB routed
