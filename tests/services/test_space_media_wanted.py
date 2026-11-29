@@ -28,6 +28,10 @@ from socialhome.domain.space import (
     SpaceRole,
     SpaceType,
 )
+from socialhome.federation.reply_keys import (
+    REPLY_KEY_FIELD,
+    REPLY_KEY_SUITE_X25519_HKDF,
+)
 from socialhome.federation.sync.space import file_gate as file_gate_mod
 from socialhome.federation.sync.space.file_gate import (
     BUDGET_WINDOW_S,
@@ -179,16 +183,14 @@ class _Fed:
     rowless: set[str] = field(default_factory=set)
     dialled: list[str] = field(default_factory=list)
 
-    async def direct_request_fields(self, holder):
-        # Decision C (a seat): our web address; a rowless holder gets a
-        # reply key (its shape is FederationService's, tested there).
+    async def direct_request_fields(self, holder, *, dial_s=0.0):
+        # Decision C (a seat): our web address; a rowless holder is dialled
+        # (dial_s) and gets a reply key (FederationService's, tested there).
         if holder in self.rowless:
-            return {"reply_key": {"suite": "x25519-hkdf-sha256-v1"}}
+            if dial_s > 0:
+                self.dialled.append(holder)
+            return {REPLY_KEY_FIELD: {"suite": REPLY_KEY_SUITE_X25519_HKDF}}
         return {"web_address": self.address} if self.address else {}
-
-    async def open_direct_link(self, instance_id, *, timeout_s):
-        self.dialled.append(instance_id)
-        return False
 
     async def space_member_supports(self, instance_id, *, min_version):
         return self.versions.get(instance_id, 0) >= min_version

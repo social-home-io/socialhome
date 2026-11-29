@@ -601,12 +601,12 @@ class _RoutedTarget(_MemberTargetFed):
         super().__init__("victim-instance")
         self._real = real_fed
 
-    async def claim_routed(self, origin: str, route_id: str) -> bool:
+    async def claim_routed(self, route_id: str) -> bool:
         # v_98 replay fix: the durable claim, in memory for the test.
         claimed = self.__dict__.setdefault("_claimed_routes", set())
-        if (origin, route_id) in claimed:
+        if route_id in claimed:
             return False
-        claimed.add((origin, route_id))
+        claimed.add(route_id)
         return True
 
     def space_write_gates(self, *, hold_for_seat: bool = True) -> list:

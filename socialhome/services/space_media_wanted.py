@@ -129,6 +129,7 @@ from .inbound_media_store import (
     media_file_path,
     space_direct_media_name,
 )
+from .space_media_direct import DIRECT_LINK_WAIT_S
 from .space_writer_households import holds_seat
 
 if TYPE_CHECKING:
@@ -203,18 +204,12 @@ class _HostContact(Protocol):
     def is_silent(self, space_id: str) -> bool: ...
 
 
-#: v_98 — how long a request to a member we hold no row for waits for a
-#: direct link to come up (as ``SpaceMediaDirect.DIRECT_LINK_WAIT_S``); none
-#: is no reason not to ask — the mesh route carries it then.
-REPLY_LINK_WAIT_S: float = 20.0
-
-
 class _Federation(Protocol):
     async def reaches_host_directly(self, space_id: str) -> bool: ...
 
-    async def open_direct_link(self, instance_id: str, *, timeout_s: float) -> bool: ...
-
-    async def direct_request_fields(self, holder: str) -> dict: ...
+    async def direct_request_fields(
+        self, holder: str, *, dial_s: float = 0.0
+    ) -> dict: ...
 
     async def space_member_supports(
         self, instance_id: str, *, min_version: int
@@ -723,11 +718,11 @@ class SpaceMediaWanted:
         # Decision C: a household met through a GFS may answer to our web
         # address before the relay; v_98 — one we hold no row for answers
         # under the reply key this request carries (and to that address).
-        fields = await self._federation.direct_request_fields(to)
-        if REPLY_KEY_FIELD in fields:
-            # v_98 — a member we hold no row for: dial it first (bounded),
-            # so the request and its answer may take a direct link.
-            await self._federation.open_direct_link(to, timeout_s=REPLY_LINK_WAIT_S)
+        # A member we hold no row for is dialled first (bounded), so the
+        # request and its answer may take a direct link.
+        fields = await self._federation.direct_request_fields(
+            to, dial_s=DIRECT_LINK_WAIT_S
+        )
         payload = {**payload, **fields}
         result = await self._federation.send_with_mesh_fallback(
             to_instance_id=to,

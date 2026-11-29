@@ -152,12 +152,11 @@ class _LinkedFederationService:
     ) -> bool:
         return await self.peer_supports(instance_id, min_version=min_version)
 
-    async def claim_routed(self, origin: str, route_id: str) -> bool:
-        key = (origin, route_id)
+    async def claim_routed(self, route_id: str) -> bool:
         claimed = self.__dict__.setdefault("claimed", set())
-        if key in claimed:
+        if route_id in claimed:
             return False
-        claimed.add(key)
+        claimed.add(route_id)
         return True
 
     async def send_event(

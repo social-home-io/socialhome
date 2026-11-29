@@ -1239,6 +1239,10 @@ async def test_a_host_that_missed_a_members_picture_asks_for_it_without_a_view(
         reply_keys: list[dict] = []
 
         async def _send(*, to_instance_id, event_type, payload, space_id=None):
+            if event_type is not FederationEventType.SPACE_MEDIA_WANTED:
+                # v_98 — the dial to a member we hold no row for (its RTC
+                # signalling) rides the same mesh path; not asserted here.
+                return DeliveryResult(instance_id=to_instance_id, ok=True)
             payload = dict(payload)
             # v_98 — a holder we hold no row for answers under the reply
             # key the request carries.

@@ -358,9 +358,7 @@ _COUNTS: dict[str, dict[str, int]] = {
         # +1 (round 6, seat): the JSON inbox answers a seat's envelope with
         # the web receipt — the probe that proves the address it announced
         # (``handle_inbound_envelope``); a paired household announces none.
-        # +1 (v_98, transport): the transient row of a reply-key answer to a
-        # member we hold no row for is seat-shaped (``_answer_instance``).
-        "socialhome/federation/federation_service.py": 28,
+        "socialhome/federation/federation_service.py": 27,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
         # v_98 (transport): the transient, seat-shaped row of a reply-key

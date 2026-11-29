@@ -832,8 +832,18 @@ sequenceDiagram
     A-->>V: SPACE_MEDIA_BLOB (proven-hashed files, shared budget)
 ```
 
+**The author's household (v_98).** With the host away and no helper
+taking the request, a member asks the household of each item's author
+(seated in the space, at v_92) — it holds its own people's files — the
+same order as a direct fetch in a GFS space (owner 2026-11-28, A7: members
+may learn who opened their file; nobody outside the space does). One we
+hold no row for is dialled first (at most 20 s) and gets a reply key, so
+its answer may take a direct link
+([Direct links without a seat](#direct-links-without-a-seat-v_98)).
+
 **Fallback.** A provider below v_92 is skipped; a host below v_92 that
-answers, or no helper left, means the file waits for the §25.6 catch-up. A requester below v_92 never asks. A member of a space whose
+answers, or no helper and no author household left, means the file waits
+for the §25.6 catch-up. A requester below v_92 never asks. A member of a space whose
 **host** is below v_92 keeps the v_83 GFS on-demand ask during the rollout
 (`SpaceMediaGfsFetcher`, `space_member_supports(host, v_92)`); a member
 with a v_92 host uses it only for a file it holds under a name that is

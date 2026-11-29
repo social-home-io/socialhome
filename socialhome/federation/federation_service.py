@@ -223,6 +223,7 @@ from .reply_keys import (
     AnswerKey,
     ReplyKeys,
     UnsupportedReplyKeySuite,
+    transient_row,
 )
 from .routed_envelope import is_one_hop, one_hop_frame
 from .web_address import (
@@ -2367,13 +2368,12 @@ class FederationService:
 
     # ─── Lifecycle ────────────────────────────────────────────────────────
 
-    async def claim_routed(self, origin: str, route_id: str) -> bool:
-        """v_98, the replay fix — whether the forward leg *route_id* (from
-        *origin*, which signed it) is new to us: claimed through
-        :meth:`note_replay_id` in its reserved namespace (an envelope
-        ``msg_id`` there is refused at parse, Fable round 2 I3), durable over
-        a restart for the relay window. ``True`` the first time only."""
-        del origin  # the route id is random and origin-signed
+    async def claim_routed(self, route_id: str) -> bool:
+        """v_98, the replay fix — whether the forward leg *route_id* (random,
+        origin-signed) is new to us: claimed through :meth:`note_replay_id`
+        in its reserved namespace (an envelope ``msg_id`` there is refused
+        at parse), durable over a restart for the relay window. ``True`` the
+        first time only."""
         return not await self.note_replay_id(f"{ROUTED_REPLAY_PREFIX}{route_id}")
 
     async def warm_replay_cache(self) -> None:
@@ -2508,6 +2508,18 @@ class FederationService:
                 outbox_key=outbox_key,
             )
 
+    async def _holds_row(self, instance_id: str) -> bool:
+        """Whether we hold any ``remote_instances`` row for *instance_id* —
+        a pairing, a seat, or a tombstone being unpaired. ``False``: a
+        member household reached only over the mesh (v_98), the one case
+        the direct-link-without-a-row paths serve."""
+        return (
+            await self._federation_repo.get_instance(
+                instance_id, include_unpairing=True
+            )
+            is not None
+        )
+
     async def _send_one_hop(
         self, to_instance_id: str, payload: dict, space_id: str | None
     ) -> DeliveryResult:
@@ -2517,10 +2529,7 @@ class FederationService:
         (:meth:`send_with_mesh_fallback`) takes the mesh route instead."""
         if (
             self._transport is not None
-            and await self._federation_repo.get_instance(
-                to_instance_id, include_unpairing=True
-            )
-            is None
+            and not await self._holds_row(to_instance_id)
             and await self._transport.send_frame(
                 to_instance_id,
                 one_hop_frame(
@@ -2545,10 +2554,7 @@ class FederationService:
         for (v_98, a member reached only over the mesh) as a routed inner —
         sealed to it and origin-signed, which is what authenticates the
         SDP's DTLS fingerprints end to end."""
-        row = await self._federation_repo.get_instance(
-            to_instance_id, include_unpairing=True
-        )
-        if row is None:
+        if not await self._holds_row(to_instance_id):
             return await self.send_with_mesh_fallback(
                 to_instance_id=to_instance_id,
                 event_type=event_type,
@@ -4058,7 +4064,7 @@ class FederationService:
         ``get_federation_base``)."""
         self._web_base = get_base
 
-    async def direct_request_fields(self, holder: str) -> dict:
+    async def direct_request_fields(self, holder: str, *, dial_s: float = 0.0) -> dict:
         """What a direct file request to *holder* carries beyond the ask
         (owner 2026-11-29, one path, two key sources): to a household we
         hold a row for, our web address when it is a seat (decision C); to
@@ -4081,6 +4087,10 @@ class FederationService:
             if field is None:
                 log.info("direct request to %s: reply keys full — none", holder)
                 return {}
+            if dial_s > 0:
+                # Dialled first (bounded), so the request and its answer may
+                # take a direct link; none is no reason not to ask.
+                await self.open_direct_link(holder, timeout_s=dial_s)
             out: dict = {REPLY_KEY_FIELD: field}
             address = await self._web_address_for_inbox(field["inbox"])
             if address:
@@ -4114,12 +4124,7 @@ class FederationService:
         if field is None:
             return False
         try:
-            if (
-                await self._federation_repo.get_instance(
-                    requester, include_unpairing=True
-                )
-                is not None
-            ):
+            if await self._holds_row(requester):
                 return False
             return self._reply_keys.note(requester, field) is not None
         except UnsupportedReplyKeySuite as exc:
@@ -4135,28 +4140,18 @@ class FederationService:
         member household we hold no row for) is sealed and sent under: its
         reply key as the session key, our side of the request. ``None``
         without a live reply key."""
-        if (
-            await self._federation_repo.get_instance(requester, include_unpairing=True)
-            is not None
-        ):
+        if await self._holds_row(requester):
             return None
         answer = self._reply_keys.answer_key(requester)
         if answer is None:
             return None
-        wrapped = self._key_manager.encrypt(answer.key)
         return (
-            RemoteInstance(
-                id=requester,
-                display_name="",
-                remote_identity_pk="",
-                key_self_to_remote=wrapped,
-                key_remote_to_self=wrapped,
-                remote_inbox_url="",
-                local_inbox_id=answer.inbox,
-                source=InstanceSource.SPACE_SESSION,
-                proto_version=FederationCapability.MIN_FOR_MESH_DIRECT,
+            transient_row(
+                instance_id=requester,
+                wrapped_key=self._key_manager.encrypt(answer.key),
+                inbox=answer.inbox,
+                identity_pk_hex="",
                 sig_suite=self._encoder.sig_suite,
-                share_home=False,
             ),
             answer,
         )
@@ -4198,10 +4193,7 @@ class FederationService:
             if (
                 inst is None
                 and self._reply_keys.answer_key(instance_id) is not None
-                and await self._federation_repo.get_instance(
-                    instance_id, include_unpairing=True
-                )
-                is None
+                and not await self._holds_row(instance_id)
             ):
                 # v_98 — a member household we hold no row for that sent a
                 # reply key with this request (:meth:`note_reply_key`).
@@ -6115,12 +6107,8 @@ class FederationService:
         leg sets it.
         """
         if not transport:
-            if (
-                self._routed_handler is not None
-                and await self._federation_repo.get_instance(
-                    instance_id, include_unpairing=True
-                )
-                is None
+            if self._routed_handler is not None and not await self._holds_row(
+                instance_id
             ):
                 # v_98 — the link of a member household we hold no row for
                 # carries one-hop SPACE_ROUTED envelopes only, judged as one
@@ -6713,7 +6701,7 @@ class FederationService:
                 # through the GFS relay, capped and reaped (transport reason).
                 seat = inst.source is InstanceSource.SPACE_SESSION
                 how = "signalled through the GFS relay" if seat else "paired household"
-            if seat and not await self._may_link_seat(instance_id):
+            if seat and not await self._may_link_seat(instance_id, inst):
                 return False
             log.info("direct link to %s: dialling (%s)", instance_id, how)
             await transport.open_link(instance_id)
@@ -6777,7 +6765,9 @@ class FederationService:
         if inst is None or inst.source is InstanceSource.SPACE_SESSION:
             await self._transport.close_peer(instance_id)
 
-    async def _may_link_seat(self, instance_id: str) -> bool:
+    async def _may_link_seat(
+        self, instance_id: str, row: RemoteInstance | None | object = ...
+    ) -> bool:
         """A household met through a GFS: at v_97, and seated with us in a
         shared space (the gate). One we hold no row for (v_98, a member we
         reach only over the mesh): at v_98 by its mesh claim, and the same
@@ -6785,9 +6775,11 @@ class FederationService:
         gate = self._direct_link_gate
         if gate is None:
             return False
-        row = await self._federation_repo.get_instance(
-            instance_id, include_unpairing=True
-        )
+        if row is ...:
+            # Read here only when the caller holds no row read of its own.
+            row = await self._federation_repo.get_instance(
+                instance_id, include_unpairing=True
+            )
         if row is None:
             supported = await self.space_member_supports(
                 instance_id, min_version=FederationCapability.MIN_FOR_MESH_DIRECT
@@ -6814,7 +6806,7 @@ class FederationService:
             # seat passes (v_98 by its mesh claim, seated with us). Fable A2
             # still holds: a stranger never mints a peer.
             if getattr(event, "routed_path", None) is None or not (
-                await self._may_link_seat(event.from_instance)
+                await self._may_link_seat(event.from_instance, None)
             ):
                 log.info(
                     "fed RTC %s from %s refused: no row and not a member "

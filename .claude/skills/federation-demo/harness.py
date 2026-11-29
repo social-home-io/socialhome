@@ -10353,6 +10353,10 @@ def _mesh_direct_space(state: dict, step: str) -> str:
     return space_id
 
 
+#: ``FederationCapability.MIN_FOR_MESH_DIRECT`` (asserted in ``verify``).
+MESH_DIRECT_VERSION = 98
+
+
 @_offline_step
 def cmd_mesh_direct() -> None:
     """v_98 (owner 2026-11-29, design D2) — two members of a's space that
@@ -10400,7 +10404,7 @@ def cmd_mesh_direct() -> None:
             )
             for label, other in (("c", d), ("d", c))
         ]
-        if all(r and (r[0][0] or 0) >= 98 for r in known):
+        if all(r and (r[0][0] or 0) >= MESH_DIRECT_VERSION for r in known):
             break
         time.sleep(3.0)
     else:
@@ -10409,6 +10413,12 @@ def cmd_mesh_direct() -> None:
     # then the host goes down, so the file can only come from d.
     name, data = _mesh_picture(state, "d", "c", space_id, what=step)
     _kill_household("a", a)
+    # c and d also reach each other through a (both are paired with it): a
+    # route cached through a, now down, would swallow the request until the
+    # route cache lapses (~5 min). Restarting them drops those routes; the
+    # claims they learned are kept (stored on the space roster).
+    for label in ("c", "d"):
+        _restart_with_webrtc(state, label, True, plain=True, http_only=True)
     try:
         # 1. A direct link without a row.
         (_instance_dir("c") / "media" / name).unlink(missing_ok=True)

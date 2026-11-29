@@ -3173,8 +3173,8 @@ async def test_a_routed_forward_leg_is_claimed_once_durably(svc):
     (25 h, persisted), not in a per-process dict."""
     svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
     svc._federation_repo.insert_replay_id = AsyncMock()
-    assert await svc.claim_routed("origin-1", "route-1")
-    assert not await svc.claim_routed("origin-1", "route-1")
+    assert await svc.claim_routed("route-1")
+    assert not await svc.claim_routed("route-1")
     svc._federation_repo.insert_replay_id.assert_awaited_once_with("routed:route-1")
 
 

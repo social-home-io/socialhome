@@ -77,7 +77,7 @@ class _Fed:
         self.opened.append(instance_id)
         return instance_id in self.links
 
-    async def direct_request_fields(self, holder):
+    async def direct_request_fields(self, holder, *, dial_s=0.0):
         # Decision C (a seat): our web address; a rowless holder's reply
         # key is FederationService's (tested there).
         return {"web_address": self.address} if self.address else {}

@@ -1412,7 +1412,7 @@ class SpaceRoutedHandler:
                 # recorded only once its gates passed (Fable I3).
                 if not _is_route_id(
                     route_id
-                ) or not await self._federation.claim_routed(path[0], route_id):
+                ) or not await self._federation.claim_routed(route_id):
                     log.warning(
                         "SPACE_ROUTED route_id=%s: already taken; dropping (replay)",
                         route_id[:8],

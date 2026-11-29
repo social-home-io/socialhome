@@ -106,6 +106,34 @@ _INFO = b"socialhome/direct-reply/v1"
 _INBOX_HEX = 32
 
 
+def transient_row(
+    *,
+    instance_id: str,
+    wrapped_key: str,
+    inbox: str,
+    identity_pk_hex: str,
+    sig_suite: str,
+) -> RemoteInstance:
+    """The one shape of the transient, never-stored row a direct answer
+    under a reply key is sent (holder) or checked (reader) under: the reply
+    key as its session key (*wrapped_key*, as a row's keys are wrapped), a
+    seat's source so the pipeline holds it to the seat vocabulary."""
+    return RemoteInstance(
+        id=instance_id,
+        display_name="",
+        remote_identity_pk=identity_pk_hex,
+        key_self_to_remote=wrapped_key,
+        key_remote_to_self=wrapped_key,
+        remote_inbox_url="",
+        local_inbox_id=inbox,
+        status=PairingStatus.CONFIRMED,
+        source=InstanceSource.SPACE_SESSION,
+        proto_version=FederationCapability.MIN_FOR_MESH_DIRECT,
+        sig_suite=sig_suite,
+        share_home=False,
+    )
+
+
 def derive_reply_key(*, my_priv_b64: str, peer_pub_b64: str, inbox: str) -> bytes:
     """The 32-byte key both sides derive: HKDF-SHA256 over the X25519 shared
     secret, salted with the request's inbox id (one key per request)."""
@@ -237,20 +265,12 @@ class ReplyKeys:
                 sender,
                 inbox[:8],
             )
-        wrapped = self._key_manager.encrypt(key)
-        return RemoteInstance(
-            id=pending.holder,
-            display_name="",
-            remote_identity_pk=identity.hex(),
-            key_self_to_remote=wrapped,
-            key_remote_to_self=wrapped,
-            remote_inbox_url="",
-            local_inbox_id=inbox,
-            status=PairingStatus.CONFIRMED,
-            source=InstanceSource.SPACE_SESSION,
-            proto_version=FederationCapability.MIN_FOR_MESH_DIRECT,
+        return transient_row(
+            instance_id=pending.holder,
+            wrapped_key=self._key_manager.encrypt(key),
+            inbox=inbox,
+            identity_pk_hex=identity.hex(),
             sig_suite="ed25519",
-            share_home=False,
         )
 
     def inbox_for_frame(self, holder: str, envelope: dict) -> str | None:
