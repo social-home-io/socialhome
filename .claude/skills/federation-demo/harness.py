@@ -21266,7 +21266,8 @@ def _backdate_moment(label: str, moment_id: str, *, minutes: int) -> None:
     *minutes* into the past, so the v_69 totals checkpoint at +10 min comes
     due at the household's next minute tick instead of in ten minutes. The
     one documented write besides the home-coordinate seed: it changes only
-    when the moment counts as made, never what was signed or sent."""
+    when the moment counts as made (and so the totals ``rev``, the
+    checkpoint's due time — still about now), never what was signed."""
     import sqlite3
 
     when = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()

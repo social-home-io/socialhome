@@ -374,8 +374,8 @@ class MomentReactionSummary:
     """A moment's reaction totals as its author's household last sent them
     (v_69, ``moments.reaction_summary``): per-emoji counts (at most
     :data:`MOMENT_COUNTS_MAX_EMOJIS`, the most used first), the total over
-    every emoji, and ``rev`` — the author's send time in Unix milliseconds,
-    which only ever grows. Totals only — never who reacted."""
+    every emoji, and ``rev`` — the checkpoint's due time in Unix milliseconds
+    (made at + offset), which grows from checkpoint to checkpoint. Totals only — never who reacted."""
 
     rev: int
     counts: tuple[tuple[str, int], ...]

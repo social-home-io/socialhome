@@ -6,6 +6,7 @@ the GFS are in ``tests/protocol/test_moment_reaction_counts.py``."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -22,7 +23,10 @@ from socialhome.services.moment_reaction_counts import (
     GFS_RETRY_S,
     MESH_CHECKPOINTS_S,
     MESH_SENDS_PER_TICK,
+    NEW_REVS_PER_MOMENT_PER_DAY,
     MomentReactionCounts,
+    _epoch_s,
+    checkpoint_rev,
     due_checkpoint,
 )
 
@@ -230,8 +234,9 @@ async def test_mesh_and_gfs_checkpoints_only_on_change(svc):
     clock[0] = _ms(86_400 + 1)
     assert await counts.tick() == 1  # gfs +24 h — changed since its last send
     assert gfs.sent[-1][3] == 3
-    revs = [p["rev"] for p in out.fanned] + [s[1] for s in gfs.sent]
-    assert len(set(revs)) == len(revs)  # every rev is new
+    # Each rev is its checkpoint's due time, never the clock at send.
+    assert [p["rev"] for p in out.fanned] == [_ms(600), _ms(6 * 3600)]
+    assert [s[1] for s in gfs.sent] == [_ms(600), _ms(86_400)]
 
 
 async def test_a_private_moment_goes_over_the_mesh_only(svc):
@@ -265,9 +270,19 @@ async def test_gone_moments_are_forgotten(svc):
     assert counts._done == {} and counts._sent == {}
 
 
-async def test_revs_grow_within_one_millisecond(svc):
-    counts, *_ = svc
-    assert counts._next_rev() < counts._next_rev()
+@pytest.mark.parametrize("checkpoints", [MESH_CHECKPOINTS_S, GFS_CHECKPOINTS_S])
+def test_checkpoint_revs_are_fixed_and_grow(checkpoints):
+    made = T0.timestamp() + 0.4567  # sub-ms made-at: still one rev
+    revs = [checkpoint_rev(made, checkpoints, i) for i in range(len(checkpoints))]
+    assert revs == sorted(set(revs))
+    assert revs[0] == _ms(0.457 + checkpoints[0])
+    # Both stored shapes of one instant (SQLite naive UTC, tz-aware ISO) give
+    # one rev — a restart reading the row back sends the same one.
+    naive, aware = _epoch_s("2026-10-26 12:00:00"), _epoch_s(T0.isoformat())
+    assert naive is not None and aware is not None
+    assert checkpoint_rev(naive, checkpoints, 0) == checkpoint_rev(
+        aware, checkpoints, 0
+    )
 
 
 async def test_start_and_stop_run_the_loop(svc):
@@ -395,6 +410,9 @@ async def test_mesh_sends_are_paced_and_a_restarts_catch_up_goes_last(svc):
     assert out.fanned[0]["moment_id"] == "m-new"  # a live checkpoint first
     assert await counts.tick() == 13 - MESH_SENDS_PER_TICK
     assert await counts.tick() == 0
+    # Each moment's rev is its own checkpoint's, in one tick as in many.
+    assert out.fanned[0]["rev"] == _ms(2 * 3600 + 600)
+    assert {p["rev"] for p in out.fanned[1:]} == {_ms(600)}
 
 
 async def test_a_failed_mesh_send_stays_due(svc):
@@ -509,3 +527,241 @@ async def test_a_held_moment_passes_totals_on_only_within_its_reach(
     assert repo.summaries["m-far"].total == 1  # kept either way
     # Held within its reach ⇒ the reach is passed; otherwise not held.
     assert out.relayed[0]["held_reach"] == (reach if holds else None)
+
+
+# ── Restarts: the rev is the checkpoint's, not the clock's ───────────────
+
+
+class _PeerFed(_Fed):
+    """A receiving household — not the origin of ``OWN``'s moments."""
+
+    own_instance_id = ORIGIN
+
+
+class _NoLocalUsers:
+    async def get_by_user_id(self, user_id):
+        return None
+
+
+async def test_a_restarted_origin_resends_its_checkpoint_under_the_same_rev(caplog):
+    """Regression: what was sent lives in memory only, so every restart
+    re-sends a recent moment's latest checkpoint. Under a clock-based rev
+    each re-send was a new rev to its receivers, and an origin restarting
+    more than :data:`NEW_REVS_PER_MOMENT_PER_DAY` times a day had its honest
+    totals refused (``over the totals budget``, a WARNING). The rev is the
+    checkpoint's own, so a re-send is "already kept": quiet and free."""
+    clock = [_ms(601)]
+    own, sent = _Repo(), _Outbound()
+    own.own = [_moment()]
+    own.tallies["m-1"] = {"🔥": 1}
+    peer = _Repo()
+    peer.held["m-1"] = replace(_moment(via="household"), origin_instance_id=OWN)
+    receiver = MomentReactionCounts(
+        bus=_Bus(),
+        federation_service=_PeerFed(),
+        moment_repo=peer,
+        user_repo=_NoLocalUsers(),
+        outbound=_Outbound(),
+        clock_ms=lambda: clock[0],
+    )
+    caplog.set_level(logging.DEBUG, logger="socialhome.services.moment_reaction_counts")
+    for restart in range(NEW_REVS_PER_MOMENT_PER_DAY + 2):
+        clock[0] = _ms(601 + restart * 600)
+        origin = MomentReactionCounts(  # a fresh process: nothing remembered
+            bus=_Bus(),
+            federation_service=_Fed(),
+            moment_repo=own,
+            user_repo=_Users(),
+            outbound=sent,
+            clock_ms=lambda: clock[0],
+        )
+        assert await origin.tick() == 1  # the restart's catch-up
+        await receiver._on_counted(_event(sent.fanned[-1], from_instance=OWN))
+    assert {p["rev"] for p in sent.fanned} == {_ms(MESH_CHECKPOINTS_S[0])}
+    assert peer.summaries["m-1"].total == 1
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings == []
+    # The next checkpoint is a new rev: kept, the budget still has room.
+    own.tallies["m-1"] = {"🔥": 2}
+    clock[0] = _ms(MESH_CHECKPOINTS_S[1] + 1)
+    assert await origin.tick() == 1
+    await receiver._on_counted(_event(sent.fanned[-1], from_instance=OWN))
+    assert peer.summaries["m-1"].rev == _ms(MESH_CHECKPOINTS_S[1])
+    assert peer.summaries["m-1"].total == 2
+
+
+async def test_after_a_restart_the_next_checkpoint_goes_out_even_unchanged(svc):
+    """The catch-up repeats a rev receivers may keep with older totals (they
+    drop it as not newer), so it is not recorded as sent: the next
+    checkpoint carries the new totals even when nothing changed since."""
+    counts, repo, out, _bus, clock = svc
+    gfs = _Gfs()
+    counts.attach_gfs(gfs)
+    counts._started_ms = _ms(3600)  # restarted an hour after the moment
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 5}
+    clock[0] = _ms(3601)
+    assert await counts.tick() == 1  # the mesh catch-up of +10 min only
+    assert out.fanned[-1]["rev"] == _ms(MESH_CHECKPOINTS_S[0])
+    # No GFS re-post after a restart (it would spend the GFS's day budget).
+    assert gfs.sent == []
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    assert await counts.tick() == 1  # GFS +3 h, unchanged — still posted
+    assert gfs.sent[-1][1:] == (_ms(GFS_CHECKPOINTS_S[1]), {"🔥": 5}, 5)
+    clock[0] = _ms(MESH_CHECKPOINTS_S[1] + 1)
+    assert await counts.tick() == 1  # mesh +6 h, unchanged — still sent
+    assert out.fanned[-1]["rev"] == _ms(MESH_CHECKPOINTS_S[1])
+    assert out.fanned[-1]["total"] == 5
+    clock[0] = _ms(GFS_CHECKPOINTS_S[2] + 1)
+    assert await counts.tick() == 0  # GFS +24 h: unchanged since +3 h
+
+
+async def test_a_checkpoint_first_due_after_the_restart_is_no_catch_up(svc):
+    """Made before the restart, but its +10 min came due only after it:
+    nothing was sent for it, so it goes to the GFS too and counts as sent."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    counts.attach_gfs(gfs)
+    counts._started_ms = _ms(300)  # restarted 5 min after the moment
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(601)
+    assert await counts.tick() == 2  # mesh + GFS
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    assert await counts.tick() == 0  # +3 h, unchanged: recorded as sent
+
+
+async def test_a_retried_gfs_checkpoint_is_not_recorded_as_sent(svc):
+    """A retry repeats the rev with today's totals; a follower that kept the
+    first post keeps those — so the next checkpoint posts even unchanged."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    gfs.ok, gfs.refusing = frozenset({"g1"}), frozenset({"g2"})
+    counts.attach_gfs(gfs)
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(601)
+    await counts.tick()
+    gfs.refusing = frozenset()
+    gfs.ok = frozenset({"g1", "g2"})
+    repo.tallies["m-1"] = {"🔥": 2}
+    clock[0] += GFS_RETRY_S * 1000
+    await counts.tick()  # the retry: g2 takes +10 min, now with 2
+    assert gfs.sent[-1][1:] == (_ms(GFS_CHECKPOINTS_S[0]), {"🔥": 2}, 2)
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    await counts.tick()  # +3 h, unchanged — still posted to every GFS
+    assert gfs.sent[-1][1] == _ms(GFS_CHECKPOINTS_S[1])
+    assert gfs.skips[-1] == frozenset()
+
+
+async def test_after_a_retry_totals_back_to_the_last_recorded_still_go_out(svc):
+    """+3 h reached g1 with 2 and, retried, g2 with 3; back at 1 by +24 h —
+    the last totals recorded before — +24 h still posts (receivers hold 2
+    and 3, not 1)."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    gfs.ok = frozenset({"g1", "g2"})
+    counts.attach_gfs(gfs)
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(601)
+    await counts.tick()
+    repo.tallies["m-1"] = {"🔥": 2}
+    gfs.ok, gfs.refusing = frozenset({"g1"}), frozenset({"g2"})
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    await counts.tick()
+    gfs.ok, gfs.refusing = frozenset({"g1", "g2"}), frozenset()
+    repo.tallies["m-1"] = {"🔥": 3}
+    clock[0] += GFS_RETRY_S * 1000
+    await counts.tick()
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(GFS_CHECKPOINTS_S[2] + 1)
+    assert await counts.tick() == 1
+    assert gfs.sent[-1][1:] == (_ms(GFS_CHECKPOINTS_S[2]), {"🔥": 1}, 1)
+
+
+async def test_after_a_catch_up_all_reactions_removed_still_go_out(svc):
+    """A catch-up with 5 may be dropped where older totals are kept; every
+    reaction then taken back — +6 h sends the zero."""
+    counts, repo, out, _bus, clock = svc
+    counts._started_ms = _ms(3600)
+    repo.own = [_moment()]
+    repo.tallies["m-1"] = {"🔥": 5}
+    clock[0] = _ms(3601)
+    assert await counts.tick() == 1
+    repo.tallies.pop("m-1")
+    clock[0] = _ms(MESH_CHECKPOINTS_S[1] + 1)
+    assert await counts.tick() == 1
+    assert out.fanned[-1]["total"] == 0
+
+
+async def test_a_partial_gfs_send_reverted_before_the_retry_still_heals(svc):
+    """+3 h reached g1 only (2); back at 1 before the retry — the retry and
+    +24 h must not count the 1 as what everyone holds."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    gfs.ok = frozenset({"g1", "g2"})
+    counts.attach_gfs(gfs)
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(601)
+    await counts.tick()
+    repo.tallies["m-1"] = {"🔥": 2}
+    gfs.ok, gfs.refusing = frozenset({"g1"}), frozenset({"g2"})
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    await counts.tick()
+    repo.tallies["m-1"] = {"🔥": 1}
+    gfs.ok, gfs.refusing = frozenset({"g1", "g2"}), frozenset()
+    n = len(gfs.sent)
+    clock[0] += GFS_RETRY_S * 1000
+    await counts.tick()
+    clock[0] = _ms(GFS_CHECKPOINTS_S[2] + 1)
+    await counts.tick()
+    assert len(gfs.sent) == n + 2  # the retry (g2) and +24 h (every GFS)
+    assert gfs.sent[-1][1:] == (_ms(GFS_CHECKPOINTS_S[2]), {"🔥": 1}, 1)
+
+
+async def test_a_gfs_last_checkpoint_due_while_down_is_still_posted(svc):
+    """A 1-day moment has no +24 h: down from before +10 min until +4 h, its
+    +3 h is its last GFS checkpoint — posted on the catch-up, or never."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    counts.attach_gfs(gfs)
+    counts._started_ms = _ms(4 * 3600)
+    repo.own = [_moment(public=True, days=1)]
+    repo.tallies["m-1"] = {"🔥": 5}
+    clock[0] = _ms(4 * 3600 + 1)
+    await counts.tick()
+    assert gfs.sent == [("m-1", _ms(GFS_CHECKPOINTS_S[1]), {"🔥": 5}, 5)]
+
+
+async def test_a_stale_retry_of_an_older_checkpoint_is_no_retry(svc):
+    """A retry of +10 min still pending when +3 h comes due: +3 h is a fresh
+    checkpoint, recorded as sent once every GFS took it."""
+    counts, repo, _out, _bus, clock = svc
+    gfs = _Gfs()
+    gfs.ok, gfs.refusing = frozenset(), frozenset({"g1"})
+    counts.attach_gfs(gfs)
+    repo.own = [_moment(public=True)]
+    repo.tallies["m-1"] = {"🔥": 1}
+    clock[0] = _ms(601)
+    await counts.tick()  # refused: a retry of +10 min pending
+    gfs.ok, gfs.refusing = frozenset({"g1"}), frozenset()
+    clock[0] = _ms(GFS_CHECKPOINTS_S[1] + 1)
+    assert await counts.tick() == 1  # +3 h, taken by every GFS
+    clock[0] = _ms(GFS_CHECKPOINTS_S[2] + 1)
+    assert await counts.tick() == 0  # +24 h, unchanged since +3 h
+
+
+async def test_a_restart_makes_no_zero_post_for_a_moment_without_reactions(svc):
+    """Holding back a GFS catch-up marks followers' totals unknown only for
+    a moment with reactions: one without sends nothing, before or after."""
+    counts, repo, out, _bus, clock = svc
+    gfs = _Gfs()
+    counts.attach_gfs(gfs)
+    counts._started_ms = _ms(3600)
+    repo.own = [_moment(public=True)]
+    for t in (3601, GFS_CHECKPOINTS_S[1] + 1, MESH_CHECKPOINTS_S[1] + 1):
+        clock[0] = _ms(t)
+        assert await counts.tick() == 0
+    assert gfs.sent == [] and out.fanned == []

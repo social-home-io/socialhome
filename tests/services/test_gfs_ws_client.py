@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from types import SimpleNamespace
 
 import aiohttp
 import pytest
@@ -1477,3 +1478,90 @@ async def test_ring_answers_and_item_positions_go_to_on_ring(fake_gfs, http_sess
         assert await client.send_frame({"type": "channel_watch", "watch": []})
     finally:
         await client.stop()
+
+
+async def _loop_once_with(
+    exc: BaseException, caplog, monkeypatch
+) -> list[logging.LogRecord]:
+    """Run one ``_loop`` round whose connect attempt raises ``exc``, then stop."""
+    client = _make_idle_client()
+
+    async def _fail(self: GfsWebSocketClient, _url: str) -> None:
+        self._stop.set()
+        raise exc
+
+    monkeypatch.setattr(GfsWebSocketClient, "_run_once", _fail)
+    with caplog.at_level(logging.INFO, logger="socialhome.services.gfs_ws_client"):
+        await client._loop()
+    return [r for r in caplog.records if "connection to" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        aiohttp.ClientConnectionError("cannot connect"),
+        ConnectionRefusedError("refused"),
+        TimeoutError(),
+    ],
+)
+async def test_a_down_gfs_logs_one_line_without_a_traceback(exc, caplog, monkeypatch):
+    """A GFS that is down or unreachable is an expected state: the reconnect
+    loop says so in one INFO line, never with a traceback."""
+    (record,) = await _loop_once_with(exc, caplog, monkeypatch)
+    assert record.levelno == logging.INFO
+    assert record.exc_info is None
+
+
+async def test_an_unexpected_error_still_logs_its_traceback(caplog, monkeypatch):
+    """Anything that isn't a connection error keeps its traceback, so a real
+    bug in the session code stays diagnosable."""
+    (record,) = await _loop_once_with(RuntimeError("bug"), caplog, monkeypatch)
+    assert record.exc_info is not None
+
+
+async def test_a_failing_refresh_on_server_info_updated_never_ends_the_session(caplog):
+    """The refresh a ``server_info_updated`` frame runs may fail (it makes
+    HTTP calls and DB writes). That failure is logged with its traceback and
+    never escapes into the reconnect loop, where it would look like a
+    connection failure and tear the healthy socket down."""
+    seed, _pub = _gen_keypair()
+
+    async def on_connected() -> None:
+        raise OSError("disk full")
+
+    async def on_relay(_frame: dict) -> None:
+        return None
+
+    client = GfsWebSocketClient(
+        gfs_url="https://gfs.test",
+        instance_id="sh-info",
+        signing_key=seed,
+        session_factory=lambda: None,
+        on_relay=on_relay,
+        on_connected=on_connected,
+    )
+    with caplog.at_level(logging.WARNING, logger="socialhome.services.gfs_ws_client"):
+        await client._on_text(
+            json.dumps({"type": "server_info_updated", "server_name": "X"})
+        )
+    (record,) = [r for r in caplog.records if "on_connected" in r.getMessage()]
+    assert record.exc_info is not None
+
+
+async def test_a_down_gfs_names_the_error_type(caplog, monkeypatch):
+    """An error with an empty message still says what failed."""
+    (record,) = await _loop_once_with(TimeoutError(), caplog, monkeypatch)
+    assert "TimeoutError" in record.getMessage()
+
+
+async def test_a_rejected_handshake_keeps_its_traceback(caplog, monkeypatch):
+    """A 4xx/5xx on the WebSocket upgrade is not a transport error: it keeps
+    its traceback (pins aiohttp's hierarchy against an upgrade)."""
+    exc = aiohttp.WSServerHandshakeError(
+        request_info=SimpleNamespace(real_url="https://gfs.test/gfs/ws"),
+        history=(),
+        status=403,
+        message="forbidden",
+    )
+    (record,) = await _loop_once_with(exc, caplog, monkeypatch)
+    assert record.exc_info is not None

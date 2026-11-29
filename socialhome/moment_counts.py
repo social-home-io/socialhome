@@ -84,6 +84,8 @@ MAX_COUNTS_ID_CHARS: int = 256
 
 #: Oldest a totals ``rev`` may be (now − ``rev``, ms) and still be kept or
 #: relayed: a day of outbox retries for an offline peer plus clock skew.
+#: Since the rev is the checkpoint's due time, a late send (a restart's
+#: catch-up) leaves less of that day; the next checkpoint heals a drop.
 #: Anything older is a replay — refused before any budget is touched.
 MAX_COUNTS_REV_AGE_MS: int = 25 * 3600 * 1000
 
