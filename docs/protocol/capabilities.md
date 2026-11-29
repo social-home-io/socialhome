@@ -146,11 +146,11 @@ it one claim and it sends each of them one (≤ 2·M claims + ≤ 2·M answers,
 route first costs one route discovery (`SPACE_FIND_ROUTE` to each of the
 sender's P mesh-capable peers, forwarded up to 3 hops: ≈ P·P′ small
 envelopes; a miss arms the 30 s negative cooldown, and after 3 misses the
-household is tried only every 8th sweep). So a join costs ≤ 2·M discoveries
+household is tried only on every 8th pass). So a join costs ≤ 2·M discoveries
 spread over M + 1 households, each running them one at a time — exactly
 what their next sweep did before, now and once, never more: a household
-told this process is skipped, a later seat of a known household or one
-already in another space with us nudges nothing, and a forged roster
+told this process is skipped, a later seat of a known household, a paired
+one, or one already in another space with us nudges nothing, and a forged roster
 entry (only a seed holder can sign one) costs what the 30-minute sweep
 already spends on it. *Residual:* a household that left a space hosted
 elsewhere keeps its stale member rows (and the versions on them); if it

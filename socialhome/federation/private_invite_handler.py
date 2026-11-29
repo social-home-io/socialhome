@@ -2194,7 +2194,16 @@ class PrivateSpaceInviteHandler:
                 instance_id
             )
             await self._space_repo.add_space_instance(space_id, instance_id)
-            if new_household and self._member_household_added is not None:
+            if (
+                new_household
+                and self._member_household_added is not None
+                and not (
+                    self._federation is not None
+                    and await self._federation.is_confirmed_peer(instance_id)
+                )
+            ):
+                # A paired household gets our version from the confirmed-peer
+                # fan-out: only one we may reach over the mesh needs the pass.
                 self._member_household_added()
 
     async def _removed_without_admin_seat(

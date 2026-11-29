@@ -1116,8 +1116,11 @@ class SpaceSyncScheduler:
             self._helper_checks.clear()
         if self._mesh_announce_task is not None:
             # Checks ``_stop`` before each household: at most the one
-            # announcement under way finishes.
-            await asyncio.gather(self._mesh_announce_task, return_exceptions=True)
+            # announcement under way finishes (bounded, like the others).
+            try:
+                await asyncio.wait_for(self._mesh_announce_task, timeout=5.0)
+            except TimeoutError, asyncio.CancelledError:
+                self._mesh_announce_task.cancel()
             self._mesh_announce_task = None
         if self._startup_task is not None:
             # Waits on ``self._stop`` internally, so setting the event above

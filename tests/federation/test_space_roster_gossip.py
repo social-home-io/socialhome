@@ -2023,3 +2023,29 @@ async def test_no_nudge_for_a_household_already_in_another_space_or_a_tombstone(
     )
     assert calls == []
     await db.shutdown()
+
+
+async def test_no_nudge_for_a_paired_household(tmp_dir):
+    """A household we hold a confirmed row for gets our version from the
+    confirmed-peer fan-out: its first member row runs no announcement pass
+    (a pass reads every member household — never for nothing)."""
+    h, _spaces, _remote, db, seed = await _make_handler(tmp_dir)
+    calls = _nudges(h)
+    h._federation = SimpleNamespace(
+        is_confirmed_peer=AsyncMock(side_effect=lambda iid: iid == MEMBER_INSTANCE)
+    )
+    j = FederationEventType.SPACE_MEMBER_JOINED
+    await h._on_space_member_joined(
+        _event(j, _signed_payload(j, seed=seed, member_version=1))
+    )
+    assert calls == []
+    await h._on_space_member_joined(
+        _event(
+            j,
+            _signed_payload(
+                j, seed=seed, member_version=1, user_id="u2", instance_id="mesh-x"
+            ),
+        )
+    )
+    assert calls == [1]
+    await db.shutdown()
