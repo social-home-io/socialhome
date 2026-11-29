@@ -147,6 +147,11 @@ class _LinkedFederationService:
         version = self.peer_versions.get(instance_id, self.default_peer_version)
         return version >= min_version
 
+    async def space_member_supports(
+        self, instance_id: str, *, min_version: int
+    ) -> bool:
+        return await self.peer_supports(instance_id, min_version=min_version)
+
     async def send_event(
         self,
         *,
@@ -4140,3 +4145,241 @@ async def test_a_large_send_that_raises_demotes_nothing():
             await _send_under_dead_key(a, path, payload=big)
     assert all(a.handler._pending_routed[r].inner_payload_json for r in kept)
     assert a.handler._retained_large_bytes() == 2 * size
+
+
+# ── v_98: one-hop SPACE_ROUTED over a direct link without a row ──────
+
+
+def test_is_one_hop_takes_only_origin_then_target_at_position_zero():
+    hop = {"path": ["a", "c"], "position": 0}
+    assert routed_envelope_mod.is_one_hop(hop, origin="a", target="c")
+    assert not routed_envelope_mod.is_one_hop(hop, origin="c", target="a")
+    assert not routed_envelope_mod.is_one_hop(
+        {"path": ["a", "b", "c"], "position": 0}, origin="a", target="b"
+    )
+    assert not routed_envelope_mod.is_one_hop(
+        {"path": ["a", "c"], "position": 1}, origin="a", target="c"
+    )
+    assert not routed_envelope_mod.is_one_hop(
+        {"path": ["a", "a"], "position": 0}, origin="a", target="a"
+    )
+    assert not routed_envelope_mod.is_one_hop(None, origin="a", target="c")
+
+
+def _rowless_pair() -> dict[str, _Node]:
+    """Two member households that hold no row for each other: neither has
+    pinned the other's key, so the origin is proven by the key it ships."""
+    nodes = _build_identity_chain(2)
+    a, c = nodes
+    for n in nodes:
+        n.repo._instances.clear()
+        n.fed.identity_pks.clear()
+    return {"a": a, "c": c}
+
+
+async def _one_hop_frame_from(a: _Node, c: _Node, inner: dict) -> dict:
+    await a.handler.send_routed(
+        path=[a.instance_id, c.instance_id],
+        target_eph_pk_b64=_mint_target_eph(c),
+        inner_event_type=FederationEventType.SPACE_MEDIA_WANTED,
+        inner_payload=inner,
+    )
+    sent = a.fed.sent[-1]
+    assert sent["to"] == c.instance_id
+    return routed_envelope_mod.one_hop_frame(
+        from_instance=a.instance_id,
+        to_instance=c.instance_id,
+        payload=sent["payload"],
+        space_id=None,
+    )
+
+
+async def test_a_one_hop_frame_on_a_rowless_link_unwraps_as_from_its_origin():
+    """The link of a household we hold no row for carries the same sealed,
+    origin-signed envelope as the mesh: it is unwrapped exactly as one a
+    relay hands us, attributed to the origin, routed_path [origin, us]."""
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp", "names": ["x"]})
+    assert await c.handler.receive_direct(a.instance_id, frame)
+    assert len(c.dispatched) == 1
+    ev = c.dispatched[0]
+    assert ev.from_instance == a.instance_id
+    assert ev.event_type is FederationEventType.SPACE_MEDIA_WANTED
+    assert ev.routed_path == [a.instance_id, c.instance_id]
+    assert ev.payload["names"] == ["x"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda f, a, c: f.update(event_type="dm_message"),
+        lambda f, a, c: f.update(from_instance="someone-else"),
+        lambda f, a, c: f.update(to_instance="someone-else"),
+        lambda f, a, c: f["payload"].update(path=[a, "relay", c]),
+        lambda f, a, c: f["payload"].update(position=1),
+        lambda f, a, c: f.update(payload="not a dict"),
+    ],
+    ids=[
+        "other type",
+        "other sender",
+        "other target",
+        "longer path",
+        "not first leg",
+        "no payload",
+    ],
+)
+async def test_a_rowless_link_takes_nothing_but_a_one_hop_routed_frame(mutate):
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    mutate(frame, a.instance_id, c.instance_id)
+    assert not await c.handler.receive_direct(a.instance_id, frame)
+    assert c.dispatched == []
+    assert not await c.handler.receive_direct(a.instance_id, None)
+
+
+async def test_a_link_never_vouches_for_another_origin():
+    """A frame on another household's link naming a as its sender is
+    dropped: the link proves only who is at its other end."""
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    assert not await c.handler.receive_direct("b-link", frame)
+    assert c.dispatched == []
+
+
+async def test_a_forged_origin_signature_on_a_rowless_link_is_dropped():
+    """With path and link agreeing, the origin signature must still verify
+    under a key that derives to the origin."""
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    frame["payload"]["sealed"]["origin_sig"] = "A" * 86
+    await c.handler.receive_direct(a.instance_id, frame)
+    assert c.dispatched == []
+
+
+# ── v_98: the replay fix — sent_at bound into the seal, route ids kept ──
+
+
+def _fresh_pair() -> dict[str, _Node]:
+    """A rowless pair at v_98: each seals a sent_at for the other."""
+    n = _rowless_pair()
+    for node in n.values():
+        node.fed.default_peer_version = FederationCapability.MIN_FOR_ROUTED_SENT_AT
+    return n
+
+
+async def test_a_v98_target_gets_a_sent_at_bound_into_the_seal():
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    sent_at = frame["payload"]["sealed"]["sent_at"]
+    assert abs(int(sent_at) - time.time()) < 5
+    assert await c.handler.receive_direct(a.instance_id, frame)
+    assert len(c.dispatched) == 1
+
+
+async def test_an_older_target_gets_no_sent_at():
+    """Below v_98 the AAD it computes knows no sent_at: none is sent."""
+    n = _rowless_pair()
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    assert "sent_at" not in frame["payload"]["sealed"]
+
+
+async def test_a_changed_or_stripped_sent_at_fails_the_tag():
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    for change in ("strip", "shift"):
+        frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+        sealed = frame["payload"]["sealed"]
+        if change == "strip":
+            del sealed["sent_at"]
+            # Over the mesh (no direct requirement) the tag decides.
+            await c.handler._on_routed(
+                FederationEvent(
+                    msg_id="m",
+                    event_type=FederationEventType.SPACE_ROUTED,
+                    from_instance=a.instance_id,
+                    to_instance=c.instance_id,
+                    timestamp="",
+                    payload=frame["payload"],
+                )
+            )
+        else:
+            sealed["sent_at"] = str(int(sealed["sent_at"]) + 1)
+            await c.handler.receive_direct(a.instance_id, frame)
+    assert c.dispatched == []
+
+
+async def test_a_stale_sent_at_is_refused(monkeypatch):
+    """An envelope kept and replayed past ±300 s is dropped even though its
+    seal and origin signature still verify."""
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    real = time.time
+    monkeypatch.setattr(
+        routed_envelope_mod.time,
+        "time",
+        lambda: real() - routed_envelope_mod.TIMESTAMP_SKEW_SECONDS - 5,
+    )
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    monkeypatch.setattr(routed_envelope_mod.time, "time", real)
+    assert await c.handler.receive_direct(a.instance_id, frame)
+    assert c.dispatched == []
+
+
+async def test_a_direct_link_requires_a_sent_at():
+    """A rowless link's far end is at v_98 (the gate): an envelope without a
+    sent_at on it is not its own — dropped."""
+    n = _rowless_pair()  # sealed without sent_at
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    await c.handler.receive_direct(a.instance_id, frame)
+    assert c.dispatched == []
+
+
+async def test_a_forward_leg_is_taken_once_even_past_the_relay_dedup(monkeypatch):
+    """The relay-side dedup forgets a route id after 60 s; the target keeps
+    the ones it took for the whole sent_at window, so a replay is dropped."""
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    assert await c.handler.receive_direct(a.instance_id, frame)
+    c.handler._seen_routes.clear()  # the 60 s relay dedup ran out
+    assert await c.handler.receive_direct(a.instance_id, frame)
+    assert len(c.dispatched) == 1
+
+
+def test_the_target_remembers_route_ids_for_the_whole_window():
+    assert routed_envelope_mod._ACCEPTED_ROUTE_TTL_S >= (
+        2 * routed_envelope_mod.TIMESTAMP_SKEW_SECONDS
+    )
+    assert routed_envelope_mod._ACCEPTED_ROUTE_TTL_S > (
+        routed_crypto.DEFAULT_TARGET_EPH_TTL_S
+    )
+
+
+async def test_a_reply_leg_carries_and_checks_a_sent_at(monkeypatch):
+    n = _fresh_pair()
+    a, c = n["a"], n["c"]
+    frame = await _one_hop_frame_from(a, c, {"space_id": "sp"})
+    assert await c.handler.receive_direct(a.instance_id, frame)
+    route_id = frame["payload"]["route_id"]
+    await c.handler.send_routed_reply(
+        route_id=route_id,
+        inner_event_type=FederationEventType.SPACE_MEDIA_WANTED,
+        inner_payload={"space_id": "sp", "ok": True},
+    )
+    reply = c.fed.sent[-1]
+    assert "sent_at" in reply["payload"]["sealed"]
+    back = routed_envelope_mod.one_hop_frame(
+        from_instance=c.instance_id,
+        to_instance=a.instance_id,
+        payload=reply["payload"],
+        space_id=None,
+    )
+    assert await a.handler.receive_direct(c.instance_id, back)
+    assert [e.payload.get("ok") for e in a.dispatched] == [True]

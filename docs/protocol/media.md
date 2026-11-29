@@ -1352,10 +1352,8 @@ address is `http://` or on a LAN announces nothing (its answers take the
 relay). Paired households keep their pairing's inbox URL.
 
 **Mesh-only households** (members reached only over the mesh, no pairing
-and no seat) share no session with us, so neither a link nor a web address
-is possible yet: they go straight to the mesh route (leg 3), under the same
-limits and checks. A sealed mesh handshake that gives them a session is a
-**follow-up** (owner 2026-11-28, option 2).
+and no seat) take the same order with no row at all — see
+[Direct links without a seat](#direct-links-without-a-seat-v_98) below.
 
 **Limits** (owner 2026-11-28: "Sending 200 MB should not take that many
 hours because of a limit"). Everything a holder ships on request — files,

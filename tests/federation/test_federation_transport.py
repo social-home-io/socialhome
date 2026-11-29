@@ -675,7 +675,7 @@ async def test_on_rtc_answer_with_matching_from_applies():
     t.mark_ice_primed()
     inst = _fake_instance("peer-7")
     # Prime the peer with a pending offer.
-    await t._ensure_handshake(inst)
+    await t._ensure_handshake(inst.id)
 
     await t.on_rtc_answer(
         from_instance="peer-7",
@@ -697,7 +697,7 @@ async def test_on_rtc_answer_with_mismatched_from_is_rejected():
     # Not an ICE-gate test: prime it the way a platform push would.
     t.mark_ice_primed()
     inst = _fake_instance("peer-8")
-    await t._ensure_handshake(inst)
+    await t._ensure_handshake(inst.id)
 
     await t.on_rtc_answer(
         from_instance="attacker",
@@ -1001,7 +1001,7 @@ async def test_start_offer_signals_offer_before_ice_candidates(monkeypatch):
     # Not an ICE-gate test: prime it the way a platform push would.
     t.mark_ice_primed()
 
-    await t._ensure_handshake(_fake_instance("peer-race-o"))
+    await t._ensure_handshake("peer-race-o")
     await _settle_drain(signal)
 
     event_types = [ev[1] for ev in signal.events]
@@ -1049,7 +1049,7 @@ async def test_an_offer_that_did_not_go_aborts_the_handshake():
         signaling_send=signal,
     )
     t.mark_ice_primed()
-    await t._ensure_handshake(_fake_instance("peer-lost-offer"))
+    await t._ensure_handshake("peer-lost-offer")
     assert not t.has_peer("peer-lost-offer")
     assert t._rtc_suppressed("peer-lost-offer")
     await t.close_all()
@@ -1063,7 +1063,7 @@ async def test_an_answer_that_did_not_go_aborts_the_handshake():
         signaling_send=offerer_signal,
     )
     offerer.mark_ice_primed()
-    await offerer._ensure_handshake(_fake_instance("zzz-answerer"))
+    await offerer._ensure_handshake("zzz-answerer")
     [offer] = [
         p
         for _to, et, p in offerer_signal.events
@@ -1098,7 +1098,7 @@ async def test_close_peer_removes_entry():
     )
     # Not an ICE-gate test: prime it the way a platform push would.
     t.mark_ice_primed()
-    await t._ensure_handshake(_fake_instance("peer-10"))
+    await t._ensure_handshake("peer-10")
     assert t.peer_count() == 1
     await t.close_peer("peer-10")
     assert t.peer_count() == 0
@@ -1114,8 +1114,8 @@ async def test_close_all_drops_every_peer():
     )
     # Not an ICE-gate test: prime it the way a platform push would.
     t.mark_ice_primed()
-    await t._ensure_handshake(_fake_instance("a"))
-    await t._ensure_handshake(_fake_instance("b"))
+    await t._ensure_handshake("a")
+    await t._ensure_handshake("b")
     await t.close_all()
     assert t.peer_count() == 0
 
@@ -2769,7 +2769,7 @@ async def test_restart_from_apply_answer_does_not_cancel_its_own_task(
     )
     t.mark_ice_primed()
     inst = _fake_instance("peer-selfcancel")
-    await t._ensure_handshake(inst)
+    await t._ensure_handshake(inst.id)
     peer = t._peers[inst.id]
     await peer.add_ice_candidate(candidate="candidate:1 udp", sdp_mid="0")
 
@@ -3755,10 +3755,10 @@ async def test_open_link_starts_the_handshake_once():
     )
     t.mark_ice_primed()
     inst = _link_joined_instance()
-    await t.open_link(inst)
+    await t.open_link(inst.id)
     first = t._peers.get(inst.id)
     assert first is not None
-    await t.open_link(inst)
+    await t.open_link(inst.id)
     assert t._peers[inst.id] is first
     await t.close_all()
 
@@ -3774,15 +3774,15 @@ async def test_a5_a_spent_seat_link_is_dialled_again():
     )
     t.mark_ice_primed()
     inst = _link_joined_instance()
-    await t.open_link(inst)
+    await t.open_link(inst.id)
     first = t._peers[inst.id]
     first.close(announce=False)
     assert first.is_spent
-    await t.open_link(inst)
+    await t.open_link(inst.id)
     second = t._peers[inst.id]
     assert second is not first and t.has_peer(inst.id)
     second.close(announce=False)
-    await t.open_link(inst)  # inside the floor: left as it is
+    await t.open_link(inst.id)  # inside the floor: left as it is
     assert t._peers[inst.id] is second
     await t.close_all()
 
@@ -4021,3 +4021,53 @@ async def test_the_guarded_client_resolves_public_addresses_only():
     finally:
         await t.close_all()
     assert session.closed
+
+
+# ── v_98: a link to a member household we hold no row for ──────────
+
+
+async def test_open_link_dials_a_household_by_id_alone():
+    """The registry never reads a row: a rowless member is dialled by id
+    (its signalling goes through ``signaling_send``, routed upstream)."""
+    signal = _FakeSignaler()
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        gfs_relay=_RecordingRelay(),
+        signaling_send=signal,
+    )
+    t.mark_ice_primed()
+    await t.open_link("rowless-member")
+    assert t.has_peer("rowless-member")
+    await t.close_all()
+
+
+async def test_send_frame_rides_only_an_open_link():
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        gfs_relay=_RecordingRelay(),
+        signaling_send=_FakeSignaler(),
+    )
+    assert not await t.send_frame("rowless-member", {"event_type": "space_routed"})
+    peer = _RtcPeer(
+        instance_id="rowless-member",
+        signaling=t._signaling_factory("rowless-member"),
+        inbound=t._inbound_factory("rowless-member"),
+    )
+
+    class _FakeChannel:
+        def __init__(self):
+            self.sent = []
+            self.buffered_amount = 0
+
+        async def send(self, data, *, wait_for_drain: bool = True):
+            self.sent.append(data)
+
+    ch = _FakeChannel()
+    peer._channel = ch  # type: ignore[attr-defined]
+    t._peers["rowless-member"] = peer  # type: ignore[attr-defined]
+    assert not await t.send_frame("rowless-member", {"event_type": "space_routed"})
+    peer._open.set()  # type: ignore[attr-defined]
+    assert await t.send_frame("rowless-member", {"event_type": "space_routed"})
+    assert len(ch.sent) == 1

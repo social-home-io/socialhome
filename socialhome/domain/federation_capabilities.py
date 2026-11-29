@@ -2477,6 +2477,11 @@ class FederationCapability:
     #: (:meth:`FederationService.space_member_supports`); below it a
     #: household is never dialled.
     MIN_FOR_MESH_DIRECT = 98
+    #: v_98 (owner 2026-11-29, the replay fix) — every routed leg names when
+    #: its origin sealed it (``sealed.sent_at``, bound into the AAD); the
+    #: target refuses one outside ±300 s and remembers the route ids it
+    #: took. Sent only to a target at v_98 (an older one would fail the tag).
+    MIN_FOR_ROUTED_SENT_AT = 98
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
     # here. Capability exchange happens *after* pairing completes, so

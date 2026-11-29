@@ -2323,7 +2323,7 @@ class FederationTransport:
         # ``send_event`` like any envelope, so with a relay route it rides
         # the connection server and a DataChannel can still come up.
         if peer is None and not self._rtc_suppressed(instance.id):
-            await self._ensure_handshake(instance)
+            await self._ensure_handshake(instance.id)
 
         if not instance.remote_inbox_url:
             # Nothing to POST to — never a POST at the empty string. The
@@ -2698,7 +2698,7 @@ class FederationTransport:
         if self._peers.get(instance.id) is None and not self._rtc_suppressed(
             instance.id
         ):
-            await self._ensure_handshake(instance)
+            await self._ensure_handshake(instance.id)
         return await self._https_inbox.send_media(instance=instance, body=body)
 
     async def send_web_probe(
@@ -2828,28 +2828,41 @@ class FederationTransport:
             return None
         return target
 
-    async def open_link(self, instance: RemoteInstance) -> None:
-        """Start a direct link to *instance* now (owner 2026-11-28: on
+    async def open_link(self, instance_id: str) -> None:
+        """Start a direct link to *instance_id* now (owner 2026-11-28: on
         demand, also to a household met through a GFS — its signalling then
-        travels sealed through the GFS relay like any of its events). A
-        link already there, or one suppressed after a failure, is left
-        alone; whether it comes up is :meth:`is_media_ready`."""
-        if self._rtc_suppressed(instance.id):
+        travels sealed through the GFS relay like any of its events — and,
+        v_98, to a member household we hold no row for, signalled as routed
+        inners over the mesh). A link already there, or one suppressed after
+        a failure, is left alone; whether it comes up is
+        :meth:`is_media_ready`. Keyed by the household's id alone: the
+        registry never reads a row."""
+        if self._rtc_suppressed(instance_id):
             return
-        peer = self._peers.get(instance.id)
+        peer = self._peers.get(instance_id)
         if peer is not None:
             # Fable A5: a link the other side closed is dialled again
             # (at most once per backoff floor), never waited on.
             if not peer.is_spent or self._within_floor(
-                self._last_spent_rebuild_at, instance.id
+                self._last_spent_rebuild_at, instance_id
             ):
                 return
-            self._last_spent_rebuild_at[instance.id] = time.monotonic()
+            self._last_spent_rebuild_at[instance_id] = time.monotonic()
             async with self._lock:
-                if self._peers.get(instance.id) is peer:
-                    del self._peers[instance.id]
+                if self._peers.get(instance_id) is peer:
+                    del self._peers[instance_id]
             peer.close()
-        await self._ensure_handshake(instance)
+        await self._ensure_handshake(instance_id)
+
+    async def send_frame(self, instance_id: str, envelope_dict: dict) -> bool:
+        """Push one JSON frame to *instance_id* over its open DataChannel,
+        without a row (v_98: a one-hop ``SPACE_ROUTED`` envelope to a member
+        household we hold no row for — the caller builds it). ``False``
+        when no link is open or the frame did not go."""
+        peer = self._peers.get(instance_id)
+        if peer is None or not peer.is_ready:
+            return False
+        return await peer.send(envelope_dict)
 
     def has_peer(self, instance_id: str) -> bool:
         """Whether a PeerConnection to *instance_id* exists (up or coming)."""
@@ -2916,7 +2929,7 @@ class FederationTransport:
         peer = self._peers.get(instance_id)
         return peer is not None and peer.is_app_ready
 
-    async def _ensure_handshake(self, instance: RemoteInstance) -> None:
+    async def _ensure_handshake(self, instance_id: str) -> None:
         """Build a peer and start the offerer-side handshake.
 
         Gated on the ICE-server list being primed: see
@@ -2960,25 +2973,25 @@ class FederationTransport:
                 log.debug(
                     "fed RTC: transport closing — dropping the handshake "
                     "for %s instead of resurrecting it",
-                    instance.id,
+                    instance_id,
                 )
                 return
-            if instance.id in self._peers:
+            if instance_id in self._peers:
                 return
             peer = _RtcPeer(
-                instance_id=instance.id,
+                instance_id=instance_id,
                 ice_provider=self._current_ice_servers,
                 ice_generation=self._ice_generation,
-                signaling=self._signaling_factory(instance.id),
-                inbound=self._inbound_factory(instance.id),
+                signaling=self._signaling_factory(instance_id),
+                inbound=self._inbound_factory(instance_id),
                 bus=self._bus,
-                polite=self._own_instance_id > instance.id,
+                polite=self._own_instance_id > instance_id,
                 on_failed=self._evict_peer,
                 on_open=self._on_peer_open,
                 media_inbound=self._media_inbound_handler,
                 app_inbound=self._app_inbound_handler,
             )
-            self._peers[instance.id] = peer
+            self._peers[instance_id] = peer
         # Release lock before the network call — the signalling round
         # trip should not block peer-registry lookups on other tasks.
         try:
@@ -2986,7 +2999,7 @@ class FederationTransport:
         except Exception as exc:
             log.warning(
                 "fed RTC handshake start failed for %s: %s",
-                instance.id,
+                instance_id,
                 exc,
                 exc_info=True,
             )
@@ -2997,8 +3010,8 @@ class FederationTransport:
         # unlikely.
         if self._closing:
             async with self._lock:
-                if self._peers.get(instance.id) is peer:
-                    del self._peers[instance.id]
+                if self._peers.get(instance_id) is peer:
+                    del self._peers[instance_id]
             peer.close()
 
     def _signaling_factory(

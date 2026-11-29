@@ -82,7 +82,7 @@ def _transport(inbound_handler=None, signals: _Signals | None = None):
 
 
 async def _open_peer(t: FederationTransport):
-    await t._ensure_handshake(_instance())
+    await t._ensure_handshake(_instance().id)
     peer = t._peers[PEER]
     for _ in range(50):
         if peer.is_ready:

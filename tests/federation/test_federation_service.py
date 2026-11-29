@@ -2850,6 +2850,9 @@ class _CaptureMediaTransport:
     def is_media_ready(self, instance_id: str) -> bool:
         return self.media_ready
 
+    def is_ready(self, instance_id: str) -> bool:
+        return False  # no direct link to a rowless household here
+
     def media_max_message_size(self, instance_id: str) -> int | None:
         return self.max_message_size
 

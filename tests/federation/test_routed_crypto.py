@@ -642,3 +642,64 @@ def test_a_named_suite_must_be_a_raw_suite_string(named):
     sealed[EVENT_BODY_SUITE_FIELD] = named
     with pytest.raises(UnsupportedEventBodySuite):
         _unseal_body(sealed, t_priv)
+
+
+# ── v_98: sent_at bound into the seal (the replay fix) ──────────────
+
+
+def _seal_with_sent_at(sent_at):
+    o_priv, o_pub = rc.generate_ephemeral_keypair()
+    t_priv, t_pub = rc.generate_ephemeral_keypair()
+    sealed = rc.seal_inner_payload(
+        inner_payload_json='{"x": 1}',
+        origin_eph_priv_b64=o_priv,
+        origin_eph_pub_b64=o_pub,
+        target_eph_pub_b64=t_pub,
+        route_id="r1",
+        inner_event_type="space_media_wanted",
+        sent_at=sent_at,
+    )
+    return sealed, t_priv
+
+
+def test_sent_at_rides_the_sealed_blob_and_opens_with_it():
+    sealed, t_priv = _seal_with_sent_at(1_800_000_000)
+    assert sealed["sent_at"] == "1800000000"
+    assert rc.sealed_sent_at(sealed) == 1_800_000_000
+    assert (
+        rc.unseal_inner_payload(
+            sealed=sealed,
+            target_eph_priv_b64=t_priv,
+            route_id="r1",
+            inner_event_type="space_media_wanted",
+        )
+        == '{"x": 1}'
+    )
+
+
+@pytest.mark.parametrize("change", ["strip", "shift", "add"])
+def test_a_changed_sent_at_fails_the_tag(change):
+    sealed, t_priv = _seal_with_sent_at(None if change == "add" else 1_800_000_000)
+    if change == "strip":
+        del sealed["sent_at"]
+    elif change == "shift":
+        sealed["sent_at"] = "1800000001"
+    else:
+        sealed["sent_at"] = "1800000000"
+    with pytest.raises(InvalidTag):
+        rc.unseal_inner_payload(
+            sealed=sealed,
+            target_eph_priv_b64=t_priv,
+            route_id="r1",
+            inner_event_type="space_media_wanted",
+        )
+
+
+@pytest.mark.parametrize("raw", [12, "-1", "1e9", "１２", "9" * 13, ""])
+def test_a_malformed_sent_at_is_refused_never_guessed(raw):
+    with pytest.raises(ValueError):
+        rc.sealed_sent_at({"sent_at": raw})
+
+
+def test_no_sent_at_reads_as_none():
+    assert rc.sealed_sent_at({}) is None

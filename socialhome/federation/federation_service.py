@@ -68,6 +68,7 @@ from ..domain.federation import (
     DELIVERY_ERROR_HOST_HOP,
     DELIVERY_ERROR_MESH_DEFER_FULL,
     DELIVERY_ERROR_MESH_DEFERRED,
+    DELIVERY_ERROR_NO_DIRECT_LINK,
     DELIVERY_ERROR_NO_ROUTE,
     DELIVERY_ERROR_QUEUED,
     DELIVERY_ERROR_RELAY_CHUNK_RESIZE,
@@ -216,6 +217,7 @@ from .relay_event_body import (
     unpack_event_body,
 )
 from .relay_pacer import RelayPacer
+from .routed_envelope import is_one_hop, one_hop_frame
 from .web_address import (
     WEB_RECEIPT_FIELD,
     WebAddresses,
@@ -2420,6 +2422,12 @@ class FederationService:
            ``DeliveryResult(ok=False)``.
         """
         instance = await self._federation_repo.get_instance(to_instance_id)
+        if instance is None and is_one_hop(
+            payload if event_type is FederationEventType.SPACE_ROUTED else None,
+            origin=self._own_instance_id,
+            target=to_instance_id,
+        ):
+            return await self._send_one_hop(to_instance_id, payload, space_id)
         if instance is None:
             # A household being unpaired (its tombstone holds our queued
             # UNPAIR) or just unpaired (either side tore it down) is not
@@ -2453,6 +2461,56 @@ class FederationService:
                 space_id=space_id,
                 outbox_key=outbox_key,
             )
+
+    async def _send_one_hop(
+        self, to_instance_id: str, payload: dict, space_id: str | None
+    ) -> DeliveryResult:
+        """v_98 — a one-hop ``SPACE_ROUTED`` envelope to a member household
+        we hold no row for, over our direct link to it (the only carrier a
+        rowless household has besides the mesh). Never queued: the caller
+        (:meth:`send_with_mesh_fallback`) takes the mesh route instead."""
+        if (
+            self._transport is not None
+            and await self._federation_repo.get_instance(
+                to_instance_id, include_unpairing=True
+            )
+            is None
+            and await self._transport.send_frame(
+                to_instance_id,
+                one_hop_frame(
+                    from_instance=self._own_instance_id,
+                    to_instance=to_instance_id,
+                    payload=payload,
+                    space_id=space_id,
+                ),
+            )
+        ):
+            self.touch_seat_link(to_instance_id)
+            return DeliveryResult(instance_id=to_instance_id, ok=True, via="rtc")
+        return DeliveryResult(
+            instance_id=to_instance_id, ok=False, error=DELIVERY_ERROR_NO_DIRECT_LINK
+        )
+
+    async def send_link_signal(
+        self, to_instance_id: str, event_type: FederationEventType, payload: dict
+    ) -> DeliveryResult:
+        """One RTC signal (offer / answer / ICE) of a direct link: a
+        household we hold a row for gets it as any event; one we hold none
+        for (v_98, a member reached only over the mesh) as a routed inner —
+        sealed to it and origin-signed, which is what authenticates the
+        SDP's DTLS fingerprints end to end."""
+        row = await self._federation_repo.get_instance(
+            to_instance_id, include_unpairing=True
+        )
+        if row is None:
+            return await self.send_with_mesh_fallback(
+                to_instance_id=to_instance_id,
+                event_type=event_type,
+                payload=payload,
+            )
+        return await self.send_event(
+            to_instance_id=to_instance_id, event_type=event_type, payload=payload
+        )
 
     async def _send_live(
         self,
@@ -3537,6 +3595,34 @@ class FederationService:
         # The pk discovery just verified for this target rides along so a
         # SPACE_ROUTE_STALE nack is checked against the key WE pinned.
         pinned_pk = self._route_service.cached_target_identity_pk(to_instance_id) or ""
+        if (
+            instance is None
+            and self._transport is not None
+            and self._transport.is_ready(to_instance_id)
+        ):
+            # v_98 — a direct link to this member household is up: the same
+            # sealed, origin-signed envelope goes over it as a one-hop route
+            # (sealed to the key the discovery handed us). Should the link
+            # not take it, the discovered mesh path still does.
+            leg: list[DeliveryResult] = []
+            try:
+                await self._routed_handler.send_routed(
+                    path=[self._own_instance_id, to_instance_id],
+                    target_eph_pk_b64=target_eph_pk,
+                    inner_event_type=event_type,
+                    inner_payload=payload,
+                    target_identity_pk=pinned_pk,
+                    raw_body_ok=routed_raw_body,
+                    first_leg=leg,
+                )
+            except Exception:
+                log.info(
+                    "direct link to %s: one-hop send failed — the mesh route",
+                    to_instance_id,
+                    exc_info=True,
+                )
+            if leg and leg[0].ok:
+                return DeliveryResult(instance_id=to_instance_id, ok=True, via="rtc")
         try:
             await self._routed_handler.send_routed(
                 path=path,
@@ -5809,6 +5895,23 @@ class FederationService:
             # A live frame on a seat's link keeps it from the idle close
             # (N4), as a media frame does.
             self.touch_seat_link(instance_id)
+            if (
+                self._routed_handler is not None
+                and await self._federation_repo.get_instance(
+                    instance_id, include_unpairing=True
+                )
+                is None
+            ):
+                # v_98 — the link of a member household we hold no row for
+                # carries one-hop SPACE_ROUTED envelopes only, judged as one
+                # a relay hands us (never the §24.11 chain: there is no row
+                # to verify or open it against).
+                try:
+                    frame = _loads(raw_body)
+                except ValueError:
+                    frame = None
+                await self._routed_handler.receive_direct(instance_id, frame)
+                return {"status": "ok"}
         ctx = await self.validate_inbound_rtc(
             instance_id,
             raw_body,
@@ -6364,20 +6467,25 @@ class FederationService:
         try:
             if transport.is_media_ready(instance_id):
                 return True
-            inst = await self._federation_repo.get_instance(instance_id)
-            if inst is None or inst.status is not PairingStatus.CONFIRMED:
+            inst = await self._federation_repo.get_instance(
+                instance_id, include_unpairing=True
+            )
+            if inst is None:
+                # v_98 — a member household we hold no row for: gated like
+                # a seat, signalled as routed inners over the mesh.
+                seat = True
+                how = "signalled over the mesh"
+            elif inst.status is not PairingStatus.CONFIRMED:
                 return False
-            # A household met through a GFS: its link is gated, signalled
-            # through the GFS relay, capped and reaped (transport reason).
-            seat = inst.source is InstanceSource.SPACE_SESSION
+            else:
+                # A household met through a GFS: its link is gated, signalled
+                # through the GFS relay, capped and reaped (transport reason).
+                seat = inst.source is InstanceSource.SPACE_SESSION
+                how = "signalled through the GFS relay" if seat else "paired household"
             if seat and not await self._may_link_seat(instance_id):
                 return False
-            log.info(
-                "direct link to %s: dialling (%s)",
-                instance_id,
-                "signalled through the GFS relay" if seat else "paired household",
-            )
-            await transport.open_link(inst)
+            log.info("direct link to %s: dialling (%s)", instance_id, how)
+            await transport.open_link(instance_id)
             if not transport.has_peer(instance_id):
                 return False  # suppressed after a failure: nothing to wait on
             if seat:
@@ -6427,26 +6535,38 @@ class FederationService:
         return closed
 
     async def close_seat_link(self, instance_id: str) -> None:
-        """Close the direct link to a household met through a GFS (one
-        opened for a file, now idle). A paired household's link is left."""
+        """Close the direct link to a household met through a GFS, or one we
+        hold no row for (v_98) — one opened for a file, now idle. A paired
+        household's link is left."""
         if self._transport is None:
             return
-        inst = await self._federation_repo.get_instance(instance_id)
-        if inst is not None and inst.source is InstanceSource.SPACE_SESSION:
+        inst = await self._federation_repo.get_instance(
+            instance_id, include_unpairing=True
+        )
+        if inst is None or inst.source is InstanceSource.SPACE_SESSION:
             await self._transport.close_peer(instance_id)
 
     async def _may_link_seat(self, instance_id: str) -> bool:
         """A household met through a GFS: at v_97, and seated with us in a
-        shared space (the gate)."""
+        shared space (the gate). One we hold no row for (v_98, a member we
+        reach only over the mesh): at v_98 by its mesh claim, and the same
+        gate — the one condition for a direct link however we met."""
         gate = self._direct_link_gate
-        return (
-            gate is not None
-            and await self.peer_supports(
+        if gate is None:
+            return False
+        row = await self._federation_repo.get_instance(
+            instance_id, include_unpairing=True
+        )
+        if row is None:
+            supported = await self.space_member_supports(
+                instance_id, min_version=FederationCapability.MIN_FOR_MESH_DIRECT
+            )
+        else:
+            supported = await self.peer_supports(
                 instance_id,
                 min_version=FederationCapability.MIN_FOR_DIRECT_SEAT_LINK,
             )
-            and await gate(instance_id)
-        )
+        return supported and await gate(instance_id)
 
     async def _handle_transport_event(self, event: FederationEvent) -> None:
         """Dispatch P2P federation RTC events to the transport. From a
@@ -6454,17 +6574,36 @@ class FederationService:
         (v_97, :meth:`_may_link_seat`)."""
         if self._transport is None:
             return
-        inst = await self._federation_repo.get_instance(event.from_instance)
-        if inst is None or inst.status is not PairingStatus.CONFIRMED:
+        inst = await self._federation_repo.get_instance(
+            event.from_instance, include_unpairing=True
+        )
+        if inst is None:
+            # v_98 — a member household we hold no row for: only its routed
+            # inner (origin-signed, sealed to us) and only through the gate a
+            # seat passes (v_98 by its mesh claim, seated with us). Fable A2
+            # still holds: a stranger never mints a peer.
+            if getattr(event, "routed_path", None) is None or not (
+                await self._may_link_seat(event.from_instance)
+            ):
+                log.info(
+                    "fed RTC %s from %s refused: no row and not a member "
+                    "seated with us",
+                    event.event_type.value,
+                    event.from_instance,
+                )
+                return
+            if event.event_type is FederationEventType.FEDERATION_RTC_OFFER:
+                await self._use_seat_link(event.from_instance)
+        elif inst.status is not PairingStatus.CONFIRMED:
             # Fable A2: a link only with a household we hold a confirmed
-            # row for (a routed inner from a stranger never mints a peer).
+            # row for (or none at all, above).
             log.info(
                 "fed RTC %s from %s refused: no confirmed row",
                 event.event_type.value,
                 event.from_instance,
             )
             return
-        if inst.source is InstanceSource.SPACE_SESSION and not (
+        elif inst.source is InstanceSource.SPACE_SESSION and not (
             await self._may_link_seat(event.from_instance)
         ):
             log.info(
@@ -6474,7 +6613,8 @@ class FederationService:
             )
             return
         if (
-            inst.source is InstanceSource.SPACE_SESSION
+            inst is not None
+            and inst.source is InstanceSource.SPACE_SESSION
             and event.event_type is FederationEventType.FEDERATION_RTC_OFFER
         ):
             # Counted (cap, idle close, removal) on the answering side too.
