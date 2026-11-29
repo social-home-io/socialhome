@@ -3675,6 +3675,8 @@ class FederationService:
                 )
             if leg and leg[0].ok:
                 return DeliveryResult(instance_id=to_instance_id, ok=True, via="rtc")
+        first_leg: list[DeliveryResult] = []
+        failure: str | None = None
         try:
             await self._routed_handler.send_routed(
                 path=path,
@@ -3683,58 +3685,90 @@ class FederationService:
                 inner_payload=payload,
                 target_identity_pk=pinned_pk,
                 raw_body_ok=routed_raw_body,
+                first_leg=first_leg,
             )
         except Exception as exc:
-            # The cached path is the prime suspect — a relay that has since
-            # gone away, or a route whose next hop no longer accepts us.
-            # ``discover_route`` is cache-first, so a bare retry would
-            # re-use the same dead chain: drop it first, then try once
-            # against a freshly-probed path. This is ``invalidate()``'s
-            # reason for existing (it had no production caller before #648).
+            failure = str(exc) or type(exc).__name__
             log.warning(
-                "send_with_mesh_fallback: routed ship to %s failed (%s);"
-                " invalidating the cached route and retrying once",
+                "send_with_mesh_fallback: routed ship to %s failed",
                 to_instance_id,
-                exc,
                 exc_info=True,
             )
-            await self._route_service.invalidate(to_instance_id)
-            retry = await self._route_service.discover_route(to_instance_id)
-            if retry is None or len(retry[0]) < 2:
-                return DeliveryResult(
-                    instance_id=to_instance_id,
-                    ok=False,
-                    error=DELIVERY_ERROR_NO_ROUTE,
-                )
-            retry_path, retry_eph = retry
-            try:
-                # Deliberately NOT a recursive call back into this helper:
-                # one forced re-discovery, one retry, then give up. A
-                # recursive retry would let a persistently-broken target
-                # amplify a single send into an unbounded probe storm.
-                await self._routed_handler.send_routed(
-                    path=retry_path,
-                    target_eph_pk_b64=retry_eph,
-                    inner_event_type=event_type,
-                    inner_payload=payload,
-                    target_identity_pk=(
-                        self._route_service.cached_target_identity_pk(to_instance_id)
-                        or ""
-                    ),
-                    raw_body_ok=routed_raw_body,
-                )
-            except Exception as retry_exc:
-                log.warning(
-                    "send_with_mesh_fallback: routed retry to %s failed: %s",
-                    to_instance_id,
-                    retry_exc,
-                    exc_info=True,
-                )
-                return DeliveryResult(
-                    instance_id=to_instance_id,
-                    ok=False,
-                    error=DELIVERY_ERROR_ROUTED_SEND_FAILED,
-                )
+        else:
+            if first_leg and not first_leg[0].ok:
+                # The first hop did not take it (a household that has gone
+                # down: the envelope only sits in our outbox for it). Not
+                # raising, this used to read as "sent" — and the cached
+                # route kept leading every later send into the same hop until
+                # the cache lapsed (~5 min).
+                failure = f"first hop {path[1]}: {first_leg[0].error}"
+        if failure is None:
+            return DeliveryResult(instance_id=to_instance_id, ok=True)
+        # The cached path is the prime suspect — a relay that has since gone
+        # away, or a route whose next hop no longer accepts us.
+        # ``discover_route`` is cache-first, so a bare retry would re-use the
+        # same dead chain: drop it first (only while the cache still holds
+        # THIS route — a concurrent send may have rebuilt it already, and
+        # that one stays), then try once against a freshly-probed path.
+        log.warning(
+            "send_with_mesh_fallback: routed send to %s not taken (%s);"
+            " dropping the cached route and retrying once",
+            to_instance_id,
+            failure,
+        )
+        await self._route_service.invalidate_if_eph(
+            to_instance_id, target_eph_pk=target_eph_pk
+        )
+        retry = await self._route_service.discover_route(to_instance_id)
+        if retry is None or len(retry[0]) < 2:
+            return DeliveryResult(
+                instance_id=to_instance_id,
+                ok=False,
+                error=DELIVERY_ERROR_NO_ROUTE,
+            )
+        retry_path, retry_eph = retry
+        retry_leg: list[DeliveryResult] = []
+        try:
+            # Deliberately NOT a recursive call back into this helper: one
+            # forced re-discovery, one retry, then give up. A recursive retry
+            # would let a persistently-broken target amplify a single send
+            # into an unbounded probe storm.
+            await self._routed_handler.send_routed(
+                path=retry_path,
+                target_eph_pk_b64=retry_eph,
+                inner_event_type=event_type,
+                inner_payload=payload,
+                target_identity_pk=(
+                    self._route_service.cached_target_identity_pk(to_instance_id) or ""
+                ),
+                raw_body_ok=routed_raw_body,
+                first_leg=retry_leg,
+            )
+        except Exception as retry_exc:
+            log.warning(
+                "send_with_mesh_fallback: routed retry to %s failed: %s",
+                to_instance_id,
+                retry_exc,
+                exc_info=True,
+            )
+            return DeliveryResult(
+                instance_id=to_instance_id,
+                ok=False,
+                error=DELIVERY_ERROR_ROUTED_SEND_FAILED,
+            )
+        if retry_leg and not retry_leg[0].ok:
+            log.warning(
+                "send_with_mesh_fallback: routed retry to %s: first hop %s did"
+                " not take it either (%s)",
+                to_instance_id,
+                retry_path[1],
+                retry_leg[0].error,
+            )
+            return DeliveryResult(
+                instance_id=to_instance_id,
+                ok=False,
+                error=DELIVERY_ERROR_ROUTED_SEND_FAILED,
+            )
         return DeliveryResult(instance_id=to_instance_id, ok=True)
 
     async def begin_mesh_catchup_sync(

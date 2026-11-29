@@ -10414,13 +10414,11 @@ def cmd_mesh_direct() -> None:
     name, data = _mesh_picture(state, "d", "c", space_id, what=step)
     _kill_household("a", a)
     # c and d also reach each other through a (both are paired with it): a
-    # route cached through a, now down, would swallow the request until the
-    # route cache lapses (~5 min). Restarting them drops those routes; the
-    # claims they learned are kept (stored on the space roster). d first: a
-    # route c discovers to the d of before a restart would seal to keys d
-    # no longer holds.
-    for label in ("d", "c"):
-        _restart_with_webrtc(state, label, True, plain=True, http_only=True)
+    # route cached through a, now down, used to swallow every routed send
+    # until the route cache lapsed (~5 min), so this step restarted them.
+    # No restart now: a first hop that does not take the envelope drops the
+    # cached route and the send goes once more over a freshly found one.
+    c_dead = _log_size("c")
     try:
         # 1. A direct link without a row.
         (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
@@ -10447,6 +10445,16 @@ def cmd_mesh_direct() -> None:
                 for ln in lines[-40:]:
                     print(f"  {label}| {ln.rstrip()[:240]}")
             raise
+        rerouted = [
+            ln
+            for ln in _log_lines_matching("c", "not taken (first hop", offset=c_dead)
+            if a["instance_id"] in ln
+        ]
+        if rerouted:
+            print(
+                f"  c's route through a (down) was dropped and found anew"
+                f" ({len(rerouted)} send(s)) — no restart, no 5-min wait ✓"
+            )
         if not _log_lines_matching(
             "c",
             f"direct link to {d['instance_id']}: dialling (signalled over the mesh)",

@@ -4182,6 +4182,27 @@ streaming, so the stream is sealed under a key the requester's current
 process actually holds. See [`sync.md` → "Mesh-only host
 catch-up"](sync.md#mesh-only-host-catch-up).
 
+**A relay on the cached route that has gone down.** The first leg of a
+routed send goes through `send_event` to `path[1]`; a hop that is down does
+not raise — the envelope only lands in our outbox for it — so the send was
+reported `ok=True` and every later send took the same cached route into the
+same hop until `ROUTE_CACHE_TTL_S` lapsed (no nack comes: the hop never got
+it). `send_with_mesh_fallback` now reads that first leg (`first_leg`): one
+that was not taken is handled like a routed send that raised — the cached
+route is dropped only while the cache still holds it
+(`RouteDiscoveryService.invalidate_if_eph`, so concurrent sends over the
+same dead route cost one rediscovery, single-flight), a fresh route is
+discovered (the down hop cannot answer the probe) and the send goes **once**
+more over it; a second failure is `routed_send_failed`, which a space
+broadcast defers to its bounded mesh retry. Cost: one rediscovery per dead
+first hop and target (≈ P·P′ small probe envelopes), not per send; a miss
+arms the 30 s negative cooldown. The copy queued for the down hop stays
+there (as for a host hop): delivered only if the hop returns within the
+target key's lifetime (≤ 300 s), when the target takes it as a second copy of
+the same event; later it is dropped as stale. A down hop *further* along the
+path is still found only by the route cache lapsing — a relay's failed
+forward sends no nack.
+
 #### Authenticating `target_eph_pk` (v_21+)
 
 The origin seals real space content (post bodies, GPS, files, the §D2
