@@ -1296,8 +1296,10 @@ for delivery jitter); more due at once wait for the next ticks, a
 restart's catch-up after live checkpoints. A checkpoint counts as sent only
 once handed to the outbox — a send that fails stays due and is tried again
 next tick. What was last sent is kept in memory only; after a restart each
-own live moment of the last 24 h that has reactions gets one checkpoint
-(its latest due one), older ones wait for their next — so a restart costs
+own live moment of the last 24 h that has reactions gets one mesh checkpoint
+(its latest due one; the GFS path only its last one — see
+[`momentum_public.md`](momentum_public.md#reaction-totals-through-the-gfs-v_69)),
+older ones wait for their next — so a restart costs
 at most one update per moment of the last day, spread at 8 a minute (60
 such moments: ~8 minutes). Public moments also go through their GFSs, on
 their own checkpoints
@@ -1312,7 +1314,24 @@ federation payload (§25.8.21 — the counts are content):
  counts_sig [, no_relay: true]}
 ```
 
-`rev` is the send time in Unix ms (it only ever grows). `counts_sig` is the
+`rev` is the checkpoint's due time in Unix ms — when the moment was made
+plus the checkpoint's offset (`checkpoint_rev`), never the clock at send.
+It grows with the checkpoints, and the same checkpoint always carries the
+same rev: a restart's re-send of a checkpoint a receiver already kept is
+"not newer" there — dropped quietly, no budget spent — so an origin that
+restarts often still gets its next checkpoint through (before this, every
+re-send was a fresh clock rev, and a household restarting 4+ times a day
+had its honest totals refused as over the per-moment budget). Nothing is
+stored for it: the rev is derived from `created_at`. A re-send whose
+counts changed since the first send of that checkpoint is not kept where
+the first one was, so after a catch-up what receivers hold counts as
+unknown (for a moment that had reactions at the restart): the next
+checkpoint goes out whatever the totals are (even back to zero), and
+brings them. A late send leaves less of the 25 h age window for an offline peer's
+outbox (a catch-up's rev may already be ~18 h old); a drop there is quiet,
+and the next checkpoint heals it. A mesh and a GFS
+checkpoint of one moment order by when they were due (the two +10 min ones
+share a rev). `counts_sig` is the
 origin household's Ed25519 **identity** key over `b"moment-counts:v1:"` +
 canonical JSON of every field but `hop_count` and `counts_sig`
 ([`crypto.md`](../crypto.md)). Sent with a
@@ -1329,7 +1348,8 @@ moment is held here, live (not a tombstone, not expired), by that author
 **and** that origin; and `rev` is newer than the one kept (read from the
 database, so it holds across a restart). **Budgets come last:** a household
 takes at most 10 new (moment, rev) a minute per origin and 4 per moment a
-day (3 checkpoints + a restart), charged only for totals it actually kept
+day (at most 3 checkpoint revs, plus one spare — a re-send repeats its
+checkpoint's rev, so restarts cost nothing), charged only for totals it actually kept
 or relayed — once per rev, not per copy, and per signing origin (a
 household naming another origin's moment id spends only its own budget).
 Every refusal above happens before a budget is touched, so a neighbour

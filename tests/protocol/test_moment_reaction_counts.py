@@ -1216,6 +1216,9 @@ async def test_a_gfs_429_is_retried_and_only_a_2xx_counts_as_sent(env, monkeypat
     outbound._http_client = session
     clock = [int(time.time() * 1000)]
     counts._clock_ms = lambda: clock[0]
+    # Running since the moment was made: +10 min came due live, not before a
+    # restart (a restart's GFS catch-up is skipped).
+    counts._started_ms = int(start.timestamp() * 1000)
     await counts.tick()
     hosts = [u.split("/gfs")[0] for u, _ in session.posts]
     assert sorted(hosts) == ["https://g1.example", "https://g2.example"]

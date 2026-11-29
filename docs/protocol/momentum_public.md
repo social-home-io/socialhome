@@ -579,13 +579,26 @@ the GFSs its followers read the moment on:
 
 * **When:** at **+10 min, +3 h and +24 h** after the moment was made (the
   last only while it is still in its window) and **only when they changed**
-  since the last GFS send; after a restart, one checkpoint for each own live
-  public moment of the last 24 h that has reactions. At most 8 posts a tick
+  since the last GFS send. After a restart, a checkpoint that came due
+  before it is **not** re-posted while a later one will come: the GFS
+  can't read the rev, so a re-post would spend one of its 3 posts a day
+  for that moment, and it never queues. The next checkpoint then posts
+  whatever the totals are (for a moment that had reactions at the
+  restart). So a checkpoint that came due while the household was down
+  reaches followers only with the next one; a moment kept a day has no
+  +24 h, so its +3 h is posted on the catch-up. (A moment more than a day
+  old at the restart gets no catch-up at all, as before — its +24 h, if it
+  came due while the household was down, is not sent.) At most 8 posts a tick
   (≥ 60 s apart — under the GFS's 10 a minute); the rest wait for the next
   ticks. A checkpoint counts as sent to a GFS only on a `2xx`: one that
   answered `429` or failed is posted again after 5 min — only that GFS, at
   most 3 posts a checkpoint — then left to the next checkpoint, which goes to
-  every GFS even if the totals didn't change since.
+  every GFS even if the totals didn't change since. The sealed `rev` is the
+  checkpoint's due time (made at + offset, ms — as on the mesh), so a
+  retry carries the same rev and a follower that kept the first post keeps
+  it. After a retry, a partial post or a give-up, what followers hold
+  counts as unknown, so the next checkpoint posts whatever the totals
+  are.
 * **Where:** every GFS the author is registered on that proves the signed
   `encrypted_moments` **and** `moment_counts` capabilities; an older GFS gets
   nothing (its followers keep their own counts).
