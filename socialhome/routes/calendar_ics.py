@@ -21,6 +21,7 @@ Two surfaces:
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 from aiohttp import web
@@ -32,24 +33,25 @@ from ..serialization.ics import (
     serialize_event,
     serialize_feed,
 )
-from ..services.gallery_download import content_disposition
+from ..services.gallery_download import content_disposition, safe_label
 from ..services.space_member_guard import seat_of
 from .base import BaseView
 from .calendar import event_access
 
-#: The longest event title kept in a download's file name.
-_FILENAME_MAX_CHARS = 80
+#: Characters a ``Content-Disposition`` parser reads as syntax
+#: (``filename*=UTF-8''…;``) — never left in a remote-chosen title.
+_HEADER_SYNTAX = re.compile(r"[=';%]")
 
 
 def ics_filename(summary: str) -> str:
-    """The file name an event downloads as: its title without control
-    characters or path separators (it lands in a header and on disk),
-    capped, ``event`` when nothing is left."""
-    cleaned = "".join(
-        " " if ch in "/\\" or not ch.isprintable() else ch for ch in summary
-    )
-    stem = " ".join(cleaned.split())[:_FILENAME_MAX_CHARS].strip(" .")
-    return f"{stem or 'event'}.ics"
+    """The file name an event downloads as. The title is chosen by any
+    member of the space, on any household: it keeps no control or bidi
+    character (``isprintable``), no header syntax, and — through the
+    gallery's ``safe_label`` — no path separator or reserved character,
+    at most 80 characters, ``event`` when nothing is left. Always
+    ``.ics``."""
+    printable = "".join(ch if ch.isprintable() else " " for ch in summary)
+    return f"{safe_label(_HEADER_SYNTAX.sub(' ', printable), 'event')}.ics"
 
 
 def _ics_response(

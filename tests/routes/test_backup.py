@@ -188,6 +188,7 @@ async def test_import_empty_body_422(ha_client):
         headers=_auth(ha_client._tok),
     )
     assert r.status == 422
+    assert (await r.json())["error"]["code"] == "BACKUP_INVALID"
 
 
 async def test_import_existing_db_409(ha_client):
@@ -200,6 +201,10 @@ async def test_import_existing_db_409(ha_client):
         headers={**_auth(ha_client._tok), "Content-Type": "application/gzip"},
     )
     assert r.status == 409
+    # The canonical error shape: the SPA's api client shows the reason.
+    err = (await r.json())["error"]
+    assert err["code"] == "BACKUP_NOT_EMPTY"
+    assert err["detail"]
 
 
 async def _export_over_1mib(ha_client) -> bytes:

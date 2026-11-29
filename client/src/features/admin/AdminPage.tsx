@@ -877,7 +877,9 @@ function BackupTab() {
     // Through the api client (bearer or ingress), saved as a Blob — the
     // endpoint returns a gzip tarball.
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    downloadFile('/api/backup/export', `socialhome-backup-${stamp}.tar.gz`).then(() => {
+    // Our stamped name, not the server's fixed one: backups don't overwrite.
+    api.download('/api/backup/export').then(({ blob }) => {
+      saveBlob(blob, `socialhome-backup-${stamp}.tar.gz`)
       showToast(t('admin.backup.downloaded'), 'success')
     }).catch((e: unknown) => {
       showToast(t('admin.export_failed', { error: String((e as Error)?.message ?? e) }), 'error')

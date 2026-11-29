@@ -9,6 +9,7 @@
 // retries. A check that times out fails with the condition it waited for.
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import zlib from 'node:zlib'
 import puppeteer from 'puppeteer-core'
 
@@ -852,8 +853,11 @@ await check('event-ics-download', async () => {
   const eventId = ev.id ?? ev.event?.id
   const result = { eventId }
   const np = await newPage('desktop')
+  const dlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ics-dl-'))
   try {
     const p = np.page
+    const cdp = await p.createCDPSession()
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dlDir, browserContextId: np.ctx.id })
     await p.goto(APP + `spaces/${ids.spaceId}`, { waitUntil: 'load' })
     await settled(p)
     const btn = `.sh-event-card[data-event-id="${eventId}"] button.sh-event-card-ics`
@@ -871,9 +875,14 @@ await check('event-ics-download', async () => {
     if (!resp.url().startsWith(APP)) problems.push(`export.ics left the ingress prefix: ${resp.url()}`)
     if (!(result.disposition || '').includes('Ingress picnic.ics')) problems.push(`no attachment name: ${result.disposition}`)
     if (navigations.length) problems.push(`the click navigated the page: ${navigations.join(', ')}`)
+    // The browser really saved the file, under the event's name.
+    const saved = await waitFor('the .ics file to be saved', () => fs.readdirSync(dlDir).find(f => f.endsWith('.ics')) || false).catch(() => null)
+    result.saved = saved
+    if (saved !== 'Ingress picnic.ics') problems.push(`saved file: ${saved ?? 'none'} (want "Ingress picnic.ics")`)
     await p.screenshot({ path: path.join(SHOTS, 'event-ics-download-desktop.png') })
   } finally {
     await np.ctx.close()
+    fs.rmSync(dlDir, { recursive: true, force: true })
     activePage = page
   }
   return { problems, ...result }

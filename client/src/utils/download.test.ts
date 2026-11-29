@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const { apiMock } = vi.hoisted(() => ({ apiMock: { download: vi.fn() } }))
 vi.mock('@/api', () => ({ api: apiMock }))
 
-import { downloadFile, saveBlob } from './download'
+import { downloadFile, safeFileName, saveBlob } from './download'
 
 let clicked: HTMLAnchorElement[] = []
 
@@ -33,6 +33,15 @@ describe('saveBlob', () => {
   })
 })
 
+describe('safeFileName', () => {
+  it('drops path, control and bidi characters', () => {
+    expect(safeFileName('../../etc/passwd')).toBe('etc passwd')
+    expect(safeFileName('a\u202Esci.exe')).toBe('a sci.exe')
+    expect(safeFileName('x\r\ny\t.ics')).toBe('x y .ics')
+    expect(safeFileName('Café à Zürich.ics')).toBe('Café à Zürich.ics')
+  })
+})
+
 describe('downloadFile', () => {
   it('fetches through the api client (bearer or ingress) and saves under the server name', async () => {
     const blob = new Blob(['BEGIN:VCALENDAR'])
@@ -46,6 +55,20 @@ describe('downloadFile', () => {
     apiMock.download.mockResolvedValueOnce({ blob: new Blob(['x']), filename: null })
     await downloadFile('/api/x', 'event.ics')
     expect(clicked[0].download).toBe('event.ics')
+  })
+
+  it('keeps the expected type whatever name the server sends', async () => {
+    for (const filename of ['pwn.html', 'run.bat', 'a\u202Esci.exe', 'x.ics.exe']) {
+      apiMock.download.mockResolvedValueOnce({ blob: new Blob(['x']), filename })
+      await downloadFile('/api/x', 'event.ics')
+    }
+    expect(clicked.map(a => a.download)).toEqual(Array(4).fill('event.ics'))
+  })
+
+  it('keeps a server name of the right type, cleaned', async () => {
+    apiMock.download.mockResolvedValueOnce({ blob: new Blob(['x']), filename: '../Pic\u202Enic.ICS' })
+    await downloadFile('/api/x', 'event.ics')
+    expect(clicked[0].download).toBe('Pic nic.ICS')
   })
 
   it('saves nothing when the fetch fails (the caller shows the error)', async () => {
