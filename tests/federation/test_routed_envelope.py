@@ -184,7 +184,7 @@ class _LinkedFederationService:
             # An unwired peer means "don't deliver in this test", not
             # "delivery failed": the transport accepted the envelope.
             # Tests that want ``ok=False`` patch ``send_event`` directly.
-            return SimpleNamespace(ok=True, instance_id=to_instance_id)
+            return SimpleNamespace(ok=True, instance_id=to_instance_id, error=None)
         ev = FederationEvent(
             msg_id=f"m-{len(self.sent)}",
             event_type=event_type,
@@ -202,7 +202,7 @@ class _LinkedFederationService:
                 await dest._on_routed(ev)
 
         asyncio.create_task(_deliver())
-        return SimpleNamespace(ok=True, instance_id=to_instance_id)
+        return SimpleNamespace(ok=True, instance_id=to_instance_id, error=None)
 
 
 @dataclass
@@ -818,6 +818,34 @@ async def test_the_first_leg_is_queued_only_when_asked(queue_first_leg):
         queue_first_leg=queue_first_leg,
     )
     assert [s["queue"] for s in nodes["a"].fed.sent] == [queue_first_leg]
+
+
+async def test_a_first_leg_dropped_unqueued_keeps_no_pending_record(monkeypatch):
+    """A first leg the hop did not take and that was not queued never left:
+    no nack can come for it, so it keeps no pending record (nor the origin
+    ephemeral) for the 270 s window — the caller's re-route goes out under a
+    new route_id."""
+    nodes = _build_chain(["a", "b"])
+    handler = nodes["a"].handler
+
+    async def _dropped(**kwargs):
+        return SimpleNamespace(
+            ok=False, instance_id=kwargs["to_instance_id"], error="dropped"
+        )
+
+    monkeypatch.setattr(nodes["a"].fed, "send_event", _dropped)
+    leg: list = []
+    route_id = await handler.send_routed(
+        path=["a", "b"],
+        target_eph_pk_b64=_mint_target_eph(nodes["b"]),
+        inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
+        inner_payload={"x": 1},
+        first_leg=leg,
+        queue_first_leg=False,
+    )
+    assert leg and leg[0].ok is False
+    assert route_id not in handler._pending_routed
+    assert route_id not in handler._origin_eph_state
 
 
 # ── Additional edge-case coverage ─────────────────────────────────────

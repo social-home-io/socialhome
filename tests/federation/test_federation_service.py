@@ -4670,7 +4670,7 @@ async def test_routed_ship_failure_reports_no_route_when_rediscovery_fails():
 def _first_legs(*oks: bool):
     """A ``send_routed`` side effect whose n-th call reports a first leg
     that was (``True``) or was not (``False``) taken — a hop that is down
-    leaves the envelope in our outbox for it (``DELIVERY_ERROR_QUEUED``)."""
+    takes nothing and keeps no copy (``DELIVERY_ERROR_DROPPED``)."""
     results = iter(oks)
 
     async def _send(**kwargs):
@@ -4681,7 +4681,7 @@ def _first_legs(*oks: bool):
                 DeliveryResult(
                     instance_id=kwargs["path"][1],
                     ok=ok,
-                    error=None if ok else DELIVERY_ERROR_QUEUED,
+                    error=None if ok else DELIVERY_ERROR_DROPPED,
                 )
             )
         return "route-id"

@@ -1720,10 +1720,12 @@ DELIVERY_ERROR_QUEUED: str = "delivery_failed"
 #: this older one would only land it afterwards and roll the peer back.
 DELIVERY_ERROR_SUPERSEDED: str = "superseded"
 
-#: :attr:`DeliveryResult.error` value meaning "a best-effort signal (a
-#: trickled ICE candidate, ``federation_retention.BEST_EFFORT``) did not go
-#: through at once and was dropped" — never queued, never held against the
-#: peer (N2).
+#: :attr:`DeliveryResult.error` value meaning "did not go through at once
+#: and was dropped, never queued": a best-effort signal (a trickled ICE
+#: candidate, ``federation_retention.BEST_EFFORT``; never held against the
+#: peer, N2), or a send whose caller retries on its own terms
+#: (``send_event(queue=False)``: a mesh route's first leg — that peer IS
+#: marked unreachable).
 DELIVERY_ERROR_DROPPED: str = "dropped"
 
 

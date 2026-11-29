@@ -4200,7 +4200,10 @@ lifted), a fresh route is discovered (the down hop cannot answer the probe)
 and the send goes **once** more over it; a second miss is
 `routed_send_failed`, which a space broadcast defers to its bounded mesh
 retry. Back-pressure is not a dead hop: a first hop answering 429 (or a
-throttled relay) still queues the envelope as ever, and the route stays.
+throttled relay) still queues the envelope as ever, and the route stays (the
+sender is not told to wait — as before). A frame too large for a first hop's
+relay leg is re-routed like a dead hop (one rediscovery; usually the same
+hop, then `routed_send_failed`).
 Cost: one rediscovery per dead first hop and target (≈ P·P′ small probe
 envelopes, single-flight per target), not per send; a miss arms the 30 s
 negative cooldown. Still found only when the route cache lapses: a down hop

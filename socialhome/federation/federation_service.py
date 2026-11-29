@@ -2461,6 +2461,8 @@ class FederationService:
         own terms (the first leg of a mesh route sealed to a short-lived key,
         :meth:`send_with_mesh_fallback`). Back-pressure (a 429 / relay
         throttle) still queues as ever: the peer is up and takes it shortly.
+        So does a seat with rows queued before it (``_must_queue_behind``) —
+        never a mesh hop (seats are no mesh nodes).
 
         Steps (§24.11 §1-§8):
 
