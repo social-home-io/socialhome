@@ -162,8 +162,11 @@ def _mesh_service(repo):
 
     svc.record_mesh_member_claim = bind("record_mesh_member_claim")
     svc._answer_mesh_claim = bind("_answer_mesh_claim")
-    svc._spawn_mesh_claim_answer = lambda origin: (
-        FederationService._spawn_mesh_claim_answer(svc, origin)
+    svc.greet_mesh_member = lambda instance_id: FederationService.greet_mesh_member(
+        svc, instance_id
+    )
+    svc._spawn_mesh_claim_answer = lambda origin, **kw: (
+        FederationService._spawn_mesh_claim_answer(svc, origin, **kw)
     )
     svc.drain_mesh_claim_answers = bind("drain_mesh_claim_answers")
     svc.attach_mesh_claim_answer = lambda answer: setattr(
@@ -274,6 +277,51 @@ async def test_the_answer_never_holds_up_the_inbound_claim():
     svc._stopping = True
     svc._spawn_mesh_claim_answer(MESH)
     assert svc._mesh_claim_answer_tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_a_new_mesh_member_household_is_greeted_with_our_claim():
+    """A household that just became a member household here (its first
+    ``space_instances`` row) and whose version we do not know gets our claim
+    at once — not at the next 30-minute mesh sweep. Until it has it, its
+    v_98 gate refuses a direct link from us."""
+    svc = _mesh_service(_MeshRepo(seated={MESH}))
+    told: list[str] = []
+
+    async def _answer(instance_id: str) -> bool:
+        told.append(instance_id)
+        return True
+
+    svc.attach_mesh_claim_answer(_answer)
+    svc.greet_mesh_member(MESH)
+    await svc.drain_mesh_claim_answers()
+    assert told == [MESH]
+
+
+@pytest.mark.asyncio
+async def test_no_greeting_for_a_known_version_ourselves_or_a_paired_peer():
+    """Whose version we already hold has already had our claim (we answered
+    the claim that raised it, or the confirmed-peer fan-out reached it); we
+    never greet ourselves."""
+    paired = SimpleNamespace(id="paired", proto_version=OURS)
+    svc = _mesh_service(
+        _MeshRepo(
+            rows={"paired": paired},
+            seated={MESH},
+            claims={MESH: (OURS, MESH_PK.hex())},
+        )
+    )
+    told: list[str] = []
+
+    async def _answer(instance_id: str) -> bool:
+        told.append(instance_id)
+        return True
+
+    svc.attach_mesh_claim_answer(_answer)
+    for household in (MESH, "paired", "host", ""):
+        svc.greet_mesh_member(household)
+    await svc.drain_mesh_claim_answers()
+    assert told == []
 
 
 @pytest.mark.asyncio

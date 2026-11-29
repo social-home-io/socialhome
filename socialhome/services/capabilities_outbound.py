@@ -23,7 +23,9 @@ outbound fields on the version we actually run. Three trigger points:
    as a claim over ``SPACE_ROUTED``. Driven by the space sync scheduler's
    mesh sweep (once per process, at startup and on its periodic tick) and,
    right away, by :meth:`FederationService.record_mesh_member_claim` when
-   such a household's own claim raises its version here.
+   such a household's own claim raises its version here, and by
+   :meth:`FederationService.greet_mesh_member` when such a household first
+   gets a member row here (it joined mid-run).
 
 A failed send to a single peer lands in the outbox retry queue; we
 never raise.

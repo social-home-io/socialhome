@@ -128,7 +128,18 @@ row for — once per process, from the sync scheduler's mesh sweep (startup
 and periodic tick, retried until delivered) — and answers right away a
 household whose claim just **raised** its version here (a first claim on
 an accept / redeem / announcement, or an upgrade). Only a rise is answered,
-so two households stop after one exchange. (Earlier only the member
+so two households stop after one exchange. **A household that joins
+mid-run** is greeted at once, not at the next sweep (up to 30 minutes, which
+kept a v_98 direct link refused meanwhile): when roster gossip or the
+host's snapshot gives a household its **first** `space_instances` row here
+(`FederationService.greet_mesh_member`) and we hold no version of it, we
+send it our claim. A claim only counts on a household that holds a row for
+the sender, so whichever side gets its row last greets, the other answers
+(a rise), and both know each other's version. No timer, targeted: per join
+of a household with M co-member households reached only over the mesh,
+at most 2·M greetings + 2·M answers (≈ 0.3 KiB routed envelope each), once
+— a later seat of a known household greets nobody, and a household already
+in another space with us has nothing to learn. (Earlier only the member
 announced, and only to the host: the host's version stayed unknown to a
 mesh-only member, whose gated broadcasts — a `SPACE_POST_REACTION`, a
 bazaar listing — therefore skipped the host.) Cost: one ~0.3 KiB routed

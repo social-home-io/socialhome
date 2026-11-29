@@ -2174,7 +2174,15 @@ class PrivateSpaceInviteHandler:
         if not tombstoned and await self._remote_members.list_for_instance(
             space_id, instance_id, include_tombstoned=False
         ):
+            # A household new to every space here (a co-member we may reach
+            # only over the mesh) can take our version claim only once this
+            # row exists — so it is greeted now, not at the next mesh sweep.
+            new_household = not await self._space_repo.instance_in_any_space(
+                instance_id
+            )
             await self._space_repo.add_space_instance(space_id, instance_id)
+            if new_household and self._federation is not None:
+                self._federation.greet_mesh_member(instance_id)
 
     async def _removed_without_admin_seat(
         self, space_id: str, instance_id: str

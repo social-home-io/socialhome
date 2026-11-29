@@ -1476,6 +1476,10 @@ class _Outbox:
         self.sent: list[tuple[str, object, dict, str | None]] = []
         self.broadcast_to_space_members = AsyncMock()
         self.fail = fail
+        self.greeted: list[str] = []
+
+    def greet_mesh_member(self, instance_id: str) -> None:
+        self.greeted.append(instance_id)
 
     async def send_with_mesh_fallback(
         self, *, to_instance_id, event_type, payload, space_id=None
@@ -1940,4 +1944,80 @@ async def test_a_stale_joined_never_makes_a_removed_household_a_target(tmp_dir):
     )
     assert [s.tombstoned for s in seats] == [True]
     assert MEMBER_INSTANCE not in await spaces.list_member_instances(SPACE_ID)
+    await db.shutdown()
+
+
+# ── A new member household learns our version now, not at the sweep ──
+
+
+class _Greeter:
+    """Records the households the handler greets with our mesh claim."""
+
+    def __init__(self) -> None:
+        self.greeted: list[str] = []
+
+    def greet_mesh_member(self, instance_id: str) -> None:
+        self.greeted.append(instance_id)
+
+
+async def test_a_household_new_to_every_space_here_is_greeted(tmp_dir):
+    """Roster gossip naming a household that holds no ``space_instances``
+    row here at all — a co-member we may reach only over the mesh — greets
+    it with our claim once its row exists, so its version gate lets a direct
+    link in now rather than after the next 30-minute mesh sweep. A repeat
+    of the seat (the row is there) greets nobody."""
+    h, spaces, _remote, db, seed = await _make_handler(tmp_dir)
+    greeter = _Greeter()
+    h._federation = greeter
+    j = FederationEventType.SPACE_MEMBER_JOINED
+    payload = _signed_payload(j, seed=seed, member_version=1)
+    await h._on_space_member_joined(_event(j, payload))
+    assert greeter.greeted == [MEMBER_INSTANCE]
+    assert MEMBER_INSTANCE in await spaces.list_member_instances(SPACE_ID)
+    await h._on_space_member_joined(_event(j, payload))
+    await h._on_space_member_joined(
+        _event(j, _signed_payload(j, seed=seed, member_version=2, user_id="ru2"))
+    )
+    assert greeter.greeted == [MEMBER_INSTANCE]
+    await db.shutdown()
+
+
+async def test_the_hosts_snapshot_greets_a_household_its_join_seat_left_rowless(
+    tmp_dir,
+):
+    """On the joiner the invitation's roster seats the other members without
+    a ``space_instances`` row; the host's snapshot then makes the row for an
+    equal-version seat (no seat goes live, no ``SpaceRemoteSeatLive``). That
+    is the moment we can take the household's claim, so it is greeted then."""
+    h, _spaces, remote, db, seed = await _make_handler(tmp_dir)
+    greeter = _Greeter()
+    h._federation = greeter
+    await remote.add(
+        space_id=SPACE_ID,
+        instance_id=MEMBER_INSTANCE,
+        user_id=MEMBER_USER,
+        user_pk=None,
+        display_name="R",
+        role="member",
+    )
+    j = FederationEventType.SPACE_MEMBER_JOINED
+    await h._on_space_roster_snapshot(
+        _snapshot([_entry(j, _signed_payload(j, seed=seed, member_version=1))])
+    )
+    assert greeter.greeted == [MEMBER_INSTANCE]
+    await db.shutdown()
+
+
+async def test_a_household_already_in_another_space_here_is_not_greeted(tmp_dir):
+    """Its version is held on the rows it already has (or the exchange is
+    under way): a second shared space greets nobody."""
+    h, spaces, _remote, db, seed = await _make_handler(tmp_dir)
+    greeter = _Greeter()
+    h._federation = greeter
+    await spaces.add_space_instance("sp-other", MEMBER_INSTANCE)
+    j = FederationEventType.SPACE_MEMBER_JOINED
+    await h._on_space_member_joined(
+        _event(j, _signed_payload(j, seed=seed, member_version=1))
+    )
+    assert greeter.greeted == []
     await db.shutdown()
