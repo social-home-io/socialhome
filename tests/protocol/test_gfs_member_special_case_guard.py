@@ -64,6 +64,10 @@ _ALLOWED: dict[str, dict[str, tuple[str, str]]] = {
             "seat",
             "creates the seat row from an invite link",
         ),
+        "socialhome/federation/mesh_seat.py": (
+            "seat",
+            "v_98: a mesh seat never replaces a row of another kind",
+        ),
         "socialhome/federation/inbound_validator.py": (
             "validator",
             "the peer-class step: what a seat may send",
@@ -357,6 +361,7 @@ _COUNTS: dict[str, dict[str, int]] = {
         "socialhome/federation/federation_service.py": 27,
         "socialhome/federation/inbound_validator.py": 3,
         "socialhome/federation/invite_token_redeem.py": 5,
+        "socialhome/federation/mesh_seat.py": 1,
         "socialhome/federation/routed_envelope.py": 1,
         "socialhome/federation/sync/space/scheduler.py": 1,
         "socialhome/federation/transport.py": 6,

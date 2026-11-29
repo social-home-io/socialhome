@@ -675,7 +675,9 @@ class _StatusFedRepo:
     async def get_instance(self, iid, *, include_unpairing=False):
         if iid == "peer-a":
             return SimpleNamespace(
-                status=PairingStatus.CONFIRMED, source=InstanceSource.MANUAL
+                status=PairingStatus.CONFIRMED,
+                source=InstanceSource.MANUAL,
+                seat_via_mesh=False,
             )
         return None
 
