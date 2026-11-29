@@ -296,6 +296,15 @@ class GfsWebSocketClient:
                     self._gfs_url,
                     self.last_auth_error,
                 )
+            except (aiohttp.ClientConnectionError, OSError, TimeoutError) as exc:
+                # A GFS that is down or unreachable is an expected state —
+                # one line, no traceback (the loop retries with backoff).
+                log.info(
+                    "gfs.ws.client: connection to %s failed: %s: %s",
+                    self._gfs_url,
+                    type(exc).__name__,
+                    exc,
+                )
             except Exception as exc:
                 log.info(
                     "gfs.ws.client: connection to %s failed: %s",
@@ -596,7 +605,15 @@ class GfsWebSocketClient:
             # path uses (re-fetch GET /gfs/info → update display_name) so we
             # pull the authoritative name rather than trusting the frame.
             if self._on_connected is not None:
-                await self._on_connected()
+                try:
+                    await self._on_connected()
+                except Exception as exc:  # defensive — never tear the loop down
+                    log.warning(
+                        "gfs.ws.client: on_connected handler raised for %s: %s",
+                        self._gfs_url,
+                        exc,
+                        exc_info=True,
+                    )
             return
         if frame_type != "relay":
             log.debug(
