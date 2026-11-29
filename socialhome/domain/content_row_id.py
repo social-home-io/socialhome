@@ -4,10 +4,13 @@ A content event names its row under one or two keys: the generic ``id``
 and a per-kind alias (``event_id``, ``page_id``, ``task_id``, …), or only
 ``post_id`` for the items that hang off a wrapper post. The moderation
 release check (``federation.moderation_approval.item_matches_event``), the
-release's file naming (``SpaceAuthorship.released_files``) and the inbound
-handlers that write the row all read it through :func:`content_row_id`, so
-they can never disagree about which row an event writes: a release judged
-for item X can only ever write row X.
+release's file naming (``SpaceAuthorship.released_files``) and the live
+inbound handlers that write the row — reviewable or not (gallery items,
+comments, post edits and deletes too) — all read it through
+:func:`content_row_id`, so they can never disagree about which row an
+event writes: a release judged for item X can only ever write row X. (The
+§25.6 sync receivers read their records' own ``id``; a record is no event
+and carries no release.)
 
 The rule is strict on purpose. Each alias key the event carries (``None``
 and ``""`` count as absent) must be a non-empty string, and all of them
@@ -39,6 +42,8 @@ COMMENT_KEYS: tuple[str, ...] = ("id", "comment_id")
 #: Per content event, the keys that name the row it writes.
 ROW_ID_KEYS: Mapping[FederationEventType, tuple[str, ...]] = {
     FET.SPACE_POST_CREATED: POST_KEYS,
+    FET.SPACE_POST_UPDATED: POST_KEYS,
+    FET.SPACE_POST_DELETED: POST_KEYS,
     FET.SPACE_POLL_CREATED: WRAPPER_POST_KEYS,
     FET.SPACE_SCHEDULE_CREATED: WRAPPER_POST_KEYS,
     FET.BAZAAR_LISTING_CREATED: WRAPPER_POST_KEYS,
@@ -70,7 +75,7 @@ ROW_ID_KEYS: Mapping[FederationEventType, tuple[str, ...]] = {
 }
 
 
-def row_id_of(payload: Mapping, keys: tuple[str, ...]) -> str:
+def row_id_from_keys(payload: Mapping, keys: tuple[str, ...]) -> str:
     """The row *payload* names under *keys*: the one non-empty string every
     filled key carries; ``""`` when none is filled, one is not a string, or
     two name different rows."""
@@ -87,6 +92,6 @@ def row_id_of(payload: Mapping, keys: tuple[str, ...]) -> str:
 
 def content_row_id(event_type: FederationEventType, payload: Mapping) -> str:
     """The id of the row a *event_type* content event writes (``""``: it
-    names none, or names two — :func:`row_id_of`)."""
+    names none, or names two — :func:`row_id_from_keys`)."""
     keys = ROW_ID_KEYS.get(event_type)
-    return row_id_of(payload, keys) if keys else ""
+    return row_id_from_keys(payload, keys) if keys else ""

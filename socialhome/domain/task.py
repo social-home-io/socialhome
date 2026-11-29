@@ -25,7 +25,7 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any, Final
 
-from .content_row_id import TASK_KEYS, TASK_LIST_KEYS, row_id_of
+from .content_row_id import TASK_KEYS, TASK_LIST_KEYS, row_id_from_keys
 
 
 class TaskStatus(StrEnum):
@@ -399,7 +399,7 @@ def task_from_wire_dict(d: Mapping[str, Any], *, existing: Task | None) -> Task 
     host's sync chunks) passes it, or a v39 sender's lossy nulls would
     wipe our values.
     """
-    task_id = row_id_of(d, TASK_KEYS)
+    task_id = row_id_from_keys(d, TASK_KEYS)
     list_id = str(d.get("list_id") or "")
     title = _capped_line(d.get("title"), MAX_TASK_TITLE_LENGTH)
     if not task_id or not list_id or not title:
@@ -553,7 +553,7 @@ def task_list_from_wire_dict(d: Mapping[str, Any]) -> TaskList | None:
     """The task list a wire payload describes; ``None`` without an id or
     a visible name (sanitised, cut to :data:`MAX_TASK_LIST_NAME_LENGTH`).
     ``created_by`` may be empty on a rename."""
-    list_id = row_id_of(d, TASK_LIST_KEYS)
+    list_id = row_id_from_keys(d, TASK_LIST_KEYS)
     name = _capped_line(d.get("name"), MAX_TASK_LIST_NAME_LENGTH)
     if not list_id or not name:
         return None

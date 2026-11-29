@@ -8,7 +8,7 @@ import pytest
 from socialhome.domain.content_row_id import (
     ROW_ID_KEYS,
     content_row_id,
-    row_id_of,
+    row_id_from_keys,
 )
 from socialhome.domain.federation import FederationEventType
 from socialhome.federation.moderation_approval import FEATURE_OF_EVENT
@@ -18,6 +18,8 @@ FET = FederationEventType
 #: One event per resource kind, with the alias its senders fill.
 _KINDS = [
     (FET.SPACE_POST_CREATED, "post_id"),
+    (FET.SPACE_POST_UPDATED, "post_id"),
+    (FET.SPACE_POST_DELETED, "post_id"),
     (FET.SPACE_CALENDAR_EVENT_CREATED, "event_id"),
     (FET.SPACE_CALENDAR_EVENT_UPDATED, "event_id"),
     (FET.SPACE_PAGE_UPDATED, "page_id"),
@@ -86,6 +88,6 @@ def test_every_reviewable_event_has_its_row_keys():
     assert set(FEATURE_OF_EVENT) <= set(ROW_ID_KEYS)
 
 
-def test_row_id_of_reads_only_the_given_keys():
-    assert row_id_of({"a": "x", "b": "y"}, ("a",)) == "x"
-    assert row_id_of({}, ("a", "b")) == ""
+def test_row_id_from_keys_reads_only_the_given_keys():
+    assert row_id_from_keys({"a": "x", "b": "y"}, ("a",)) == "x"
+    assert row_id_from_keys({}, ("a", "b")) == ""

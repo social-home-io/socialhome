@@ -207,12 +207,16 @@ async def test_space_post_created_missing_author_noops(svc):
 
 
 async def test_space_post_updated_missing_id(svc):
-    await svc.svc._on_space_post_updated(_evt("SPACE_POST_UPDATED", {}))
+    await svc.svc._on_space_post_updated(
+        _evt(FederationEventType.SPACE_POST_UPDATED, {})
+    )
     svc.sp_post.edit.assert_not_awaited()
 
 
 async def test_space_post_deleted_missing_id(svc):
-    await svc.svc._on_space_post_deleted(_evt("SPACE_POST_DELETED", {}))
+    await svc.svc._on_space_post_deleted(
+        _evt(FederationEventType.SPACE_POST_DELETED, {})
+    )
     svc.sp_post.soft_delete.assert_not_awaited()
 
 
@@ -223,12 +227,59 @@ async def test_space_post_deleted_happy_path(svc):
     )
     await svc.svc._on_space_post_deleted(
         _evt(
-            "SPACE_POST_DELETED",
+            FederationEventType.SPACE_POST_DELETED,
             {"post_id": "p", "moderated_by": "admin"},
             space_id="sp",
         ),
     )
     svc.sp_post.soft_delete.assert_awaited_once()
+
+
+async def test_a_post_delete_naming_two_rows_deletes_neither(svc):
+    """``content_row_id``: the delete read ``post_id`` first and the edit
+    ``id`` first, so ``{id: A, post_id: B}`` edited A but deleted B."""
+    svc.sp_repo.get.return_value = SimpleNamespace(
+        owner_instance_id="host", features=SpaceFeatures()
+    )
+    for payload in ({"id": "p-A", "post_id": "p-B"}, {"post_id": 7}):
+        await svc.svc._on_space_post_deleted(
+            _evt(FederationEventType.SPACE_POST_DELETED, payload, space_id="sp"),
+        )
+        await svc.svc._on_space_post_updated(
+            _evt(
+                FederationEventType.SPACE_POST_UPDATED,
+                {**payload, "content": "x"},
+                space_id="sp",
+            ),
+        )
+    svc.sp_post.soft_delete.assert_not_awaited()
+    svc.sp_post.edit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"id": "c-A", "comment_id": "c-B", "post_id": "p", "content": "x"},
+        {"id": 7, "comment_id": "c", "post_id": "p", "content": "x"},
+    ],
+)
+async def test_a_comment_naming_two_rows_writes_neither(svc, payload):
+    """Created read ``comment_id`` first, updated ``id`` first."""
+    svc.sp_post.get_comment.return_value = None
+    for et in (
+        FederationEventType.SPACE_COMMENT_CREATED,
+        FederationEventType.SPACE_COMMENT_UPDATED,
+        FederationEventType.SPACE_COMMENT_DELETED,
+    ):
+        handler = {
+            FederationEventType.SPACE_COMMENT_CREATED: svc.svc._on_space_comment_added,
+            FederationEventType.SPACE_COMMENT_UPDATED: svc.svc._on_space_comment_updated,
+            FederationEventType.SPACE_COMMENT_DELETED: svc.svc._on_space_comment_deleted,
+        }[et]
+        await handler(_evt(et, {**payload, "author": "u"}, space_id="sp"))
+    svc.sp_post.add_comment.assert_not_awaited()
+    svc.sp_post.edit_comment.assert_not_awaited()
+    svc.sp_post.soft_delete_comment.assert_not_awaited()
 
 
 async def test_space_comment_added_missing_fields(svc):
