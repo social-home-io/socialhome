@@ -1606,8 +1606,8 @@ async def test_a_non_authority_resume_sends_only_its_own_peoples_rows():
 async def test_a_follower_only_household_gets_nothing_from_a_helper(authority):
     """A helper gates on a writer (member) seat — the §25.6 provider's and
     SPACE_MEDIA_WANTED's ``may_receive`` — so a household that only follows
-    gets nothing from it. The roster authority keeps its own gate (a
-    follower gets its subset there)."""
+    gets nothing from it. The owner keeps its own gate (a follower gets its
+    subset there)."""
     provider, fed, outbox, base = _helper_provider(authority=authority)
     sent = await provider.handle_request(
         _event("follower", {"space_id": "sp-1", "since": base.isoformat()})
@@ -1636,6 +1636,18 @@ async def test_a_seed_holding_admin_that_does_not_own_the_space_replays_only_its
         if s["type"] is not FederationEventType.SPACE_TASK_DELETED
     }
     assert authors == {"alice"}
+
+
+async def test_a_resync_of_a_non_owner_carries_only_its_own_rows():
+    """The §319.6 ``space:<id>`` resync (``since`` = the epoch) shares the
+    resume's scope: a household that does not own the space — holding the
+    seed or not — replays its own people's rows only."""
+    provider, fed, _outbox, _base = _helper_provider(authority=False, seed=b"\x07" * 32)
+    sent = await provider.replay_space_to(
+        space_id="sp-1", instance_id="peer-a", since="1970-01-01T00:00:00+00:00"
+    )
+    assert sent > 0
+    assert _posts_to(fed, "peer-a") == ["p-0"]
 
 
 async def test_the_owner_resume_replays_every_row():

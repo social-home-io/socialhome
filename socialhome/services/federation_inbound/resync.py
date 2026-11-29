@@ -8,7 +8,8 @@ A confirmed peer can ask us to re-broadcast state for a named scope:
   pages, stickies, calendar, gallery), reusing the §4.4
   ``SPACE_SYNC_RESUME`` machinery. **Membership-gated** inside
   :meth:`SpaceSyncResumeProvider.replay_space_to` — a non-member household
-  receives nothing.
+  receives nothing. Asked of a household that does not own the space (a
+  delegated admin included): its own people's rows only.
 * ``"calendar:<id>"`` — replay only the space's calendar events. Same
   membership gate via :meth:`SpaceSyncResumeProvider.replay_calendar_to`.
 

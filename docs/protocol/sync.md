@@ -242,7 +242,7 @@ bounded on every path; an older file arrives on view
 covers, gallery items, the host's pages — ship from the replaying household
 within ONE budget per (requester, space) that `SPACE_MEDIA_WANTED` shares:
 50 files / 32 MiB per 30 minutes (`file_gate.SpaceFileBudget`). A household
-that is not the roster authority ships only the files of the rows it
+that does not own the space ships only the files of the rows it
 replays — its own people's.
 
 ### Host offline: trusted helpers (v_92)
