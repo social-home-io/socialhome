@@ -617,6 +617,7 @@ class SpaceRoutedHandler:
         retain: bool = True,
         raw_body_ok: bool = False,
         relay_frame_leg: bool = False,
+        queue_first_leg: bool = True,
     ) -> str:
         """Ship ``inner_event_type`` along ``path`` (origin → … → target).
 
@@ -656,6 +657,13 @@ class SpaceRoutedHandler:
         envelope plus the largest header a hop adds, so nothing that would
         not fit as JSON is sent as JSON. ``relay_frame_leg`` (a host hop):
         a leg of the route is a GFS relay frame, which must fit too.
+
+        ``queue_first_leg=False`` — a first hop that does not take the
+        envelope does not keep it in our outbox (``send_event(queue=False)``):
+        the caller re-routes instead (:meth:`FederationService
+        .send_with_mesh_fallback`), and a queued copy, sealed to a key the
+        target drops within minutes, would only land late — after the sends
+        re-routed meanwhile.
 
         Returns the generated ``route_id`` so the caller can correlate
         the eventual reply (the reply arrives via the dispatcher with
@@ -736,6 +744,7 @@ class SpaceRoutedHandler:
                 event_type=FederationEventType.SPACE_ROUTED,
                 payload=routed_payload,
                 space_id=space_id,
+                queue=queue_first_leg,
             )
         except BaseException:
             # The caller's retry goes out under a new route_id: nothing of

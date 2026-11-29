@@ -6225,6 +6225,89 @@ async def test_a_frame_too_big_for_the_relay_is_not_queued_for_retry():
     assert fed_repo.unreachable_calls == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("transport_result", "queued"),
+    [
+        # Down: not queued, reported dropped (the caller re-routes).
+        (_TransportSendResult(ok=False, via="https", error="connect refused"), False),
+        # Back-pressure: the peer is up — queued as ever.
+        (_TransportSendResult(ok=False, via="https", status_code=429), True),
+    ],
+)
+async def test_a_send_that_must_not_queue_drops_a_failure_but_queues_back_pressure(
+    transport_result, queued
+):
+    """``queue=False`` (a mesh route's first leg): a hop that is down keeps
+    no copy in our outbox — sealed to a key the target drops within minutes,
+    it would only land after the sends re-routed meanwhile. A 429 is the hop
+    pushing back, not gone: that envelope is queued and goes shortly."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _ = _make_remote_instance(km)
+    await fed_repo.save_instance(inst)
+    svc, _ = _make_service(
+        federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
+    )
+    svc.attach_transport(_RelayResultTransport(transport_result))
+
+    result = await svc.send_event(
+        to_instance_id=inst.id,
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload={"route_id": "r"},
+        queue=False,
+    )
+
+    assert result.ok is False
+    assert bool(outbox_repo.enqueued) is queued
+    if not queued:
+        assert result.error == DELIVERY_ERROR_DROPPED
+        assert fed_repo.unreachable_calls, "a hop that is down is still marked"
+
+
+@pytest.mark.asyncio
+async def test_a_first_hop_pushing_back_is_not_taken_for_a_dead_route():
+    """A first hop that answers 429 is up: its queued envelope goes shortly,
+    so the route stays and nothing is re-discovered (a flood under
+    back-pressure would only add load where there is too much)."""
+    km = _make_kek_manager()
+    svc, _ = _make_service(
+        federation_repo=InMemoryFederationRepo(),
+        outbox_repo=InMemoryOutboxRepo(),
+        key_manager=km,
+    )
+    path = [svc.own_instance_id, "busy-hop", "mesh-peer"]
+    route_service, routed_handler, discover_route, send_routed = _make_mesh_pair(
+        route=(path, "eph"),
+    )
+
+    async def _throttled(**kwargs):
+        kwargs["first_leg"].append(
+            DeliveryResult(
+                instance_id="busy-hop",
+                ok=False,
+                status_code=429,
+                error=DELIVERY_ERROR_QUEUED,
+            )
+        )
+        return "route-id"
+
+    send_routed.side_effect = _throttled
+    svc.attach_mesh(route_service=route_service, routed_handler=routed_handler)
+
+    result = await svc.send_with_mesh_fallback(
+        to_instance_id="mesh-peer",
+        event_type=FederationEventType.SPACE_SYNC_CHUNK,
+        payload={"sync_id": "s1", "chunk": "{}"},
+    )
+
+    assert result.ok is True
+    route_service.invalidate_if_eph.assert_not_awaited()
+    assert discover_route.await_count == 1
+    assert send_routed.await_args.kwargs["queue_first_leg"] is False
+
+
 # ─── no_route mesh sends are retried (same deferred FIFO as the cooldown) ──
 
 

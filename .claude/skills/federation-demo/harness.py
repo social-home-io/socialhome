@@ -10418,6 +10418,8 @@ def cmd_mesh_direct() -> None:
     # until the route cache lapsed (~5 min), so this step restarted them.
     # No restart now: a first hop that does not take the envelope drops the
     # cached route and the send goes once more over a freshly found one.
+    # (Whether c's cached route ran through a or b is a race; the unit tests
+    # prove the re-route, this step that the exchange works without waiting.)
     c_dead = _log_size("c")
     try:
         # 1. A direct link without a row.

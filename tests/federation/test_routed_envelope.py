@@ -166,12 +166,14 @@ class _LinkedFederationService:
         event_type: FederationEventType,
         payload: dict,
         space_id: str | None = None,
+        queue: bool = True,
     ) -> Any:
         self.sent.append(
             {
                 "to": to_instance_id,
                 "event_type": event_type,
                 "payload": payload,
+                "queue": queue,
             }
         )
         dest = self.peers.get(to_instance_id)
@@ -800,6 +802,22 @@ async def test_two_hop_direct_unwrap_at_target():
         s["event_type"] is not FederationEventType.SPACE_ROUTED
         for s in nodes["b"].fed.sent
     )
+
+
+@pytest.mark.parametrize("queue_first_leg", [True, False])
+async def test_the_first_leg_is_queued_only_when_asked(queue_first_leg):
+    """``queue_first_leg=False`` (``send_with_mesh_fallback``) reaches the
+    first hop's ``send_event`` as ``queue=False``: a hop that is down keeps
+    no copy. Every other sender keeps today's queued first leg."""
+    nodes = _build_chain(["a", "b"])
+    await nodes["a"].handler.send_routed(
+        path=["a", "b"],
+        target_eph_pk_b64=_mint_target_eph(nodes["b"]),
+        inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
+        inner_payload={"x": 1},
+        queue_first_leg=queue_first_leg,
+    )
+    assert [s["queue"] for s in nodes["a"].fed.sent] == [queue_first_leg]
 
 
 # ── Additional edge-case coverage ─────────────────────────────────────
