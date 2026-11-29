@@ -296,6 +296,14 @@ class GfsWebSocketClient:
                     self._gfs_url,
                     self.last_auth_error,
                 )
+            except (aiohttp.ClientConnectionError, OSError, TimeoutError) as exc:
+                # A GFS that is down or unreachable is an expected state —
+                # one line, no traceback (the loop retries with backoff).
+                log.info(
+                    "gfs.ws.client: connection to %s failed: %s",
+                    self._gfs_url,
+                    exc,
+                )
             except Exception as exc:
                 log.info(
                     "gfs.ws.client: connection to %s failed: %s",

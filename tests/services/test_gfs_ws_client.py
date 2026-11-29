@@ -1423,3 +1423,42 @@ async def test_refused_media_frames_warn_once_a_minute_without_a_traceback(caplo
     assert len(warnings) == 1
     assert "Traceback" not in caplog.text
     assert all(r.exc_info is None for r in warnings)
+
+
+async def _loop_once_with(
+    exc: BaseException, caplog, monkeypatch
+) -> list[logging.LogRecord]:
+    """Run one ``_loop`` round whose connect attempt raises ``exc``, then stop."""
+    client = _make_idle_client()
+
+    async def _fail(self: GfsWebSocketClient, _url: str) -> None:
+        self._stop.set()
+        raise exc
+
+    monkeypatch.setattr(GfsWebSocketClient, "_run_once", _fail)
+    with caplog.at_level(logging.INFO, logger="socialhome.services.gfs_ws_client"):
+        await client._loop()
+    return [r for r in caplog.records if "connection to" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        aiohttp.ClientConnectionError("cannot connect"),
+        ConnectionRefusedError("refused"),
+        TimeoutError(),
+    ],
+)
+async def test_a_down_gfs_logs_one_line_without_a_traceback(exc, caplog, monkeypatch):
+    """A GFS that is down or unreachable is an expected state: the reconnect
+    loop says so in one INFO line, never with a traceback."""
+    (record,) = await _loop_once_with(exc, caplog, monkeypatch)
+    assert record.levelno == logging.INFO
+    assert record.exc_info is None
+
+
+async def test_an_unexpected_error_still_logs_its_traceback(caplog, monkeypatch):
+    """Anything that isn't a connection error keeps its traceback, so a real
+    bug in the session code stays diagnosable."""
+    (record,) = await _loop_once_with(RuntimeError("bug"), caplog, monkeypatch)
+    assert record.exc_info is not None
