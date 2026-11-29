@@ -82,6 +82,10 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("federation/sync/space/receiver_base.py", "_acts_as_host"): (
         "the owner shortcut of acts_as_host itself (no binder → owner only)"
     ),
+    ("federation/sync/space/resume.py", "_owns"): (
+        "owner-only: only the owner is every receiver's host, so only it "
+        "replays everyone's rows; a delegated admin cannot tell whom it invited"
+    ),
     ("federation/sync/space/resume.py", "_replay_pages"): (
         "owner-only: the owner sequences pages and only it ships page files"
     ),
