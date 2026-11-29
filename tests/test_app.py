@@ -140,8 +140,8 @@ async def test_a_held_seed_alone_is_no_roster_authority(tmp_dir):
     pinned key). A held seed alone — a demoted admin's, a retired key's,
     one the owner's delegation-off has not cleared yet — is host to no
     receiver (``acts_as_host``), so it streams like any member household:
-    its own people's rows and files only, and it still asks a trusted
-    helper while the owner is offline."""
+    its own people's rows and files only (the provider, the file gate and
+    the scheduler's helper fallback all read this one predicate)."""
     cfg = Config(
         data_dir=str(tmp_dir),
         db_path=str(tmp_dir / "test.db"),

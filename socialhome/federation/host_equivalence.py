@@ -174,13 +174,16 @@ async def serves_as_host(
     features = getattr(space, "features", None)
     if not getattr(features, "delegated_admin_authority", False):
         return False
+    # The seed first: one column read, and most households hold none — the
+    # roster authority is asked many times per §25.6 stream, and the seat
+    # check scans the whole member list.
+    seed = await space_repo.get_space_seed(space.id)
+    if seed is None:
+        return False
     if not await holds_local_admin_seat(space_repo, space.id):
         return False
-    seed = await space_repo.get_space_seed(space.id)
     return (
-        seed is not None
-        and ed25519_public_key(seed).hex()
-        == str(space.identity_public_key or "").lower()
+        ed25519_public_key(seed).hex() == str(space.identity_public_key or "").lower()
     )
 
 
