@@ -38,20 +38,25 @@ test_web_address.py``):
   (:func:`public_socket`) refuses to open a socket towards any
   non-public address, so nothing can skip the resolver. Redirects are followed at most once and only on the
   same host (:func:`~socialhome.peer_http.post_to_peer`).
-* **Proven.** Answering 2xx proves nothing (any web server does): the
-  inbox answers a binary media body with a :func:`web_receipt` — a MAC
-  over the envelope's ``msg_id`` under the pair's session key, suite
-  tagged — and the holder keeps using the address only while the receipt
-  checks (:func:`check_web_receipt`). Until an address has answered once
-  with a valid receipt (:meth:`WebAddresses.prove`), ANY other answer —
-  an error status, a timeout — refuses it (round-5 I1); a proven one is
-  refused on a 2xx without a valid receipt or a 4xx other than 429. A
-  refused address is refused for that household (:meth:`WebAddresses.refuse`,
-  each such address for :data:`WEB_ADDRESS_TTL_S`); that chunk and the rest
-  go over the relay, and nothing marks the household reachable. A proven
-  address answering 429, a 5xx or nothing is a busy or down inbox: backed
-  off (``MediaHttpsBackoff``), not refused. At most one POST that proved
-  nothing per household per minute.
+* **Proven before any media byte** (round 6). Answering 2xx proves
+  nothing (any web server does): the inbox answers a binary media body —
+  and a JSON envelope from a household met through a GFS — with a
+  :func:`web_receipt`, a MAC over the envelope's ``msg_id`` under the
+  pair's session key, suite tagged (:func:`check_web_receipt`). The first
+  contact is ONE small probe (a sealed ``INSTANCE_CAPABILITIES_UPDATED``
+  envelope) shared by every chunk meanwhile
+  (:meth:`WebAddresses.ensure_proven`); only a valid receipt within
+  :data:`WEB_PROBE_TIMEOUT_S` proves the address, anything else refuses
+  it. A proven one is refused on a 2xx without a valid receipt or a 4xx
+  other than 429; a 429, a 5xx or nothing is a busy or down inbox: backed
+  off (``MediaHttpsBackoff``), not refused. A refusal is kept by HOST for
+  :data:`WEB_ADDRESS_TTL_S`, at most :data:`MAX_REFUSED_PER_HOUSEHOLD` per
+  household — a full list refuses every new address (fail closed) — and
+  no other address is taken from that household for
+  :data:`WEB_ADDRESS_MIN_CHANGE_S`; nothing marks the household reachable.
+  Holder-wide: one unproven probe in flight per host,
+  :data:`MAX_PROBES_PER_HOUR` an hour, and no probe to a host that could
+  not prove :data:`HOST_REFUSED_HOUSEHOLDS` households.
 * **Bounded.** The POST has the inbox timeout and the media body cap
   (``HTTPS_MEDIA_MAX_BODY_BYTES``); a household may change its address at
   most once per :data:`WEB_ADDRESS_MIN_CHANGE_S`; at most
@@ -60,6 +65,7 @@ test_web_address.py``):
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -69,8 +75,8 @@ import logging
 import re
 import socket
 import time
-from collections import OrderedDict
-from collections.abc import Callable
+from collections import OrderedDict, deque
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -95,10 +101,18 @@ WEB_ADDRESS_TTL_S: float = 3600.0
 WEB_ADDRESS_MIN_CHANGE_S: float = 60.0
 #: Households whose address is kept (the least recently announced go).
 MAX_WEB_ADDRESSES: int = 1024
-#: Addresses kept refused per household (round-4 M1; the oldest goes).
+#: Hosts kept refused per household (round 6: when full, every new address
+#: from that household is refused until one expires — fail closed).
 MAX_REFUSED_PER_HOUSEHOLD: int = 8
 #: One POST to an announced address may take this long.
 WEB_ADDRESS_TIMEOUT_S: float = 15.0
+#: The probe that proves an address must answer within this (round 6).
+WEB_PROBE_TIMEOUT_S: float = 10.0
+#: Unproven probes this household sends in an hour, across every household.
+MAX_PROBES_PER_HOUR: int = 60
+#: A host that could not prove this many households is not probed for any
+#: other unproven household for :data:`WEB_ADDRESS_TTL_S`.
+HOST_REFUSED_HOUSEHOLDS: int = 2
 
 #: The inbox answer's field proving it holds the pair's key (I3).
 WEB_RECEIPT_FIELD: str = "web_receipt"
@@ -368,60 +382,96 @@ class WebAddressSession:
         self._session = None
 
 
-class WebAddresses:
-    """Web addresses households announced for themselves, in memory."""
+def web_host(address: str) -> str:
+    """The host a refusal of *address* is kept under (round 6): its name,
+    lower case, without a trailing dot — another path, port or inbox id on
+    the same host is the same target."""
+    return (urlsplit(address).hostname or "").rstrip(".").lower()
 
-    __slots__ = ("_clock", "_entries", "_refused")
+
+class WebAddresses:
+    """Web addresses households announced for themselves, in memory, and
+    the probes that prove them (round 6: no media byte goes to an address
+    before its probe answered with a valid receipt)."""
+
+    __slots__ = (
+        "_clock",
+        "_entries",
+        "_host_refused",
+        "_probe_times",
+        "_probes",
+        "_probing_hosts",
+        "_refused",
+    )
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         #: household → [address, announced at, last changed at, proven] —
         #: proven once a receipt from that address checked (round-5 I1).
         self._entries: OrderedDict[str, list[Any]] = OrderedDict()
-        #: household → {address that could not prove it: refused at} — I3;
-        #: every one stays refused for its lifetime (round-4 M1).
+        #: household → {host that could not prove it: refused at} — I3,
+        #: keyed by host (round 6); each stays refused for
+        #: :data:`WEB_ADDRESS_TTL_S`.
         self._refused: OrderedDict[str, OrderedDict[str, float]] = OrderedDict()
+        #: host → {household it could not prove: refused at} — holder-wide.
+        self._host_refused: OrderedDict[str, dict[str, float]] = OrderedDict()
+        #: (household, address) → the one probe in flight for it.
+        self._probes: dict[tuple[str, str], asyncio.Future[bool]] = {}
+        #: Hosts with an unproven probe in flight (at most one each).
+        self._probing_hosts: set[str] = set()
+        #: When the probes of the last hour started (holder-wide cap).
+        self._probe_times: deque[float] = deque()
+
+    def _live_refused(self, instance_id: str, now: float) -> dict[str, float]:
+        """*instance_id*'s refused hosts still within their lifetime."""
+        refused = self._refused.get(instance_id)
+        if refused is None:
+            return {}
+        for host, at in list(refused.items()):
+            if now - at > WEB_ADDRESS_TTL_S:
+                del refused[host]
+        if not refused:
+            self._refused.pop(instance_id, None)
+        return refused
 
     def note(self, instance_id: str, url: object) -> bool:
         """Keep *url* as *instance_id*'s web address — the caller proved the
         announcement came from that household. ``False`` when refused (bad
-        address, or a change sooner than :data:`WEB_ADDRESS_MIN_CHANGE_S`)."""
+        address, a host refused for that household, a full refused list, or
+        a change sooner than :data:`WEB_ADDRESS_MIN_CHANGE_S`)."""
         try:
             address = check_web_address(url)
         except InvalidPeerUrlError as exc:
             log.info("web address from %s refused: %s", instance_id, exc)
             return False
         now = self._clock()
-        refused = self._refused.get(instance_id)
-        if refused is not None:
-            for old, at in list(refused.items()):
-                if now - at > WEB_ADDRESS_TTL_S:
-                    del refused[old]
-            if not refused:
-                self._refused.pop(instance_id, None)
-            elif address in refused or (
-                now - max(refused.values()) < WEB_ADDRESS_MIN_CHANGE_S
-            ):
-                log.info(
-                    "web address from %s: refused (an address of it could "
-                    "not prove the household)",
-                    instance_id,
-                )
-                return False
         entry = self._entries.get(instance_id)
-        if entry is not None and entry[0] != address:
-            if now - entry[2] < WEB_ADDRESS_MIN_CHANGE_S:
-                log.info(
-                    "web address from %s: changed too soon — the old one stays",
-                    instance_id,
-                )
-                return False
-            entry = None
-        if entry is None:
-            entry = [address, now, now, False]
-        else:
+        if entry is not None and entry[0] == address:
+            # The household's current address again: only its lifetime.
             entry[1] = now
-        self._entries[instance_id] = entry
+            self._entries.move_to_end(instance_id)
+            return True
+        refused = self._live_refused(instance_id, now)
+        if refused and (
+            web_host(address) in refused
+            or now - max(refused.values()) < WEB_ADDRESS_MIN_CHANGE_S
+            # Fail closed (round 6): a full list takes no new address until
+            # an entry expires — a refusal is never dropped for a new target.
+            or len(refused) >= MAX_REFUSED_PER_HOUSEHOLD
+        ):
+            log.info(
+                "web address from %s: refused (an address of it could "
+                "not prove the household)",
+                instance_id,
+            )
+            return False
+        if entry is not None and now - entry[2] < WEB_ADDRESS_MIN_CHANGE_S:
+            log.info(
+                "web address from %s: changed too soon — the old one stays",
+                instance_id,
+            )
+            return False
+        self._entries[instance_id] = [address, now, now, False]
         self._entries.move_to_end(instance_id)
         while len(self._entries) > MAX_WEB_ADDRESSES:
             self._entries.popitem(last=False)
@@ -438,24 +488,117 @@ class WebAddresses:
         return str(entry[0])
 
     def proven(self, instance_id: str, address: str) -> bool:
-        """Whether *address* — the one a POST went to, still *instance_id*'s
-        current address — has answered with a valid receipt (round-5 I1;
-        re-review M1: a late answer from an old address is judged by that
-        address): only then is a busy or down answer backed off rather than
-        refused."""
+        """Whether *address* — still *instance_id*'s current address — has
+        answered with a valid receipt (round-5 I1; re-review M1: a late
+        answer from an old address is judged by that address)."""
         entry = self._entries.get(instance_id)
         return entry is not None and entry[0] == address and bool(entry[3])
 
+    async def ensure_proven(
+        self,
+        instance_id: str,
+        address: str,
+        probe: Callable[[], Awaitable[bool]],
+    ) -> bool:
+        """Whether media may go to *address* for *instance_id*: only once it
+        proved the household (round 6). An unproven address gets ONE
+        *probe* — a small sealed envelope whose answer must carry a valid
+        receipt — shared by every chunk that asks meanwhile. Within
+        :data:`WEB_PROBE_TIMEOUT_S` a ``True`` proves it; anything else
+        refuses it. The holder-wide caps (:meth:`_may_probe`) decline a
+        probe — the chunk takes the next leg — without refusing anything."""
+        if self.get(instance_id) != address:
+            return False
+        if self.proven(instance_id, address):
+            return True
+        key = (instance_id, address)
+        pending = self._probes.get(key)
+        if pending is not None:
+            return await asyncio.shield(pending)
+        host = web_host(address)
+        if not self._may_probe(instance_id, host):
+            return False
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._probes[key] = future
+        self._probing_hosts.add(host)
+        self._probe_times.append(self._clock())
+        ok = False
+        settled = False
+        try:
+            async with asyncio.timeout(WEB_PROBE_TIMEOUT_S):
+                ok = bool(await probe())
+            settled = True
+        except TimeoutError:
+            settled = True
+            log.info("web address of %s: the probe timed out", instance_id)
+        except Exception:
+            settled = True
+            log.info("web address of %s: the probe failed", instance_id, exc_info=True)
+        finally:
+            # Settled before the waiters wake, so they see the outcome. A
+            # probe cancelled from outside (shutdown) refuses nothing.
+            if ok:
+                self.prove(instance_id, address)
+            elif settled:
+                log.warning(
+                    "web address of %s did not prove the household — refused "
+                    "for an hour, its media takes the next leg",
+                    instance_id,
+                )
+                self.refuse(instance_id, address)
+            self._probes.pop(key, None)
+            self._probing_hosts.discard(host)
+            if not future.done():
+                future.set_result(ok)
+        return ok
+
+    def _may_probe(self, instance_id: str, host: str) -> bool:
+        """The holder-wide caps on unproven probes: one in flight per host,
+        :data:`MAX_PROBES_PER_HOUR` across every household, and none to a
+        host that could not prove :data:`HOST_REFUSED_HOUSEHOLDS` households
+        within :data:`WEB_ADDRESS_TTL_S`."""
+        now = self._clock()
+        while self._probe_times and now - self._probe_times[0] > 3600.0:
+            self._probe_times.popleft()
+        if host in self._probing_hosts:
+            reason = "a probe to that host is in flight"
+        elif len(self._probe_times) >= MAX_PROBES_PER_HOUR:
+            reason = "the hourly probe budget is spent"
+        elif len(self._host_refusals(host, now)) >= HOST_REFUSED_HOUSEHOLDS:
+            reason = "its host could not prove other households"
+        else:
+            return True
+        log.info("web address of %s not probed: %s", instance_id, reason)
+        return False
+
+    def _host_refusals(self, host: str, now: float) -> dict[str, float]:
+        """The households *host* could not prove within their lifetime."""
+        households = self._host_refused.get(host)
+        if households is None:
+            return {}
+        for household, at in list(households.items()):
+            if now - at > WEB_ADDRESS_TTL_S:
+                del households[household]
+        if not households:
+            self._host_refused.pop(host, None)
+        return households
+
     def prove(self, instance_id: str, address: str) -> None:
         """*address* answered with a valid receipt for *instance_id*. The
-        receipt is the proof, so it also lifts a refusal of that address a
+        receipt is the proof, so it also lifts a refusal of that host a
         concurrent send's failure just recorded (re-review M3); the address
         is marked proven if it is still that household's."""
+        host = web_host(address)
         refused = self._refused.get(instance_id)
         if refused is not None:
-            refused.pop(address, None)
+            refused.pop(host, None)
             if not refused:
                 self._refused.pop(instance_id, None)
+        households = self._host_refused.get(host)
+        if households is not None:
+            households.pop(instance_id, None)
+            if not households:
+                self._host_refused.pop(host, None)
         entry = self._entries.get(instance_id)
         if entry is not None and entry[0] == address:
             entry[3] = True
@@ -465,26 +608,37 @@ class WebAddresses:
 
     def refuse(self, instance_id: str, address: str) -> None:
         """*address* answered without proving it is *instance_id*'s inbox
-        (no valid :func:`web_receipt`): drop it, refuse it for
-        :data:`WEB_ADDRESS_TTL_S`, and take no other address from that
-        household for :data:`WEB_ADDRESS_MIN_CHANGE_S` — so a household
-        can aim at most one unproven POST a minute at someone else."""
+        (no valid :func:`web_receipt`): drop it, refuse its HOST for that
+        household for :data:`WEB_ADDRESS_TTL_S` (and count the household
+        against the host holder-wide), and take no other address from that
+        household for :data:`WEB_ADDRESS_MIN_CHANGE_S`."""
         entry = self._entries.get(instance_id)
         if entry is not None and entry[0] == address:
             # Re-review M2: a late failure of an old address leaves the
             # household's current one alone.
             self._entries.pop(instance_id, None)
+        now = self._clock()
+        host = web_host(address)
         refused = self._refused.setdefault(instance_id, OrderedDict())
-        refused.pop(address, None)
-        refused[address] = self._clock()
+        refused.pop(host, None)
+        refused[host] = now
+        # A full list already refuses every new address (:meth:`note`), so
+        # dropping the oldest here keeps it full: still fail closed.
         while len(refused) > MAX_REFUSED_PER_HOUSEHOLD:
             refused.popitem(last=False)
         self._refused.move_to_end(instance_id)
         while len(self._refused) > MAX_WEB_ADDRESSES:
             self._refused.popitem(last=False)
+        households = self._host_refused.setdefault(host, {})
+        households[instance_id] = now
+        self._host_refused.move_to_end(host)
+        while len(self._host_refused) > MAX_WEB_ADDRESSES:
+            self._host_refused.popitem(last=False)
 
 
 __all__ = [
+    "HOST_REFUSED_HOUSEHOLDS",
+    "MAX_PROBES_PER_HOUR",
     "MAX_REFUSED_PER_HOUSEHOLD",
     "MAX_WEB_ADDRESSES",
     "MAX_WEB_ADDRESS_CHARS",
@@ -494,6 +648,7 @@ __all__ = [
     "WEB_ADDRESS_MIN_CHANGE_S",
     "WEB_ADDRESS_TIMEOUT_S",
     "WEB_ADDRESS_TTL_S",
+    "WEB_PROBE_TIMEOUT_S",
     "WEB_RECEIPT_FIELD",
     "PublicOnlyResolver",
     "UnsupportedReceiptSuite",
@@ -505,5 +660,6 @@ __all__ = [
     "is_public_ip",
     "parse_web_receipt",
     "public_socket",
+    "web_host",
     "web_receipt",
 ]

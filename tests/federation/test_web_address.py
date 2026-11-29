@@ -399,19 +399,190 @@ def test_alternating_addresses_stay_refused_for_their_lifetime():
     assert store.note("seat-a", GOOD)
 
 
-def test_the_refused_addresses_of_a_household_are_bounded(monkeypatch):
+def test_a_full_refused_list_refuses_every_new_address(monkeypatch):
+    """Round-6 M-b: at most :data:`MAX_REFUSED_PER_HOUSEHOLD` refused hosts
+    per household — and once that list is full, every NEW address from
+    that household is refused until an entry expires (fail closed): the
+    oldest refusal is never dropped to make room for another target."""
     monkeypatch.setattr(mod, "MAX_REFUSED_PER_HOUSEHOLD", 2)
     now = [0.0]
     store = WebAddresses(clock=lambda: now[0])
     urls = [f"https://h{i}.example.org/federation/inbox/x" for i in range(3)]
-    for url in urls:
+    for url in urls[:2]:
+        assert store.note("seat-a", url)
         store.refuse("seat-a", url)
         now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
-    # The oldest refusal went first; the newer two still hold.
-    assert store.note("seat-a", urls[0])
-    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
-    assert not store.note("seat-a", urls[1])
     assert not store.note("seat-a", urls[2])
+    assert not store.note("seat-a", urls[0])
+    # Another household is not held to seat-a's list.
+    assert store.note("seat-b", urls[2])
+    # Once the oldest refusal expires there is room again.
+    now[0] = mod.WEB_ADDRESS_TTL_S + 1
+    assert store.note("seat-a", urls[2])
+
+
+def test_refusals_are_kept_per_host():
+    """Round-6 M-b: a refusal is keyed by the HOST — another path, port or
+    inbox id on the same host is refused with it."""
+    now = [0.0]
+    store = WebAddresses(clock=lambda: now[0])
+    assert store.note("seat-a", "https://victim.example.org/a")
+    store.refuse("seat-a", "https://victim.example.org/a")
+    now[0] += mod.WEB_ADDRESS_MIN_CHANGE_S
+    assert not store.note("seat-a", "https://victim.example.org/b")
+    assert not store.note("seat-a", "https://victim.example.org:8443/a")
+    assert not store.note("seat-a", "https://VICTIM.example.org./c")
+    assert store.note("seat-a", "https://other.example.org/a")
+
+
+# ── Proof before any media byte (round-6 M-a / M-b) ──
+
+
+def _probe_store(now):
+    return WebAddresses(clock=lambda: now[0])
+
+
+async def test_concurrent_chunks_share_one_probe():
+    """Round-6 M-a: N chunks racing for an unproven address wait on ONE
+    probe — and none of them goes before it proved the address."""
+    now = [0.0]
+    store = _probe_store(now)
+    assert store.note("seat-a", GOOD)
+    calls = 0
+    gate = asyncio.Event()
+
+    async def probe() -> bool:
+        nonlocal calls
+        calls += 1
+        await gate.wait()
+        return True
+
+    waiting = [
+        asyncio.create_task(store.ensure_proven("seat-a", GOOD, probe))
+        for _ in range(10)
+    ]
+    await asyncio.sleep(0)
+    assert calls == 1 and not any(t.done() for t in waiting)
+    gate.set()
+    assert await asyncio.gather(*waiting) == [True] * 10
+    assert calls == 1 and store.proven("seat-a", GOOD)
+    # Proven: no probe again.
+    assert await store.ensure_proven("seat-a", GOOD, probe)
+    assert calls == 1
+
+
+@pytest.mark.parametrize("outcome", ["false", "raise", "timeout"])
+async def test_a_probe_that_does_not_prove_refuses_the_host(monkeypatch, outcome):
+    monkeypatch.setattr(mod, "WEB_PROBE_TIMEOUT_S", 0.01)
+    now = [0.0]
+    store = _probe_store(now)
+    assert store.note("seat-a", GOOD)
+
+    async def probe() -> bool:
+        if outcome == "raise":
+            raise OSError("down")
+        if outcome == "timeout":
+            await asyncio.sleep(1)
+        return False
+
+    assert not await store.ensure_proven("seat-a", GOOD, probe)
+    assert store.get("seat-a") is None
+    assert not store.note("seat-a", GOOD)
+
+
+async def test_an_address_no_longer_announced_is_not_probed():
+    store = _probe_store([0.0])
+
+    async def probe() -> bool:  # pragma: no cover — must not run
+        raise AssertionError("probed")
+
+    assert not await store.ensure_proven("seat-a", GOOD, probe)
+
+
+async def test_one_unproven_probe_in_flight_per_host():
+    """Holder-wide: two households naming the same host get one probe at a
+    time — the second is declined (its chunk takes the next leg), not
+    queued, and not refused."""
+    now = [0.0]
+    store = _probe_store(now)
+    a = "https://victim.example.org/federation/inbox/a"
+    b = "https://victim.example.org/federation/inbox/b"
+    assert store.note("seat-a", a) and store.note("seat-b", b)
+    gate = asyncio.Event()
+
+    async def slow() -> bool:
+        await gate.wait()
+        return True
+
+    first = asyncio.create_task(store.ensure_proven("seat-a", a, slow))
+    await asyncio.sleep(0)
+
+    async def never() -> bool:  # pragma: no cover — must not run
+        raise AssertionError("second probe in flight")
+
+    assert not await store.ensure_proven("seat-b", b, never)
+    assert store.get("seat-b") == b  # declined, not refused
+    gate.set()
+    assert await first
+
+
+async def test_at_most_sixty_unproven_probes_an_hour(monkeypatch):
+    monkeypatch.setattr(mod, "MAX_PROBES_PER_HOUR", 3)
+    now = [0.0]
+    store = _probe_store(now)
+    probes = 0
+
+    async def probe() -> bool:
+        nonlocal probes
+        probes += 1
+        return True
+
+    for i in range(4):
+        url = f"https://h{i}.example.org/federation/inbox/x"
+        assert store.note(f"seat-{i}", url)
+        assert await store.ensure_proven(f"seat-{i}", url, probe) is (i < 3)
+    assert probes == 3
+    assert store.get("seat-3") is not None  # declined, not refused
+    now[0] += 3600 + 1
+    assert store.note("seat-3", "https://h3.example.org/federation/inbox/x")
+    assert await store.ensure_proven(
+        "seat-3", "https://h3.example.org/federation/inbox/x", probe
+    )
+
+
+async def test_a_host_refused_for_two_households_is_refused_for_all_unproven():
+    """Holder-wide: a host that could not prove two households is not
+    probed for any other unproven household for an hour — a household
+    already proven at that host keeps working."""
+    now = [0.0]
+    store = _probe_store(now)
+    host = "victim.example.org"
+    proven = f"https://{host}/federation/inbox/real"
+    assert store.note("seat-ok", proven)
+
+    async def yes() -> bool:
+        return True
+
+    async def no() -> bool:
+        return False
+
+    assert await store.ensure_proven("seat-ok", proven, yes)
+    for name in ("seat-a", "seat-b"):
+        url = f"https://{host}/federation/inbox/{name}"
+        assert store.note(name, url)
+        assert not await store.ensure_proven(name, url, no)
+    url = f"https://{host}/federation/inbox/seat-c"
+    assert store.note("seat-c", url)
+
+    async def never() -> bool:  # pragma: no cover — must not run
+        raise AssertionError("probed a host refused for two households")
+
+    assert not await store.ensure_proven("seat-c", url, never)
+    # The proven household is not blocked.
+    assert await store.ensure_proven("seat-ok", proven, never)
+    now[0] += mod.WEB_ADDRESS_TTL_S + 1
+    assert store.note("seat-c", url)
+    assert await store.ensure_proven("seat-c", url, yes)
 
 
 def test_an_address_is_proven_until_it_changes():

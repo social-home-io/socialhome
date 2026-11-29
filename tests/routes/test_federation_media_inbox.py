@@ -12,6 +12,7 @@ these drive it through the real app, directly and through a simulated relay.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -446,6 +447,86 @@ async def test_a_json_envelope_crosses_the_relay(client, env, relay):
         )
     assert r.status == 200
     dispatch.assert_awaited_once()
+
+
+async def _as_seat(env) -> None:
+    """The sender becomes a household met through a GFS (a seat)."""
+    seat = dataclasses.replace(
+        env["peer"], source=InstanceSource.SPACE_SESSION, remote_inbox_url=""
+    )
+    await env["fed_repo"].save_instance(seat)
+
+
+@pytest.mark.security
+async def test_a_seats_json_probe_gets_a_receipt_through_the_relay(client, env, relay):
+    """Round 6: the probe that proves a seat's announced web address is an
+    ordinary sealed capabilities envelope; the JSON inbox answers it with a
+    ``web_receipt`` — and Home Assistant's inbox relay hands that answer
+    back unchanged."""
+    await _as_seat(env)
+    body, msg_id = _json_envelope_with_id(
+        env, FederationEventType.INSTANCE_CAPABILITIES_UPDATED, {"proto_version": 1}
+    )
+    with _dispatch() as dispatch:
+        r = await relay.post(
+            "/api/socialhome/inbox/wh-media",
+            data=body,
+            headers=_HEADERS_THE_RELAY_DROPS,
+        )
+    assert r.status == 200
+    answer = await r.json()
+    assert answer["status"] == "ok"
+    assert check_web_receipt(env["session_key"], msg_id, answer["web_receipt"])
+    dispatch.assert_awaited_once()
+
+
+@pytest.mark.security
+async def test_a_paired_households_json_envelope_gets_no_receipt(client, env):
+    """Only a seat (the only kind that announces a web address) gets a
+    receipt on the JSON inbox; a paired household's answer is unchanged."""
+    body, _msg_id = _json_envelope_with_id(
+        env, FederationEventType.INSTANCE_CAPABILITIES_UPDATED, {"proto_version": 1}
+    )
+    with _dispatch():
+        r = await _post(client, body)
+    assert r.status == 200
+    assert await r.json() == {"status": "ok"}
+
+
+@pytest.mark.security
+async def test_a_refused_seat_envelope_gets_no_receipt(client, env):
+    await _as_seat(env)
+    body, _msg_id = _json_envelope_with_id(
+        env, FederationEventType.INSTANCE_CAPABILITIES_UPDATED, {"proto_version": 1}
+    )
+    tampered = body.replace(b'"proto_version":1', b'"proto_version":2', 1)
+    with _dispatch() as dispatch:
+        r = await _post(client, tampered)
+    assert r.status in (400, 403)
+    assert "web_receipt" not in await r.json()
+    dispatch.assert_not_awaited()
+
+
+def _json_envelope_with_id(env, event_type, payload) -> tuple[bytes, str]:
+    enc = FederationEncoder(env["peer_kp"].private_key)
+    msg_id = str(uuid.uuid4())
+    envelope = {
+        "msg_id": msg_id,
+        "event_type": event_type.value,
+        "from_instance": env["peer"].id,
+        "to_instance": env["own_iid"],
+        "timestamp": datetime.now(UTC).isoformat(),
+        "encrypted_payload": enc.encrypt_payload(
+            orjson.dumps(payload).decode(), env["session_key"]
+        ),
+        "space_id": None,
+        "proto_version": 1,
+        "sig_suite": "ed25519",
+    }
+    envelope["signatures"] = enc.sign_envelope_all(
+        orjson.dumps(envelope), suite="ed25519"
+    )
+    return orjson.dumps(envelope), msg_id
 
 
 async def test_a_tampered_frame_is_refused_through_the_relay(client, env, relay):

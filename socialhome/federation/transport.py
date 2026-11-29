@@ -217,6 +217,17 @@ class HttpsInboxTransport:
             receipt=receipt,
         )
 
+    async def send_probe(
+        self, *, instance: RemoteInstance, envelope_dict: dict
+    ) -> MediaPostResult:
+        """POST one JSON envelope and read the 2xx answer's ``web_receipt``
+        (round 6: the probe that proves an announced web address before any
+        media goes there). Never raises; ``ok`` only on a 2xx."""
+        ok, status, _retry_after, receipt = await self._post(
+            instance, want_receipt=True, json=envelope_dict
+        )
+        return MediaPostResult(ok=ok, status_code=status, receipt=receipt)
+
     async def _post(
         self,
         instance: RemoteInstance,
@@ -2688,6 +2699,25 @@ class FederationTransport:
         ):
             await self._ensure_handshake(instance)
         return await self._https_inbox.send_media(instance=instance, body=body)
+
+    async def send_web_probe(
+        self,
+        *,
+        instance: RemoteInstance,
+        envelope_dict: dict,
+        web_address: str,
+    ) -> MediaPostResult:
+        """POST the probe envelope that proves *web_address* (round 6) —
+        checked again here and through the guarded client, like
+        :meth:`send_media_https`; no handshake is kicked."""
+        try:
+            check_web_address(web_address)
+        except ValueError:
+            return MediaPostResult(ok=False, status_code=None)
+        return await self._web_inbox.send_probe(
+            instance=replace(instance, remote_inbox_url=web_address),
+            envelope_dict=envelope_dict,
+        )
 
     async def relay_media_ready(self, instance: RemoteInstance) -> bool:
         """Whether a binary media frame can reach *instance* through its GFS

@@ -1306,22 +1306,42 @@ the form the client connects to (IDNA names; no Unicode digits or dots, no
 numeric IPv4 shorthand), and the connector's socket factory refuses any
 non-public address at connect time, IP literals included. **Ownership
 proof:** a 2xx proves nothing, so the inbox answers every validated binary
-body with a `web_receipt` — HMAC-SHA256 over the envelope's `msg_id` under
-an HKDF subkey of the pair's session key (suite `hkdf-sha256+hmac-sha256`,
+body — and every validated JSON envelope from a household met through a GFS
+— with a `web_receipt`: HMAC-SHA256 over the envelope's `msg_id` under an
+HKDF subkey of the pair's session key (suite `hkdf-sha256+hmac-sha256`,
 [crypto.md](../crypto.md)). The answer is read to its end, at most 4 KiB
 (an answer split over several network fragments still carries its
 receipt). Home Assistant's inbox relay (`ha` / `haos` households) mirrors
-the answer back unchanged, so the receipt works through it too. The holder
-uses an announced address only while its receipts check. Until an address
-has answered once with a valid receipt, ANY other answer (a 2xx without
-one, an error status, a timeout) refuses it; after that, a 2xx without a
-valid receipt or a 4xx other than 429 does. A refused address is refused for it (each
-such address for an hour, up to 8 per household; no other address for a
-minute), that chunk and the rest take the relay, and nothing marks the
-household reachable — one POST that proved nothing (≤ 528 KiB) per
-household per minute, plus the few sends already in flight to that address
-when the first answer comes (at most 2 pieces and the outbox's chunks). A proven address answering 429, a 5xx or nothing is
-a busy or down inbox: backed off like any HTTPS media leg, not refused. A household whose own
+the answer (status, body, Content-Type) back unchanged, so the receipt
+works through it too. **Proof before any media byte** (round 6): no media
+goes to an announced address until it proved the household. The first
+contact is ONE probe — an ordinary sealed, signed
+`INSTANCE_CAPABILITIES_UPDATED` JSON envelope carrying only our version
+(a ~0.5 KiB envelope, ~1.5 KiB on the wire) — shared by every chunk that wants that address meanwhile
+(single flight). A valid receipt within 10 s proves the address; anything
+else (no receipt, a wrong one, an error status, a timeout) refuses it, and
+the chunk takes the next leg (relay / mesh). After that, a media answer
+that is a 2xx without a valid receipt or a 4xx other than 429 refuses it
+too; a proven address answering 429, a 5xx or nothing is a busy or down
+inbox: backed off like any HTTPS media leg, not refused. Refusals are kept
+by **host** (another path, port or inbox id on the same host is refused
+with it) for an hour, at most 8 hosts per household — and when that list
+is full, every new address from that household is refused until an entry
+expires (fail closed); after a refusal no other address is taken from that
+household for a minute; nothing marks the household reachable. Holder-wide:
+at most one unproven probe in flight per host, at most 60 unproven probes
+an hour across all households, and a host refused for 2 households is not
+probed for any other unproven household for an hour (a household already
+proven there keeps working). So what a household can aim at a third party
+is one ~1.5 KiB probe per host, never media:
+
+| Case | Before (round 5) | Now |
+|---|---|---|
+| One reader aiming at a victim | ≤ 528 KiB per minute plus the sends in flight | one ~1.5 KiB probe per host per hour (8 hosts, then closed) |
+| 200 holders, one victim | ≈ 103 MiB per minute | ≈ 0.5 MiB per hour (each holder: 2 probes, then the host is refused) |
+| Worst case, 200 holders (Sybil households + a wildcard domain) | — | ≈ 0.5 MiB per minute (each holder at most 60 probes an hour) |
+
+A household whose own
 address is `http://` or on a LAN announces nothing (its answers take the
 relay). Paired households keep their pairing's inbox URL.
 
