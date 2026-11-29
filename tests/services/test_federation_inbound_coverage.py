@@ -7,7 +7,7 @@ fallback. Each test calls the handler directly with a mock repo stack.
 
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -257,29 +257,60 @@ async def test_a_post_delete_naming_two_rows_deletes_neither(svc):
 
 
 @pytest.mark.parametrize(
-    "payload",
-    [
-        {"id": "c-A", "comment_id": "c-B", "post_id": "p", "content": "x"},
-        {"id": 7, "comment_id": "c", "post_id": "p", "content": "x"},
-    ],
+    ("first", "alias"),
+    [("c-A", "c-B"), (7, "c")],
 )
-async def test_a_comment_naming_two_rows_writes_neither(svc, payload):
-    """Created read ``comment_id`` first, updated ``id`` first."""
-    svc.sp_post.get_comment.return_value = None
-    for et in (
-        FederationEventType.SPACE_COMMENT_CREATED,
-        FederationEventType.SPACE_COMMENT_UPDATED,
-        FederationEventType.SPACE_COMMENT_DELETED,
-    ):
-        handler = {
-            FederationEventType.SPACE_COMMENT_CREATED: svc.svc._on_space_comment_added,
-            FederationEventType.SPACE_COMMENT_UPDATED: svc.svc._on_space_comment_updated,
-            FederationEventType.SPACE_COMMENT_DELETED: svc.svc._on_space_comment_deleted,
-        }[et]
-        await handler(_evt(et, {**payload, "author": "u"}, space_id="sp"))
+async def test_a_comment_naming_two_rows_writes_neither(svc, first, alias):
+    """Created read ``comment_id`` first, updated ``id`` first. The held
+    comment is there (an edit / delete of it would pass), so only the row
+    id decides — and the honest shape still goes through."""
+    held = Comment(
+        id="c",
+        post_id="p",
+        author="u",
+        type=CommentType.TEXT,
+        created_at=datetime.now(UTC),
+        content="hi",
+    )
+    svc.sp_repo.get.return_value = SimpleNamespace(
+        owner_instance_id="host", features=SpaceFeatures()
+    )
+    body = {"post_id": "p", "content": "x", "author": "u"}
+
+    async def _run(ids: dict) -> None:
+        svc.sp_post.get_comment.return_value = None
+        await svc.svc._on_space_comment_added(
+            _evt(
+                FederationEventType.SPACE_COMMENT_CREATED,
+                {**body, **ids},
+                space_id="sp",
+            )
+        )
+        svc.sp_post.get_comment.return_value = held
+        await svc.svc._on_space_comment_updated(
+            _evt(
+                FederationEventType.SPACE_COMMENT_UPDATED,
+                {**body, **ids},
+                space_id="sp",
+            )
+        )
+        await svc.svc._on_space_comment_deleted(
+            _evt(
+                FederationEventType.SPACE_COMMENT_DELETED,
+                {**body, **ids},
+                space_id="sp",
+            )
+        )
+
+    await _run({"id": first, "comment_id": alias})
     svc.sp_post.add_comment.assert_not_awaited()
     svc.sp_post.edit_comment.assert_not_awaited()
     svc.sp_post.soft_delete_comment.assert_not_awaited()
+    # The honest shape: both keys name the one comment.
+    await _run({"id": "c", "comment_id": "c"})
+    svc.sp_post.add_comment.assert_awaited_once()
+    svc.sp_post.edit_comment.assert_awaited_once()
+    svc.sp_post.soft_delete_comment.assert_awaited_once()
 
 
 async def test_space_comment_added_missing_fields(svc):

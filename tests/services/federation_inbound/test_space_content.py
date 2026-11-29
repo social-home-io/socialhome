@@ -8129,11 +8129,20 @@ async def test_a_gallery_item_naming_two_rows_writes_neither(gallery_handlers):
                 )
             )
     assert gallery.created == []
+    # The honest shape: both keys name the one item.
+    await handlers._on_gallery_item_saved(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+            {**body, "id": "gi-X", "item_id": "gi-X"},
+            space_id="sp-1",
+        )
+    )
+    assert [i.id for i in gallery.created] == ["gi-X"]
 
 
 async def test_a_bazaar_listing_named_by_a_non_string_is_dropped(bazaar_handlers):
     handlers, bazaar = bazaar_handlers
-    for forged in (7, ["bzr-1"]):
+    for forged in (7, ["bzr-1"], "bzr-1"):
         await handlers._on_bazaar_listing_created(
             _event(
                 FederationEventType.BAZAAR_LISTING_CREATED,
@@ -8153,4 +8162,5 @@ async def test_a_bazaar_listing_named_by_a_non_string_is_dropped(bazaar_handlers
                 },
             ),
         )
-    assert bazaar.saved == []
+    # Only the honest string id (the last one) lands.
+    assert [x.post_id for x in bazaar.saved] == ["bzr-1"]
