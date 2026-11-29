@@ -65,29 +65,27 @@ class LockedSends:
     @asynccontextmanager
     async def section(self, key: str) -> AsyncIterator[None]:
         """*key*'s lock; what the section defers leaves after it, also
-        when it fails part-way (what it said before stands — save before
-        you defer). A cancelled section sends nothing. Never nested."""
+        when it fails or is cancelled part-way (what it said before stands —
+        save before you defer; handing the sends to their task awaits
+        nothing). Never nested."""
         queue: list[Send] = []
         token = _QUEUE.set(queue)
-        flush = True
         try:
             async with self._lock(key):
                 yield
-        except asyncio.CancelledError:
-            flush = False  # torn down: no sends while cancelling
-            raise
         finally:
             _QUEUE.reset(token)
-            if flush and queue:
+            if queue:
                 self.spawn(self._flush(key, queue))
 
     async def _flush(self, key: str, queue: list[Send]) -> None:
-        try:
-            async with self._lock(f"send:{key}"):
-                for send in queue:
+        async with self._lock(f"send:{key}"):
+            for send in queue:
+                try:
                     await send()
-        except Exception:
-            log.exception("locked_sends: sends for %s not sent", key)
+                except Exception:
+                    # One send failing never costs the ones after it.
+                    log.exception("locked_sends: a send for %s failed", key)
 
     def spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
         """*coro* in a task of its own, kept in the service's tasks — never
@@ -99,3 +97,11 @@ class LockedSends:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
+
+    async def drain(self) -> None:
+        """Wait for the service's tasks — and the ones they start (a
+        section's sends, what those queue) — until none is left."""
+        # Only the pending ones: a task already done leaves the set from a
+        # callback, and awaiting done tasks alone never yields to run it.
+        while pending := [t for t in self._tasks if not t.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)

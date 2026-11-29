@@ -1063,6 +1063,31 @@ async def test_an_ended_game_waits_for_nobody(net):
     assert await hub.groups._away(table) == frozenset()
 
 
+async def test_stop_waits_until_a_numbered_message_has_left(net):
+    """A message the hub numbered (and answered with its ``seq``) leaves
+    before ``stop`` returns — its batch is queued after the table's lock,
+    by a task ``stop`` must wait for too."""
+    hub, b, _c = _homes(net)
+    hub.groups._roster_every = 60.0
+    sid = await _open(net)
+    await b.groups.join(app_id=APP, session_id=sid, actor_user_id=b.uid("ben"))
+    await net.flush()
+    await hub.groups.join(app_id=APP, session_id=sid, actor_user_id=hub.uid("ada"))
+    assert sid in hub.groups._roster_due  # the message takes the roster first
+    real = hub.fed.send_event
+
+    async def slow(**kw):
+        await asyncio.sleep(0.05)
+        await real(**kw)
+
+    hub.fed.send_event = slow
+    await hub.groups.send_message(
+        app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"), data={"m": 1}
+    )
+    await hub.groups.stop()
+    assert len(net.messages(to="b")) == 1
+
+
 async def test_a_leave_a_roster_sets_off_over_an_inline_transport_does_not_deadlock(
     net, caplog
 ):

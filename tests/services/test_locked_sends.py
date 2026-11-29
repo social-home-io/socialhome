@@ -22,8 +22,7 @@ class _Owner:
         return self.locks.setdefault(key, asyncio.Lock())
 
     async def settle(self) -> None:
-        while self.tasks:
-            await asyncio.gather(*list(self.tasks), return_exceptions=True)
+        await self.sends.drain()
 
 
 def _recorder(owner: _Owner, key: str, sent: list[str]):
@@ -69,7 +68,7 @@ async def test_a_section_that_fails_still_sends_what_it_deferred():
     assert sent == ["a"]
 
 
-async def test_a_cancelled_section_sends_nothing():
+async def test_a_cancelled_section_still_sends_what_it_deferred():
     owner, sent = _Owner(), []
     send = _recorder(owner, "t", sent)
     entered = asyncio.Event()
@@ -86,7 +85,7 @@ async def test_a_cancelled_section_sends_nothing():
     with pytest.raises(asyncio.CancelledError):
         await task
     await owner.settle()
-    assert sent == []
+    assert sent == ["a"]
 
 
 async def test_a_spawned_task_sends_at_once_not_into_the_section():
@@ -104,7 +103,7 @@ async def test_a_spawned_task_sends_at_once_not_into_the_section():
     assert done.is_set() and sent == []
 
 
-async def test_a_failing_send_is_logged_and_the_rest_of_its_section_dropped(caplog):
+async def test_a_failing_send_is_logged_and_the_rest_still_leave(caplog):
     owner, sent = _Owner(), []
     send = _recorder(owner, "t", sent)
 
@@ -118,5 +117,21 @@ async def test_a_failing_send_is_logged_and_the_rest_of_its_section_dropped(capl
     async with owner.sends.section("t"):
         owner.sends.defer(send("next"))
     await owner.settle()
-    assert "sends for t not sent" in caplog.text
-    assert sent == ["next"]
+    assert "a send for t failed" in caplog.text
+    assert sent == ["after", "next"]
+
+
+async def test_drain_waits_for_the_tasks_the_sends_start():
+    owner, sent = _Owner(), []
+
+    async def later() -> None:
+        await asyncio.sleep(0)
+        sent.append("later")
+
+    async def starts_another() -> None:
+        owner.sends.spawn(later())
+
+    async with owner.sends.section("t"):
+        owner.sends.defer(starts_another)
+    await owner.sends.drain()
+    assert sent == ["later"] and all(t.done() for t in owner.tasks)

@@ -1013,8 +1013,7 @@ class AppDrawService:
         self._sends.spawn(coro)
 
     async def stop(self) -> None:
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self._sends.drain()
 
     async def _emit(self, event: DomainEvent) -> None:
         if self._bus is None:

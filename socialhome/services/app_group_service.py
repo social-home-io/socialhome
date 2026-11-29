@@ -424,8 +424,7 @@ class AppGroupService(ProtectionGateMixin):
         """Let the coalesced roster sends that wait go (none is sent);
         messages that wait for their envelope go now (to the outbox)."""
         self._stop.set()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self._sends.drain()
 
     # ─── Reading ──────────────────────────────────────────────────────
 
@@ -1403,9 +1402,7 @@ class AppGroupService(ProtectionGateMixin):
         loop = asyncio.get_running_loop()
         wait = self._roster_every - (loop.time() - self._roster_sent.get(sid, -1e9))
         self._roster_due.add(sid)
-        task = asyncio.create_task(self._roster_later(sid, max(0.0, wait)))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._sends.spawn(self._roster_later(sid, max(0.0, wait)))
 
     async def _roster_later(self, session_id: str, wait: float) -> None:
         try:
@@ -1920,9 +1917,7 @@ class AppGroupService(ProtectionGateMixin):
         if key in self._out_due:
             return
         self._out_due.add(key)
-        task = asyncio.create_task(self._flush_later(key, table.app_id, table.space_id))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._sends.spawn(self._flush_later(key, table.app_id, table.space_id))
 
     async def _flush_later(
         self, key: tuple[str, str], app_id: str, space_id: str | None = None
