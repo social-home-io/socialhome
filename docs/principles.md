@@ -12,6 +12,38 @@ and no centrally-hosted account system. A household's data lives on
 the household's disk; nothing leaves except encrypted federation
 envelopes, addressed to peers the household has chosen to pair with.
 
+## One application layer over two topologies
+
+*Owner rule, 2026-11-29.*
+
+Social Home has two topologies for reaching another household: the
+**mesh** (paired households, direct links, routes through other
+households) and the **GFS** (channels, mailboxes, the relay). They are the
+transport layer: they decide *how* bytes travel.
+
+Everything a person uses — posts, comments, chat, location, files, sync,
+apps — is the application layer on top. It is written **once**:
+
+- one send path and one receiver for a kind of thing, whatever carries it;
+- one frame shape, one receipt, one budget, one set of checks;
+- the same rights for every member, whichever way their household is
+  reached (see [Every space member is equal](../CLAUDE.md)).
+
+What genuinely differs per topology stays below the line, behind a single
+interface: which key seals a message (a pair session key, or a one-time
+key when there is no pairing), which carrier is the last resort (the GFS
+relay in a GFS space, the mesh route in a mesh space), and how a household
+is found. Example: direct file transfer (v_97, extended to households with no pairing in v_98) uses the same send path,
+frame, receipt, speed budget and transport order for every pair of
+households; only the key source differs.
+
+Why: every topology-specific twin of an application path doubles what has
+to be tested and reviewed, and the two copies drift apart — most security
+findings in this project came from parallel special cases. Where sharing a
+path would make the design worse (weaker security, a real cost), the
+topologies may differ, but only after the owner agrees and with the reason
+written down.
+
 ## Identity model — household + per-user (§2)
 
 Every identity is bound to an Ed25519 public key, and identifiers are
