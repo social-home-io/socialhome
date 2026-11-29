@@ -9,6 +9,7 @@ delivers the sealed ``APP_SESSION`` payloads in order.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -50,6 +51,7 @@ from socialhome.domain.events import (
     AppUninstalled,
     UserBlocked,
 )
+from socialhome.domain.federation import FederationEventType
 from tests.app_group_network import APP, Network, quiz_app
 
 
@@ -1059,3 +1061,46 @@ async def test_an_ended_game_waits_for_nobody(net):
     await hub.groups.close(app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"))
     table = await hub.group_repo.get(sid)
     assert await hub.groups._away(table) == frozenset()
+
+
+async def test_a_leave_a_roster_sets_off_over_an_inline_transport_does_not_deadlock(
+    net, caplog
+):
+    """Regression: a message with a coalesced roster still due sent that
+    roster under the table's lock. Over the HTTPS inbox the receiver
+    handles it before it answers — and a person there whom a household
+    rule (a block) now separates from a newcomer leaves at once, a leave
+    the hub takes under the same lock: hub and household waited on each
+    other until the 10 s timeout."""
+    hub, b, _c = _homes(net)
+    hub.groups._roster_every = 60.0
+    sid = await _open(net)
+    await b.groups.join(app_id=APP, session_id=sid, actor_user_id=b.uid("ben"))
+    await net.flush()
+    await b.user_repo.block(b.uid("ben"), "r-hub-ada")
+    await hub.groups.join(app_id=APP, session_id=sid, actor_user_id=hub.uid("ada"))
+    await net.flush()
+    assert sid in hub.groups._roster_due  # Ada's seat waits for the roster
+    net.inline()
+    sent_before = len(net.sent)
+
+    async def run() -> None:
+        await hub.groups.send_message(
+            app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"), data={"m": 1}
+        )
+        await net.flush()
+
+    await asyncio.wait_for(run(), timeout=30)
+    assert "not sent" not in caplog.text  # no hop ran into its timeout
+    table = await hub.group_repo.get(sid)
+    assert table.entry("b", "ben").state == SEAT_LEFT
+    assert table.entry("hub", "ada").state == SEAT_SEATED
+    # b gets the roster before the message it goes with.
+    kinds = [
+        "message"
+        if net.types.get(id(p)) is FederationEventType.APP_MESSAGE
+        else p.get("verb")
+        for _s, t, p in net.sent[sent_before:]
+        if t == "b"
+    ]
+    assert kinds.index("group_roster") < kinds.index("message"), kinds

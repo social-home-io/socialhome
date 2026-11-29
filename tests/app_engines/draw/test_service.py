@@ -12,7 +12,6 @@ import asyncio
 import copy
 import logging
 import os
-from uuid import uuid4
 
 import pytest
 
@@ -907,41 +906,13 @@ async def test_without_late_joiners_draw_names_changes_nothing_for_joins(net):
     assert table.state == "playing" and table.late_join is False
 
 
-def _inline(net) -> None:
-    """Deliver every send inline, as the HTTPS inbox does: the sender's
-    ``send_event`` returns only once the receiver has handled it."""
-
-    def make(fed):
-        async def send_event(*, to_instance_id, event_type, payload, **_kw):
-            net.sent.append((fed.own_instance_id, to_instance_id, payload))
-            # Each hop has the HTTPS inbox's 10 s budget.
-            await asyncio.wait_for(
-                net.homes[to_instance_id].app_fed.on_inbound_event(
-                    FederationEvent(
-                        msg_id=uuid4().hex,
-                        event_type=event_type,
-                        from_instance=fed.own_instance_id,
-                        to_instance=to_instance_id,
-                        timestamp="2026-10-31T12:00:00+00:00",
-                        payload=dict(payload),
-                    )
-                ),
-                timeout=10,
-            )
-
-        return send_event
-
-    for home in net.homes.values():
-        home.fed.send_event = make(home.fed)
-
-
 async def test_a_draw_over_an_inline_transport_does_not_deadlock(net):
     """Regression: a step held its session lock across its sends. Over
     the HTTPS inbox a send waits for the receiver's handler, which needs
     the receiver's lock — held by a step of its own waiting to send back:
     hub and household waited on each other until the 10 s timeout."""
     sid = await draw_table(net, PEOPLE)
-    _inline(net)
+    net.inline()
     hub = net.homes["hub"]
 
     async def run() -> None:
@@ -1031,7 +1002,7 @@ async def test_a_redo_over_an_inline_transport_keeps_rounds_in_order(net, monkey
         actor_user_id=hub.uid("anna"),
         settings={"pairs": [[3, 4]]},
     )
-    _inline(net)
+    net.inline()
 
     async def run() -> None:
         await hub.draw.start(app_id=APP, session_id=sid, actor_user_id=hub.uid("anna"))

@@ -460,7 +460,8 @@ No call returns a result; the app's sandboxed frame can't reach the API.
 table changes to the registry. Each household handles a table's steps one at
 a time under its session lock; the steps a handler sends leave after the lock
 is released, from a task of their own (in order, one handler's after
-another's, each after its state is saved). Over the HTTPS inbox a send returns
+another's, each after its state is saved — `services/locked_sends.py`, which
+group tables use too). Over the HTTPS inbox a send returns
 only once the receiver has handled it, so sending under the lock left hub and
 household each waiting for the other's lock, and sending inline would nest a
 whole round inside one request. Tests: `tests/app_engines/`,

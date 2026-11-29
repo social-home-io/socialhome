@@ -173,6 +173,7 @@ from ..federation.seat_crypto import (
 )
 from .app_federation_service import with_household
 from .app_group_budget import TableSendBudget
+from .locked_sends import LockedSends
 from .protection_gate import ProtectionGateMixin
 
 if TYPE_CHECKING:
@@ -332,6 +333,7 @@ class AppGroupService(ProtectionGateMixin):
         "_roster_every",
         "_roster_sent",
         "_seen",
+        "_sends",
         "_space_tables",
         "_stop",
         "_tasks",
@@ -370,6 +372,8 @@ class AppGroupService(ProtectionGateMixin):
         self._roster_sent: dict[str, float] = {}
         self._roster_due: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
+        #: Sections under :meth:`_lock` whose sends leave after it.
+        self._sends = LockedSends(lock=self._lock, tasks=self._tasks)
         self._stop = asyncio.Event()
         self._fed_repo = federation_repo
         self._key_manager = key_manager
@@ -1791,8 +1795,11 @@ class AppGroupService(ProtectionGateMixin):
         so the last move reaches everyone, their mailbox included. For
         :data:`GROUP_FINISH_GRACE_SECONDS` after that the players' messages
         are still taken (a move that crossed the last one)."""
-        finished: GroupSession | None = None
-        async with self._lock(session_id):
+        # Its sends (the roster, the batches, the close) leave after the
+        # lock, in order — one message's after the one before: a receiver
+        # handling the roster inline may send back (a leave), which the hub
+        # takes under this lock.
+        async with self._sends.section(session_id):
             table = await self._hub_table(session_id)
             if table is None:
                 raise AppGroupNotFoundError()
@@ -1830,23 +1837,35 @@ class AppGroupService(ProtectionGateMixin):
                 # goes first, so every household knows the seats (and their
                 # keys) this message names.
                 self._roster_sent[session_id] = asyncio.get_running_loop().time()
-                await self._broadcast(
-                    table, VERB_ROSTER, states=(SEAT_SEATED, SEAT_INVITED)
+                self._sends.defer(
+                    partial(
+                        self._broadcast,
+                        table,
+                        VERB_ROSTER,
+                        states=(SEAT_SEATED, SEAT_INVITED),
+                    )
                 )
             seq = table.seq + 1
             stamp = _now().isoformat()
             await self._repo.raise_seq(session_id, seq, now=stamp)
             table = dataclasses.replace(table, seq=seq, updated_at=stamp)
             numbered = dataclasses.replace(msg, seq=seq, from_seat=sender.seat)
-            for household in sorted(households):
-                for_seats = frozenset(
-                    e.seat
-                    for e in table.seated
-                    if e.instance == household
-                    and not e.is_person(instance, user)
-                    and (msg.to is None or e.seat in msg.to)
+            out = [
+                (
+                    household,
+                    numbered.relayed(
+                        frozenset(
+                            e.seat
+                            for e in table.seated
+                            if e.instance == household
+                            and not e.is_person(instance, user)
+                            and (msg.to is None or e.seat in msg.to)
+                        )
+                    ),
                 )
-                self._queue_out(table, household, numbered.relayed(for_seats))
+                for household in sorted(households)
+            ]
+            self._sends.defer(partial(self._queue_all, table, out))
             # Under the lock: the hub's own people get them in ``seq`` order.
             await self._deliver_local(table, numbered)
             if msg.final and table.state != GROUP_ENDED:
@@ -1855,11 +1874,19 @@ class AppGroupService(ProtectionGateMixin):
                 )
                 await self._repo.save(finished)
                 self._mark_finished(session_id)
-        if finished is not None:
-            # The last move leaves before the close (one flush, in order).
-            await self._flush_table(session_id)
-            await self._after_change(finished, ended=True)
+                self._sends.defer(partial(self._close_finished, finished))
         return seq
+
+    async def _queue_all(
+        self, table: GroupSession, out: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        for household, relayed in out:
+            self._queue_out(table, household, relayed)
+
+    async def _close_finished(self, finished: GroupSession) -> None:
+        # The last move leaves before the close (one flush, in order).
+        await self._flush_table(finished.session_id)
+        await self._after_change(finished, ended=True)
 
     def _mark_finished(self, session_id: str) -> None:
         now = asyncio.get_running_loop().time()

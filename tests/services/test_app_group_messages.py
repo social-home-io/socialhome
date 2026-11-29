@@ -9,6 +9,8 @@ are not paired with each other.
 
 from __future__ import annotations
 
+import asyncio
+
 import orjson
 import pytest
 
@@ -418,6 +420,9 @@ async def test_the_last_move_is_taken_even_when_the_close_overtakes_it(duel):
     net, sid = duel
     hub, b = net.homes["hub"], net.homes["b"]
     await _say(hub, "anna", sid, {"resign": True}, final=True)
+    # They leave after the table's lock, from a task of their own.
+    while hub.groups._tasks:
+        await asyncio.gather(*list(hub.groups._tasks))
     # The close and the batch are both queued for b; deliver the close first.
     assert [p.get("verb", "message") for _s, _t, p in net.queue] == [
         "message",
