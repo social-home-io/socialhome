@@ -185,6 +185,11 @@ _OFFLINE_PEER_NOISE: tuple[str, ...] = (
     # stops host a several times while d reaches it through b): the nack is
     # best-effort and has nowhere to go.
     "SPACE_ROUTE_STALE route_id=",
+    # The target's own nack toward a previous hop that has just gone down
+    # (``mesh-direct``: c and d are no longer restarted after a stops, so an
+    # envelope a relayed before it died still reaches d under a key d no
+    # longer holds) — the same best-effort nack, nowhere to go.
+    "SPACE_ROUTE_STALE nack to ",
     # ``federated-moderation``: a member submits while a moderator household
     # is down — the submission to it is not delivered (the host catches
     # that household up on its next sync).
