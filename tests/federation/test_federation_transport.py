@@ -3918,6 +3918,44 @@ class _MediaInbox:
         self.receipts_asked.append(want_receipt)
         return MediaPostResult(ok=True, status_code=200)
 
+    async def send_probe(self, *, instance, envelope_dict):
+        self.urls.append(instance.remote_inbox_url)
+        return MediaPostResult(ok=True, status_code=200, receipt={"mac": "m"})
+
+
+@pytest.mark.security
+async def test_a_web_probe_goes_through_the_guarded_client_only():
+    """Round 6: the probe that proves an announced address goes through the
+    guarded inbox (public addresses only) to that address, kicks no RTC
+    handshake — and a bad address is never probed."""
+    signal = _FakeSignaler()
+    t = FederationTransport(
+        own_instance_id="self-iid",
+        https_inbox=_RecordingHttpsInbox(),
+        signaling_send=signal,
+    )
+    guarded, plain = _MediaInbox(), _MediaInbox()
+    t._web_inbox = guarded  # type: ignore[assignment]
+    t._https_inbox = plain  # type: ignore[assignment]
+    seat = dataclasses.replace(
+        _fake_instance("seat-1"),
+        source=InstanceSource.SPACE_SESSION,
+        remote_inbox_url="",
+    )
+    url = "https://seat.example.org/federation/inbox/x"
+    answer = await t.send_web_probe(
+        instance=seat, envelope_dict={"msg_id": "m"}, web_address=url
+    )
+    assert answer.ok and answer.receipt == {"mac": "m"}
+    assert guarded.urls == [url] and plain.urls == []
+    assert not t.has_peer("seat-1") and signal.events == []
+    bad = await t.send_web_probe(
+        instance=seat,
+        envelope_dict={"msg_id": "m"},
+        web_address="https://10.0.0.1/federation/inbox/x",
+    )
+    assert not bad.ok and guarded.urls == [url]
+
 
 @pytest.mark.security
 async def test_a_web_address_goes_through_the_guarded_client_without_a_dial():

@@ -3034,6 +3034,26 @@ class _DirectTransport(_CaptureMediaTransport):
         self.relay_answers: list[tuple[bool, int | None]] = []
         #: A failed HTTPS answer's status (default 503).
         self.https_fail_status: int | None = 503
+        #: Probes sent to an announced web address (round 6), and the
+        #: envelopes they carried.
+        self.probes: list[str] = []
+        self.probe_envelopes: list[dict] = []
+        #: Held until set (``None``: answered at once).
+        self.probe_gate: asyncio.Event | None = None
+
+    async def send_web_probe(self, *, instance, envelope_dict, web_address):
+        self.probes.append(web_address)
+        self.probe_envelopes.append(envelope_dict)
+        if self.probe_gate is not None:
+            await self.probe_gate.wait()
+        receipt = None
+        if self.prove is not None:
+            receipt = web_receipt(self.prove, envelope_dict["msg_id"])
+        return MediaPostResult(
+            ok=self.https_ok,
+            status_code=200 if self.https_ok else self.https_fail_status,
+            receipt=receipt,
+        )
 
     async def send_media_https(
         self, *, instance, header_dict, payload_bytes, web_address=None
@@ -3181,8 +3201,51 @@ async def test_send_media_direct_to_a_seat_takes_its_announced_address():
     p.cap.prove = p.session
     assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
     assert await _direct_send(p) == "https"
+    # Round 6: one probe proved it first — a small sealed capabilities
+    # envelope, never the media.
+    assert p.cap.probes == [ANNOUNCED]
+    probe = p.cap.probe_envelopes[0]
+    assert probe["event_type"] == "instance_capabilities_updated"
+    assert probe["to_instance"] == p.b_id and "signatures" in probe
     assert p.cap.https == [("", ANNOUNCED)]
     assert p.cap.relayed == [] and p.cap.json_envelopes == []
+    # Proven: the next chunk goes straight there.
+    assert await _direct_send(p) == "https"
+    assert p.cap.probes == [ANNOUNCED] and len(p.cap.https) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_concurrent_chunks_wait_for_one_probe_and_no_media_goes_first():
+    """Round-6 M-a: chunks racing for an unproven address share ONE probe;
+    not one media POST goes there before the receipt checked."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = p.session
+    p.cap.probe_gate = asyncio.Event()
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    sends = [asyncio.create_task(_direct_send(p)) for _ in range(8)]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert p.cap.probes == [ANNOUNCED]
+    assert p.cap.https == [] and p.cap.relayed == []
+    p.cap.probe_gate.set()
+    assert await asyncio.gather(*sends) == ["https"] * 8
+    assert p.cap.probes == [ANNOUNCED] and len(p.cap.https) == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+async def test_a_proven_address_answering_without_a_receipt_is_refused():
+    """I3 still holds after the proof: a media answer without a valid
+    receipt refuses the address."""
+    p = _direct_pair(seat=True, channel=False)
+    p.cap.prove = p.session
+    assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "https"
+    p.cap.prove = b"k" * 32
+    assert await _direct_send(p) == "gfs_relay"
+    assert p.svc_a._web_addresses.get(p.b_id) is None
+    assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
 
 
 @pytest.mark.asyncio
@@ -3199,11 +3262,13 @@ async def test_an_announced_address_that_cannot_prove_the_household_is_refused(
     p.cap.prove = prove
     assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
     assert await _direct_send(p) == "gfs_relay"
-    assert p.cap.https == [("", ANNOUNCED)] and p.cap.relayed == [p.b_id]
+    # Round 6: only the probe went there — no media byte.
+    assert p.cap.probes == [ANNOUNCED] and p.cap.https == []
+    assert p.cap.relayed == [p.b_id]
     assert p.b_id not in p.repo_a.reachable_calls
     # Never POSTed there again — and not taken again when re-announced.
     assert await _direct_send(p) == "gfs_relay"
-    assert len(p.cap.https) == 1
+    assert len(p.cap.probes) == 1
     assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
 
 
@@ -3214,14 +3279,15 @@ async def test_an_announced_address_that_refuses_the_body_is_refused(status):
     """Round-4 M2: an endpoint that is not an inbox (another service the
     announcement aimed us at) mostly answers 4xx, not 2xx — that proves
     nothing either: the address is refused for the household like a 2xx
-    without a receipt, so it gets at most one POST a minute whatever it
-    answers, not one per backoff round."""
+    without a receipt — once proven (round 6), a 4xx refuses it too."""
     p = _direct_pair(seat=True, channel=False)
-    p.cap.https_ok, p.cap.https_fail_status = False, status
+    p.cap.prove = p.session
     assert await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
+    assert await _direct_send(p) == "https"
+    p.cap.https_ok, p.cap.https_fail_status = False, status
     assert await _direct_send(p) == "gfs_relay"
     assert await _direct_send(p) == "gfs_relay"
-    assert p.cap.https == [("", ANNOUNCED)]
+    assert len(p.cap.https) == 2
     assert not await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
 
 
@@ -3240,7 +3306,7 @@ async def test_an_unproven_address_is_refused_on_any_answer_without_a_receipt(
     assert await _direct_send(p) == "gfs_relay"
     assert p.svc_a._web_addresses.get(p.b_id) is None
     assert await _direct_send(p) == "gfs_relay"
-    assert p.cap.https == [("", ANNOUNCED)]
+    assert p.cap.probes == [ANNOUNCED] and p.cap.https == []
 
 
 @pytest.mark.asyncio
@@ -3294,7 +3360,8 @@ async def test_send_media_direct_falls_from_a_dead_address_to_the_relay():
     await p.svc_a.note_web_address(p.b_id, ANNOUNCED)
     p.cap.https_ok = False
     assert await _direct_send(p)
-    assert p.cap.https == [("", ANNOUNCED)] and p.cap.relayed == [p.b_id]
+    assert p.cap.probes == [ANNOUNCED] and p.cap.https == []
+    assert p.cap.relayed == [p.b_id]
 
 
 @pytest.mark.asyncio

@@ -103,6 +103,23 @@ async def test_send_media_reads_the_answers_receipt_when_asked(media_server):
     assert (await wt.send_media(instance=inst, body=b"x")).receipt is None
 
 
+async def test_a_probe_posts_the_json_envelope_and_reads_its_receipt(media_server):
+    """Round 6: the probe that proves an announced address is an ordinary
+    JSON envelope on the inbox URL; the answer's receipt comes back."""
+    srv, wt, hits, status = media_server
+    status["answer"] = {"status": "ok", "web_receipt": {"suite": "s", "mac": "m"}}
+    inst = _instance(f"http://127.0.0.1:{srv.port}/federation/inbox/abc")
+    res = await wt.send_probe(instance=inst, envelope_dict={"msg_id": "m1"})
+    assert res.ok and res.status_code == 200
+    assert res.receipt == {"suite": "s", "mac": "m"}
+    assert [(path, orjson.loads(body)) for path, _ct, body in hits] == [
+        ("/federation/inbox/abc", {"msg_id": "m1"})
+    ]
+    status["code"] = 503
+    res = await wt.send_probe(instance=inst, envelope_dict={"msg_id": "m2"})
+    assert not res.ok and res.status_code == 503 and res.receipt is None
+
+
 async def test_an_answer_in_fragments_is_read_to_its_end(media_server):
     """Round-4 I4: ``read(n)`` returns what has ARRIVED — the receipt of an
     answer split over several network chunks is still read whole."""

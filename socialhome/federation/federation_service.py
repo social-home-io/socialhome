@@ -90,6 +90,7 @@ from ..domain.federation import (
     is_paired,
     pending_kind,
 )
+from ..domain.federation_capabilities import OURS as OUR_PROTO_VERSION
 from ..domain.federation_capabilities import FederationCapability
 from ..domain.federation_retention import (
     BEST_EFFORT,
@@ -265,21 +266,15 @@ def _digest_matches(expected: object, actual: str) -> bool:
     )
 
 
-def _unproven_answer(
-    answer: MediaPostResult, session_key: bytes, msg_id: str, *, proven: bool
-) -> bool:
-    """Whether an announced web address's *answer* fails to prove it is the
-    household's inbox: a 2xx without a valid ``web_receipt`` (I3), or a 4xx
-    other than 429 (round-4 M2 — what an endpoint that is no inbox answers).
-    Until the address has *proven* itself once, ANY answer but a valid
-    receipt fails (round-5 I1: a third party answering 429 / 5xx / nothing
-    must not be POSTed again on every backoff round). A proven address
-    answering 429, a 5xx or nothing is a busy or down inbox: backed off."""
+def _answer_disproves(answer: MediaPostResult, session_key: bytes, msg_id: str) -> bool:
+    """Whether a PROVEN web address's media *answer* no longer proves it is
+    the household's inbox: a 2xx without a valid ``web_receipt`` (I3), or a
+    4xx other than 429 (round-4 M2 — what an endpoint that is no inbox
+    answers). Media goes only to an address its probe proved (round 6), so
+    429, a 5xx or nothing is a busy or down inbox: backed off."""
     status = answer.status_code
     if answer.ok:
         return not check_web_receipt(session_key, msg_id, answer.receipt)
-    if not proven:
-        return True
     return status is not None and 400 <= status < 500 and status != 429
 
 
@@ -4012,6 +4007,13 @@ class FederationService:
                 instance.id,
                 min_version=FederationCapability.MIN_FOR_MEDIA_HTTPS,
             )
+            # Round 6: no media byte before the address proved the
+            # household — one small probe, shared by every chunk meanwhile.
+            and await self._web_addresses.ensure_proven(
+                instance.id,
+                announced,
+                lambda: self._probe_web_address(transport, instance, announced),
+            )
         ):
             result = await self._send_media_binary(
                 transport,
@@ -4183,6 +4185,51 @@ class FederationService:
             via="gfs_relay",
         )
 
+    async def _probe_web_address(
+        self,
+        transport: FederationTransport,
+        instance: RemoteInstance,
+        address: str,
+    ) -> bool | None:
+        """Whether *address* proves it is *instance*'s inbox (round 6): POST
+        it one ordinary sealed ``INSTANCE_CAPABILITIES_UPDATED`` envelope
+        (our version only: ~0.5 KiB, ~1.5 KiB on the wire) and require the JSON inbox's answer to
+        carry a valid ``web_receipt`` over its ``msg_id`` — which only the
+        household holding our pair key can make; ``None`` when nothing could
+        be sealed (nothing was sent, so the address is not judged). The
+        policy (single flight, timeout, refusals, caps) is
+        :meth:`~socialhome.federation.web_address.WebAddresses.ensure_proven`.
+
+        The receiver takes it as any capabilities announcement: it records
+        our version and raises ``PeerCapabilitiesAdvertised`` (a users
+        snapshot if changed, a channel catch-up where we host one of its
+        spaces) — at most 4 times an hour per household. (The session key
+        is unwrapped here for the receipt check; ``_seal_envelope`` unwraps
+        its own copy.)"""
+        try:
+            session_key = self._key_manager.decrypt(instance.key_self_to_remote)
+        except Exception:
+            log.warning(
+                "web address probe: failed to decrypt session key for %s",
+                instance.id,
+                exc_info=True,
+            )
+            return None
+        envelope = self._seal_envelope(
+            instance,
+            event_type=FederationEventType.INSTANCE_CAPABILITIES_UPDATED,
+            payload={"proto_version": OUR_PROTO_VERSION},
+            space_id=None,
+        )
+        if envelope is None:
+            return None
+        answer = await transport.send_web_probe(
+            instance=instance, envelope_dict=envelope, web_address=address
+        )
+        return answer.ok and check_web_receipt(
+            session_key, str(envelope["msg_id"]), answer.receipt
+        )
+
     async def _send_media_binary(
         self,
         transport: FederationTransport,
@@ -4231,19 +4278,15 @@ class FederationService:
                 payload_bytes=sealed,
                 web_address=web_address,
             )
-            if web_address is not None and _unproven_answer(
-                answer,
-                session_key,
-                str(header.get("msg_id", "")),
-                proven=self._web_addresses.proven(instance.id, web_address),
+            if web_address is not None and _answer_disproves(
+                answer, session_key, str(header.get("msg_id", ""))
             ):
                 # I3: a 2xx proves nothing — only the inbox holding our
                 # pair key answers with a receipt; a 4xx (round-4 M2: what
                 # most endpoints that are no inbox answer) proves nothing
-                # either, and an address that never proved itself is
-                # refused on ANY other answer (round-5 I1). Not the
-                # household's: never POSTed there again; the relay takes
-                # this chunk.
+                # either. The address proved itself before (round 6), so
+                # it changed hands: never POSTed there again; the relay
+                # takes this chunk.
                 log.warning(
                     "web address of %s answered without proving the "
                     "household — refused, its media takes the relay",
@@ -5681,14 +5724,24 @@ class FederationService:
         ctx = InboundContext(raw_body=raw_body, inbox_id=inbox_id)
         result = await pipeline.run(ctx)
 
-        # Early-response means a step (e.g. idempotency) short-circuited.
-        if ctx.early_response is not None:
-            return result
-
-        # Dispatch the validated event.
-        if ctx.event is not None:
+        # Early-response means a step (e.g. idempotency) short-circuited —
+        # always after the signature check and the decrypt (``drop``).
+        if ctx.early_response is None and ctx.event is not None:
+            # Dispatch the validated event.
             await self._dispatch_event(ctx.event)
 
+        if (
+            # Only once the payload opened under the pair key (the decrypt
+            # step builds ``ctx.event``) — whatever drops a step may add.
+            ctx.event is not None
+            and getattr(ctx.instance, "source", None) is InstanceSource.SPACE_SESSION
+        ):
+            # A household met through a GFS proves the web address it
+            # announced with one small envelope before any media goes
+            # there — the same receipt a media body gets, for every
+            # validated envelope whatever the gates after decrypt decided
+            # (a dropped one must answer like a dispatched one).
+            return {**result, **self._web_receipt_for(ctx)}
         return result
 
     async def validate_inbound_rtc(
@@ -5867,7 +5920,8 @@ class FederationService:
         except Exception:
             log.warning(
                 "web receipt for %s not made: session key unreadable",
-                ctx.instance.id,
+                getattr(ctx.instance, "from_instance", None)
+                or getattr(ctx.instance, "id", "?"),
                 exc_info=True,
             )
             return {}

@@ -1728,13 +1728,19 @@ address. The owner changed that for feature parity with paired households:
   and the socket factory refuses any non-public address at connect time
   (IP literals included); at most one same-host redirect; the inbox timeout
   and body cap; a household may move its address at most once a minute; at
-  most 1 024 kept. **The address must prove it is the household's:** the
-  inbox answers each binary body with a MAC over the envelope's id under
-  the pair's session key (`web_receipt`). An address that has not proven
-  itself yet is refused for that household on any other answer; a proven
-  one on a 2xx without it or a 4xx other than 429. Its media then takes
-  the relay — one POST that proved nothing per household per minute
-  (plus the few already in flight when it answers), so no household can aim another's media at a third party. Only
+  most 1 024 kept. **The address must prove it is the household's
+  before it gets any file:** the first contact is one small probe (~1.5 KiB on the wire, an
+  ordinary sealed envelope), and the inbox answers it — like each binary
+  body — with a MAC over the envelope's id under the pair's session key
+  (`web_receipt`). Only a valid receipt within 10 s proves the address;
+  anything else refuses its host for that household for an hour (at most 8
+  hosts, then every new address from it is refused — fail closed), and a
+  proven one is refused on a 2xx without a receipt or a 4xx other than
+  429. The holder caps probes too: one in flight per host, 60 an hour (4 for
+  any one household), and
+  none to a host that could not prove two households. Its media then takes
+  the relay — one ~1.5 KiB probe per host, never media, so no household can
+  aim another's media at a third party. Only
   port 443 or an unprivileged one (≥ 1024) is taken, with no query. A
   household on a LAN or `http://` address announces
   nothing (its answers take the relay). What the holder learns is the
