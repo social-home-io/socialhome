@@ -1,8 +1,12 @@
-"""A household's web address, announced to a household met through a GFS
-(owner 2026-11-28, decision C).
+"""A household's web address, announced to a household seated with it in a
+shared space (owner 2026-11-28, decision C; v_98 — however they met).
 
 Two households seated in a shared space through a GFS (``space_session``
-rows) hold no address for each other by default. For a direct file
+rows), or members that hold no row for each other at all (reached only
+over the mesh, v_98: the address is per request, ``<base>/<inbox>``, and
+the receipt is made under that request's reply key —
+:mod:`socialhome.federation.reply_keys`), hold no address for each other
+by default. For a direct file
 exchange (``services/space_media_direct``) the order is WebRTC → the other
 household's own web address → the GFS relay, so the READER announces its
 inbox address inside the sealed, signed request it sends the holder

@@ -4110,6 +4110,16 @@ envelope. Relays forward the envelope but never see its content —
 the inner payload is sealed end-to-end with a per-route ephemeral
 X25519+HKDF key that only the target can derive.
 
+**v_98.** Every leg to a target at v_98 names when its origin sealed it
+(`sealed.sent_at`, bound into the AEAD): the target refuses one more than
+±300 s off (a host hop sealed to the static key: the relay window) and
+takes each forward leg once (the durable replay cache), closing the replay
+window a relay had between its 60 s dedup and the 300 s ephemeral key. Two
+member households that hold no row for each other may also carry their
+routed envelopes over a **direct link** as a one-hop route `[origin,
+target]` — signalled with routed `FEDERATION_RTC_*` inners — judged on
+arrival exactly like a relayed one ([media.md](./media.md#direct-links-without-a-seat-v_98)).
+
 ### Discovery (one round per session, ~5 min cached)
 
 ```mermaid

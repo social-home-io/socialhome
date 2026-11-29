@@ -472,6 +472,40 @@ payload a deterministic oracle to confirm the guess with — which §25.8.21
 rules out. Authenticity is unaffected: the AEAD tag binds ciphertext to
 plaintext under a key the forger does not share with the target.
 
+**Routed `sent_at` (v_98, the replay fix).** Every routed leg (forward and
+reply) to a target at v_98 names when its origin sealed it:
+`sealed.sent_at`, unix seconds as one canonical decimal string, bound into
+the AEAD's associated data (`…|sent_at=<n>` after the route id, inner type,
+`ack` and body suite), so a relay can neither change nor strip it — the tag
+would fail. The target refuses one more than ±300 s off its clock (a host
+hop sealed to its static key-wrap key: the relay window, since its last leg
+may wait a day in a GFS queue), requires it on a direct link and on a
+static-key host hop from an origin at v_98, and claims each forward leg once
+in the durable §24.11 replay cache (`routed:<route_id>`, 25 h) after its
+gates passed. A target below v_98 gets none (its AAD would not match); an
+origin below v_98 sends none — the legacy window, bounded by the ephemeral
+key's 300 s, which closes as households upgrade.
+
+**Direct-answer reply key (`x25519-hkdf-sha256-v1`, v_98)**
+(`federation/reply_keys.py`). A direct file answer to a member household we
+hold no row for is the #1439 media frame under a key its request carried
+instead of a pair session key. The request (`SPACE_MEDIA_WANTED`, a routed
+inner — sealed, origin-signed) names `reply_key: {suite, pk, inbox}`: a
+fresh X25519 public key and a random 128-bit inbox id. The holder derives
+`HKDF-SHA256(X25519(holder_eph, pk), salt = inbox, info =
+"socialhome/direct-reply/v1")` (32 bytes) and uses it exactly as a session
+key: the envelope's `encrypted_payload` and the AES-256-GCM chunk
+(`aesgcm-256`, fresh 96-bit random nonce per seal), and the `web_receipt`
+MAC. The header stays the Ed25519-signed §24.11 envelope; three plaintext
+routing fields name the request (`reply_to`), the holder's ephemeral
+(`reply_eph_pk`) and its identity key (`identity_pk`, which must derive to
+`from_instance`). Each is unsigned and needs not be: a changed one selects
+another request or derives another key, so nothing opens. Receivers check
+the suite against `SUPPORTED_REPLY_KEY_SUITES` and raise
+`UnsupportedReplyKeySuite` for anything else — no default. Forward secrecy
+per request (both halves in memory, 15 min). PQ lever: a
+`x25519+mlkem768` sibling suite with the KEM ciphertext in the request.
+
 A target that cannot open a routed envelope (its private half died with
 a restart) answers with a `SPACE_ROUTE_STALE` nack whose `sig` is an
 Ed25519 signature by the target's **identity** key over

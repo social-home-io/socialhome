@@ -1796,3 +1796,17 @@ space, still never connects directly; non-member households on the mesh
 still see only `SPACE_ROUTED` ciphertext; people's locations still leave a
 household only under the per-pair switches (a direct link carries no
 location by itself).
+
+**Extended 2026-11-29 (owner-approved, v_98): however they met.**
+Households seated together in a shared space may connect directly — and
+both see each other's IP address — **however they met**: paired, through a
+GFS, or only over the mesh (members that hold no row for each other). The
+same gate (v_98 by the household's mesh claim, a live seat in a space a
+local person is seated in), the same caps (8 links, idle close) and the
+same web address rules apply. For a member reached only over the mesh
+nothing new is trusted: no row is made, its RTC signalling travels as
+ordinary sealed, origin-signed `SPACE_ROUTED` inners over the mesh, the
+link carries only one-hop `SPACE_ROUTED` envelopes judged exactly as a
+relay-delivered one, and a direct file answer is sealed under a key the
+request itself carried (per request, forward-secret). The relays in
+between still see only ciphertext; they never learn the address.
