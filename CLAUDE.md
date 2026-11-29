@@ -17,6 +17,19 @@ standard building blocks (e.g. Privacy Pass, HKDF, AES-GCM) over home-made
 ones, defer optional extras until they are shown to be needed, and say in the
 PR what you left out and why.
 
+**Topology below, application on top** (owner rule, 2026-11-29). Mesh and
+GFS are the two topologies: they decide how bytes get from one household to
+another (direct link, web address, mesh route, GFS channel / mailbox /
+relay). Features — posts, chat, files, sync, apps — sit on top and are
+written once against that layer: one send path, one frame shape, one
+receipt, one budget, one receiver. Only what genuinely differs per topology
+(e.g. which key seals a message, which carrier is the last resort) lives
+below the line, behind one interface. Never add a mesh-only or GFS-only twin
+of an application path — every twin doubles the cases to test and drifts.
+If reuse would make a design worse (weaker security, real cost), don't force
+it: ask the owner, and say in the PR why the topologies differ there.
+See [principles › One application layer over two topologies](docs/principles.md#one-application-layer-over-two-topologies).
+
 ### Delivery workflow
 
 For any **non-trivial change** (a feature, refactor, multi-file change, a
