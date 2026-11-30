@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import functools
 import hashlib
 import hmac
 import logging
@@ -25,11 +26,18 @@ import os
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import aiohttp
 import orjson as _orjson
@@ -605,6 +613,7 @@ class FederationService:
         "_stopping",
         "_sync_begin_admitted",
         "_sync_manager",
+        "_sync_stream_tasks",
         "_transport",
         "_typing_service",
         "_unpaired_at",
@@ -787,6 +796,10 @@ class FederationService:
         self._deferred_mesh_cap_logged: set[str] = set()
         #: Set by :meth:`stop`; no new deferred work is armed after it.
         self._stopping = False
+        #: The §25.6 streams this household serves (an initial / periodic
+        #: stream, a REQUEST_MORE slice): owned here, so :meth:`stop` ends
+        #: them before app cleanup closes the database they read (F8).
+        self._sync_stream_tasks: set[asyncio.Task[None]] = set()
         # Envelope crypto delegate (encrypt/decrypt/sign/verify). Keeps the
         # AES-256-GCM + Ed25519 surface unit-testable in isolation. When
         # the hybrid suite is configured the PQ signer is attached so
@@ -2287,6 +2300,19 @@ class FederationService:
                 previous,
             )
         return True
+
+    def _spawn_sync_stream(
+        self, stream: Callable[[], Coroutine[Any, Any, None]], *, name: str
+    ) -> None:
+        """Run one §25.6 stream we serve as a tracked task: it outlives the
+        handler that started it (a stream takes minutes), and :meth:`stop`
+        cancels and awaits it before the database closes. None starts once
+        stopping — the requester asks again after our restart."""
+        if self._stopping:
+            return
+        task: asyncio.Task[None] = asyncio.create_task(stream(), name=name)
+        self._sync_stream_tasks.add(task)
+        task.add_done_callback(self._sync_stream_tasks.discard)
 
     def _spawn_mesh_claim_answer(self, instance_id: str) -> None:
         """Answer *instance_id*'s claim in a tracked task: the answer is a
@@ -6045,12 +6071,15 @@ class FederationService:
         return None
 
     async def stop(self) -> None:
-        """Refuse new deferred sends, cancel pending ones, wait for them.
+        """Refuse new deferred sends and sync streams, cancel the pending
+        ones, close every sync session, and wait for them all.
 
         Idempotent. Like ``SpaceRoutedHandler.stop`` this is cancel-and-gather
         over ad-hoc, self-removing tasks — there is no loop to drain. App
         cleanup awaits it before the routed handler and the transport stop,
-        since a deferred send rides both.
+        since a deferred send rides both, and before the database closes,
+        which the §25.6 streams we serve and the chunk drains of the ones we
+        receive both use (F8).
         """
         self._stopping = True
         # An inbound event waiting for its second try gets it now.
@@ -6060,11 +6089,20 @@ class FederationService:
             for t in (
                 *self._deferred_mesh_tasks.values(),
                 *self._mesh_claim_answer_tasks,
+                # The §25.6 streams we serve read the database app cleanup
+                # closes right after (F8): ended here, mid-stream — the
+                # requester's next BEGIN re-streams what it missed.
+                *self._sync_stream_tasks,
             )
             if not t.done()
         ]
         for task in tasks:
             task.cancel()
+        if self._sync_manager is not None:
+            # Requester-side drains apply chunks to the database too: every
+            # sync session closes (its RTC handle with it, a clean EOF for
+            # the peer) and its drain is awaited with the rest (F8).
+            tasks.extend(self._sync_manager.close_all())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._deferred_mesh_queues.clear()
@@ -7000,6 +7038,16 @@ class FederationService:
             # The stream ended; the channel closing after this is its normal
             # end, not a cut (``_on_sync_stream_cut``).
             session.sentinel_landed = True
+        if await self._reached_over_mesh_only(event.from_instance):
+            # A relay-mode stream from a household reached only over the
+            # mesh: its sentinel is handled on a neighbour's DataChannel,
+            # and the route this may have to rediscover answers on that
+            # channel. What is left here is this send and the deferred
+            # close of our own session; the subscribers after this one
+            # only book the finished stream (the scheduler's slot, the
+            # status row) — nothing a later frame reads in order. So the
+            # turn is handed back (:mod:`.inbound_turn`).
+            yield_inbound_turn()
         try:
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
@@ -7025,7 +7073,8 @@ class FederationService:
         # task, which ``close_session`` cancels: defer the close to the next
         # loop iteration so this delivery returns first. The cancel lands at
         # the drain's next await — fine while later subscribers of this event
-        # don't await I/O (today only the scheduler's synchronous handler).
+        # do nothing that must finish in that task (the scheduler's slot
+        # bookkeeping; the status service records in a task of its own).
         asyncio.get_running_loop().call_soon(
             self._sync_manager.close_session, event.sync_id
         )
@@ -7038,7 +7087,8 @@ class FederationService:
         ``SPACE_SYNC_DIRECT_FAILED`` reply via the relay so the
         requester can fall back.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         payload = event.payload
         sync_id = payload.get("sync_id") or ""
@@ -7104,7 +7154,12 @@ class FederationService:
             # makes a requester retry into the rate limit forever. Route
             # every rejection (``not_a_member``, ``rate_limited``,
             # ``too_many_sessions``, ``node_capacity``) through the mesh
-            # fallback so it lands either way.
+            # fallback so it lands either way. It keeps the DataChannel
+            # turn (no ``yield_inbound_turn``): other handlers of
+            # SPACE_SYNC_BEGIN run after this one in the same dispatch, and
+            # a refusal (``rate_limited`` comes before the seat check) can
+            # be had by any household, which must not spend the channel's
+            # yield budget (Fable review).
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
                 event_type=decision.next_event,
@@ -7183,8 +7238,10 @@ class FederationService:
                     record.rtc.close()
                     record.rtc = None
                 if self._space_sync_service is not None:
-                    asyncio.create_task(
-                        self._space_sync_service.stream_initial(record),
+                    self._spawn_sync_stream(
+                        functools.partial(
+                            self._space_sync_service.stream_initial, record
+                        ),
                         name=f"space-sync-https-initial-{sync_id}",
                     )
             return
@@ -7214,8 +7271,8 @@ class FederationService:
                 if record.rtc is not None:
                     record.rtc.close()
                     record.rtc = None
-                asyncio.create_task(
-                    self._space_sync_service.stream_initial(record),
+                self._spawn_sync_stream(
+                    functools.partial(self._space_sync_service.stream_initial, record),
                     name=f"space-sync-quiet-{sync_id}",
                 )
                 return
@@ -7249,7 +7306,8 @@ class FederationService:
         fix the channel-open watcher set a local ``_ready`` event that
         nothing waited on — the happy path produced no useful state.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         payload = event.payload
         sync_id = payload.get("sync_id") or ""
@@ -7338,6 +7396,11 @@ class FederationService:
             payload={"sync_id": sync_id, "sdp_answer": sdp_answer},
             space_id=space_id,
         )
+        if self._stopping:
+            # stop() ran while this handler waited (it closed every session
+            # then): this one would be owned by nobody (F8).
+            self._sync_manager.close_session(sync_id)
+            return
         record = self._sync_manager.get_session(sync_id)
         if record is not None and record.rtc is not None:
             record.rtc_watcher = asyncio.create_task(
@@ -7478,7 +7541,8 @@ class FederationService:
         it was asked for: bounded and growing (the scheduler's
         ``DEFERRED_SYNC_RETRY_S`` × attempt, at most
         ``MAX_DEFERRED_SYNC_RETRIES`` until the space completes)."""
-        if record.sentinel_landed or self._sync_manager is None:
+        if record.sentinel_landed or self._sync_manager is None or self._stopping:
+            # Stopping: stop() closes the session; nothing is asked again.
             return
         if self._sync_manager.get_session(record.sync_id) is not record:
             # Closed already (reaped, ended) — not this drain's to report.
@@ -7564,10 +7628,22 @@ class FederationService:
         # requester recorded at begin_session time.
         if session.requester_instance_id != event.from_instance:
             return
-        asyncio.create_task(
-            self._space_sync_service.stream_initial(session),
+        self._spawn_sync_stream(
+            functools.partial(self._space_sync_service.stream_initial, session),
             name=f"space-sync-initial-{sync_id}",
         )
+
+    async def _reached_over_mesh_only(self, instance_id: str) -> bool:
+        """``True`` when we hold no row for *instance_id* — a send to it
+        rides the mesh and may rediscover a route, so a DataChannel handler
+        about to make it hands its turn back (:mod:`.inbound_turn`). A
+        failed read answers ``False``: the handler keeps its turn and its
+        send still goes out."""
+        try:
+            return not await self._holds_row(instance_id)
+        except Exception:
+            log.warning("reading the row of %s failed", instance_id, exc_info=True)
+            return False
 
     async def _session_peer_hears_refusal(
         self, instance_id: str, space_id: str, payload: dict | None
@@ -7605,7 +7681,8 @@ class FederationService:
         and a bounced BEGIN here would land back at the requester
         as a federation event they don't expect.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         sync_id = event.payload.get("sync_id") or ""
         if not sync_id:
@@ -7631,24 +7708,31 @@ class FederationService:
             session is not None or event.payload.get("reason") not in _BEGIN_REFUSALS
         ):
             return
-        if session is not None:
-            if session.provider_instance_id == self._own_instance_id:
-                # Provider-side cleanup only — close the session, drop
-                # the RTC handle. The requester will mint a fresh BEGIN
-                # against us with ``prefer_direct=False``.
-                self._sync_manager.close_session(sync_id)
-                return
-        elif event.payload.get("reason") in _BEGIN_REFUSALS:
+        if session is not None and (
+            session.provider_instance_id == self._own_instance_id
+        ):
+            # Provider-side cleanup only — close the session, drop
+            # the RTC handle. The requester will mint a fresh BEGIN
+            # against us with ``prefer_direct=False``.
+            self._sync_manager.close_session(sync_id)
+            return
+        if event.payload.get("reason") in _BEGIN_REFUSALS:
             # The provider refused a BEGIN we sent (S-6 / S-8: it caps
-            # concurrent syncs per household, and BEGINs per hour). No session was ever
-            # made, so there is nothing to relay — the sync is simply owed.
-            # A household that restarts and asks one host for more spaces
-            # than the cap used to lose the rest until the 30-minute tick.
+            # concurrent syncs per household, and BEGINs per hour). No
+            # session was made there, so there is nothing to relay — the
+            # sync is simply owed. A household that restarts and asks one
+            # host for more spaces than the cap used to lose the rest until
+            # the 30-minute tick. A mesh requester holds a receive session
+            # registered before its BEGIN went out: it is closed here too —
+            # a relay retry would only be refused again at once, with no
+            # back-off, for as long as the host stays full.
             request = self._sync_manager.pending_sync_request(sync_id)
             if (
                 request is not None
                 and request.provider_instance_id == event.from_instance
             ):
+                if session is not None:
+                    self._sync_manager.close_session(sync_id)
                 self._sync_manager.forget_sync_request(sync_id)
                 log.info(
                     "space sync %s from %s deferred (%s) — asking again",
@@ -7674,6 +7758,12 @@ class FederationService:
             # needs most: a mesh-only requester has no row for its provider,
             # so a plain ``send_event`` here is an un-queued drop. The
             # fallback short-circuits to ``send_event`` for a CONFIRMED peer.
+            if await self._reached_over_mesh_only(event.from_instance):
+                # ``trigger_relay_sync`` moved the session to relay mode
+                # already; the BEGIN is all that is left, so the DataChannel
+                # turn is handed back before the send may rediscover a
+                # route answered on that channel (:mod:`.inbound_turn`).
+                yield_inbound_turn()
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
                 event_type=decision.next_event,
@@ -7863,8 +7953,10 @@ class FederationService:
                 getattr(session, "requester_instance_id", ""),
             )
             return
-        asyncio.create_task(
-            self._space_sync_service.stream_request_more(session, cleaned),
+        self._spawn_sync_stream(
+            functools.partial(
+                self._space_sync_service.stream_request_more, session, cleaned
+            ),
             name=f"space-sync-more-{sync_id}",
         )
 

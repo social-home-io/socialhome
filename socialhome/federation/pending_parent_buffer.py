@@ -4,6 +4,10 @@ A poll waits the same way: its definition (``SPACE_POLL_CREATED``) for its
 post, and a vote or a close for the poll itself (:data:`PARENT_POLL`,
 released on :class:`~socialhome.domain.events.PollCreated`) — a vote from
 one household routinely reaches a third before the author's definition.
+A gallery item waits for its album (:data:`PARENT_ALBUM`, released on
+:class:`~socialhome.domain.events.GalleryAlbumCreated`) — an album made while
+a member household was offline sits in the sender's outbox while the item
+uploaded into it right after reaches that household first.
 
 A comment, a reaction, an edit or a delete names the row it hangs off — the
 post, or for a reply the parent comment. With several delivery paths per
@@ -56,6 +60,7 @@ from typing import TYPE_CHECKING
 
 from ..domain.events import (
     CommentAdded,
+    GalleryAlbumCreated,
     PollCreated,
     SpaceCommentSynced,
     SpacePostCreated,
@@ -73,7 +78,9 @@ PARENT_POST = "post"
 PARENT_COMMENT = "comment"
 #: The reply poll of a post, keyed by the post's id.
 PARENT_POLL = "poll"
-_PARENT_KINDS = (PARENT_POST, PARENT_COMMENT, PARENT_POLL)
+#: The space gallery album a gallery item is uploaded into.
+PARENT_ALBUM = "album"
+_PARENT_KINDS = (PARENT_POST, PARENT_COMMENT, PARENT_POLL, PARENT_ALBUM)
 
 #: Defaults — long enough for a host coming back online to hear the post
 #: over another path, small against a flood.
@@ -161,6 +168,7 @@ class PendingParentBuffer:
         bus.subscribe(CommentAdded, self._on_comment_added)
         bus.subscribe(SpaceCommentSynced, self._on_comment_synced)
         bus.subscribe(PollCreated, self._on_poll_created)
+        bus.subscribe(GalleryAlbumCreated, self._on_album_created)
 
     def hold(
         self,
@@ -254,6 +262,12 @@ class PendingParentBuffer:
         if event.space_id:
             await self.release(
                 space_id=event.space_id, kind=PARENT_POLL, parent_id=event.post_id
+            )
+
+    async def _on_album_created(self, event: GalleryAlbumCreated) -> None:
+        if event.space_id:
+            await self.release(
+                space_id=event.space_id, kind=PARENT_ALBUM, parent_id=event.album_id
             )
 
     async def _on_comment_synced(self, event: SpaceCommentSynced) -> None:

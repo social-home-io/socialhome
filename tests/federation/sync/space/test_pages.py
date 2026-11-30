@@ -2271,3 +2271,15 @@ async def test_a_signer_matched_by_its_hosts_listing_records_the_verdict():
     assert pos is not None and pos.match is True
     assert t.env.held().root in t.env.svc._matched.get(SPACE, set())
     assert await t.env.svc._subject(t.env.spaces.space) is None
+
+
+async def test_a_closed_service_starts_no_background_work():
+    """F8 review: app cleanup closes the page service right before the
+    database. A stream end or an inbound event after that must start no
+    seal, compare or catch-up — nobody would own it."""
+    env = _Env()
+    await env.svc.close()
+    env.svc.seal_soon(SPACE)
+    env.svc.compare_soon(SPACE)
+    env.svc.host_silent(SPACE)
+    assert env.svc._tasks == set()

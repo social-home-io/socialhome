@@ -180,7 +180,15 @@ safely.
 `SPACE_GALLERY_ITEM_UPDATED` (v_79), `SPACE_GALLERY_ITEM_DELETED`. An item names its album by id, and a
 receiver files it only into an album it already holds **for that space**
 (`AbstractGalleryRepo.create_item_in_space`) — so the album has to arrive
-first. Until v_33 albums reached another household only in the §25.6
+first. An item that overtakes its album (the album's create still in the
+sender's outbox for a household that was offline) is **held**, not
+dropped: in the same parent-wait buffer as comments and polls
+(`PendingParentBuffer`, kind `album` — in memory, bounded per sender and
+overall, 10 min; nothing is stored or fetched while it waits), then
+replayed through the §24.11 gates and the handler once the album lands
+(live, or created by a §25.6 stream). An
+album held here for another space, or deleted here, is a refusal, never a
+wait. Until v_33 albums reached another household only in the §25.6
 initial sync: an album created after the other households joined existed
 on its creator's household alone, and every item uploaded into it was
 refused everywhere else (the picture bytes arrived over the media outbox,
@@ -4189,11 +4197,17 @@ mesh. ROUTE_FOUND responses ride back along the cached caller chain
 A household handles a peer's DataChannel frames one at a time, in order —
 over a DataChannel that is the only ordering a sender gets. A ROUTE_FOUND
 often comes back on the same channel as the frame whose handler asked for
-the route, so a handler that waits for it would wait behind itself. The one
-handler that does this today — the RTC ANSWER (or other link signal) to a
-member reached only over the mesh (v_98, `send_link_signal`) — hands the
-channel's turn back before that send (`federation/inbound_turn.py`): the
-receive loop reads on while the send finishes as its own task. Every other
+the route, so a handler that waits for it would wait behind itself. The
+handlers that do this — each audited so that nothing after the send depends
+on the frames behind it — hand the channel's turn back before that send
+(`federation/inbound_turn.py`), only toward a household reached over the
+mesh (no row): the RTC ANSWER (or other link signal) to a member reached
+only over the mesh (v_98, `send_link_signal`), and the §25.6 sync replies
+to such a household — the `SPACE_SYNC_COMPLETE` after a stream's sentinel
+and the relay BEGIN after `SPACE_SYNC_DIRECT_FAILED`. The refusal of a
+BEGIN keeps its turn: other handlers of that event run after it, and any
+household can provoke a refusal. The receive loop
+reads on while the send finishes as its own task. Every other
 handler keeps its turn to the end. At most four handlers per channel run on
 like this; past that the next one keeps its turn (and its discovery may
 time out, as before). Nothing changes on the wire.

@@ -6890,8 +6890,6 @@ def create_app(config: Config | None = None) -> web.Application:
         # deletes) are published off the author's lock; send them while
         # the federation client and the database are still up.
         await app[K.highlight_service_key].stop()
-        # Background sync-page seals and root checks (they read the DB).
-        await app[K.sync_page_service_key].close()
         # Fresh-connect roster snapshots still being sent.
         await app[K.users_sync_outbound_key].drain()
         # Upload batches still open become their "new photos" rows first.
@@ -7045,6 +7043,12 @@ def create_app(config: Config | None = None) -> web.Application:
         sync_sched = app.get(K.space_sync_scheduler_key)
         if sync_sched is not None:
             await sync_sched.stop()
+        # Background sync-page seals, root checks and member fetches (they
+        # read the DB and send over the federation stack): ended while both
+        # are up, before the federation service stops. Closed, the service
+        # starts nothing more — a stream end or an inbound event after this
+        # is a no-op there.
+        await app[K.sync_page_service_key].close()
         # v_46 echo-triggered rotations / re-sends: drained (bounded) while
         # the database is still up.
         if space_authority_rotation is not None:

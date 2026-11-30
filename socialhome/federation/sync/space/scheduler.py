@@ -971,9 +971,21 @@ class SpaceSyncScheduler:
                     self._host_contact.heard(event.space_id)
             except Exception:  # pragma: no cover — defensive
                 log.exception("noting the host's deferral failed")
+        key = (event.space_id, event.provider_instance_id)
+        if (
+            event.reason != "interrupted"
+            and event.sync_mode != "incremental"
+            and key in self._mesh_catchup_attempts
+        ):
+            # A full mesh catch-up BEGIN the host refused was never served:
+            # it does not count against MAX_MESH_CATCHUP_ATTEMPTS. (An
+            # incremental BEGIN never counted, so its refusal takes nothing
+            # back.)
+            self._mesh_catchup_attempts[key] = max(
+                0, self._mesh_catchup_attempts[key] - 1
+            )
         if event.reason == "rate_limited":
             return
-        key = (event.space_id, event.provider_instance_id)
         attempts = self._deferred_attempts.get(key, 0)
         if attempts >= MAX_DEFERRED_SYNC_RETRIES:
             log.warning(
@@ -1006,6 +1018,29 @@ class SpaceSyncScheduler:
             return  # stopped while waiting
         except TimeoutError:
             pass
+        if not await self._federation.is_confirmed_peer(provider):
+            # Not a confirmed peer: ``enqueue_sync_for_space`` drops a
+            # household it holds no paired row for (Fable review I4). Every
+            # member is equal — a host reached over the mesh is asked again
+            # the same way, over the mesh, with the same back-off — but only
+            # while it still serves a space we still hold a seat in.
+            space = await self._space_repo.get(space_id)
+            if space is None:
+                return
+            if space_id not in {
+                s.id for s in await self._list_joined_remote_spaces()
+            } or provider not in await self._mesh_targets(space):
+                return
+            if sync_mode == "incremental":
+                await self._mesh_incremental(
+                    space,
+                    provider,
+                    periodic=True,
+                    done=(space_id, provider) in self._mesh_catchup_done,
+                )
+            else:
+                await self._begin_mesh_catchup(space, provider)
+            return
         await self.enqueue_sync_for_space(
             space_id=space_id,
             peer_instance_id=provider,
@@ -1643,35 +1678,42 @@ class SpaceSyncScheduler:
             # attempt does. Counted before the send so a shipped-but-doomed
             # stream keeps the retry loop alive.
             pending += 1
-            self._note_host_asked(space.id, host)
-            try:
-                dir_seq = await self._directory_echo_for(space.id, host)
-                shipped = await self._federation.begin_mesh_catchup_sync(
-                    space_id=space.id,
-                    host_instance_id=host,
-                    # The authority echo is the owner's business alone.
-                    extra_payload=(
-                        await self._echo_for(space.id, host)
-                        if host == space.owner_instance_id
-                        else None
-                    ),
-                    dir_seq=dir_seq,
-                    roster_digest=await self._roster_digest_for(space.id, host),
-                    **await self._mesh_page_fields(space.id, host),
-                )
-            except Exception:  # pragma: no cover — begin_* is fail-soft
-                log.exception(
-                    "mesh catch-up BEGIN failed: space=%s host=%s",
-                    space.id,
-                    host,
-                )
-                shipped = False
-            if shipped:
-                # Only a BEGIN the host actually received counts against the
-                # cap — a ``no_route`` never reached the host, so it never
-                # touched the host's 5/h budget either.
-                self._mesh_catchup_attempts[key] = attempts + 1
+            await self._begin_mesh_catchup(space, host)
         return pending
+
+    async def _begin_mesh_catchup(self, space: Space, host: str) -> bool:
+        """One full catch-up BEGIN to the mesh-only *host* of *space*
+        (:meth:`_tick_mesh_catchup`, a deferred retry). ``True`` when it
+        shipped — only such a BEGIN counts against the attempt cap: a
+        ``no_route`` never reached the host, so it never touched the host's
+        5/h budget either."""
+        self._note_host_asked(space.id, host)
+        try:
+            dir_seq = await self._directory_echo_for(space.id, host)
+            shipped = await self._federation.begin_mesh_catchup_sync(
+                space_id=space.id,
+                host_instance_id=host,
+                # The authority echo is the owner's business alone.
+                extra_payload=(
+                    await self._echo_for(space.id, host)
+                    if host == space.owner_instance_id
+                    else None
+                ),
+                dir_seq=dir_seq,
+                roster_digest=await self._roster_digest_for(space.id, host),
+                **await self._mesh_page_fields(space.id, host),
+            )
+        except Exception:  # pragma: no cover — begin_* is fail-soft
+            log.exception(
+                "mesh catch-up BEGIN failed: space=%s host=%s", space.id, host
+            )
+            shipped = False
+        if shipped:
+            key = (space.id, host)
+            self._mesh_catchup_attempts[key] = (
+                self._mesh_catchup_attempts.get(key, 0) + 1
+            )
+        return bool(shipped)
 
     async def _mesh_incremental(
         self,

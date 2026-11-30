@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1376,3 +1377,29 @@ async def test_a_malformed_sync_id_is_refused(sync_id):
         provider_instance_id="me",
     )
     assert not decision.accepted and decision.reason == "malformed_sync_id"
+
+
+async def test_close_all_closes_every_session_and_hands_back_its_drains():
+    """F8 review: shutdown closes every sync session — the requester's
+    chunk drain (``rtc_watcher``) is cancelled and returned to be awaited
+    before the database it writes to closes."""
+    mgr = SyncSessionManager(_FakeFedRepo())
+    mgr.register_requester_https_session(
+        sync_id="r1",
+        space_id="sp",
+        requester_instance_id="us",
+        provider_instance_id="host",
+    )
+    mgr.register_requester_https_session(
+        sync_id="r2",
+        space_id="sp2",
+        requester_instance_id="us",
+        provider_instance_id="host",
+    )
+    drain = asyncio.create_task(asyncio.Event().wait())
+    mgr.get_session("r1").rtc_watcher = drain
+    watchers = mgr.close_all()
+    assert watchers == [drain]
+    await asyncio.gather(*watchers, return_exceptions=True)
+    assert drain.cancelled()
+    assert mgr.active_session_count() == 0

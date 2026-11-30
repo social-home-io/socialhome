@@ -12,6 +12,7 @@ was lost every time d's cached route ran through a stopped household).
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import time
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 import orjson
 import pytest
 
+from socialhome.domain.events import SpaceSyncComplete
 from socialhome.domain.federation import (
     DeliveryResult,
     FederationEvent,
@@ -345,3 +347,261 @@ async def test_a_link_signal_yields_the_turn_only_over_the_mesh(holds_row, yield
     finally:
         inbound_turn.release_turn(token)
     assert turn.is_set() is yields
+
+
+# ─── The §25.6 sync replies a mesh-only household gets (follow-up of F1) ───
+#
+# Each handler below answers a household it holds no row for through
+# ``send_with_mesh_fallback`` — which may have to discover a route whose
+# SPACE_ROUTE_FOUND comes back on the very channel the handler holds.
+
+
+async def _reply_reaches_c(fed_for, handle) -> None:
+    """Run ``handle(fed, c)`` as the handler of a frame on b's DataChannel
+    into d, where ``fed_for(mesh_send, c)`` builds the service ``self``
+    whose mesh send discovers a route d → c. Asserts the discovery saw its
+    ROUTE_FOUND (read from that same channel) rather than timing out."""
+    nodes = _build_mesh(
+        {"d": ["b"], "b": ["d", "c"], "c": ["b"]},
+        discovery_timeout_s=2.0,
+    )
+    d, b, c = nodes["d"], nodes["b"], nodes["c"]
+    channel: asyncio.Queue = asyncio.Queue()
+    events: dict[str, FederationEvent] = {}
+    routes: list = []
+    sent: list[tuple[str, FederationEventType]] = []
+
+    async def _onto_channel(ev: FederationEvent) -> None:
+        events[ev.msg_id] = ev
+        await channel.put({"kind": "route_found", "msg_id": ev.msg_id})
+
+    b.fed.peers[d.instance_id] = SimpleNamespace(
+        service=SimpleNamespace(
+            _on_find_route=d.service._on_find_route,
+            _on_route_found=_onto_channel,
+        )
+    )
+
+    async def _mesh_send(**kwargs) -> DeliveryResult:
+        routes.append(await d.service.discover_route(kwargs["to_instance_id"]))
+        sent.append((kwargs["to_instance_id"], kwargs["event_type"]))
+        return DeliveryResult(instance_id=kwargs["to_instance_id"], ok=True)
+
+    fed = fed_for(_mesh_send, c.instance_id)
+
+    async def _handler(from_instance: str, raw: bytes) -> None:
+        frame = orjson.loads(raw)
+        if frame["kind"] == "go":
+            await handle(fed, c.instance_id)
+        else:
+            await d.service._on_route_found(events[frame["msg_id"]])
+
+    t = _transport(d.instance_id, _handler)
+    reader = asyncio.create_task(_read(channel, t._inbound_factory(b.instance_id)))
+    try:
+        await channel.put({"kind": "go"})
+        async with asyncio.timeout(5):
+            while not routes:
+                await asyncio.sleep(0.01)
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        await t.close_all()
+    assert routes[0] is not None, "the discovery timed out behind its own reply"
+    assert routes[0][0] == [d.instance_id, b.instance_id, c.instance_id]
+    assert sent and sent[0][0] == c.instance_id
+
+
+def _sync_fed(mesh_send, *, sync_manager, own: str = "d-self") -> SimpleNamespace:
+    """What the §25.6 sync handlers read of their ``self``: a household
+    that holds no row for the other party (reached only over the mesh)."""
+
+    async def _no(*_a, **_kw) -> bool:
+        return False
+
+    fed = SimpleNamespace(
+        _sync_manager=sync_manager,
+        _own_instance_id=own,
+        _stopping=False,
+        _ice_servers=[],
+        _holds_row=_no,
+        is_space_session_peer=_no,
+        peer_supports=_no,
+        send_with_mesh_fallback=mesh_send,
+    )
+    fed._reached_over_mesh_only = functools.partial(
+        FederationService._reached_over_mesh_only, fed
+    )
+    return fed
+
+
+def _event(event_type: FederationEventType, frm: str, payload: dict) -> FederationEvent:
+    return FederationEvent(
+        msg_id="m-1",
+        event_type=event_type,
+        from_instance=frm,
+        to_instance="d-self",
+        timestamp="2026-11-30T00:00:00+00:00",
+        payload=payload,
+        space_id="sp-1",
+    )
+
+
+async def test_a_sync_complete_waiting_on_route_discovery_does_not_block_its_reply():
+    """The sentinel of a relay-mode stream from a mesh-only host lands; our
+    SPACE_SYNC_COMPLETE to it needs a fresh route (a hop went down). Without
+    the hand-back the discovery timed out behind its own reply and the
+    provider's session slot stayed taken until its stale reaper."""
+    session = SimpleNamespace(provider_instance_id="", sentinel_landed=False)
+
+    def _fed(mesh_send, c_id):
+        session.provider_instance_id = c_id
+        mgr = SimpleNamespace(
+            get_session=lambda _sid: session, close_session=lambda _sid: None
+        )
+        return _sync_fed(mesh_send, sync_manager=mgr)
+
+    async def _handle(fed, c_id):
+        await FederationService._on_space_sync_landed(
+            fed,  # type: ignore[arg-type]
+            SpaceSyncComplete(
+                space_id="sp-1", from_instance=c_id, sync_id="sy-1", clean=True
+            ),
+        )
+
+    await _reply_reaches_c(_fed, _handle)
+    assert session.sentinel_landed  # set before the turn was handed back
+
+
+async def test_a_relay_begin_after_direct_failed_does_not_block_on_route_discovery():
+    """Our direct sync with a mesh-only provider failed; the relay BEGIN we
+    re-issue (``trigger_relay_sync``) needs a fresh route to it."""
+    triggered: list[str] = []
+    decision = SimpleNamespace(
+        next_event=FederationEventType.SPACE_SYNC_BEGIN,
+        next_payload={"sync_id": "sy-1", "prefer_direct": False},
+    )
+
+    async def _trigger(sync_id):
+        triggered.append(sync_id)
+        return decision
+
+    def _fed(mesh_send, c_id):
+        session = SimpleNamespace(
+            requester_instance_id="d-self", provider_instance_id=c_id
+        )
+        mgr = SimpleNamespace(
+            get_session=lambda _sid: session, trigger_relay_sync=_trigger
+        )
+        return _sync_fed(mesh_send, sync_manager=mgr)
+
+    async def _handle(fed, c_id):
+        await FederationService._handle_space_sync_direct_failed(
+            fed,  # type: ignore[arg-type]
+            _event(
+                FederationEventType.SPACE_SYNC_DIRECT_FAILED,
+                c_id,
+                {"sync_id": "sy-1", "reason": "ice_timeout"},
+            ),
+        )
+
+    await _reply_reaches_c(_fed, _handle)
+    assert triggered == ["sy-1"]  # the relay state moved before the yield
+
+
+def _sync_handler_calls():
+    """Each audited sync site: (its fed ``sync_manager``, the call)."""
+    session = SimpleNamespace(
+        provider_instance_id="c-peer",
+        requester_instance_id="d-self",
+        sentinel_landed=False,
+    )
+
+    async def _refuse(**_kw):
+        return SimpleNamespace(
+            accepted=False,
+            next_event=FederationEventType.SPACE_SYNC_DIRECT_FAILED,
+            next_payload={"reason": "rate_limited"},
+        )
+
+    async def _relay(_sid):
+        return SimpleNamespace(
+            next_event=FederationEventType.SPACE_SYNC_BEGIN, next_payload={}
+        )
+
+    mgr = SimpleNamespace(
+        get_session=lambda _sid: session,
+        close_session=lambda _sid: None,
+        begin_session=_refuse,
+        trigger_relay_sync=_relay,
+    )
+    landed = SpaceSyncComplete(
+        space_id="sp-1", from_instance="c-peer", sync_id="sy-1", clean=True
+    )
+    begin = _event(FederationEventType.SPACE_SYNC_BEGIN, "c-peer", {"sync_id": "sy-1"})
+    failed = _event(
+        FederationEventType.SPACE_SYNC_DIRECT_FAILED,
+        "c-peer",
+        {"sync_id": "sy-1", "reason": "ice_timeout"},
+    )
+    return mgr, [
+        lambda fed: FederationService._on_space_sync_landed(fed, landed),
+        lambda fed: FederationService._handle_space_sync_begin(fed, begin),
+        lambda fed: FederationService._handle_space_sync_direct_failed(fed, failed),
+    ]
+
+
+@pytest.mark.parametrize("site", [0, 1, 2])
+@pytest.mark.parametrize(("holds_row", "yields"), [(False, True), (True, False)])
+async def test_sync_replies_yield_only_toward_a_mesh_only_household(
+    site, holds_row, yields
+):
+    """A household we hold a row for is answered directly (no discovery):
+    its handler keeps the channel's order. Only a mesh-only one yields —
+    and never the refusal of a BEGIN (site 1): more handlers of that event
+    run after it, and any household can provoke a refusal (Fable review)."""
+    mgr, calls = _sync_handler_calls()
+
+    async def _send(**kwargs) -> DeliveryResult:
+        return DeliveryResult(instance_id=kwargs["to_instance_id"], ok=True)
+
+    fed = _sync_fed(_send, sync_manager=mgr)
+
+    async def _holds(_iid: str) -> bool:
+        return holds_row
+
+    fed._holds_row = _holds
+    turn = asyncio.Event()
+    token = inbound_turn.hold_turn(turn)
+    try:
+        await calls[site](fed)
+    finally:
+        inbound_turn.release_turn(token)
+    assert turn.is_set() is (yields and site != 1)
+
+
+async def test_a_failed_row_read_keeps_the_turn_and_still_sends():
+    """Review M1/M7: reading the row raises — the handler keeps its turn
+    (no yield on a guess) and its reply still goes out."""
+    mgr, calls = _sync_handler_calls()
+    sent: list[str] = []
+
+    async def _send(**kwargs) -> DeliveryResult:
+        sent.append(kwargs["to_instance_id"])
+        return DeliveryResult(instance_id=kwargs["to_instance_id"], ok=True)
+
+    fed = _sync_fed(_send, sync_manager=mgr)
+
+    async def _boom(_iid: str) -> bool:
+        raise RuntimeError("db gone")
+
+    fed._holds_row = _boom
+    for site in (0, 2):
+        turn = asyncio.Event()
+        token = inbound_turn.hold_turn(turn)
+        try:
+            await calls[site](fed)
+        finally:
+            inbound_turn.release_turn(token)
+        assert not turn.is_set()
+    assert sent == ["c-peer", "c-peer"]
