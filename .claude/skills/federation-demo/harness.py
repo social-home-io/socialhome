@@ -7893,10 +7893,15 @@ def cmd_gfs_member_mesh() -> None:
             )
         print("  host a offline; e created an event and paired d shows it ✓")
 
-        # 3c. v_91 — that event went up ONCE for both mailboxes: one multi
-        #     frame queued for 2 of 2 mailboxes (a's waits, d's drained).
+        # 3c. v_91 — each envelope of that create went up ONCE for both
+        #     mailboxes: one multi frame queued for 2 of 2 mailboxes (a's
+        #     waits, d's drained). The create sends the event and — since
+        #     the creator's own "going" federates (PR #1451) — that RSVP:
+        #     one or two envelopes, never one upload per mailbox.
         multi = _gfs_log_lines_matching("multi frame queued for", offset=multi_off)
-        if len(multi) != 1 or "for 2 of 2 mailboxes" not in multi[0]:
+        if not 1 <= len(multi) <= 2 or not all(
+            "for 2 of 2 mailboxes" in line for line in multi
+        ):
             raise SystemExit(
                 f"{step}: e's event did not go up as ONE multi-recipient "
                 f"upload for both mailboxes (GFS lines: {multi!r})"
@@ -10169,6 +10174,16 @@ def _mesh_picture(
         body={"name": f"{what} album", "description": "direct exchange"},
     )
     album_id = _must(f"{what}: {host} creates an album", s, album, ok=(201,))["id"]
+    # The album first: a reader that just restarted may get the album's
+    # create from an outbox retry AFTER the item's, and refuses an item of
+    # an album it does not hold (federation demo run 3, 2026-11-30).
+    _poll(
+        f"{what}: {reader} to hold {host}'s album",
+        lambda: bool(
+            _rows(reader, "SELECT 1 FROM gallery_albums WHERE id=?", (album_id,))
+        ),
+        timeout=120.0,
+    )
     buf = BytesIO()
     Image.new("RGB", (40, 40), color=(200, 120, 30)).save(buf, format="PNG")
     boundary = "----sh-demo-mesh-direct"
@@ -10195,11 +10210,28 @@ def _mesh_picture(
     filename = str(item["url"]).rsplit("/", 1)[-1].split("?", 1)[0]
     name = _received_name(space_id, info, filename)
     path = _instance_dir(reader) / "media" / name
+
+    # The file AND the item that shows it: a reader asks for a lost file
+    # only when a live item of the space shows it. An item that overtook its
+    # album (the album's create still in an outbox — a reader that just
+    # restarted) is refused and comes back with the next sync, so wait for
+    # the row, not the bytes alone.
+    def held() -> bool:
+        return path.is_file() and bool(
+            _rows(
+                reader,
+                "SELECT 1 FROM gallery_items WHERE id=? AND deleted_at IS NULL",
+                (item["id"],),
+            )
+        )
+
     deadline = time.monotonic() + 120.0
-    while time.monotonic() < deadline and not path.is_file():
+    while time.monotonic() < deadline and not held():
         time.sleep(1.0)
-    if not path.is_file():
-        raise SystemExit(f"{what}: {reader} never got {host}'s picture {name}")
+    if not held():
+        raise SystemExit(
+            f"{what}: {reader} never got {host}'s picture {name} and its item"
+        )
     return name, path.read_bytes()
 
 
@@ -10598,7 +10630,9 @@ def cmd_mesh_direct() -> None:
                 )
                 lines = [
                     ln
-                    for ln in _log_lines_matching(label, "", offset=c_off if label == "c" else 0)
+                    for ln in _log_lines_matching(
+                        label, "", offset=c_off if label == "c" else 0
+                    )
                     if any(n in ln for n in needles)
                 ]
                 print(f"  --- {label} ({len(lines)} lines) ---")
@@ -29134,11 +29168,935 @@ def _check_gfs_admin_seed(state: dict, failures: list[str]) -> None:
                 )
 
 
+# ─── Coverage steps: edits, deletes, refusals and scope (2026-11-30) ────────
+
+
+def _until_all(step: str, what: str, labels, check, *, timeout: float = 60.0):
+    """Poll until ``check(label)`` holds for every label; on timeout name the
+    households still missing it."""
+    missing = list(labels)
+
+    def done() -> bool:
+        nonlocal missing
+        missing = [lb for lb in missing if not check(lb)]
+        return not missing
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if done():
+            return
+        time.sleep(1.0)
+    if not done():
+        raise SystemExit(f"{step}: timed out waiting for {what} on {missing}")
+
+
+def _refused(step: str, what: str, status: int, body: Any, want=(403,)) -> None:
+    """A write that must be refused where it is made."""
+    if status not in want:
+        raise SystemExit(f"{step}: {what} answered {status} {body!r}, expected {want}")
+    print(f"  {what}: refused ({status}) ✓")
+
+
+def _salon(state: dict, step: str) -> tuple[str, list[str]]:
+    """Beta's space (``traffic`` + ``calendar``) and its reader households
+    besides the actor: a and c are members; d reads as a follower once
+    ``space-chat`` seated it (P10 — a follower gets what a member gets)."""
+    space_id = state.get("space_id")
+    if not space_id:
+        raise SystemExit(f"{step}: run 'traffic' and 'calendar' first")
+    followers = ["d"] if state.get("space_chat_follower_d") else []
+    return space_id, followers
+
+
+def cmd_space_post_edits() -> None:
+    """A space post's edit and delete, and a comment's whole life, reach
+    every reader household — and someone else's edit is refused (v_97
+    space items: ``SPACE_POST_UPDATED`` / ``_DELETED``,
+    ``SPACE_COMMENT_CREATED`` / ``_UPDATED`` / ``_DELETED``).
+
+    Prereqs: ``traffic`` + ``calendar`` (Beta's space: owner b, members a
+    and c); after ``space-chat`` the follower household d is a reader too.
+
+    1. a posts; b, c (and d) hold it.
+    2. a edits it; every reader holds the new text with ``edited_at``.
+    3. c's edit of a's post is refused (403) and changes no copy.
+    4. Follower d's comment is refused (403 — read-only seat).
+    5. c comments; a, b (and d) hold it. c edits it; they hold the edit.
+       a's edit of c's comment is refused (403).
+    6. c deletes its comment; a deletes its post — every copy is deleted.
+    """
+    state = _load()
+    step = "space-post-edits"
+    space_id, followers = _salon(state, step)
+    nonce = secrets.token_hex(3)
+    posts = f"/api/spaces/{space_id}/posts"
+
+    st, post = _as(
+        state, "a", "POST", posts, {"type": "text", "content": f"edit me {nonce}"}
+    )
+    post_id = _must(f"{step}: a posts", st, post, ok=(201,))["id"]
+
+    def post_row(label: str):
+        rows = _rows(
+            label,
+            "SELECT content, edited_at, deleted FROM space_posts WHERE id=?",
+            (post_id,),
+        )
+        return rows[0] if rows else None
+
+    readers = ["b", "c", *followers]
+    _until_all(step, "a's post", readers, lambda lb: post_row(lb) is not None)
+    edited = f"edited {nonce}"
+    st, body = _as(state, "a", "PATCH", f"{posts}/{post_id}", {"content": edited})
+    _must(f"{step}: a edits its post", st, body, ok=(200,))
+    _until_all(
+        step,
+        "a's edit",
+        readers,
+        lambda lb: (r := post_row(lb)) is not None and r[0] == edited and bool(r[1]),
+    )
+    print(f"  a's edit reached {', '.join(readers)} (with edited_at) ✓")
+
+    st, body = _as(
+        state, "c", "PATCH", f"{posts}/{post_id}", {"content": f"forged {nonce}"}
+    )
+    _refused(step, "c editing a's post", st, body)
+    if followers:
+        st, body = _as(
+            state, "d", "POST", f"{posts}/{post_id}/comments", {"content": "hi"}
+        )
+        _refused(step, "follower d commenting", st, body)
+
+    comments = f"{posts}/{post_id}/comments"
+    st, com = _as(state, "c", "POST", comments, {"content": f"comment {nonce}"})
+    cid = _must(f"{step}: c comments", st, com, ok=(201,))["id"]
+
+    def com_row(label: str):
+        rows = _rows(
+            label,
+            "SELECT content, edited_at, deleted FROM space_post_comments WHERE id=?",
+            (cid,),
+        )
+        return rows[0] if rows else None
+
+    com_readers = ["a", "b", *followers]
+    _until_all(step, "c's comment", com_readers, lambda lb: com_row(lb) is not None)
+    # c's comment left c after its refused edit: every household holding the
+    # comment had its chance at a forged edit, and none took one.
+    for label in ("a", *readers):
+        got = post_row(label)
+        if got is None or got[0] != edited:
+            raise SystemExit(
+                f"{step}: {label} holds a's post as {got!r} after c's refused edit"
+            )
+    print(
+        f"  c's comment reached {', '.join(com_readers)}; a's post unchanged everywhere ✓"
+    )
+
+    c_edit = f"comment {nonce} (edited)"
+    st, body = _as(state, "c", "PATCH", f"{comments}/{cid}", {"content": c_edit})
+    _must(f"{step}: c edits its comment", st, body, ok=(200,))
+    _until_all(
+        step,
+        "c's comment edit",
+        com_readers,
+        lambda lb: (r := com_row(lb)) is not None and r[0] == c_edit and bool(r[1]),
+    )
+    print("  c's comment edit reached every reader ✓")
+    st, body = _as(
+        state, "a", "PATCH", f"{comments}/{cid}", {"content": f"not yours {nonce}"}
+    )
+    _refused(step, "a editing c's comment", st, body)
+
+    st, body = _as(state, "c", "DELETE", f"{comments}/{cid}")
+    _must(f"{step}: c deletes its comment", st, body, ok=(200, 204))
+    _until_all(
+        step,
+        "c's comment delete",
+        com_readers,
+        lambda lb: (r := com_row(lb)) is None or r[2] == 1,
+    )
+    st, body = _as(state, "a", "DELETE", f"{posts}/{post_id}")
+    _must(f"{step}: a deletes its post", st, body, ok=(200, 204))
+    _until_all(
+        step,
+        "a's post delete",
+        readers,
+        lambda lb: (r := post_row(lb)) is None or r[2] == 1,
+    )
+    st, body = _as(state, "c", "GET", f"{posts}/{post_id}")
+    if st != 404:
+        raise SystemExit(f"{step}: c still serves the deleted post: {st} {body!r}")
+    print("  the comment and the post are deleted on every reader ✓")
+    print(f"{step}: ok")
+
+
+def cmd_calendar_changes() -> None:
+    """A capped event's creator seat, requests, approvals, waitlist
+    promotion and a cleared RSVP, then the event's edits and delete — on
+    every member household (``SPACE_RSVP_UPDATED`` / ``_DELETED``,
+    ``SPACE_CALENDAR_EVENT_UPDATED`` / ``_DELETED``).
+
+    Prereqs: ``traffic`` + ``calendar`` (Beta's space). Its own event, so
+    ``verify``'s checks on ``calendar``'s event stay untouched.
+
+    1. b creates an event capped at 2 seats; a, c (and follower d) hold it
+       and hold b as ``going`` (the creator's implicit seat federates).
+    2. a and c say "going" — both become ``requested`` on b; b approves a
+       (``going``, now full) and c (``waitlist``); a and c hold the same.
+    3. a declines — b promotes c to ``going``; a and c hold the same.
+    4. a clears its RSVP — its row is gone on b and c.
+    5. b renames it; every copy follows. c renames it (the calendar is
+       ``open``: any member edits any event) — b, a and d follow and b stays
+       its creator; follower d's edit is refused.
+    6. b deletes the event — gone (or tombstoned) on every copy.
+
+    Not asserted (reported 2026-11-30): moving a one-off event leaves its
+    RSVPs under the old start (``occurrence_at``), so the step never moves
+    the event before the RSVP checks.
+    """
+    state = _load()
+    step = "calendar-changes"
+    space_id, followers = _salon(state, step)
+    inst = state["instances"]
+    a_uid, b_uid, c_uid = (inst[x]["user_id"] for x in ("a", "b", "c"))
+    start = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=3)
+    end = start + timedelta(hours=2)
+    events = f"/api/spaces/{space_id}/calendar/events"
+    st, ev = _as(
+        state,
+        "b",
+        "POST",
+        events,
+        {
+            "summary": "Capped workshop",
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "tz": "Europe/Berlin",
+            "capacity": 2,
+        },
+    )
+    event_id = _must(f"{step}: b creates a capped event", st, ev, ok=(201,))["id"]
+
+    def ev_row(label: str):
+        rows = _rows(
+            label,
+            "SELECT summary, start_dt, deleted_at FROM space_calendar_events WHERE id=?",
+            (event_id,),
+        )
+        return rows[0] if rows else None
+
+    def rsvp(label: str, user_id: str):
+        rows = _rows(
+            label,
+            "SELECT status FROM space_calendar_rsvps WHERE event_id=? AND user_id=?",
+            (event_id, user_id),
+        )
+        return rows[0][0] if rows else None
+
+    readers = ["a", "c", *followers]
+    _until_all(
+        step,
+        "b's event with b going",
+        readers,
+        lambda lb: ev_row(lb) is not None and rsvp(lb, b_uid) == "going",
+    )
+    print(f"  b's capped event and b's own seat reached {', '.join(readers)} ✓")
+
+    rsvp_url = f"/api/calendars/events/{event_id}/rsvp"
+    for label in ("a", "c"):
+        st, body = _as(state, label, "POST", rsvp_url, {"status": "going"})
+        _must(f"{step}: {label} asks for a seat", st, body)
+    _until_all(
+        step,
+        "a's and c's requests on the host",
+        [a_uid, c_uid],
+        lambda uid: rsvp("b", uid) == "requested",
+    )
+    print("  a's and c's 'going' are requests on b ✓")
+    approve = f"/api/calendars/events/{event_id}/approve"
+    for uid in (a_uid, c_uid):
+        st, body = _as(
+            state, "b", "POST", approve, {"user_id": uid, "action": "approve"}
+        )
+        _must(f"{step}: b approves", st, body)
+    want = {b_uid: "going", a_uid: "going", c_uid: "waitlist"}
+    _until_all(
+        step,
+        "a going and c on the waitlist",
+        ["b", "a", "c"],
+        lambda lb: all(rsvp(lb, uid) == s for uid, s in want.items()),
+    )
+    print("  b approved: a going, c on the waitlist (full) — on b, a and c ✓")
+    st, body = _as(state, "a", "POST", rsvp_url, {"status": "declined"})
+    _must(f"{step}: a declines", st, body)
+    want = {b_uid: "going", a_uid: "declined", c_uid: "going"}
+    _until_all(
+        step,
+        "c promoted from the waitlist",
+        ["b", "a", "c"],
+        lambda lb: all(rsvp(lb, uid) == s for uid, s in want.items()),
+    )
+    print("  a declined: c promoted to going — on b, a and c ✓")
+    st, body = _as(state, "a", "DELETE", rsvp_url)
+    _must(f"{step}: a clears its RSVP", st, body)
+    _until_all(step, "a's cleared RSVP", ["b", "c"], lambda lb: rsvp(lb, a_uid) is None)
+    print("  a's cleared RSVP is gone on b and c ✓")
+
+    st, body = _as(
+        state, "b", "PATCH", f"{events}/{event_id}", {"summary": "Capped workshop II"}
+    )
+    _must(f"{step}: b renames its event", st, body, ok=(200,))
+    _until_all(
+        step,
+        "b's rename",
+        readers,
+        lambda lb: (r := ev_row(lb)) is not None and r[0] == "Capped workshop II",
+    )
+    print(f"  b's rename reached {', '.join(readers)} ✓")
+    # The calendar's access level is ``open``: any member edits any event,
+    # and the edit keeps the creator. c (on another household) renames it.
+    st, body = _as(
+        state, "c", "PATCH", f"{events}/{event_id}", {"summary": "Workshop (c)"}
+    )
+    _must(f"{step}: c renames b's event", st, body, ok=(200,))
+    _until_all(
+        step,
+        "c's rename",
+        ["b", "a", *followers],
+        lambda lb: (r := ev_row(lb)) is not None and r[0] == "Workshop (c)",
+    )
+    for label in ("a", "b", "c", *followers):
+        got = _rows(
+            label,
+            "SELECT created_by FROM space_calendar_events WHERE id=?",
+            (event_id,),
+        )
+        if got != [(b_uid,)]:
+            raise SystemExit(f"{step}: {label} holds the event as created by {got!r}")
+    print(
+        "  c's rename (open calendar) reached b, a"
+        + (", d" if followers else "")
+        + "; b stays its creator ✓"
+    )
+    if followers:
+        st, body = _as(
+            state, "d", "PATCH", f"{events}/{event_id}", {"summary": "follower"}
+        )
+        _refused(step, "follower d editing the event", st, body)
+
+    st, body = _as(state, "b", "DELETE", f"{events}/{event_id}")
+    _must(f"{step}: b deletes its event", st, body)
+    _until_all(
+        step,
+        "the event's delete",
+        readers,
+        lambda lb: (r := ev_row(lb)) is None or r[2] is not None,
+    )
+    print(f"  b's delete reached {', '.join(readers)} ✓")
+    print(f"{step}: ok")
+
+
+def cmd_space_task_delete() -> None:
+    """A space task's delete and its list's delete reach every reader
+    (``SPACE_TASK_DELETED`` / ``SPACE_TASK_LIST_DELETED``); a follower's
+    delete is refused.
+
+    Prereqs: ``traffic`` + ``calendar`` (Beta's space). Its own list, so
+    ``calendar``'s task stays for ``verify``.
+
+    1. b creates a list with two tasks; a, c (and d) hold them.
+    2. Follower d's delete is refused (403); c (a member, on another
+       household) deletes the first task — gone on a, b (and d).
+    3. b deletes the list — the list and its other task are gone on every
+       reader.
+    """
+    state = _load()
+    step = "space-task-delete"
+    space_id, followers = _salon(state, step)
+    base = f"/api/spaces/{space_id}/tasks"
+    st, lst = _as(state, "b", "POST", f"{base}/lists", {"name": "Throwaway"})
+    list_id = _must(f"{step}: b creates a list", st, lst, ok=(201,))["id"]
+    task_ids = []
+    for title in ("First", "Second"):
+        st, task = _as(
+            state, "b", "POST", f"{base}/lists/{list_id}/tasks", {"title": title}
+        )
+        task_ids.append(_must(f"{step}: b adds {title}", st, task, ok=(201,))["id"])
+
+    def task_live(label: str, task_id: str) -> bool:
+        return bool(
+            _rows(
+                label,
+                "SELECT 1 FROM space_tasks WHERE id=? AND deleted_at IS NULL",
+                (task_id,),
+            )
+        )
+
+    def list_live(label: str) -> bool:
+        return bool(
+            _rows(
+                label,
+                "SELECT 1 FROM space_task_lists WHERE id=? AND deleted_at IS NULL",
+                (list_id,),
+            )
+        )
+
+    readers = ["a", "c", *followers]
+    _until_all(
+        step,
+        "the list and both tasks",
+        readers,
+        lambda lb: list_live(lb) and all(task_live(lb, t) for t in task_ids),
+    )
+    if followers:
+        st, body = _as(state, "d", "DELETE", f"{base}/{task_ids[0]}")
+        _refused(step, "follower d deleting a task", st, body)
+    st, body = _as(state, "c", "DELETE", f"{base}/{task_ids[0]}")
+    _must(f"{step}: c deletes a task", st, body, ok=(200, 204))
+    _until_all(
+        step,
+        "c's task delete",
+        ["a", "b", *followers],
+        lambda lb: not task_live(lb, task_ids[0]) and task_live(lb, task_ids[1]),
+    )
+    print("  c's task delete reached a, b" + (" and d" if followers else "") + " ✓")
+    st, body = _as(state, "b", "DELETE", f"{base}/lists/{list_id}")
+    _must(f"{step}: b deletes the list", st, body, ok=(200, 204))
+    _until_all(
+        step,
+        "the list's delete",
+        readers,
+        lambda lb: not list_live(lb) and not task_live(lb, task_ids[1]),
+    )
+    print("  b's list delete took the list and its last task off every reader ✓")
+    print(f"{step}: ok")
+
+
+def _space_posts_of(label: str, space_id: str) -> set[str]:
+    return {
+        r[0]
+        for r in _rows(
+            label, "SELECT id FROM space_posts WHERE space_id=?", (space_id,)
+        )
+    }
+
+
+def cmd_join_request_deny() -> None:
+    """Asking to join a paired household's public space: a denial leaves the
+    asker with nothing, a household that isn't paired can't ask, and the
+    approval after it seats (``SPACE_JOIN_REQUEST`` →
+    ``SPACE_JOIN_REQUEST_DENIED`` / ``_APPROVED``).
+
+    Prereqs: ``pair`` (a ↔ c, b ↔ c; c and d are not paired).
+
+    1. c hosts a public "ask to join" space; b asks and c approves (the
+       control member).
+    2. a asks with a message; c's queue shows it with the message; c denies.
+       a's request is no longer pending on a, and a holds no seat.
+    3. c posts; once b holds the post, a holds nothing of the space.
+    4. d (not paired with c) asks: refused, and c files nothing.
+    5. a asks again; c approves; a is seated and catches up c's post.
+    """
+    state = _load()
+    step = "join-request-deny"
+    inst = state["instances"]
+    a, c, d = inst["a"], inst["c"], inst["d"]
+    c_iid = c["instance_id"]
+    st, space = _as(
+        state,
+        "c",
+        "POST",
+        "/api/spaces",
+        {
+            "name": f"Gamma Choir {secrets.token_hex(2)}",
+            "space_type": "public",
+            "join_mode": "request",
+            "emoji": "🎶",
+        },
+    )
+    space_id = _must(f"{step}: c creates the space", st, space, ok=(201,))["id"]
+    jr = f"/api/public_spaces/{space_id}/join-request"
+
+    def pending_on_c(uid: str) -> list[tuple]:
+        return _rows(
+            "c",
+            "SELECT id, message FROM space_join_requests"
+            " WHERE space_id=? AND user_id=? AND status='pending'",
+            (space_id, uid),
+        )
+
+    def seated(label: str) -> bool:
+        uid = inst[label]["user_id"]
+        return _lc_seated("c", space_id, uid) and _lc_member_here(label, space_id, uid)
+
+    def decide(label: str, action: str) -> None:
+        rid = _poll(
+            f"{step}: c to file {label}'s request",
+            lambda: pending_on_c(inst[label]["user_id"]),
+            timeout=60.0,
+        )[0][0]
+        st, body = _as(
+            state, "c", "POST", f"/api/spaces/{space_id}/join-requests/{rid}/{action}"
+        )
+        _must(f"{step}: c {action}s {label}", st, body)
+
+    st, body = _as(state, "b", "POST", jr, {"host_instance_id": c_iid})
+    _must(f"{step}: b asks", st, body, ok=(202,))
+    decide("b", "approve")
+    _poll(f"{step}: b to be seated", lambda: seated("b"), timeout=90.0)
+    print("  b asked and was approved: seated on c and on b ✓")
+
+    message = f"let me in {secrets.token_hex(2)}"
+    st, body = _as(
+        state, "a", "POST", jr, {"host_instance_id": c_iid, "message": message}
+    )
+    _must(f"{step}: a asks", st, body, ok=(202,))
+    filed = _poll(
+        f"{step}: c to file a's request",
+        lambda: pending_on_c(a["user_id"]),
+        timeout=60.0,
+    )
+    if filed[0][1] != message:
+        raise SystemExit(f"{step}: c holds a's request with message {filed[0][1]!r}")
+
+    def a_pending() -> bool:
+        st, mine = _as(state, "a", "GET", "/api/me/join-requests")
+        return st == 200 and space_id in (mine.get("pending_space_ids") or [])
+
+    if not a_pending():
+        raise SystemExit(f"{step}: a's own household does not show its request")
+    decide("a", "deny")
+    _poll(f"{step}: a to learn of the denial", lambda: not a_pending(), timeout=60.0)
+    if seated("a") or _lc_seated("c", space_id, a["user_id"]):
+        raise SystemExit(f"{step}: a holds a seat after the denial")
+    print("  a asked with a message, c denied: a's request closed, no seat ✓")
+
+    st, post = _as(
+        state,
+        "c",
+        "POST",
+        f"/api/spaces/{space_id}/posts",
+        {"type": "text", "content": f"members only {secrets.token_hex(2)}"},
+    )
+    post_id = _must(f"{step}: c posts", st, post, ok=(201,))["id"]
+    _poll(
+        f"{step}: b to hold c's post",
+        lambda: post_id in _space_posts_of("b", space_id),
+        timeout=60.0,
+    )
+    if _space_posts_of("a", space_id) or _rows(
+        "a", "SELECT 1 FROM spaces WHERE id=? AND dissolved=0", (space_id,)
+    ):
+        raise SystemExit(f"{step}: denied household a holds the space or its posts")
+    print("  c posted: b holds it, denied a holds nothing of the space ✓")
+
+    st, body = _as(state, "d", "POST", jr, {"host_instance_id": c_iid})
+    if st < 400:
+        raise SystemExit(f"{step}: d (not paired with c) asked: {st} {body!r}")
+    time.sleep(3.0)  # nothing to wait on: proving c filed nothing
+    if pending_on_c(d["user_id"]):
+        raise SystemExit(f"{step}: c filed a request from unpaired d")
+    print(f"  d (not paired with c) asking: refused ({st}), nothing filed ✓")
+
+    st, body = _as(state, "a", "POST", jr, {"host_instance_id": c_iid})
+    _must(f"{step}: a asks again", st, body, ok=(202,))
+    decide("a", "approve")
+    _poll(f"{step}: a to be seated", lambda: seated("a"), timeout=90.0)
+    _poll(
+        f"{step}: a to catch up c's post",
+        lambda: post_id in _space_posts_of("a", space_id),
+        timeout=120.0,
+    )
+    print("  a asked again, c approved: a seated and caught up c's post ✓")
+    print(f"{step}: ok")
+
+
+def cmd_invite_token_revoke() -> None:
+    """An invite link that was revoked, or used up, seats nobody on another
+    household (``SPACE_INVITE_TOKEN_REDEEM`` → ``_REDEEM_DENY``).
+
+    Prereqs: ``pair`` (a ↔ c, b ↔ c).
+
+    1. c creates a private space and mints two links: one single-use, one
+       it revokes at once.
+    2. a redeems the revoked link: refused, a holds no seat.
+    3. a redeems the single-use link: seated (control).
+    4. b redeems the used-up link: refused, b holds no seat.
+    """
+    state = _load()
+    step = "invite-token-revoke"
+    inst = state["instances"]
+    c_iid = inst["c"]["instance_id"]
+    st, space = _as(
+        state,
+        "c",
+        "POST",
+        "/api/spaces",
+        {
+            "name": "Gamma Revoke Lab",
+            "space_type": "private",
+            "join_mode": "invite_only",
+        },
+    )
+    space_id = _must(f"{step}: c creates the space", st, space, ok=(201,))["id"]
+    tokens = f"/api/spaces/{space_id}/invite-tokens"
+    st, once = _as(state, "c", "POST", tokens, {"uses": 1})
+    once = _must(f"{step}: c mints a single-use link", st, once, ok=(201,))["token"]
+    st, gone = _as(state, "c", "POST", tokens, {"uses": 5})
+    gone = _must(f"{step}: c mints a second link", st, gone, ok=(201,))["token"]
+    st, body = _as(state, "c", "DELETE", f"{tokens}/{gone}")
+    _must(f"{step}: c revokes it", st, body, ok=(200, 204))
+
+    def seated(label: str) -> bool:
+        uid = inst[label]["user_id"]
+        return _lc_seated("c", space_id, uid) or _lc_member_here(label, space_id, uid)
+
+    def redeem(label: str, token: str):
+        return _as(
+            state,
+            label,
+            "POST",
+            "/api/spaces/join",
+            {"token": token, "issuer_instance_id": c_iid},
+        )
+
+    st, body = redeem("a", gone)
+    if st < 400 or seated("a"):
+        raise SystemExit(f"{step}: a redeemed a revoked link: {st} {body!r}")
+    print(f"  a's redeem of the revoked link: refused ({st}), no seat ✓")
+    st, body = redeem("a", once)
+    _must(f"{step}: a redeems the single-use link", st, body, ok=(200, 201))
+    _poll(
+        f"{step}: a to be seated",
+        lambda: (
+            _lc_seated("c", space_id, inst["a"]["user_id"])
+            and _lc_member_here("a", space_id, inst["a"]["user_id"])
+        ),
+        timeout=60.0,
+    )
+    print("  a's redeem of the single-use link: seated ✓")
+    st, body = redeem("b", once)
+    if st < 400 or seated("b"):
+        raise SystemExit(f"{step}: b redeemed a used-up link: {st} {body!r}")
+    print(f"  b's redeem of the used-up link: refused ({st}), no seat ✓")
+    print(f"{step}: ok")
+
+
+def _upload_gallery_png(info: dict, album_id: str, rgb: tuple[int, int, int]) -> dict:
+    """Upload one small picture into ``album_id`` as ``info``'s admin."""
+    from PIL import Image
+
+    img = Image.new("RGB", (32, 32), color=rgb)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    boundary = f"----sh-demo-{secrets.token_hex(4)}"
+    body = (
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="pic.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode()
+        + buf.getvalue()
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{info['port']}/api/gallery/albums/{album_id}/items",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {info['token']}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+
+def cmd_space_gallery_delete() -> None:
+    """A space photo's delete and its album's delete reach a mesh-only member
+    — the row and the stored bytes — through a relay that never sees them
+    (``SPACE_GALLERY_ITEM_DELETED`` / ``SPACE_GALLERY_ALBUM_DELETED`` over
+    ``SPACE_ROUTED``).
+
+    Prereqs: ``remote-invite-routed`` (c's private space; dave on d is a
+    member reached only over the mesh via b).
+
+    1. c creates an album and adds two photos; d holds both rows and files.
+    2. dave's delete of c's photo is refused (403 — not his, not an admin).
+    3. c deletes the first photo: d's row is deleted and its file removed.
+    4. c deletes the album: d's album and the second photo go too.
+    5. b (the relay) never dispatched an inner gallery event.
+    """
+    state = _load()
+    step = "space-gallery-delete"
+    space_id = state.get("remote_invite_routed_space_id")
+    if not space_id:
+        raise SystemExit(f"{step}: run 'remote-invite-routed' first")
+    inst = state["instances"]
+    c = inst["c"]
+    b_off = _log_size("b")
+    st, album = _as(
+        state,
+        "c",
+        "POST",
+        f"/api/spaces/{space_id}/gallery/albums",
+        {"name": "Short-lived"},
+    )
+    album_id = _must(f"{step}: c creates an album", st, album, ok=(201,))["id"]
+    items = [
+        _upload_gallery_png(c, album_id, (200, 40, 40)),
+        _upload_gallery_png(c, album_id, (40, 200, 40)),
+    ]
+
+    def d_files(item: dict) -> list[Path]:
+        out = []
+        for key in ("url", "thumbnail_url"):
+            url = item.get(key) or ""
+            if url:
+                name = url.rsplit("/", 1)[-1].split("?", 1)[0]
+                out.append(
+                    _instance_dir("d") / "media" / _received_name(space_id, c, name)
+                )
+        return out
+
+    def item_live(label: str, item_id: str) -> bool:
+        return bool(
+            _rows(
+                label,
+                "SELECT 1 FROM gallery_items WHERE id=? AND deleted_at IS NULL",
+                (item_id,),
+            )
+        )
+
+    def album_live(label: str) -> bool:
+        return bool(
+            _rows(
+                label,
+                "SELECT 1 FROM gallery_albums WHERE id=? AND deleted_at IS NULL",
+                (album_id,),
+            )
+        )
+
+    _poll(
+        f"{step}: d to hold the album, both photos and their files",
+        lambda: (
+            album_live("d")
+            and all(item_live("d", it["id"]) for it in items)
+            and all(p.is_file() for it in items for p in d_files(it))
+        ),
+        timeout=120.0,
+        interval=2.0,
+    )
+    print("  d holds the album, both photos and their files ✓")
+    st, body = _as(state, "d", "DELETE", f"/api/gallery/items/{items[0]['id']}")
+    _refused(step, "dave deleting c's photo", st, body, want=(403, 404))
+    st, body = _as(state, "c", "DELETE", f"/api/gallery/items/{items[0]['id']}")
+    _must(f"{step}: c deletes a photo", st, body, ok=(200, 204))
+    _poll(
+        f"{step}: d to drop the photo",
+        lambda: not item_live("d", items[0]["id"]),
+        timeout=90.0,
+        interval=2.0,
+    )
+    _poll(
+        f"{step}: d to remove the photo's files",
+        lambda: not any(p.is_file() for p in d_files(items[0])),
+        timeout=30.0,
+    )
+    if not item_live("d", items[1]["id"]):
+        raise SystemExit(f"{step}: d dropped the photo c kept")
+    print("  c's photo delete: d's row and files gone, the other photo kept ✓")
+    st, body = _as(state, "c", "DELETE", f"/api/gallery/albums/{album_id}")
+    _must(f"{step}: c deletes the album", st, body, ok=(200, 204))
+    _poll(
+        f"{step}: d to drop the album and its last photo",
+        lambda: not album_live("d") and not item_live("d", items[1]["id"]),
+        timeout=90.0,
+        interval=2.0,
+    )
+    print("  c's album delete: d's album and last photo gone ✓")
+    for inner in ("SPACE_GALLERY_ITEM_DELETED", "SPACE_GALLERY_ALBUM_DELETED"):
+        if _log_contains("b", inner, offset=b_off):
+            raise SystemExit(f"{step}: relay b dispatched the inner {inner}")
+    print("  relay b never saw an inner gallery event ✓")
+    print(f"{step}: ok")
+
+
+def cmd_space_location_scope() -> None:
+    """A member's live location goes only to the spaces they share it in,
+    at 4 decimals, and opting out takes the pin off the others' maps
+    (``SPACE_LOCATION_UPDATED`` + the opt-out).
+
+    Prereqs: ``traffic`` + ``calendar`` (Beta's space, with a and c) and
+    ``pair`` (a ↔ b). Beta's space must have its map on (``space-chat``
+    turns it on); otherwise the step turns it on itself.
+
+    1. a creates a private "family" space with b only (invite link), map on.
+    2. a shares in Beta's space and posts a fix: b and c hold a's pin there.
+    3. a stops sharing in Beta's space: the pin is gone on b and c (and d).
+    4. a shares in the family space and posts a 6-decimal fix: b holds it
+       for the family space at 4 decimals; c (and d) hold no pin of a at
+       all, though they share Beta's space with a.
+    5. a stops sharing in the family space: b's pin is gone.
+    """
+    state = _load()
+    step = "space-location-scope"
+    salon, followers = _salon(state, step)
+    inst = state["instances"]
+    a_uid = inst["a"]["user_id"]
+    st, fam = _as(
+        state,
+        "a",
+        "POST",
+        "/api/spaces",
+        {"name": "Alpha Family", "space_type": "private", "join_mode": "invite_only"},
+    )
+    fam_id = _must(f"{step}: a creates the family space", st, fam, ok=(201,))["id"]
+    st, link = _as(
+        state, "a", "POST", f"/api/spaces/{fam_id}/invite-tokens", {"uses": 1}
+    )
+    link = _must(f"{step}: a mints a link for b", st, link, ok=(201,))["token"]
+    st, body = _as(
+        state,
+        "b",
+        "POST",
+        "/api/spaces/join",
+        {"token": link, "issuer_instance_id": inst["a"]["instance_id"]},
+    )
+    _must(f"{step}: b joins", st, body, ok=(200, 201))
+    for sid, who in ((fam_id, "a"), (salon, "b")):
+        st, body = _as(
+            state, who, "PATCH", f"/api/spaces/{sid}", {"features": {"location": True}}
+        )
+        _must(f"{step}: {who} turns the map on", st, body, ok=(200,))
+
+    def pins(label: str, sid: str | None = None) -> list[tuple]:
+        sql = (
+            "SELECT space_id, latitude, longitude FROM space_remote_member_locations"
+            " WHERE user_id=?"
+        )
+        params: tuple = (a_uid,)
+        if sid is not None:
+            sql += " AND space_id=?"
+            params += (sid,)
+        return _rows(label, sql, params)
+
+    def share(sid: str, on: bool) -> None:
+        st, body = _as(
+            state,
+            "a",
+            "PATCH",
+            f"/api/spaces/{sid}/members/me/location-sharing",
+            {"enabled": on},
+        )
+        _must(
+            f"{step}: a sharing {'on' if on else 'off'} in {sid[:8]}",
+            st,
+            body,
+            ok=(200,),
+        )
+
+    def fix(lat: float, lon: float) -> None:
+        st, body = _as(
+            state,
+            "a",
+            "POST",
+            "/api/presence/location",
+            {
+                "username": inst["a"]["username"],
+                "latitude": lat,
+                "longitude": lon,
+                "accuracy_m": 10,
+            },
+        )
+        if st not in (200, 204):
+            raise SystemExit(f"{step}: a's fix answered {st} {body!r}")
+
+    salon_readers = ["b", "c", *followers]
+    share(salon, True)
+    fix(48.137154, 11.576124)
+    _until_all(
+        step, "a's pin in Beta's space", salon_readers, lambda lb: pins(lb, salon)
+    )
+    print(f"  a shares in Beta's space: {', '.join(salon_readers)} hold its pin ✓")
+    share(salon, False)
+    _until_all(step, "a's pin to go", salon_readers, lambda lb: not pins(lb, salon))
+    print(f"  a stopped sharing there: the pin is gone on {', '.join(salon_readers)} ✓")
+
+    share(fam_id, True)
+    lat, lon = 52.520008, 13.404954
+    fix(lat, lon)
+    # Opting in re-sends a's current (Munich) position first; wait for the
+    # Berlin fix, which must arrive at 4 decimals.
+    want = (round(lat, 4), round(lon, 4))
+    _poll(
+        f"{step}: b to hold a's family pin at {want}",
+        lambda: [(r[1], r[2]) for r in pins("b", fam_id)] == [want],
+        timeout=60.0,
+    )
+    for label in ("c", *followers):
+        if pins(label):
+            raise SystemExit(
+                f"{step}: {label} holds a's pin {pins(label)!r} — not a member of the family space"
+            )
+    print(
+        "  a shares in the family space only: b holds it at 4 dp; c"
+        + (" and d hold" if followers else " holds")
+        + " nothing ✓"
+    )
+    share(fam_id, False)
+    _poll(
+        f"{step}: b to drop a's family pin", lambda: not pins("b", fam_id), timeout=60.0
+    )
+    print("  a stopped sharing there too: b's pin is gone ✓")
+    print(f"{step}: ok")
+
+
+#: Nesting depth of the running ``cmd_*`` steps — only a top-level step
+#: prints its timing line (``verify`` and others call each other).
+_STEP_DEPTH = [0]
+
+
+def _timed_step(fn):
+    """Wrap ``cmd_*`` so each top-level step prints one ``=== step <name>
+    took <s>`` line — a chain's log then shows where its time went."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        _STEP_DEPTH[0] += 1
+        t0 = time.monotonic()
+        ok = False
+        try:
+            result = fn(*args, **kwargs)
+            ok = True
+            return result
+        finally:
+            _STEP_DEPTH[0] -= 1
+            if _STEP_DEPTH[0] == 0:
+                name = fn.__name__.removeprefix("cmd_").replace("_", "-")
+                print(
+                    f"=== step {name} {'ok' if ok else 'FAILED'} "
+                    f"took {time.monotonic() - t0:.0f}s",
+                    flush=True,
+                )
+
+    return wrapper
+
+
+def _time_steps() -> None:
+    """Install :func:`_timed_step` on every ``cmd_*`` in this module."""
+    g = globals()
+    for name in [n for n in g if n.startswith("cmd_") and callable(g[n])]:
+        g[name] = _timed_step(g[name])
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     cmd = sys.argv[1]
+    _time_steps()
     if cmd == "all":
         # The full path: pair the inner ring → traffic + invites →
         # accept invites + RSVP-on-event (cmd_calendar) → assertions →
@@ -29221,6 +30179,11 @@ def main() -> None:
         # via the same shared media outbox. Without this the gallery
         # thumbnails on remote households render as broken images.
         cmd_space_gallery_media_blob()
+        # ``space-gallery-delete``: c deletes a photo and then its album in
+        # that space — mesh-only member d drops the rows and the files, and
+        # relay b never sees the inner events. Here, while dave is still a
+        # plain member (``admin-promote-kick`` makes him an admin).
+        cmd_space_gallery_delete()
         # ``space-sync-catchup-media`` proves the §25.6 catch-up path:
         # c populates a fresh mesh-private space with a post + gallery
         # item BEFORE inviting dave, dave joins, and dave's first
@@ -29328,6 +30291,21 @@ def main() -> None:
         # votes twice; a and b hold c's vote under c's own stamp, and after
         # a's close nothing moves it.
         cmd_space_poll_vote()
+        # Edits, deletes and refusals in Beta's space, read by a, b, c and
+        # the follower household d: a post's edit / delete and a comment's
+        # whole life; a capped event's edit, requests, waitlist promotion,
+        # cleared RSVP and delete; a task's and a list's delete.
+        cmd_space_post_edits()
+        cmd_calendar_changes()
+        cmd_space_task_delete()
+        # ``space-location-scope``: a's live location only to the spaces it
+        # shares in (4 dp), and opting out takes the pin off the maps.
+        cmd_space_location_scope()
+        # ``join-request-deny``: a denied ask leaves nothing, an unpaired
+        # household can't ask, the next ask seats; ``invite-token-revoke``:
+        # a revoked or used-up link seats nobody.
+        cmd_join_request_deny()
+        cmd_invite_token_revoke()
         # ``bazaar-ask`` (v_74): in the same space b turns the Bazaar on, c
         # lists a lamp, a (paired with c) asks and lands in the normal DM,
         # d (follower) is refused; a, b, c see each other at >= v_74.
