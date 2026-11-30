@@ -231,3 +231,25 @@ async def test_an_album_the_stream_creates_releases_what_waited_for_it(setup, bu
     assert seen[0].origin_instance_id is not None
     await _send(r, kp, "gallery", [album])
     assert len(seen) == 1
+
+
+async def test_an_album_insert_that_lands_nothing_announces_nothing(
+    setup, bus, monkeypatch
+):
+    """Fable F7 m2: ``create_album`` is ``ON CONFLICT DO NOTHING`` — an id
+    held as another space's deleted row inserts nothing, so nothing is
+    announced (no phantom SPA frame, no replay of what waits on it)."""
+    r, _c, kp = setup
+    seen: list[GalleryAlbumCreated] = []
+
+    async def _keep(event: GalleryAlbumCreated) -> None:
+        seen.append(event)
+
+    async def _conflict(album) -> None:
+        return None
+
+    bus.subscribe(GalleryAlbumCreated, _keep)
+    monkeypatch.setattr(r._gallery_repo, "create_album", _conflict)
+    album = {"kind": "album", "id": "a-1", "owner_user_id": "u-1", "name": "Trip"}
+    await _send(r, kp, "gallery", [album])
+    assert seen == []

@@ -405,6 +405,11 @@ class GalleryMixin(ReceiverBase):
             )
             held_back.fail()  # a failed persist: the stream is not clean
             return False
+        stored = await self._gallery_repo.get_album(album.id)
+        if stored is None or stored.space_id != space_id:
+            # ``ON CONFLICT DO NOTHING`` inserted nothing (the id is another
+            # space's deleted row): nothing to announce.
+            return False
         await self._bus.publish(
             GalleryAlbumCreated(
                 album_id=album.id,
