@@ -24,6 +24,7 @@ from socialhome.federation.host_equivalence import (
     is_owner_ban,
     is_trusted_inviter,
     may_sign_pages,
+    member_household_here,
     owner_user_id_here,
     serves_as_host,
     touches_owner_household,
@@ -341,3 +342,47 @@ async def test_is_owner_ban_needs_the_owner_household_and_the_owner_person():
     assert await is_owner_ban(repo, space, "h-other", "u-o") is False
     assert await is_owner_ban(repo, space, "h-owner", None) is False
     assert await is_owner_ban(_OwnerRepo([]), space, "h-owner", "u-o") is False
+
+
+class _LocalPeople:
+    """``list_local_member_user_ids`` only: who of ours sits in the space."""
+
+    def __init__(self, people: list[str]) -> None:
+        self._people = people
+
+    async def list_local_member_user_ids(self, space_id):
+        return self._people
+
+
+def _a_space(owner: str, **change) -> Space:
+    return replace(
+        Space(
+            id="sp",
+            name="S",
+            owner_instance_id=owner,
+            owner_username="o",
+            identity_public_key="aa" * 32,
+            config_sequence=0,
+            features=SpaceFeatures(),
+            space_type=SpaceType.PRIVATE,
+            join_mode=JoinMode.INVITE_ONLY,
+        ),
+        **change,
+    )
+
+
+@pytest.mark.parametrize(
+    ("owner", "people", "change", "member"),
+    [
+        ("me", [], {}, True),  # a space we own, always
+        ("h", ["u"], {}, True),  # one of our people sits in it
+        ("h", [], {}, False),  # our last person left
+        ("h", ["u"], {"archived": True}, True),  # a reversible archive
+        ("h", ["u"], {"archived": True, "archived_reason": "removed"}, False),
+        ("h", ["u"], {"dissolved": True}, False),
+    ],
+)
+async def test_member_household_here(owner, people, change, member):
+    space = _a_space(owner, **change)
+    got = await member_household_here(_LocalPeople(people), space, own_instance_id="me")
+    assert got is member

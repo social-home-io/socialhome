@@ -89,12 +89,16 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("federation/sync/space/resume.py", "_replay_pages"): (
         "owner-only: the owner sequences pages and only it ships page files"
     ),
-    ("federation/sync/space/scheduler.py", "_on_invite_answered"): (
+    ("federation/sync/space/scheduler.py", "_on_member_joined"): (
         "are WE the owner: nothing to catch up; targets come from acting_hosts()"
     ),
     ("federation/sync/space/scheduler.py", "sync_now"): (
         "are WE the owner: no host to ask, so its paired members are asked; "
         "otherwise the targets come from acting_hosts()"
+    ),
+    ("federation/sync/space/scheduler.py", "_list_joined_remote_spaces"): (
+        "are WE the owner: every other space we sit in has a host to ask, "
+        "whose targets come from acting_hosts()"
     ),
     ("federation/sync/space/scheduler.py", "_mesh_announce_pass"): (
         "are WE the owner: then every member household is announced to"

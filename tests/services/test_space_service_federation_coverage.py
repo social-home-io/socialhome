@@ -353,6 +353,86 @@ async def test_accept_remote_invite_happy(stack):
     assert payload["invitee_user_id"] == bob.user_id
 
 
+async def _stub_and_invite(stack, user_id: str) -> None:
+    """A remote invitation to ``sp-other`` for *user_id*, with its stub."""
+    await stack.space_repo.save_remote_invitation(
+        space_id="sp-other",
+        invited_by="alicehost-id",
+        remote_instance_id="peer",
+        remote_user_id=user_id,
+        invite_token="tok-seat",
+        space_display_hint="S",
+    )
+    await stack.space_repo.save(
+        Space(
+            id="sp-other",
+            name="Remote space",
+            owner_instance_id="peer",
+            owner_username="alicehost",
+            identity_public_key="",
+            config_sequence=0,
+            features=SpaceFeatures(),
+            space_type=SpaceType.PRIVATE,
+            join_mode=JoinMode.INVITE_ONLY,
+        )
+    )
+
+
+async def test_our_person_is_seated_before_the_accept_goes_out(stack):
+    """The host answers the ACCEPT with its roster snapshot — on the HTTPS
+    inbox while our send still waits. A roster entry makes its household's
+    row only while one of our people sits in the space, so the person must
+    already be seated then, or every co-member row (and the rejoin's
+    first-row nudge) would be skipped."""
+    bob = await _user(stack, "bobseat")
+    await _stub_and_invite(stack, bob.user_id)
+    seated_at_send: list[bool] = []
+
+    async def _send(**_kw):
+        seated_at_send.append(
+            await stack.space_repo.get_member("sp-other", bob.user_id) is not None
+        )
+        return DeliveryResult(instance_id="peer", ok=True)
+
+    stack.fed_svc.send_with_mesh_fallback = AsyncMock(side_effect=_send)
+    await stack.svc.accept_remote_invite(token="tok-seat", user_id=bob.user_id)
+    assert seated_at_send == [True]
+
+
+async def test_an_accept_the_host_never_gets_unseats_our_person(stack):
+    bob = await _user(stack, "bobfail")
+    await _stub_and_invite(stack, bob.user_id)
+    stack.fed_svc.send_with_mesh_fallback = AsyncMock(
+        return_value=DeliveryResult(instance_id="peer", ok=False, error="no_route")
+    )
+    with pytest.raises(SpacePermissionError):
+        await stack.svc.accept_remote_invite(token="tok-seat", user_id=bob.user_id)
+    assert await stack.space_repo.get_member("sp-other", bob.user_id) is None
+
+
+async def test_a_failed_accept_puts_a_followers_seat_back_as_it_was(stack):
+    """The person is seated before the send; when the host can never get
+    the accept, a seat they held before (a follower's) comes back unchanged
+    — role and ``joined_at`` — not as a member the host never seated."""
+    bob = await _user(stack, "bobfollow")
+    await _stub_and_invite(stack, bob.user_id)
+    before = SpaceMember(
+        space_id="sp-other",
+        user_id=bob.user_id,
+        role=SpaceRole.SUBSCRIBER.value,
+        joined_at="2026-01-01T00:00:00+00:00",
+    )
+    await stack.space_repo.save_member(before)
+    stack.fed_svc.send_with_mesh_fallback = AsyncMock(
+        return_value=DeliveryResult(instance_id="peer", ok=False, error="no_route")
+    )
+    with pytest.raises(SpacePermissionError):
+        await stack.svc.accept_remote_invite(token="tok-seat", user_id=bob.user_id)
+    after = await stack.space_repo.get_member("sp-other", bob.user_id)
+    assert after is not None
+    assert (after.role, after.joined_at) == (before.role, before.joined_at)
+
+
 async def test_decline_remote_invite_unknown_token(stack):
     with pytest.raises(KeyError):
         await stack.svc.decline_remote_invite(

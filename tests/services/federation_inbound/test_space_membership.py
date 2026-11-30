@@ -1083,3 +1083,68 @@ async def test_a_household_ban_stores_its_banner(repo, handlers):
     repo.spaces["sp-1"] = _host_space(owner_instance_id="peer-a")
     await handlers._on_banned(_ban(instance_id="peer-bad", banned_by="u-admin"))
     assert repo.household_banners == [("sp-1", "peer-bad", "u-admin")]
+
+
+# ─── The space ended for us: the household leaves it ─────────────────────
+
+
+class _ReleaseService:
+    """Records :meth:`SpaceService.release_unjoined_space` calls."""
+
+    def __init__(self) -> None:
+        self.released: list[str] = []
+
+    async def release_unjoined_space(self, space_id):
+        self.released.append(space_id)
+        return True
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload"),
+    [
+        (FederationEventType.SPACE_DISSOLVED, {}),
+        (FederationEventType.SPACE_SYNC_REJECTED, {"reason": "dissolved"}),
+        (FederationEventType.SPACE_SYNC_REJECTED, {"reason": "removed"}),
+    ],
+)
+async def test_a_space_that_ended_on_its_host_is_released(
+    repo, handlers, event_type, payload
+):
+    """Dissolved on its host, or we were removed: our people keep the
+    read-only copy, and the household stops being a member household of it
+    (its ``space_instances`` rows, sync and fan-out go)."""
+    svc = _ReleaseService()
+    handlers.attach_space_service(svc)
+    repo.spaces["sp-1"] = _host_space("sp-1", owner_instance_id="peer-a")
+    handler = (
+        handlers._on_dissolved
+        if event_type is FederationEventType.SPACE_DISSOLVED
+        else handlers._on_sync_rejected
+    )
+    await handler(_event(event_type, payload, from_instance="peer-a", space_id="sp-1"))
+    assert repo.archived and svc.released == ["sp-1"]
+
+
+async def test_a_dissolve_from_anyone_but_the_owner_releases_nothing(repo, handlers):
+    svc = _ReleaseService()
+    handlers.attach_space_service(svc)
+    repo.spaces["sp-1"] = _host_space("sp-1", owner_instance_id="the-real-host")
+    await handlers._on_dissolved(
+        _event(
+            FederationEventType.SPACE_DISSOLVED,
+            {},
+            from_instance="peer-a",
+            space_id="sp-1",
+        )
+    )
+    assert svc.released == []
+
+
+async def test_a_ban_of_our_last_person_releases_the_space(repo, handlers):
+    """The ban drops the person's seat; when it was our last one there, the
+    household leaves the space (the service decides — it checks our people)."""
+    svc = _ReleaseService()
+    handlers.attach_space_service(svc)
+    repo.spaces["sp-1"] = _host_space(owner_instance_id="peer-a")
+    await handlers._on_banned(_ban(user_id="u-1", banned_by="admin-a"))
+    assert svc.released == ["sp-1"]

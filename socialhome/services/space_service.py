@@ -77,7 +77,12 @@ from ..domain.relay_media_frame import (
     space_item_too_large,
 )
 from ..federation.gfs_join_request import APPROVAL_TOKEN_TTL, unverified_names
-from ..federation.host_equivalence import acts_as_host, touches_owner_household
+from ..federation.host_equivalence import (
+    acting_hosts,
+    acts_as_host,
+    member_household_here,
+    touches_owner_household,
+)
 from ..federation.host_hop import HOST_HOP_UNAVAILABLE
 from ..federation.invite_code import (
     build_invite_code,
@@ -284,6 +289,7 @@ from ..domain.space import (
     restricted_access_changes,
     role_change_allowed,
     role_change_event_type,
+    space_ended,
     takes_follows,
     validate_space_link_url,
 )
@@ -1924,6 +1930,71 @@ class SpaceService(
             instance_id,
         )
         return True
+
+    async def release_unjoined_space(self, space_id: str) -> bool:
+        """The one place a household stops being a member household of a
+        space hosted elsewhere: called by every path that ends our people's
+        seats there (a leave or unfollow, the host's removal or ban, the
+        space ending on its host). Once :func:`member_household_here` says
+        no — none of our people sits in it, or it ended for us
+        (:func:`space_ended`: our people keep a read-only copy, but nobody is
+        a member any more) — its ``space_instances`` rows go, and with them
+        all that rides them: the fan-out targets, the sync sweep's BEGINs and
+        watermarks, the households' mesh claims and member cards. A rejoin
+        then starts from fresh rows, like a first join. The space and its
+        content stay as they are (a leave deletes nothing user visible).
+        Under :meth:`seating_lock`, so a join seating the space at the same
+        time never loses the rows it just made.
+
+        Then every §D2b seat of the space's households and acting hosts that
+        no shared space justifies any more ends, without a notice (each side
+        ends its own: the host on our leave, a co-member on the host's LEFT
+        gossip) — also when the rows already went with an earlier release.
+        One exception while the space has not ended: the owner's seat, when
+        the owner takes our ``SPACE_INSTANCE_LEFT`` (v_49) — the leave may
+        still be queued on it, and the owner's ``SPACE_SESSION_CLEANUP``
+        (or its removal, which ends the space here) ends it. Returns whether
+        rows were dropped."""
+        own = self._own_instance_id or ""
+        space = await self._spaces.get(space_id)
+        if space is None or await member_household_here(
+            self._spaces, space, own_instance_id=own
+        ):
+            # The common case (another of our people stays), without waiting
+            # on a join that holds the lock across its send.
+            return False
+        async with self.seating_lock(space_id):
+            space = await self._spaces.get(space_id)
+            if space is None or await member_household_here(
+                self._spaces, space, own_instance_id=own
+            ):
+                return False
+            households = await self._spaces.list_member_instances(space_id)
+            for instance_id in households:
+                await self._spaces.remove_space_instance(space_id, instance_id)
+        if households:
+            log.info(
+                "space %s: we are no member household of it any more — "
+                "dropped its %d member household row(s)",
+                space_id,
+                len(households),
+            )
+        owner = space.owner_instance_id
+        keep_owner = (
+            not space_ended(space)
+            and self._federation is not None
+            and await self._federation.peer_supports(
+                owner, min_version=FederationCapability.MIN_FOR_MEMBER_GFS_PUBLISH
+            )
+        )
+        hosts = await acting_hosts(
+            self._spaces, self._remote_members, space, own_instance_id=own
+        )
+        for instance_id in dict.fromkeys([*households, *hosts]):
+            if instance_id == own or (keep_owner and instance_id == owner):
+                continue
+            await self.revoke_space_session_if_orphaned(instance_id, notify=False)
+        return bool(households)
 
     async def end_space_session_if_unused(self, instance_id: str) -> bool:
         """v_89 — a household left a space's member directory: end its
@@ -4879,13 +4950,22 @@ class SpaceService(
         await self._end_local_seat(
             space, target, actor_user_id=actor.user_id, is_self=is_self
         )
-        if target.role == SpaceRole.SUBSCRIBER:
-            # A follower's leave (unfollow) or removal (not a ban) does not
-            # rotate at once: the rotation is owed and batched (v_96,
-            # :meth:`rotation_owed`). A local follower's household is this
-            # one and keeps the key anyway.
-            return
-        await self._rotate_and_distribute_space_key(space_id)
+        # A follower's leave (unfollow) or removal (not a ban) does not
+        # rotate at once: the rotation is owed and batched (v_96,
+        # :meth:`rotation_owed`). A local follower's household is this one
+        # and keeps the key anyway. Only a household that may mint the
+        # space's keys rotates: the host, or a seed-holding delegated admin.
+        # A plain member household's leave is rotated by the host on its
+        # ``SPACE_INSTANCE_LEFT``; minting our own epoch would leave us a key
+        # the host never had, which beats the host's real one on a rejoin.
+        if target.role != SpaceRole.SUBSCRIBER and (
+            not self._hosted_elsewhere(space) or delegated_local
+        ):
+            await self._rotate_and_distribute_space_key(space_id)
+        # Last, once every send of the leave is made (or queued — co-members
+        # also learn of it from the host's LEFT gossip): our last person in a
+        # space hosted elsewhere takes the household out of it.
+        await self.release_unjoined_space(space_id)
 
     async def _end_local_seat(
         self,
@@ -8353,10 +8433,8 @@ class SpaceService(
 
     async def _purge_unjoined_stub(self, space_id: str) -> None:
         """Drop a stub nobody here joined, with everything that came with it:
-        its household rows (``space_instances`` has no cascade), then the
-        space row and its cascaded graph, collecting media first."""
-        for instance_id in await self._spaces.list_member_instances(space_id):
-            await self._spaces.remove_space_instance(space_id, instance_id)
+        the space row and its cascaded graph (its household rows go with it,
+        migration 0160), collecting media first."""
         await purge_space_and_media(
             space_repo=self._spaces,
             media_dir=self._media_dir,
@@ -8391,10 +8469,23 @@ class SpaceService(
         invite = await self._spaces.get_invitation_by_token(token)
         if invite is None:
             raise InviteExpiredError()
-        async with self.seating_lock(str(invite["space_id"])):
-            joined = await self._accept_remote_invite_locked(
-                token=token, user_id=user_id, share_location=share_location
-            )
+        try:
+            async with self.seating_lock(str(invite["space_id"])):
+                joined = await self._accept_remote_invite_locked(
+                    token=token, user_id=user_id, share_location=share_location
+                )
+        except Exception:
+            # A failed accept took its seat back: rows a roster entry made
+            # meanwhile go too, when none of our people is left there. Never
+            # in place of the accept's own error.
+            try:
+                await self.release_unjoined_space(str(invite["space_id"]))
+            except Exception:
+                log.exception(
+                    "space %s: releasing after a failed accept failed",
+                    invite["space_id"],
+                )
+            raise
         await self._bus.publish(
             SpaceInviteAnswered(
                 space_id=str(invite["space_id"]), user_id=user_id, accepted=True
@@ -8534,6 +8625,9 @@ class SpaceService(
         ):
             accept_payload.update(mesh_member_claim(self._federation.own_identity_pk))
         fresh_seat = opened is not None and await self._spaces.get(space_id) is None
+        # What a failed accept puts back: the person's seat before it.
+        prior = await self._spaces.get_member(space_id, user_id)
+        joined: SpaceMember | None = None
         try:
             if opened is not None and join is not None:
                 await seat_join_stub(
@@ -8551,6 +8645,12 @@ class SpaceService(
                     space_crypto_service=self._space_crypto,
                     inviter_identity_pk=opened.inviter_identity_pk,
                 )
+            # Our person is seated BEFORE the ACCEPT goes out: the host
+            # answers it with its roster snapshot (on the HTTPS inbox while
+            # this send still waits), and a roster entry makes its
+            # household's row only while one of our people sits in the
+            # space (``member_household_here``).
+            joined = await self._seat_accepting_member(space_id, user_id)
             result = await self._federation.send_with_mesh_fallback(
                 to_instance_id=host_instance,
                 event_type=FederationEventType.SPACE_PRIVATE_INVITE_ACCEPT,
@@ -8588,6 +8688,13 @@ class SpaceService(
                     space_id,
                 )
                 await self._purge_unjoined_stub(space_id)
+            elif prior is not None:
+                # The stub predates this accept: the person's seat is put
+                # back as it was (a follower stays a follower) ...
+                await self._spaces.save_member(prior)
+            elif joined is not None:
+                # ... or the seat this accept made goes.
+                await self._spaces.delete_member(space_id, user_id)
             raise
         await self._spaces.update_invitation_status(
             invite["id"],
@@ -8613,7 +8720,7 @@ class SpaceService(
         # mesh (not a confirmed direct peer), the SpaceSyncScheduler never
         # triggers — so initiate it explicitly here. No-op + fail-soft for a
         # confirmed host (the sync scheduler asks it on the
-        # SpaceInviteAnswered ``accept_remote_invite`` publishes) or an
+        # SpaceMemberJoined ``accept_remote_invite`` publishes) or an
         # unwired sync stack. The BEGIN carries our roster digest, like
         # every member BEGIN to the host: the host repairs our mirror (a
         # roster snapshot) only when it differs — there is no periodic
@@ -8623,14 +8730,19 @@ class SpaceService(
             host_instance_id=host_instance,
             roster_digest=await self.roster_digest_for(space_id, host_instance),
         )
-        # §D1b — seat the local membership row pointing at the stub
-        # seated above from the invitation's snapshot (or, for an
-        # invitation received before 0093, pre-seated on receipt).
-        # ``list_for_user`` JOINs on ``space_members``, so this is
-        # what actually surfaces the space in the invitee's
-        # ``/api/spaces``. No stub (older sender, no metadata shipped):
-        # log + skip — the space shows up once SPACE_CONFIG_CHANGED
-        # upserts it.
+        return joined
+
+    async def _seat_accepting_member(
+        self, space_id: str, user_id: str
+    ) -> SpaceMember | None:
+        """§D1b — seat the local membership row pointing at the stub seated
+        from the invitation's snapshot (or, for an invitation received
+        before 0093, pre-seated on receipt). ``list_for_user`` JOINs on
+        ``space_members``, so this is what actually surfaces the space in
+        the invitee's ``/api/spaces``. No stub (older sender, no metadata
+        shipped): log + skip — the space shows up once SPACE_CONFIG_CHANGED
+        upserts it. Returns the new seat, or ``None`` when the person sat
+        there already or there is no stub."""
         stub = await self._spaces.get(space_id)
         if stub is None:
             log.warning(
@@ -10871,6 +10983,7 @@ class SpaceService(
         if space is None:
             return
         await self._end_local_seat(space, existing, actor_user_id=user_id, is_self=True)
+        await self.release_unjoined_space(space_id)
 
     async def list_subscriptions(self, user_id: str) -> list[dict]:
         return await self._spaces.list_subscriptions_for_user(user_id)

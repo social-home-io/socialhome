@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING
 import orjson
 
 from ..crypto import ed25519_public_key
-from ..domain.space import SpaceRole
+from ..domain.space import SpaceRole, space_ended
 from ..space_owner_statement import MAX_STATEMENT_AGE_MS
 
 if TYPE_CHECKING:
@@ -224,6 +224,22 @@ async def holds_local_admin_seat(space_repo: AbstractSpaceRepo, space_id: str) -
         m.user_id in local and m.role == SpaceRole.ADMIN
         for m in await space_repo.list_members(space_id)
     )
+
+
+async def member_household_here(
+    space_repo: AbstractSpaceRepo, space: Space, *, own_instance_id: str
+) -> bool:
+    """Is THIS household a member household of *space*? Always for a space
+    we own; for one hosted elsewhere, while one of our people sits in it
+    and it has not ended for us (:func:`space_ended`). The one rule behind
+    keeping a space's ``space_instances`` rows (``SpaceService
+    .release_unjoined_space``), making them from roster entries
+    (``PrivateSpaceInviteHandler``) and syncing it (the sync scheduler)."""
+    if space.owner_instance_id == own_instance_id:
+        return True
+    if space_ended(space):
+        return False
+    return bool(await space_repo.list_local_member_user_ids(space.id))
 
 
 async def touches_owner_household(

@@ -639,10 +639,16 @@ late).
 **Periodic re-syncs ship no media.** The scheduler re-syncs every
 (confirmed peer × shared space) every 30 minutes — household, public,
 private and **global** spaces alike (a global space only where one of our
-own people holds a non-follower seat: a household that only follows it
-never contacts its host; before v_92's helpers it was left out entirely,
+own people holds a seat, a follower's included (v_96: a follower syncs
+like a member); a bare directory mirror never contacts its host; before v_92's helpers it was left out entirely,
 so a global space's members never caught up and never fell back to a
-helper). Those BEGINs carry
+helper). "Shared" means a space we host, or one hosted elsewhere that one
+of our people sits in and that has not ended for us (dissolved, or
+archived with a reason): a space our last person left is asked of nobody,
+on the tick or on a pairing — and its `space_instances` rows, with their
+watermarks, go with that last leave
+([spaces.md](spaces.md#member-leave-v_49)), so a rejoin syncs in full and
+its join-time sync is not skipped for an old `applied_seq`. Those BEGINs carry
 `sync_mode: "incremental"`; the provider then re-streams the rows but
 skips the catch-up media walk — the live media outbox already delivered
 every blob created since, and re-enqueueing every post / gallery /
@@ -1739,7 +1745,12 @@ accept (`accept_remote_invite`) kicks the catch-up itself only for a host
 reachable over the mesh (`begin_mesh_catchup_sync`, a no-op for a paired
 host). A household joining a space its paired host runs had to wait for its
 own next periodic tick — up to 30 minutes of an empty space. Now
-`SpaceSyncScheduler` reacts to `SpaceInviteAnswered {accepted}`: for the
+`SpaceSyncScheduler` reacts to `SpaceMemberJoined`, the one event every way
+in ends with on the joiner's household — an accepted invitation, a redeemed
+invite link (`_seat_local_after_ack`) and an approved join request, which
+redeems the host's token the same way. (Until 2026-11-30 only the accepted
+invitation asked, so a link or an approved request left the space empty
+until the periodic tick.) For the
 space's owner (and an inviting admin household that acts as host), when it
 is a confirmed peer and no stream from it has applied cleanly here yet
 (`applied_seq` is `NULL`, migration 0087), it sends an `"initial"` BEGIN —
