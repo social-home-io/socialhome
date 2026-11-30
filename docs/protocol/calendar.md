@@ -130,6 +130,34 @@ when all of these hold, and otherwise drops it with a WARNING:
   envelope's `from_instance` — so a household never answers for a local
   member or for another household's invitee.
 
+The invitee answers in the app on their own copy of the invite
+(`POST` / `DELETE /api/calendars/events/{id}/rsvp`, the same route and
+the same going / maybe / can't-make-it buttons as a space event; stored
+and sent as `accepted` / `tentative` / `declined`). Only that invitee may
+answer — household trust lets a member read another's calendar, never
+answer for them — and nothing is stored on receipt of the invite, so an
+unanswered invite reads as unanswered on both households (`0163` dropped
+the old receipt default). The organiser's household reads who answered
+what with `GET /api/calendars/events/{id}/rsvps`. Answers go only between
+the two households (direct, or over the encrypted relay as any envelope);
+no other household and no GFS reads them.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant V as Invitee (HFS B)
+    participant B as HFS B
+    participant A as HFS A (organiser)
+    participant O as Organiser
+    A->>B: PERSONAL_CALENDAR_EVENT_CREATED (attendee_user_ids)
+    B->>B: store the invitee's copy (origin=remote_invite), no answer
+    V->>B: POST /api/calendars/events/{copy id}/rsvp (status=going)
+    B->>B: invitee's own copy? store accepted
+    B->>A: PERSONAL_CALENDAR_RSVP_UPDATED (event_id, user_id, status)
+    A->>A: invited + from their household? store
+    O->>A: GET /api/calendars/events/{id}/rsvps
+```
+
 No extra table records the invitation: the attendee list plus each
 remote user's home instance already prove it
 (`PersonalCalendarInboundHandlers._authorised_rsvp_event`;

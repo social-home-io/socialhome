@@ -18,7 +18,7 @@ from socialhome.domain.calendar import (
     RsvpPastError,
     RSVPStatus,
 )
-from socialhome.domain.errors import InvalidMediaRefError
+from socialhome.domain.errors import InvalidMediaRefError, InviteAnswerRefusedError
 from socialhome.domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
@@ -545,12 +545,71 @@ async def _seed_remote_invite(env, *, organiser_instance: str = "i_org"):
         start=now,
         end=now + timedelta(hours=2),
         created_by="u-bob-remote",
+        attendees=("uid-anna",),
+        rsvp_enabled=True,
         origin="remote_invite",
         remote_event_id="org-evt-1",
         remote_instance_id=organiser_instance,
     )
     await env.cal_repo.save_event(invite)
     return invite
+
+
+async def _seed_lina(env) -> None:
+    """A second household member: not Anna, so not the invitee."""
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("lina", "uid-lina", "Lina"),
+    )
+
+
+async def test_only_the_invitee_answers_an_invite(federated_cal_env):
+    """Household trust lets Lina read Anna's calendar, never answer Anna's
+    invite: the answer goes to the organiser in the answerer's name, so
+    only the person the invite is for (on their own calendar) may give it
+    — refused with 403, nothing stored, nothing sent."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await _seed_lina(e)
+    e.sent.clear()
+    with pytest.raises(InviteAnswerRefusedError) as exc:
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-lina", status="accepted"
+        )
+    assert exc.value.status == 403
+    with pytest.raises(InviteAnswerRefusedError):
+        await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-lina")
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+    assert e.sent == []
+
+
+async def test_an_invitee_answers_only_on_their_own_copy(federated_cal_env):
+    """Lina is invited too, but this row is Anna's copy (on Anna's
+    calendar): Lina answers on her own copy, never on Anna's."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await _seed_lina(e)
+    await e.cal_repo.save_event(replace(invite, attendees=("uid-anna", "uid-lina")))
+    with pytest.raises(InviteAnswerRefusedError):
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-lina", status="declined"
+        )
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+
+
+async def test_an_invite_that_asks_no_answers_takes_none(federated_cal_env):
+    """The organiser turned answers off (``rsvp_enabled`` false): nothing
+    to answer, nothing stored or sent."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await e.cal_repo.save_event(replace(invite, rsvp_enabled=False))
+    e.sent.clear()
+    with pytest.raises(InviteAnswerRefusedError):
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-anna", status="accepted"
+        )
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+    assert e.sent == []
 
 
 async def test_set_rsvp_writes_row_and_publishes_back(federated_cal_env):
@@ -927,6 +986,8 @@ async def test_publish_rsvp_skips_when_remote_pointers_missing(federated_cal_env
         start=now,
         end=now + timedelta(hours=1),
         created_by="u-stranger",
+        attendees=("uid-anna",),
+        rsvp_enabled=True,
         origin="remote_invite",
     )
     await e.cal_repo.save_event(bad)

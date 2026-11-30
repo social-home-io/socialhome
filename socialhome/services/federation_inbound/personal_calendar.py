@@ -277,21 +277,9 @@ class PersonalCalendarInboundHandlers:
                     tz=event_tz,
                     client_event_uuid=client_event_uuid,
                 )
+            # No answer is stored on receipt: the invitee gives one
+            # (``CalendarService.set_rsvp``, which tells the organiser).
             await self._calendar_repo.save_event(mirrored)
-            # On first receipt, default the recipient's RSVP to
-            # ``tentative`` so the organiser's view shows the invite
-            # was delivered (the user can change it to accepted /
-            # declined later — that fires PERSONAL_CALENDAR_RSVP_UPDATED).
-            if existing is None and p.get("rsvp_enabled", False):
-                await self._calendar_repo.upsert_rsvp(
-                    CalendarRSVP(
-                        event_id=mirrored.id,
-                        user_id=recipient_user_id,
-                        status="tentative",
-                        updated_at=datetime.now(UTC).isoformat(),
-                        occurrence_at=start.isoformat(),
-                    )
-                )
 
     async def _on_event_deleted(self, event: FederationEvent) -> None:
         p = event.payload

@@ -400,6 +400,22 @@ class RSVPStatus:
     STILL_COMING = frozenset({GOING, MAYBE, REQUESTED, WAITLIST})
 
 
+#: A personal-calendar invite's answer on the wire
+#: (``PERSONAL_CALENDAR_RSVP_UPDATED``) and in ``calendar_event_rsvps``, by
+#: the answer a person gives in the app — the same three words as a space
+#: event's (:class:`RSVPStatus`), so the app has one set of RSVP buttons.
+INVITE_STATUS_FOR_ANSWER: dict[str, str] = {
+    RSVPStatus.GOING: "accepted",
+    RSVPStatus.MAYBE: "tentative",
+    RSVPStatus.DECLINED: "declined",
+}
+
+#: The answer an invite's stored status reads as in the app.
+ANSWER_FOR_INVITE_STATUS: dict[str, str] = {
+    status: answer for answer, status in INVITE_STATUS_FOR_ANSWER.items()
+}
+
+
 def material_changes(before: CalendarEvent, after: CalendarEvent) -> tuple[str, ...]:
     """The changes from *before* to *after* that people coming must hear of.
 

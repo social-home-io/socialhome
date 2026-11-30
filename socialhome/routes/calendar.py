@@ -14,7 +14,12 @@ from ..app_keys import (
     media_signer_key,
     user_repo_key,
 )
-from ..domain.calendar import CalendarEvent, CalendarEventCopy
+from ..domain.calendar import (
+    ANSWER_FOR_INVITE_STATUS,
+    INVITE_STATUS_FOR_ANSWER,
+    CalendarEvent,
+    CalendarEventCopy,
+)
 from ..domain.child_protection import name_only
 from ..domain.errors import CodedError, NotFoundError
 from ..domain.space import CONTENT_AUTHORITY_ROLES, SpaceMember
@@ -67,6 +72,10 @@ def _event_dict(event, *, copies: Sequence[CalendarEventCopy] = ()) -> dict:
         "description": event.description,
         "attendees": list(event.attendees),
         "created_by": event.created_by,
+        # ``remote_invite``: this household's copy of another household's
+        # invite — the invitee answers it (``…/rsvp``). Space events have
+        # no origin; they read ``local``.
+        "origin": getattr(event, "origin", "local"),
         "rrule": event.rrule,
         "capacity": getattr(event, "capacity", None),
         "rsvp_enabled": getattr(event, "rsvp_enabled", False),
@@ -755,6 +764,12 @@ class CalendarEventRsvpView(BaseView):
     POST, query string on DELETE) and must match a real occurrence
     under the event's RRULE. For non-recurring events it may be
     omitted; the service defaults to ``event.start``.
+
+    A personal-calendar event answers the same way: the invitee answers
+    their copy of another household's invite (``origin='remote_invite'``)
+    with the same three words, and the answer goes to the organiser as
+    ``PERSONAL_CALENDAR_RSVP_*`` (:meth:`CalendarService.set_rsvp`). One
+    answer per invite — ``occurrence_at`` is not read.
     """
 
     async def post(self) -> web.Response:
@@ -764,6 +779,18 @@ class CalendarEventRsvpView(BaseView):
         status = str(body.get("status") or "")
         occurrence_at = body.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
+        if await space_cal_svc.resolve_space_id(event_id) is None:
+            invite_status = INVITE_STATUS_FOR_ANSWER.get(status)
+            if invite_status is None:
+                return error_response(
+                    422, "UNPROCESSABLE", "Answer going, maybe or declined."
+                )
+            cal_svc = self.svc(calendar_service_key)
+            await cal_svc.get_event(event_id)  # 404 for an unknown id
+            await cal_svc.set_rsvp(
+                event_id=event_id, user_id=ctx.user_id, status=invite_status
+            )
+            return web.json_response({"ok": True, "status": status})
 
         space_id, _event, _member = await event_access(
             self, event_id, ctx.user_id, write=True, action=_RSVP_ACTION
@@ -793,6 +820,11 @@ class CalendarEventRsvpView(BaseView):
         event_id = self.match("id")
         occurrence_at = self.request.query.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
+        if await space_cal_svc.resolve_space_id(event_id) is None:
+            cal_svc = self.svc(calendar_service_key)
+            await cal_svc.get_event(event_id)  # 404 for an unknown id
+            await cal_svc.clear_rsvp(event_id=event_id, user_id=ctx.user_id)
+            return web.json_response({"ok": True})
 
         space_id, _event, _member = await event_access(
             self, event_id, ctx.user_id, write=True, action=_RSVP_ACTION
@@ -1098,6 +1130,10 @@ class CalendarEventRsvpsView(BaseView):
     of a recurring event. Without it, returns RSVPs across all
     occurrences (each row carries its own ``occurrence_at`` so callers
     can group client-side).
+
+    A personal-calendar event reads like the event itself (household
+    trust, §23.60): on the organiser's household every invitee's answer,
+    on an invitee's copy their own — in the app's words.
     """
 
     async def get(self) -> web.Response:
@@ -1105,6 +1141,27 @@ class CalendarEventRsvpsView(BaseView):
         event_id = self.match("id")
         occurrence_at = self.request.query.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
+        if await space_cal_svc.resolve_space_id(event_id) is None:
+            cal_svc = self.svc(calendar_service_key)
+            await cal_svc.get_event(event_id)  # 404 for an unknown id
+            answers = [
+                r
+                for r in await cal_svc.list_rsvps(event_id)
+                if r.status in ANSWER_FOR_INVITE_STATUS
+            ]
+            return web.json_response(
+                {
+                    "rsvps": [
+                        {
+                            "user_id": r.user_id,
+                            "status": ANSWER_FOR_INVITE_STATUS[r.status],
+                            "updated_at": r.updated_at,
+                            "occurrence_at": r.occurrence_at,
+                        }
+                        for r in answers
+                    ],
+                }
+            )
         # Who RSVP'd is space content — members of the event's own
         # space only (same gate as the event read).
         await event_access(self, event_id, ctx.user_id)

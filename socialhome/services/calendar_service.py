@@ -37,7 +37,7 @@ from ..domain.calendar import (
     validate_capacity,
 )
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import NotFoundError, WrongTypeError
+from ..domain.errors import InviteAnswerRefusedError, NotFoundError, WrongTypeError
 from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
@@ -1098,6 +1098,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 "RSVPs only apply to inbound invites — local events have "
                 "no organiser to reply to",
             )
+        await self._require_invitee(existing, user_id)
         now_iso = datetime.now(UTC).isoformat()
         await self._repo.upsert_rsvp(
             CalendarRSVP(
@@ -1123,6 +1124,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
             raise ValueError(
                 "RSVPs only apply to inbound invites",
             )
+        await self._require_invitee(existing, user_id)
         await self._repo.remove_rsvp(
             event_id,
             user_id,
@@ -1134,6 +1136,33 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
             status=None,
             updated_at=datetime.now(UTC).isoformat(),
         )
+
+    async def list_rsvps(self, event_id: str) -> list[CalendarRSVP]:
+        """The answers held for a personal event: on the organiser's
+        household every invitee's, on an invitee's copy their own."""
+        return await self._repo.list_rsvps(event_id)
+
+    async def _require_invitee(self, invite: CalendarEvent, user_id: str) -> None:
+        """Refuse an answer ``user_id`` can't give to ``invite``.
+
+        The answer reaches the organiser in ``user_id``'s name, so it is
+        theirs alone to give: the invite asks for answers, names them, and
+        is their own copy (each invitee's copy sits on their own calendar,
+        :mod:`~socialhome.services.federation_inbound.personal_calendar`).
+        Household trust — any member may read or write another's calendar
+        (§23.60) — stops here. Fails closed without a user directory.
+        """
+        refused = not invite.rsvp_enabled or user_id not in invite.attendees
+        if not refused:
+            user = (
+                await self._user_repo.get_by_user_id(user_id)
+                if self._user_repo is not None
+                else None
+            )
+            cal = await self._repo.get_calendar(invite.calendar_id)
+            refused = user is None or cal is None or cal.owner_username != user.username
+        if refused:
+            raise InviteAnswerRefusedError()
 
     # ── Federation helpers ──────────────────────────────────────────────
 
