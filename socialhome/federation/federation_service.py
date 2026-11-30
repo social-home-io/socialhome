@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import functools
 import hashlib
 import hmac
 import logging
@@ -25,11 +26,18 @@ import os
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import aiohttp
 import orjson as _orjson
@@ -605,6 +613,7 @@ class FederationService:
         "_stopping",
         "_sync_begin_admitted",
         "_sync_manager",
+        "_sync_stream_tasks",
         "_transport",
         "_typing_service",
         "_unpaired_at",
@@ -787,6 +796,10 @@ class FederationService:
         self._deferred_mesh_cap_logged: set[str] = set()
         #: Set by :meth:`stop`; no new deferred work is armed after it.
         self._stopping = False
+        #: The §25.6 streams this household serves (an initial / periodic
+        #: stream, a REQUEST_MORE slice): owned here, so :meth:`stop` ends
+        #: them before app cleanup closes the database they read (F8).
+        self._sync_stream_tasks: set[asyncio.Task[None]] = set()
         # Envelope crypto delegate (encrypt/decrypt/sign/verify). Keeps the
         # AES-256-GCM + Ed25519 surface unit-testable in isolation. When
         # the hybrid suite is configured the PQ signer is attached so
@@ -2287,6 +2300,19 @@ class FederationService:
                 previous,
             )
         return True
+
+    def _spawn_sync_stream(
+        self, stream: Callable[[], Coroutine[Any, Any, None]], *, name: str
+    ) -> None:
+        """Run one §25.6 stream we serve as a tracked task: it outlives the
+        handler that started it (a stream takes minutes), and :meth:`stop`
+        cancels and awaits it before the database closes. None starts once
+        stopping — the requester asks again after our restart."""
+        if self._stopping:
+            return
+        task: asyncio.Task[None] = asyncio.create_task(stream(), name=name)
+        self._sync_stream_tasks.add(task)
+        task.add_done_callback(self._sync_stream_tasks.discard)
 
     def _spawn_mesh_claim_answer(self, instance_id: str) -> None:
         """Answer *instance_id*'s claim in a tracked task: the answer is a
@@ -6060,6 +6086,10 @@ class FederationService:
             for t in (
                 *self._deferred_mesh_tasks.values(),
                 *self._mesh_claim_answer_tasks,
+                # The §25.6 streams we serve read the database app cleanup
+                # closes right after (F8): ended here, mid-stream — the
+                # requester's next BEGIN re-streams what it missed.
+                *self._sync_stream_tasks,
             )
             if not t.done()
         ]
@@ -7200,8 +7230,10 @@ class FederationService:
                     record.rtc.close()
                     record.rtc = None
                 if self._space_sync_service is not None:
-                    asyncio.create_task(
-                        self._space_sync_service.stream_initial(record),
+                    self._spawn_sync_stream(
+                        functools.partial(
+                            self._space_sync_service.stream_initial, record
+                        ),
                         name=f"space-sync-https-initial-{sync_id}",
                     )
             return
@@ -7231,8 +7263,8 @@ class FederationService:
                 if record.rtc is not None:
                     record.rtc.close()
                     record.rtc = None
-                asyncio.create_task(
-                    self._space_sync_service.stream_initial(record),
+                self._spawn_sync_stream(
+                    functools.partial(self._space_sync_service.stream_initial, record),
                     name=f"space-sync-quiet-{sync_id}",
                 )
                 return
@@ -7581,8 +7613,8 @@ class FederationService:
         # requester recorded at begin_session time.
         if session.requester_instance_id != event.from_instance:
             return
-        asyncio.create_task(
-            self._space_sync_service.stream_initial(session),
+        self._spawn_sync_stream(
+            functools.partial(self._space_sync_service.stream_initial, session),
             name=f"space-sync-initial-{sync_id}",
         )
 
@@ -7886,8 +7918,10 @@ class FederationService:
                 getattr(session, "requester_instance_id", ""),
             )
             return
-        asyncio.create_task(
-            self._space_sync_service.stream_request_more(session, cleaned),
+        self._spawn_sync_stream(
+            functools.partial(
+                self._space_sync_service.stream_request_more, session, cleaned
+            ),
             name=f"space-sync-more-{sync_id}",
         )
 

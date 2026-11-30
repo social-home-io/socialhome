@@ -69,6 +69,9 @@ def svc():
     s._sync_begin_admitted = None
     s._space_sync_service = None
     s._space_sync_receiver = None
+    # F8 — the §25.6 streams this household serves, ended by ``stop``.
+    s._stopping = False
+    s._sync_stream_tasks = set()
     # #648 — the mesh BEGIN path drops the cached route to the requester
     # before streaming, and rejections go out over the mesh fallback.
     s._route_service = None
@@ -3230,3 +3233,70 @@ async def test_m1_a_frame_a_rowless_link_does_not_carry_closes_it(svc, monkeypat
     svc._routed_handler.receive_direct.return_value = True
     await svc.handle_inbound_rtc("peer-1", b"{}")
     assert svc._seat_links["peer-1"] > 0.0
+
+
+async def _blocking_stream(started: asyncio.Event, ended: list[str]):
+    """A stream that runs until it is cancelled (reads the DB as it goes)."""
+
+    async def _run(*_a, **_kw) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            ended.append("cancelled")
+            raise
+
+    return _run
+
+
+async def test_stop_ends_the_sync_streams_we_serve_before_returning(svc):
+    """F8: app cleanup closes the database right after the federation stack
+    stops. A §25.6 stream (initial or a REQUEST_MORE slice) was a bare
+    ``create_task`` nobody owned, so a household stopped mid-stream logged
+    ``stream_initial failed … AsyncDatabase has been shut down`` with a
+    traceback. ``stop`` now cancels and awaits them; none starts after."""
+    record = SimpleNamespace(
+        sync_id="s", rtc=None, transport_mode="rtc", requester_instance_id="peer-1"
+    )
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.begin_session = AsyncMock(
+        return_value=SimpleNamespace(accepted=True, next_event=None, next_payload=None)
+    )
+    svc._sync_manager.get_session = MagicMock(return_value=record)
+    svc._sync_manager.clamp_request_more = AsyncMock(
+        return_value={"sync_id": "s", "resource": "posts"}
+    )
+    started, more_started = asyncio.Event(), asyncio.Event()
+    ended: list[str] = []
+    svc._space_sync_service = MagicMock()
+    svc._space_sync_service.stream_initial = await _blocking_stream(started, ended)
+    svc._space_sync_service.stream_request_more = await _blocking_stream(
+        more_started, ended
+    )
+    begin = _event(
+        "SPACE_SYNC_BEGIN",
+        {"sync_id": "s", "space_id": "sp", "sync_mode": "initial"},
+        space_id="sp",
+    )
+    await svc._handle_space_sync_begin(begin)
+    await svc._handle_space_sync_request_more(
+        _event("SPACE_SYNC_REQUEST_MORE", {"sync_id": "s"}, from_instance="peer-1")
+    )
+    async with asyncio.timeout(1):
+        await started.wait()
+        await more_started.wait()
+    # What ``stop`` tears down besides the streams (not under test here).
+    svc._inbound_retry = SimpleNamespace(stop=AsyncMock())
+    svc._deferred_mesh_tasks = {}
+    svc._mesh_claim_answer_tasks = set()
+    svc._deferred_mesh_queues = {}
+    svc._deferred_mesh_wake = {}
+    svc._deferred_mesh_cap_logged = set()
+    async with asyncio.timeout(1):
+        await svc.stop()
+    assert ended == ["cancelled", "cancelled"]
+    # Stopped: a late BEGIN starts no stream.
+    started.clear()
+    await svc._handle_space_sync_begin(begin)
+    await asyncio.sleep(0.01)
+    assert not started.is_set()
