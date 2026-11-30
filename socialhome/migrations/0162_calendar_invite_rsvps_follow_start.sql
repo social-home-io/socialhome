@@ -40,8 +40,9 @@
 --       ``upsert_rsvp`` / ``remove_rsvp`` / ``list_rsvps``, which now
 --       resolve a one-off event's key in the same statement so an answer
 --       sent before a move and delivered after it lands on the moved
---       start) plus the whole-table backup dump / restore and the data
---       export (rows copied as they are). Writers of answers:
+--       start). The backup and the data export name a ``calendar_rsvps``
+--       table that does not exist, so neither copies these rows today
+--       (pre-existing; a separate fix). Writers of answers:
 --       ``CalendarService.set_rsvp`` / ``clear_rsvp`` (invitee), the
 --       inbound default ``tentative`` and ``PERSONAL_CALENDAR_RSVP_*``
 --       (organiser). Existing triggers on ``calendar_events`` (0100 bound

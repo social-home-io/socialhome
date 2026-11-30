@@ -455,18 +455,18 @@ class SqliteCalendarRepo:
                 (event_id, user_id),
             )
         else:
-            # The occurrence is resolved like :meth:`upsert_rsvp`'s.
+            # The occurrence is resolved like :meth:`upsert_rsvp`'s (an
+            # answer cannot outlive its event: the FK cascades).
             await self._db.enqueue(
                 f"""
                 DELETE FROM calendar_event_rsvps
                  WHERE event_id=? AND user_id=?
-                   AND occurrence_at = COALESCE(
-                       (SELECT {_OCCURRENCE_KEY} FROM calendar_events e
-                         WHERE e.id=?),
-                       ?
+                   AND occurrence_at = (
+                       SELECT {_OCCURRENCE_KEY} FROM calendar_events e
+                        WHERE e.id=?
                    )
                 """,
-                (event_id, user_id, occurrence_at, event_id, occurrence_at),
+                (event_id, user_id, occurrence_at, event_id),
             )
 
     async def list_rsvps(

@@ -231,6 +231,21 @@ async def test_an_answer_sent_before_the_move_lands_on_the_moved_start(pair):
     assert await anna.rsvps() == []
 
 
+async def test_a_withdrawal_sent_before_the_move_clears_the_moved_answer(pair):
+    """Bob withdraws while his household still holds the old start: the
+    ``PERSONAL_CALENDAR_RSVP_DELETED`` names the old start and arrives
+    after the organiser moved the event."""
+    anna, bob = pair
+    anna_id, bob_id = await _invite(anna, bob)
+    await bob.cal.set_rsvp(event_id=bob_id, user_id="u-bob", status="accepted")
+    await _deliver(bob, anna, sender=INV)
+    await _move(anna, anna_id)
+    await bob.cal.clear_rsvp(event_id=bob_id, user_id="u-bob")
+    assert [p["occurrence_at"] for _to, _t, p in bob.sent] == [START.isoformat()]
+    await _deliver(bob, anna, sender=INV)
+    assert await anna.rsvps() == []
+
+
 async def test_after_a_move_a_late_answer_for_someone_else_is_still_refused(pair):
     anna, bob = pair
     anna_id, _bob_id = await _invite(anna, bob)
