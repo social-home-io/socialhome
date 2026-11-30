@@ -15,8 +15,8 @@ import pytest
 from socialhome.domain.events import (
     PairingConfirmed,
     SpaceAuthorityEchoDue,
-    SpaceInviteAnswered,
     SpaceInviterReproofDue,
+    SpaceMemberJoined,
     SpaceSyncComplete,
     SpaceSyncDeferred,
 )
@@ -2056,12 +2056,13 @@ def _join_sched(bus, queue, sync_manager, fed, *, owner="host", applied=None):
     )
 
 
-async def _answered(bus, queue, *, accepted=True, space_id="sp"):
+async def _answered(bus, queue, *, space_id="sp"):
+    """A local person took a seat in ``space_id`` — by an accepted invite, a
+    redeemed invite link or an approved join request: every path publishes
+    the one :class:`SpaceMemberJoined`."""
     await queue.start()
     try:
-        await bus.publish(
-            SpaceInviteAnswered(space_id=space_id, user_id="oma", accepted=accepted)
-        )
+        await bus.publish(SpaceMemberJoined(space_id=space_id, user_id="oma"))
         await _settle()
     finally:
         await queue.stop()
@@ -2095,21 +2096,20 @@ async def test_joining_asks_nothing_once_a_stream_applied_cleanly(
 
 
 @pytest.mark.parametrize(
-    ("owner", "confirmed", "accepted", "space_id"),
+    ("owner", "confirmed", "space_id"),
     [
-        ("host", {"host"}, False, "sp"),  # declined
-        ("self", {"host"}, True, "sp"),  # our own space
-        ("host", set(), True, "sp"),  # mesh-only host: the accept's own catch-up
-        ("host", {"host"}, True, "unknown"),  # no such space here
+        ("self", {"host"}, "sp"),  # our own space
+        ("host", set(), "sp"),  # mesh-only host: the accept's own catch-up
+        ("host", {"host"}, "unknown"),  # no such space here
     ],
 )
 async def test_joining_asks_nothing_when_there_is_no_paired_host(
-    bus, queue, sync_manager, owner, confirmed, accepted, space_id
+    bus, queue, sync_manager, owner, confirmed, space_id
 ):
     fed = _FakeFederation(confirmed=confirmed)
     sched = _join_sched(bus, queue, sync_manager, fed, owner=owner)
     sched.wire()
-    await _answered(bus, queue, accepted=accepted, space_id=space_id)
+    await _answered(bus, queue, space_id=space_id)
     assert _begins(fed) == []
     assert fed.mesh_catchups == []
 

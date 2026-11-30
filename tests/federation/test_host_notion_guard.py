@@ -89,7 +89,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("federation/sync/space/resume.py", "_replay_pages"): (
         "owner-only: the owner sequences pages and only it ships page files"
     ),
-    ("federation/sync/space/scheduler.py", "_on_invite_answered"): (
+    ("federation/sync/space/scheduler.py", "_on_member_joined"): (
         "are WE the owner: nothing to catch up; targets come from acting_hosts()"
     ),
     ("federation/sync/space/scheduler.py", "sync_now"): (

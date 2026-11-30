@@ -47,10 +47,11 @@ Triggers:
    sync asked for while all are held waits — one entry per space, the
    stronger mode and the more urgent priority kept — and goes when one
    frees, so a periodic tick over many shared spaces is never refused.
-9. **Joined** — we accepted an invitation into a space hosted by a
-   paired household (:class:`SpaceInviteAnswered`): ask it for the space
-   now, not at the next periodic tick, unless a stream from it already
-   applied cleanly here. A host reachable only over the mesh is the
+9. **Joined** — one of our people took a seat in a space hosted by a
+   paired household — an accepted invitation, a redeemed invite link or an
+   approved join request, all of which publish :class:`SpaceMemberJoined`:
+   ask it for the space now, not at the next periodic tick, unless a
+   stream from it already applied cleanly here. A host reachable only over the mesh is the
    accept's own ``begin_mesh_catchup_sync`` (trigger 4).
 11. **Inviter re-proof** — the space key rotated and this household was
     invited by a delegated admin (:class:`SpaceInviterReproofDue`): that
@@ -108,8 +109,8 @@ from typing import TYPE_CHECKING, Protocol
 from ....domain.events import (
     PairingConfirmed,
     SpaceAuthorityEchoDue,
-    SpaceInviteAnswered,
     SpaceInviterReproofDue,
+    SpaceMemberJoined,
     SpaceSyncComplete,
     SpaceSyncDeferred,
 )
@@ -781,7 +782,7 @@ class SpaceSyncScheduler:
         self._bus.subscribe(SpaceSyncComplete, self._on_space_sync_complete)
         self._bus.subscribe(SpaceAuthorityEchoDue, self._on_authority_echo_due)
         self._bus.subscribe(SpaceSyncDeferred, self._on_sync_deferred)
-        self._bus.subscribe(SpaceInviteAnswered, self._on_invite_answered)
+        self._bus.subscribe(SpaceMemberJoined, self._on_member_joined)
         self._bus.subscribe(SpaceInviterReproofDue, self._on_inviter_reproof_due)
 
     async def begin_fields(
@@ -902,19 +903,19 @@ class SpaceSyncScheduler:
         self._release_slot(event.from_instance, event.sync_id, event.space_id)
         await self._drain_parked(event.from_instance)
 
-    async def _on_invite_answered(self, event: SpaceInviteAnswered) -> None:
+    async def _on_member_joined(self, event: SpaceMemberJoined) -> None:
         """We took a seat in a space another household hosts (trigger 9):
         ask its paired host for the space right away. Until now nothing did
         — the accept's ``begin_mesh_catchup_sync`` is a no-op for a paired
         host, leaving the new member with an empty space (no albums, so a
         photo shared into one was refused here) until the next periodic
-        tick, up to 30 minutes later. Skipped for a host a stream already
+        tick, up to 30 minutes later. Every way in (invite, link, approved
+        request) ends in :class:`SpaceMemberJoined`, so all of them ask;
+        the host's own seats and a household already in sync ask nothing. Skipped for a host a stream already
         applied cleanly from (``applied_seq``, migration 0087): a second
         person of a household that is already in the space costs nothing.
         A BEGIN that overtakes the accept is refused ``not_seated`` — not
         terminal; the periodic tick asks again."""
-        if not event.accepted:
-            return
         try:
             space = await self._space_repo.get(event.space_id)
             if (
