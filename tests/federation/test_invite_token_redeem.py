@@ -408,7 +408,9 @@ class _FakeFederationService:
     async def peer_identity_public_key(self, instance_id: str) -> bytes | None:
         return self.identity_pks.get(instance_id)
 
-    async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
+    async def send_event(
+        self, *, to_instance_id, event_type, payload, space_id=None, queue=True
+    ):
         self.sent.append(
             {
                 "to": to_instance_id,
@@ -470,7 +472,9 @@ class _LinkedFederationService(_FakeFederationService):
             return self.peer._federation.own_identity_pk  # type: ignore[attr-defined]
         return await super().peer_identity_public_key(instance_id)
 
-    async def send_event(self, *, to_instance_id, event_type, payload, space_id=None):
+    async def send_event(
+        self, *, to_instance_id, event_type, payload, space_id=None, queue=True
+    ):
         self.sent.append(
             {
                 "to": to_instance_id,

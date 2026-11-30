@@ -4177,10 +4177,38 @@ up to `ROUTE_CACHE_TTL_S` of silently lost sends. Recovery is always
 re-discovery (which rotates the ephemeral — the forward-secrecy-positive
 direction), never a longer-lived or use-extended key: a host admitting a
 `SPACE_SYNC_BEGIN` from a mesh-only requester calls
-`RouteDiscoveryService.invalidate()` for that requester before it starts
+`RouteDiscoveryService.invalidate_if_older_than()` for that requester before it starts
 streaming, so the stream is sealed under a key the requester's current
 process actually holds. See [`sync.md` → "Mesh-only host
 catch-up"](sync.md#mesh-only-host-catch-up).
+
+**A relay on the cached route that has gone down.** The first leg of a
+routed send goes through `send_event` to `path[1]`; a hop that is down did
+not raise — the envelope only landed in our outbox for it (7-day retention)
+— so the send was reported `ok=True` and every later send took the same
+cached route into the same hop until `ROUTE_CACHE_TTL_S` lapsed (no nack
+comes: the hop never got it). Now `send_with_mesh_fallback` reads that first
+leg (`first_leg`) and sends it with `queue_first_leg=False`
+(`send_event(queue=False)`): a first hop that does not take the envelope
+keeps **no copy** in our outbox — sealed to a key the target drops within
+300 s, a queued copy could only land late, after the sends re-routed
+meanwhile (an old `SPACE_INSTANCE_LEFT` ending a fresh rejoin) — and the
+miss is handled like a routed send that raised: the cached route is dropped
+only while the cache still holds it (`RouteDiscoveryService.invalidate_if_eph`:
+a route a concurrent send already rebuilt stays, an armed cooldown is not
+lifted), a fresh route is discovered (the down hop cannot answer the probe)
+and the send goes **once** more over it; a second miss is
+`routed_send_failed`, which a space broadcast defers to its bounded mesh
+retry. Back-pressure is not a dead hop: a first hop answering 429 (or a
+throttled relay) still queues the envelope as ever, and the route stays (the
+sender is not told to wait — as before). A frame too large for a first hop's
+relay leg is re-routed like a dead hop (one rediscovery; usually the same
+hop, then `routed_send_failed`).
+Cost: one rediscovery per dead first hop and target (≈ P·P′ small probe
+envelopes, single-flight per target), not per send; a miss arms the 30 s
+negative cooldown. Still found only when the route cache lapses: a down hop
+*further* along the path (a relay's failed forward sends no nack), and a
+first hop reached over the GFS relay (its 202 is acceptance, not delivery).
 
 #### Authenticating `target_eph_pk` (v_21+)
 

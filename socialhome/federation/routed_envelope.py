@@ -98,6 +98,7 @@ import orjson
 from ..crypto import derive_instance_id
 from ..domain.errors import WrongTypeError
 from ..domain.federation import (
+    DELIVERY_ERROR_DROPPED,
     DeliveryResult,
     FederationEvent,
     FederationEventType,
@@ -617,6 +618,7 @@ class SpaceRoutedHandler:
         retain: bool = True,
         raw_body_ok: bool = False,
         relay_frame_leg: bool = False,
+        queue_first_leg: bool = True,
     ) -> str:
         """Ship ``inner_event_type`` along ``path`` (origin → … → target).
 
@@ -656,6 +658,13 @@ class SpaceRoutedHandler:
         envelope plus the largest header a hop adds, so nothing that would
         not fit as JSON is sent as JSON. ``relay_frame_leg`` (a host hop):
         a leg of the route is a GFS relay frame, which must fit too.
+
+        ``queue_first_leg=False`` — a first hop that does not take the
+        envelope does not keep it in our outbox (``send_event(queue=False)``):
+        the caller re-routes instead (:meth:`FederationService
+        .send_with_mesh_fallback`), and a queued copy, sealed to a key the
+        target drops within minutes, would only land late — after the sends
+        re-routed meanwhile.
 
         Returns the generated ``route_id`` so the caller can correlate
         the eventual reply (the reply arrives via the dispatcher with
@@ -736,20 +745,27 @@ class SpaceRoutedHandler:
                 event_type=FederationEventType.SPACE_ROUTED,
                 payload=routed_payload,
                 space_id=space_id,
+                queue=queue_first_leg,
             )
         except BaseException:
-            # The caller's retry goes out under a new route_id: nothing of
-            # this one may linger for the pending window.
-            self._pending_routed.pop(route_id, None)
-            self._origin_eph_state.pop(route_id, None)
-            # ... and what made room for it is kept again.
-            for rid, kept in demoted.items():
-                if (p := self._pending_routed.get(rid)) is not None:
-                    self._pending_routed[rid] = replace(p, inner_payload_json=kept)
+            self._forget_unsent(route_id, demoted)
             raise
+        if not queue_first_leg and result.error == DELIVERY_ERROR_DROPPED:
+            # Never left and never will (not queued): nothing to nack.
+            self._forget_unsent(route_id, demoted)
         if first_leg is not None:
             first_leg.append(result)
         return route_id
+
+    def _forget_unsent(self, route_id: str, demoted: dict[str, bytes]) -> None:
+        """A send that never left: the caller's retry goes out under a new
+        route_id, so nothing of this one may linger for the pending window —
+        and what made room for it is kept again."""
+        self._pending_routed.pop(route_id, None)
+        self._origin_eph_state.pop(route_id, None)
+        for rid, kept in demoted.items():
+            if (p := self._pending_routed.get(rid)) is not None:
+                self._pending_routed[rid] = replace(p, inner_payload_json=kept)
 
     def _sealed_forward(
         self,

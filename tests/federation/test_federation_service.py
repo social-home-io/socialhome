@@ -1985,6 +1985,7 @@ def _make_mesh_pair(
     # the retry after a failed routed ship), so it must be an AsyncMock —
     # a bare MagicMock attribute would return a non-awaitable.
     route_service.invalidate = AsyncMock()
+    route_service.invalidate_if_eph = AsyncMock(return_value=True)
     # Pure read of the identity pk pinned at discovery; ``send_routed`` gets
     # it as ``target_identity_pk`` so a SPACE_ROUTE_STALE nack can be
     # verified against the key WE verified. Default: nothing pinned.
@@ -4582,7 +4583,9 @@ async def test_routed_ship_failure_invalidates_and_retries_once():
     )
 
     assert result.ok is True
-    route_service.invalidate.assert_awaited_once_with(inst.id)
+    route_service.invalidate_if_eph.assert_awaited_once_with(
+        inst.id, target_eph_pk="dead-eph"
+    )
     assert discover_route.await_count == 2
     assert send_routed.await_count == 2
     # The retry went out on the freshly-discovered path, not the dead one.
@@ -4625,7 +4628,9 @@ async def test_routed_ship_failure_gives_up_after_one_retry():
     assert result.ok is False
     assert result.error == "routed_send_failed"
     assert send_routed.await_count == 2, "retried more than once"
-    route_service.invalidate.assert_awaited_once_with(inst.id)
+    route_service.invalidate_if_eph.assert_awaited_once_with(
+        inst.id, target_eph_pk="eph"
+    )
 
 
 @pytest.mark.asyncio
@@ -4660,6 +4665,96 @@ async def test_routed_ship_failure_reports_no_route_when_rediscovery_fails():
     assert result.ok is False
     assert result.error == "no_route"
     assert send_routed.await_count == 1
+
+
+def _first_legs(*oks: bool):
+    """A ``send_routed`` side effect whose n-th call reports a first leg
+    that was (``True``) or was not (``False``) taken — a hop that is down
+    takes nothing and keeps no copy (``DELIVERY_ERROR_DROPPED``)."""
+    results = iter(oks)
+
+    async def _send(**kwargs):
+        ok = next(results)
+        leg = kwargs.get("first_leg")
+        if leg is not None:
+            leg.append(
+                DeliveryResult(
+                    instance_id=kwargs["path"][1],
+                    ok=ok,
+                    error=None if ok else DELIVERY_ERROR_DROPPED,
+                )
+            )
+        return "route-id"
+
+    return _send
+
+
+@pytest.mark.asyncio
+async def test_a_route_whose_first_hop_is_down_is_dropped_and_rediscovered():
+    """Regression (demo ``mesh-direct``): the cached route went through a
+    household that has since gone down. Its first leg does not raise — the
+    envelope lands in our outbox for that hop — so the send was reported as
+    sent and every later one took the same dead route until the route cache
+    lapsed (~5 min). A first leg that was not taken now drops that route
+    (only while the cache still holds it) and the send goes once more over
+    a freshly discovered one."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    svc, _ = _make_service(
+        federation_repo=fed_repo, outbox_repo=InMemoryOutboxRepo(), key_manager=km
+    )
+    dead_path = [svc.own_instance_id, "down-hop", "mesh-peer"]
+    live_path = [svc.own_instance_id, "live-hop", "mesh-peer"]
+    route_service, routed_handler, discover_route, send_routed = _make_mesh_pair()
+    discover_route.side_effect = [(dead_path, "dead-eph"), (live_path, "live-eph")]
+    send_routed.side_effect = _first_legs(False, True)
+    svc.attach_mesh(route_service=route_service, routed_handler=routed_handler)
+
+    result = await svc.send_with_mesh_fallback(
+        to_instance_id="mesh-peer",
+        event_type=FederationEventType.SPACE_MEDIA_WANTED,
+        payload={"space_id": "sp", "files": []},
+    )
+
+    assert result.ok is True
+    route_service.invalidate_if_eph.assert_awaited_once_with(
+        "mesh-peer", target_eph_pk="dead-eph"
+    )
+    assert [c.kwargs["path"] for c in send_routed.await_args_list] == [
+        dead_path,
+        live_path,
+    ]
+    assert send_routed.await_args.kwargs["target_eph_pk_b64"] == "live-eph"
+
+
+@pytest.mark.asyncio
+async def test_a_first_hop_down_twice_is_reported_not_sent():
+    """One rediscovery, one retry (no probe storm): a second first leg not
+    taken reports ``routed_send_failed`` — never ``ok`` — so a broadcast
+    defers it to its bounded mesh retry instead of counting it delivered."""
+    km = _make_kek_manager()
+    svc, _ = _make_service(
+        federation_repo=InMemoryFederationRepo(),
+        outbox_repo=InMemoryOutboxRepo(),
+        key_manager=km,
+    )
+    path = [svc.own_instance_id, "down-hop", "mesh-peer"]
+    route_service, routed_handler, discover_route, send_routed = _make_mesh_pair(
+        route=(path, "eph"),
+    )
+    send_routed.side_effect = _first_legs(False, False)
+    svc.attach_mesh(route_service=route_service, routed_handler=routed_handler)
+
+    result = await svc.send_with_mesh_fallback(
+        to_instance_id="mesh-peer",
+        event_type=FederationEventType.SPACE_MEDIA_WANTED,
+        payload={"space_id": "sp", "files": []},
+    )
+
+    assert result.ok is False
+    assert result.error == "routed_send_failed"
+    assert send_routed.await_count == 2
+    assert discover_route.await_count == 2
 
 
 # ─── Mesh: cooldown reason + visible broadcast failures ───────────────
@@ -6130,6 +6225,89 @@ async def test_a_frame_too_big_for_the_relay_is_not_queued_for_retry():
     assert fed_repo.unreachable_calls == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("transport_result", "queued"),
+    [
+        # Down: not queued, reported dropped (the caller re-routes).
+        (_TransportSendResult(ok=False, via="https", error="connect refused"), False),
+        # Back-pressure: the peer is up — queued as ever.
+        (_TransportSendResult(ok=False, via="https", status_code=429), True),
+    ],
+)
+async def test_a_send_that_must_not_queue_drops_a_failure_but_queues_back_pressure(
+    transport_result, queued
+):
+    """``queue=False`` (a mesh route's first leg): a hop that is down keeps
+    no copy in our outbox — sealed to a key the target drops within minutes,
+    it would only land after the sends re-routed meanwhile. A 429 is the hop
+    pushing back, not gone: that envelope is queued and goes shortly."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _ = _make_remote_instance(km)
+    await fed_repo.save_instance(inst)
+    svc, _ = _make_service(
+        federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
+    )
+    svc.attach_transport(_RelayResultTransport(transport_result))
+
+    result = await svc.send_event(
+        to_instance_id=inst.id,
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload={"route_id": "r"},
+        queue=False,
+    )
+
+    assert result.ok is False
+    assert bool(outbox_repo.enqueued) is queued
+    if not queued:
+        assert result.error == DELIVERY_ERROR_DROPPED
+        assert fed_repo.unreachable_calls, "a hop that is down is still marked"
+
+
+@pytest.mark.asyncio
+async def test_a_first_hop_pushing_back_is_not_taken_for_a_dead_route():
+    """A first hop that answers 429 is up: its queued envelope goes shortly,
+    so the route stays and nothing is re-discovered (a flood under
+    back-pressure would only add load where there is too much)."""
+    km = _make_kek_manager()
+    svc, _ = _make_service(
+        federation_repo=InMemoryFederationRepo(),
+        outbox_repo=InMemoryOutboxRepo(),
+        key_manager=km,
+    )
+    path = [svc.own_instance_id, "busy-hop", "mesh-peer"]
+    route_service, routed_handler, discover_route, send_routed = _make_mesh_pair(
+        route=(path, "eph"),
+    )
+
+    async def _throttled(**kwargs):
+        kwargs["first_leg"].append(
+            DeliveryResult(
+                instance_id="busy-hop",
+                ok=False,
+                status_code=429,
+                error=DELIVERY_ERROR_QUEUED,
+            )
+        )
+        return "route-id"
+
+    send_routed.side_effect = _throttled
+    svc.attach_mesh(route_service=route_service, routed_handler=routed_handler)
+
+    result = await svc.send_with_mesh_fallback(
+        to_instance_id="mesh-peer",
+        event_type=FederationEventType.SPACE_SYNC_CHUNK,
+        payload={"sync_id": "s1", "chunk": "{}"},
+    )
+
+    assert result.ok is True
+    route_service.invalidate_if_eph.assert_not_awaited()
+    assert discover_route.await_count == 1
+    assert send_routed.await_args.kwargs["queue_first_leg"] is False
+
+
 # ─── no_route mesh sends are retried (same deferred FIFO as the cooldown) ──
 
 
@@ -6411,6 +6589,10 @@ class _FloodingRouteService:
 
     async def invalidate(self, target: str) -> None:
         self.cached = False
+
+    async def invalidate_if_eph(self, target: str, *, target_eph_pk: str) -> bool:
+        dropped, self.cached = self.cached, False
+        return dropped
 
     def cached_target_identity_pk(self, target: str) -> str:
         return "aa" * 32

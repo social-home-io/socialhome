@@ -107,6 +107,7 @@ def _attach_mesh(svc, *, target: str):
         return_value=([svc._own_instance_id, "relay", target], "eph-pk"),
     )
     route_service.invalidate = AsyncMock()
+    route_service.invalidate_if_eph = AsyncMock(return_value=True)
     routed_handler = MagicMock()
     routed_handler.send_routed = AsyncMock(return_value="route-id")
     svc._route_service = route_service
@@ -3073,7 +3074,9 @@ async def test_mesh_fallback_keeps_the_mesh_route_when_the_link_drops(svc):
     send_routed = _attach_mesh(svc, target="peer-1")
 
     async def dropped(**kw):
-        if "first_leg" in kw:
+        # Only the one-hop leg over the link is refused; the mesh route's
+        # first hop takes it.
+        if "first_leg" in kw and len(kw["path"]) == 2:
             kw["first_leg"].append(
                 DeliveryResult(instance_id="peer-1", ok=False, error="no_direct_link")
             )

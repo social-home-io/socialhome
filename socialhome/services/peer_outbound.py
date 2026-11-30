@@ -111,7 +111,7 @@ class SingleTargetSender:
         """
         if self._federation is None:  # pragma: no cover — defensive
             return
-        extra: dict[str, str] = {}
+        extra: dict[str, Any] = {}
         if space_id is not None:
             extra["space_id"] = space_id
         if outbox_key is not None:
