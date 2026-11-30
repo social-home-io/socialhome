@@ -4203,9 +4203,10 @@ on the frames behind it — hand the channel's turn back before that send
 (`federation/inbound_turn.py`), only toward a household reached over the
 mesh (no row): the RTC ANSWER (or other link signal) to a member reached
 only over the mesh (v_98, `send_link_signal`), and the §25.6 sync replies
-to such a household — the `SPACE_SYNC_COMPLETE` after a stream's sentinel,
-the `SPACE_SYNC_DIRECT_FAILED` / `SPACE_SYNC_REJECTED` refusing a BEGIN,
-and the relay BEGIN after `SPACE_SYNC_DIRECT_FAILED`. The receive loop
+to such a household — the `SPACE_SYNC_COMPLETE` after a stream's sentinel
+and the relay BEGIN after `SPACE_SYNC_DIRECT_FAILED`. The refusal of a
+BEGIN keeps its turn: other handlers of that event run after it, and any
+household can provoke a refusal. The receive loop
 reads on while the send finishes as its own task. Every other
 handler keeps its turn to the end. At most four handlers per channel run on
 like this; past that the next one keeps its turn (and its discovery may

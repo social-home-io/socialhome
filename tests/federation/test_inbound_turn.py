@@ -467,36 +467,6 @@ async def test_a_sync_complete_waiting_on_route_discovery_does_not_block_its_rep
     assert session.sentinel_landed  # set before the turn was handed back
 
 
-async def test_a_refused_sync_begin_waiting_on_route_discovery_does_not_block_its_reply():
-    """A mesh-only member's BEGIN is refused (rate limited); the
-    SPACE_SYNC_DIRECT_FAILED telling it to ask again later needs a route."""
-    decision = SimpleNamespace(
-        accepted=False,
-        next_event=FederationEventType.SPACE_SYNC_DIRECT_FAILED,
-        next_payload={"sync_id": "sy-1", "reason": "rate_limited"},
-    )
-
-    async def _begin_session(**_kw):
-        return decision
-
-    def _fed(mesh_send, c_id):
-        return _sync_fed(
-            mesh_send, sync_manager=SimpleNamespace(begin_session=_begin_session)
-        )
-
-    async def _handle(fed, c_id):
-        await FederationService._handle_space_sync_begin(
-            fed,  # type: ignore[arg-type]
-            _event(
-                FederationEventType.SPACE_SYNC_BEGIN,
-                c_id,
-                {"sync_id": "sy-1", "space_id": "sp-1"},
-            ),
-        )
-
-    await _reply_reaches_c(_fed, _handle)
-
-
 async def test_a_relay_begin_after_direct_failed_does_not_block_on_route_discovery():
     """Our direct sync with a mesh-only provider failed; the relay BEGIN we
     re-issue (``trigger_relay_sync``) needs a fresh route to it."""
@@ -581,7 +551,9 @@ async def test_sync_replies_yield_only_toward_a_mesh_only_household(
     site, holds_row, yields
 ):
     """A household we hold a row for is answered directly (no discovery):
-    its handler keeps the channel's order. Only a mesh-only one yields."""
+    its handler keeps the channel's order. Only a mesh-only one yields —
+    and never the refusal of a BEGIN (site 1): more handlers of that event
+    run after it, and any household can provoke a refusal (Fable review)."""
     mgr, calls = _sync_handler_calls()
 
     async def _send(**kwargs) -> DeliveryResult:
@@ -599,4 +571,4 @@ async def test_sync_replies_yield_only_toward_a_mesh_only_household(
         await calls[site](fed)
     finally:
         inbound_turn.release_turn(token)
-    assert turn.is_set() is yields
+    assert turn.is_set() is (yields and site != 1)

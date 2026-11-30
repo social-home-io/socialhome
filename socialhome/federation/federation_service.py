@@ -7030,7 +7030,14 @@ class FederationService:
             # The stream ended; the channel closing after this is its normal
             # end, not a cut (``_on_sync_stream_cut``).
             session.sentinel_landed = True
-        if not await self._holds_row(event.from_instance):
+        try:
+            mesh_only = not await self._holds_row(event.from_instance)
+        except Exception:  # pragma: no cover — defensive
+            log.warning(
+                "reading the row of %s failed", event.from_instance, exc_info=True
+            )
+            mesh_only = False
+        if mesh_only:
             # A relay-mode stream from a household reached only over the
             # mesh: its sentinel is handled on a neighbour's DataChannel,
             # and the route this may have to rediscover answers on that
@@ -7065,7 +7072,8 @@ class FederationService:
         # task, which ``close_session`` cancels: defer the close to the next
         # loop iteration so this delivery returns first. The cancel lands at
         # the drain's next await — fine while later subscribers of this event
-        # don't await I/O (today only the scheduler's synchronous handler).
+        # do nothing that must finish in that task (the scheduler's slot
+        # bookkeeping; the status service records in a task of its own).
         asyncio.get_running_loop().call_soon(
             self._sync_manager.close_session, event.sync_id
         )
@@ -7144,14 +7152,12 @@ class FederationService:
             # makes a requester retry into the rate limit forever. Route
             # every rejection (``not_a_member``, ``rate_limited``,
             # ``too_many_sessions``, ``node_capacity``) through the mesh
-            # fallback so it lands either way.
-            if not await self._holds_row(event.from_instance):
-                # The admission is decided (no session was made); this
-                # refusal is all that is left of the handler, so the
-                # DataChannel turn is handed back before the send may
-                # rediscover a route answered on that channel
-                # (:mod:`.inbound_turn`).
-                yield_inbound_turn()
+            # fallback so it lands either way. It keeps the DataChannel
+            # turn (no ``yield_inbound_turn``): other handlers of
+            # SPACE_SYNC_BEGIN run after this one in the same dispatch, and
+            # a refusal (``rate_limited`` comes before the seat check) can
+            # be had by any household, which must not spend the channel's
+            # yield budget (Fable review).
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
                 event_type=decision.next_event,
@@ -7680,24 +7686,31 @@ class FederationService:
             session is not None or event.payload.get("reason") not in _BEGIN_REFUSALS
         ):
             return
-        if session is not None:
-            if session.provider_instance_id == self._own_instance_id:
-                # Provider-side cleanup only — close the session, drop
-                # the RTC handle. The requester will mint a fresh BEGIN
-                # against us with ``prefer_direct=False``.
-                self._sync_manager.close_session(sync_id)
-                return
-        elif event.payload.get("reason") in _BEGIN_REFUSALS:
+        if session is not None and (
+            session.provider_instance_id == self._own_instance_id
+        ):
+            # Provider-side cleanup only — close the session, drop
+            # the RTC handle. The requester will mint a fresh BEGIN
+            # against us with ``prefer_direct=False``.
+            self._sync_manager.close_session(sync_id)
+            return
+        if event.payload.get("reason") in _BEGIN_REFUSALS:
             # The provider refused a BEGIN we sent (S-6 / S-8: it caps
-            # concurrent syncs per household, and BEGINs per hour). No session was ever
-            # made, so there is nothing to relay — the sync is simply owed.
-            # A household that restarts and asks one host for more spaces
-            # than the cap used to lose the rest until the 30-minute tick.
+            # concurrent syncs per household, and BEGINs per hour). No
+            # session was made there, so there is nothing to relay — the
+            # sync is simply owed. A household that restarts and asks one
+            # host for more spaces than the cap used to lose the rest until
+            # the 30-minute tick. A mesh requester holds a receive session
+            # registered before its BEGIN went out: it is closed here too —
+            # a relay retry would only be refused again at once, with no
+            # back-off, for as long as the host stays full.
             request = self._sync_manager.pending_sync_request(sync_id)
             if (
                 request is not None
                 and request.provider_instance_id == event.from_instance
             ):
+                if session is not None:
+                    self._sync_manager.close_session(sync_id)
                 self._sync_manager.forget_sync_request(sync_id)
                 log.info(
                     "space sync %s from %s deferred (%s) — asking again",

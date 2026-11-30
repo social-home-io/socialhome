@@ -3300,3 +3300,46 @@ async def test_stop_ends_the_sync_streams_we_serve_before_returning(svc):
     await svc._handle_space_sync_begin(begin)
     await asyncio.sleep(0.01)
     assert not started.is_set()
+
+
+@pytest.mark.parametrize(
+    "reason", ["too_many_sessions", "node_capacity", "rate_limited"]
+)
+async def test_a_mesh_requesters_refused_begin_is_deferred_not_re_sent(svc, reason):
+    """Fable review I3: a mesh requester registers its receive session before
+    the BEGIN goes out (``register_requester_https_session``), so a capacity
+    refusal found a session and fell through to ``trigger_relay_sync`` —
+    a new BEGIN at once, refused again, with no back-off, for as long as the
+    host stayed full (up to an hour for ``rate_limited``). A refusal of a
+    BEGIN we sent to that provider is a deferral, session or not."""
+    _unpair(svc)
+    session = SimpleNamespace(
+        sync_id="s1",
+        requester_instance_id="self-iid",
+        provider_instance_id="mesh-provider",
+    )
+    request = SimpleNamespace(
+        provider_instance_id="mesh-provider", space_id="sp", sync_mode="initial"
+    )
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.get_session = MagicMock(return_value=session)
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=request)
+    svc._sync_manager.trigger_relay_sync = AsyncMock()
+    await svc._handle_space_sync_direct_failed(
+        _event(
+            "SPACE_SYNC_DIRECT_FAILED",
+            {"sync_id": "s1", "reason": reason},
+            from_instance="mesh-provider",
+            space_id="sp",
+        ),
+    )
+    svc._sync_manager.trigger_relay_sync.assert_not_awaited()
+    svc._sync_manager.close_session.assert_called_once_with("s1")
+    svc._sync_manager.forget_sync_request.assert_called_once_with("s1")
+    deferred = svc._bus.publish.await_args.args[0]
+    assert isinstance(deferred, SpaceSyncDeferred)
+    assert (deferred.space_id, deferred.provider_instance_id, deferred.reason) == (
+        "sp",
+        "mesh-provider",
+        reason,
+    )

@@ -18,8 +18,10 @@ a call site whose remaining work does not depend on the frames behind it —
 each one audited for that: the RTC signal to a household reached only
 over the mesh (:meth:`FederationService.send_link_signal`), and the §25.6
 sync replies to one — the ``SPACE_SYNC_COMPLETE`` after a stream's
-sentinel, the refusal of a ``SPACE_SYNC_BEGIN`` and the relay BEGIN after
-``SPACE_SYNC_DIRECT_FAILED``. The receive loop then reads
+sentinel and the relay BEGIN after ``SPACE_SYNC_DIRECT_FAILED`` (both only
+toward a provider of a session we opened). Not the refusal of a
+``SPACE_SYNC_BEGIN``: further handlers of that event run after it, and any
+household can provoke one. The receive loop then reads
 on while the handler finishes as its own (tracked) task. Never yield from a
 shared helper such as route discovery: every handler below it would lose
 its ordering without saying so. Outside a DataChannel handler (an
