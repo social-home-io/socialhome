@@ -3538,3 +3538,47 @@ async def test_every_tick_pushes_the_sync_pages_that_waited(bus, queue, sync_man
     await sched._tick_once()
     await sched._tick_once()
     assert calls == [1, 1]
+
+
+async def test_a_deferred_sync_from_a_mesh_only_host_is_asked_again_over_the_mesh(
+    bus, queue, sync_manager, monkeypatch
+):
+    """Fable review I4: a host reached only over the mesh refused our BEGIN
+    (too many sessions). Its retry went through ``enqueue_sync_for_space``,
+    which drops a household without a row, so a mesh member waited for the
+    periodic tick while a paired one was asked again in seconds. The retry
+    rides the mesh catch-up, and the refused BEGIN does not count against
+    the catch-up's attempt cap (it was never served)."""
+    monkeypatch.setattr(scheduler_mod, "DEFERRED_SYNC_RETRY_S", 0.01)
+    fed = _FakeFederation()  # "host" has no row: mesh only
+    spaces = {SpaceType.HOUSEHOLD: [_space("sp", owner_instance_id="host")]}
+    sched = SpaceSyncScheduler(
+        bus=bus,
+        federation=fed,
+        federation_repo=_FakeFedRepo([]),
+        space_repo=_FakeSpaceRepo(spaces_by_type=spaces, members_by_space={}),
+        queue=queue,
+        sync_manager=sync_manager,
+        own_instance_id="self",
+    )
+    sched.wire()
+    await queue.start()
+    try:
+        await sched._tick_mesh_catchup()
+        assert fed.mesh_catchups == [("sp", "host")]
+        assert sched._mesh_catchup_attempts[("sp", "host")] == 1
+        await bus.publish(
+            SpaceSyncDeferred(
+                space_id="sp", provider_instance_id="host", reason="too_many_sessions"
+            )
+        )
+        assert sched._mesh_catchup_attempts.get(("sp", "host"), 0) == 0
+        for _ in range(100):
+            if len(fed.mesh_catchups) > 1:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await sched.stop()
+        await queue.stop()
+    assert fed.mesh_catchups == [("sp", "host"), ("sp", "host")]
+    assert fed.sent == []  # never a bare send to a household without a row

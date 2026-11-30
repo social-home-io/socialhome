@@ -12,6 +12,7 @@ was lost every time d's cached route ran through a stopped household).
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import time
 from types import SimpleNamespace
@@ -418,7 +419,7 @@ def _sync_fed(mesh_send, *, sync_manager, own: str = "d-self") -> SimpleNamespac
     async def _no(*_a, **_kw) -> bool:
         return False
 
-    return SimpleNamespace(
+    fed = SimpleNamespace(
         _sync_manager=sync_manager,
         _own_instance_id=own,
         _ice_servers=[],
@@ -427,6 +428,10 @@ def _sync_fed(mesh_send, *, sync_manager, own: str = "d-self") -> SimpleNamespac
         peer_supports=_no,
         send_with_mesh_fallback=mesh_send,
     )
+    fed._reached_over_mesh_only = functools.partial(
+        FederationService._reached_over_mesh_only, fed
+    )
+    return fed
 
 
 def _event(event_type: FederationEventType, frm: str, payload: dict) -> FederationEvent:
@@ -572,3 +577,30 @@ async def test_sync_replies_yield_only_toward_a_mesh_only_household(
     finally:
         inbound_turn.release_turn(token)
     assert turn.is_set() is (yields and site != 1)
+
+
+async def test_a_failed_row_read_keeps_the_turn_and_still_sends():
+    """Review M1/M7: reading the row raises — the handler keeps its turn
+    (no yield on a guess) and its reply still goes out."""
+    mgr, calls = _sync_handler_calls()
+    sent: list[str] = []
+
+    async def _send(**kwargs) -> DeliveryResult:
+        sent.append(kwargs["to_instance_id"])
+        return DeliveryResult(instance_id=kwargs["to_instance_id"], ok=True)
+
+    fed = _sync_fed(_send, sync_manager=mgr)
+
+    async def _boom(_iid: str) -> bool:
+        raise RuntimeError("db gone")
+
+    fed._holds_row = _boom
+    for site in (0, 2):
+        turn = asyncio.Event()
+        token = inbound_turn.hold_turn(turn)
+        try:
+            await calls[site](fed)
+        finally:
+            inbound_turn.release_turn(token)
+        assert not turn.is_set()
+    assert sent == ["c-peer", "c-peer"]

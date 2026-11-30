@@ -7030,14 +7030,7 @@ class FederationService:
             # The stream ended; the channel closing after this is its normal
             # end, not a cut (``_on_sync_stream_cut``).
             session.sentinel_landed = True
-        try:
-            mesh_only = not await self._holds_row(event.from_instance)
-        except Exception:  # pragma: no cover — defensive
-            log.warning(
-                "reading the row of %s failed", event.from_instance, exc_info=True
-            )
-            mesh_only = False
-        if mesh_only:
+        if await self._reached_over_mesh_only(event.from_instance):
             # A relay-mode stream from a household reached only over the
             # mesh: its sentinel is handled on a neighbour's DataChannel,
             # and the route this may have to rediscover answers on that
@@ -7624,6 +7617,18 @@ class FederationService:
             name=f"space-sync-initial-{sync_id}",
         )
 
+    async def _reached_over_mesh_only(self, instance_id: str) -> bool:
+        """``True`` when we hold no row for *instance_id* — a send to it
+        rides the mesh and may rediscover a route, so a DataChannel handler
+        about to make it hands its turn back (:mod:`.inbound_turn`). A
+        failed read answers ``False``: the handler keeps its turn and its
+        send still goes out."""
+        try:
+            return not await self._holds_row(instance_id)
+        except Exception:
+            log.warning("reading the row of %s failed", instance_id, exc_info=True)
+            return False
+
     async def _session_peer_hears_refusal(
         self, instance_id: str, space_id: str, payload: dict | None
     ) -> bool:
@@ -7736,7 +7741,7 @@ class FederationService:
             # needs most: a mesh-only requester has no row for its provider,
             # so a plain ``send_event`` here is an un-queued drop. The
             # fallback short-circuits to ``send_event`` for a CONFIRMED peer.
-            if not await self._holds_row(event.from_instance):
+            if await self._reached_over_mesh_only(event.from_instance):
                 # ``trigger_relay_sync`` moved the session to relay mode
                 # already; the BEGIN is all that is left, so the DataChannel
                 # turn is handed back before the send may rediscover a
