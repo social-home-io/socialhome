@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -665,6 +666,112 @@ async def test_personal_calendar_rsvp_upsert_rejects_empty_occurrence(env):
                 occurrence_at="",
             )
         )
+
+
+# ── A one-off personal event's answers follow its start (0162) ─────────────
+
+_P_OLD = datetime(2099, 6, 10, 18, tzinfo=UTC)
+_P_NEW = datetime(2099, 6, 11, 19, tzinfo=UTC)
+
+
+async def _personal_event(env, *, rrule: str | None = None) -> CalendarEvent:
+    await env.cal_repo.save_calendar(
+        Calendar(id="c1", name="Anna", color="#abc", owner_username="alice")
+    )
+    ev = CalendarEvent(
+        id="evt-1",
+        calendar_id="c1",
+        summary="Dinner",
+        start=_P_OLD,
+        end=_P_OLD,
+        created_by="uid-alice",
+        rrule=rrule,
+        rsvp_enabled=True,
+    )
+    await env.cal_repo.save_event(ev)
+    return ev
+
+
+async def _answer(env, status: str, occurrence_at: datetime, at: str) -> None:
+    await env.cal_repo.upsert_rsvp(
+        CalendarRSVP(
+            event_id="evt-1",
+            user_id="u-bob",
+            status=status,
+            updated_at=at,
+            occurrence_at=occurrence_at.isoformat(),
+        )
+    )
+
+
+async def test_personal_rsvp_follows_a_moved_one_off_event(env):
+    ev = await _personal_event(env)
+    await _answer(env, "accepted", _P_OLD, "2099-01-01T10:00:00+00:00")
+
+    await env.cal_repo.save_event(replace(ev, start=_P_NEW, end=_P_NEW))
+
+    rsvps = await env.cal_repo.list_rsvps("evt-1")
+    assert [(r.occurrence_at, r.status) for r in rsvps] == [
+        (_P_NEW.isoformat(), "accepted")
+    ]
+    by_new = await env.cal_repo.list_rsvps("evt-1", occurrence_at=_P_NEW.isoformat())
+    assert [r.status for r in by_new] == ["accepted"]
+
+
+async def test_personal_rsvp_after_a_move_is_one_answer_not_two(env):
+    """The answer given after the move replaces the one given before it."""
+    ev = await _personal_event(env)
+    await _answer(env, "accepted", _P_OLD, "2099-01-01T10:00:00+00:00")
+    await env.cal_repo.save_event(replace(ev, start=_P_NEW, end=_P_NEW))
+
+    await _answer(env, "declined", _P_NEW, "2099-01-02T10:00:00+00:00")
+
+    rsvps = await env.cal_repo.list_rsvps("evt-1")
+    assert [(r.occurrence_at, r.status) for r in rsvps] == [
+        (_P_NEW.isoformat(), "declined")
+    ]
+
+
+async def test_late_personal_answers_land_on_the_moved_start(env):
+    """An answer (or its withdrawal) sent before the move and delivered
+    after it names the old start: it lands on the moved start."""
+    ev = await _personal_event(env)
+    await env.cal_repo.save_event(replace(ev, start=_P_NEW, end=_P_NEW))
+
+    await _answer(env, "accepted", _P_OLD, "2099-01-01T10:00:00+00:00")
+    by_old = await env.cal_repo.list_rsvps("evt-1", occurrence_at=_P_OLD.isoformat())
+    assert [(r.occurrence_at, r.status) for r in by_old] == [
+        (_P_NEW.isoformat(), "accepted")
+    ]
+
+    await env.cal_repo.remove_rsvp("evt-1", "u-bob", occurrence_at=_P_OLD.isoformat())
+    assert await env.cal_repo.list_rsvps("evt-1") == []
+
+
+async def test_a_stray_personal_row_is_no_answer_to_a_one_off_event(env):
+    """A row under another date (an older move, a dropped series rule) is
+    not an answer to the one-off event."""
+    await _personal_event(env)
+    await env.db.enqueue(
+        "INSERT INTO calendar_event_rsvps(event_id, user_id, occurrence_at,"
+        " status, updated_at) VALUES('evt-1', 'u-carl', ?, 'accepted', ?)",
+        (_P_NEW.isoformat(), "2099-01-01T10:00:00+00:00"),
+    )
+    assert await env.cal_repo.list_rsvps("evt-1") == []
+
+
+async def test_a_personal_series_keeps_its_per_date_answers(env):
+    await _personal_event(env, rrule="FREQ=WEEKLY")
+    await _answer(env, "accepted", _P_OLD, "2099-01-01T10:00:00+00:00")
+    await _answer(env, "declined", _P_NEW, "2099-01-01T10:00:00+00:00")
+
+    rsvps = await env.cal_repo.list_rsvps("evt-1")
+    assert [(r.occurrence_at, r.status) for r in rsvps] == [
+        (_P_OLD.isoformat(), "accepted"),
+        (_P_NEW.isoformat(), "declined"),
+    ]
+    by_new = await env.cal_repo.list_rsvps("evt-1", occurrence_at=_P_NEW.isoformat())
+    assert [r.status for r in by_new] == ["declined"]
 
 
 async def test_get_event_by_remote_finds_remote_invite(env):

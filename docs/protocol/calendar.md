@@ -448,6 +448,25 @@ coordinate via the calendar selector, not the invite picker), unknown
 user_ids, and remote user_ids whose home instance isn't a confirmed
 pair.
 
+#### A moved invite keeps its answers
+
+Invite answers (`calendar_event_rsvps`) are keyed per occurrence, like
+space RSVPs; a one-off event has one, its start. When a one-off event's
+start moves, the answers under the old start move with it, in the same
+statement that stores the new start (trigger
+`calendar_events_rsvps_follow_start`, migration 0162, which also re-keys
+the answers earlier moves stranded). The organiser's household runs it on
+its own edit; the invitee's runs it when its mirror takes the
+`PERSONAL_CALENDAR_EVENT_UPDATED`, so nothing new rides the wire. An
+answer (or its withdrawal) sent before the move and delivered after it
+names the old start and still lands on the moved one: for a one-off
+event `SqliteCalendarRepo.upsert_rsvp` / `remove_rsvp` / `list_rsvps`
+resolve any named occurrence to the start, the same rule as the space
+repository. Who may answer is unchanged (the receiver rules of
+`PERSONAL_CALENDAR_RSVP_*` above). A recurring series is not re-keyed —
+its answers name dates of their own. Tests:
+`tests/protocol/test_personal_calendar_invite_move_keeps_rsvps.py`.
+
 ### Covers from other households
 
 A received event's `cover_url` (space events and personal-calendar

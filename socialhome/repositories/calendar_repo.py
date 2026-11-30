@@ -127,13 +127,23 @@ def _parse(value: str | None) -> datetime | None:
 #: values a caller adds around the ``IN`` list.
 _MAX_SQL_PARAMS = 500
 
-#: The ``occurrence_at`` an RSVP to space event ``e`` is stored under, for
-#: the occurrence the caller named (one ``?``): a recurring series keeps
-#: the named date; a one-off event has one occurrence, its start — so an
-#: answer sent before a move and delivered after it lands on the moved
-#: start. Migration 0161's trigger re-keys the held rows the same way when
-#: the start moves.
+#: The ``occurrence_at`` an RSVP to event ``e`` (a space event or a
+#: personal-calendar invite) is stored under, for the occurrence the caller
+#: named (one ``?``): a recurring series keeps the named date; a one-off
+#: event has one occurrence, its start — so an answer sent before a move
+#: and delivered after it lands on the moved start. The triggers of
+#: migrations 0161 (space) and 0162 (personal) re-key the held rows the
+#: same way when the start moves.
 _OCCURRENCE_KEY = "CASE WHEN COALESCE(e.rrule, '') = '' THEN e.start_dt ELSE ? END"
+
+#: Whether RSVP row ``r`` answers its event ``e`` (``LEFT JOIN``ed, so
+#: ``e.id IS NULL`` when the event is gone): every row of a series, and of
+#: a one-off event only the one under its start. A row left under another
+#: date (an older move's stray, a dropped series rule's dates) is no answer
+#: to a one-off event, so no reader counts, exports, syncs or drops one.
+_ANSWERS_EVENT = (
+    "(e.id IS NULL OR COALESCE(e.rrule, '') <> '' OR r.occurrence_at = e.start_dt)"
+)
 
 
 def _chunks(items: Sequence[str], size: int = _MAX_SQL_PARAMS) -> Iterator[list[str]]:
@@ -405,23 +415,30 @@ class SqliteCalendarRepo:
     # ── Personal-calendar RSVPs ───────────────────────────────────────
 
     async def upsert_rsvp(self, rsvp: CalendarRSVP) -> None:
+        """Store an answer under the occurrence it names — of a one-off
+        event, its start (``_OCCURRENCE_KEY``), so an answer sent before a
+        move and delivered after it lands on the moved start. No row for
+        an event this household doesn't hold."""
         if not rsvp.occurrence_at:
             raise ValueError("CalendarRSVP.occurrence_at must be set")
         await self._db.enqueue(
-            """
+            f"""
             INSERT INTO calendar_event_rsvps(
                 event_id, user_id, occurrence_at, status, updated_at
-            ) VALUES(?,?,?,?,?)
+            )
+            SELECT e.id, ?, {_OCCURRENCE_KEY}, ?, ?
+              FROM calendar_events e
+             WHERE e.id=?
             ON CONFLICT(event_id, user_id, occurrence_at) DO UPDATE SET
                 status=excluded.status,
                 updated_at=excluded.updated_at
             """,
             (
-                rsvp.event_id,
                 rsvp.user_id,
                 rsvp.occurrence_at,
                 rsvp.status,
                 rsvp.updated_at,
+                rsvp.event_id,
             ),
         )
 
@@ -438,10 +455,18 @@ class SqliteCalendarRepo:
                 (event_id, user_id),
             )
         else:
+            # The occurrence is resolved like :meth:`upsert_rsvp`'s (an
+            # answer cannot outlive its event: the FK cascades).
             await self._db.enqueue(
-                "DELETE FROM calendar_event_rsvps "
-                "WHERE event_id=? AND user_id=? AND occurrence_at=?",
-                (event_id, user_id, occurrence_at),
+                f"""
+                DELETE FROM calendar_event_rsvps
+                 WHERE event_id=? AND user_id=?
+                   AND occurrence_at = (
+                       SELECT {_OCCURRENCE_KEY} FROM calendar_events e
+                        WHERE e.id=?
+                   )
+                """,
+                (event_id, user_id, occurrence_at, event_id),
             )
 
     async def list_rsvps(
@@ -451,15 +476,31 @@ class SqliteCalendarRepo:
         occurrence_at: str | None = None,
     ) -> list[CalendarRSVP]:
         if occurrence_at is None:
+            # Of a one-off event only the answer under its start
+            # (``_ANSWERS_EVENT``).
             rows = await self._db.fetchall(
-                "SELECT * FROM calendar_event_rsvps WHERE event_id=?",
+                f"""
+                SELECT r.* FROM calendar_event_rsvps r
+                  LEFT JOIN calendar_events e ON e.id = r.event_id
+                 WHERE r.event_id=? AND {_ANSWERS_EVENT}
+                 ORDER BY r.occurrence_at, r.updated_at
+                """,
                 (event_id,),
             )
         else:
+            # A one-off event's key is its start, whichever start is named.
             rows = await self._db.fetchall(
-                "SELECT * FROM calendar_event_rsvps "
-                "WHERE event_id=? AND occurrence_at=?",
-                (event_id, occurrence_at),
+                f"""
+                SELECT * FROM calendar_event_rsvps
+                 WHERE event_id=?
+                   AND occurrence_at = COALESCE(
+                       (SELECT {_OCCURRENCE_KEY} FROM calendar_events e
+                         WHERE e.id=?),
+                       ?
+                   )
+                 ORDER BY updated_at
+                """,
+                (event_id, occurrence_at, event_id, occurrence_at),
             )
         return [
             CalendarRSVP(
@@ -1098,20 +1139,13 @@ class SqliteSpaceCalendarRepo:
     ) -> list[CalendarRSVP]:
         if occurrence_at is None:
             # Every occurrence's answers — of a one-off event the one under
-            # its start: a row left under another date (an older move's
-            # stray, a dropped series rule's dates) is no answer to it, and
-            # no reader (counts, export, leave, sync) acts on one.
+            # its start (``_ANSWERS_EVENT``).
             rows = await self._db.fetchall(
-                """
+                f"""
                 SELECT r.* FROM space_calendar_rsvps r
                   LEFT JOIN space_calendar_events e
                     ON e.id = r.event_id AND e.deleted_at IS NULL
-                 WHERE r.event_id=?
-                   AND (
-                       e.id IS NULL
-                       OR COALESCE(e.rrule, '') <> ''
-                       OR r.occurrence_at = e.start_dt
-                   )
+                 WHERE r.event_id=? AND {_ANSWERS_EVENT}
                  ORDER BY r.occurrence_at, r.updated_at
                 """,
                 (event_id,),
