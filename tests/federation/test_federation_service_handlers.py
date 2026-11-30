@@ -3292,9 +3292,22 @@ async def test_stop_ends_the_sync_streams_we_serve_before_returning(svc):
     svc._deferred_mesh_queues = {}
     svc._deferred_mesh_wake = {}
     svc._deferred_mesh_cap_logged = set()
+    # A sync we receive: its chunk drain writes to the database too.
+    drain_ended: list[str] = []
+    drain_started = asyncio.Event()
+    drain = asyncio.create_task((await _blocking_stream(drain_started, drain_ended))())
+    await drain_started.wait()
+
+    def _close_all():
+        drain.cancel()  # as SyncSessionManager.close_session does
+        return [drain]
+
+    svc._sync_manager.close_all = MagicMock(side_effect=_close_all)
     async with asyncio.timeout(1):
         await svc.stop()
     assert ended == ["cancelled", "cancelled"]
+    svc._sync_manager.close_all.assert_called_once_with()
+    assert drain.done() and drain_ended == ["cancelled"]  # awaited by stop()
     # Stopped: a late BEGIN starts no stream.
     started.clear()
     await svc._handle_space_sync_begin(begin)

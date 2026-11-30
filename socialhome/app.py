@@ -6890,8 +6890,6 @@ def create_app(config: Config | None = None) -> web.Application:
         # deletes) are published off the author's lock; send them while
         # the federation client and the database are still up.
         await app[K.highlight_service_key].stop()
-        # Background sync-page seals and root checks (they read the DB).
-        await app[K.sync_page_service_key].close()
         # Fresh-connect roster snapshots still being sent.
         await app[K.users_sync_outbound_key].drain()
         # Upload batches still open become their "new photos" rows first.
@@ -7073,6 +7071,10 @@ def create_app(config: Config | None = None) -> web.Application:
             await fed_svc._transport.close_all()
         await reconnect_queue.stop()
         await public_space_discovery.stop()
+        # Background sync-page seals and root checks (they read the DB):
+        # after the federation stack — streams and inbound events start
+        # them — and right before the database closes.
+        await app[K.sync_page_service_key].close()
         await db.shutdown()
         # Close the shared HTTP session last — every other shutdown step
         # above may still want to issue a final HTTP call.

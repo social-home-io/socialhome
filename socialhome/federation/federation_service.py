@@ -6071,12 +6071,15 @@ class FederationService:
         return None
 
     async def stop(self) -> None:
-        """Refuse new deferred sends, cancel pending ones, wait for them.
+        """Refuse new deferred sends and sync streams, cancel the pending
+        ones, close every sync session, and wait for them all.
 
         Idempotent. Like ``SpaceRoutedHandler.stop`` this is cancel-and-gather
         over ad-hoc, self-removing tasks — there is no loop to drain. App
         cleanup awaits it before the routed handler and the transport stop,
-        since a deferred send rides both.
+        since a deferred send rides both, and before the database closes,
+        which the §25.6 streams we serve and the chunk drains of the ones we
+        receive both use (F8).
         """
         self._stopping = True
         # An inbound event waiting for its second try gets it now.
@@ -6095,6 +6098,11 @@ class FederationService:
         ]
         for task in tasks:
             task.cancel()
+        if self._sync_manager is not None:
+            # Requester-side drains apply chunks to the database too: every
+            # sync session closes (its RTC handle with it, a clean EOF for
+            # the peer) and its drain is awaited with the rest (F8).
+            tasks.extend(self._sync_manager.close_all())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._deferred_mesh_queues.clear()
