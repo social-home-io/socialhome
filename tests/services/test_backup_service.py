@@ -783,3 +783,46 @@ async def test_restore_marks_past_reminders_sent_and_rounds_coordinates(empty):
     assert rows[0]["sent_at"] is not None and rows[1]["sent_at"] is None
     z = await db.fetchone("SELECT latitude, longitude FROM household_zones")
     assert (z["latitude"], z["longitude"]) == (47.1235, 8.9877)
+
+
+async def test_a_restore_that_stops_part_way_still_records_itself(empty, monkeypatch):
+    """The v_44 rotation marker is written whatever stops the restore after
+    the first row went in — the database is no longer empty either way."""
+    db, svc = empty
+
+    def boom(_self, _files):
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(BackupService, "_write_restore_media", boom)
+    with pytest.raises(RuntimeError):
+        await svc.restore_from_bytes(
+            _archive({"users": [_ALICE]}, media={"a.webp": b"RIFF"})
+        )
+    marker = await db.fetchone(
+        "SELECT value FROM instance_config WHERE key='backup.restored_at'"
+    )
+    assert marker is not None
+
+
+async def test_rows_with_other_keys_than_the_first_still_restore(empty):
+    db, svc = empty
+    await svc.restore_from_bytes(_archive({"users": [{}, {**_ALICE, "bio": "hi"}]}))
+    row = await db.fetchone("SELECT user_id, bio FROM users")
+    assert (row["user_id"], row["bio"]) == ("a", "hi")
+
+
+async def test_an_out_of_range_coordinate_drops_its_row(empty):
+    db, svc = empty
+    zone = {
+        "id": "z",
+        "name": "Home",
+        "latitude": 500,
+        "longitude": 8.0,
+        "radius_m": 100,
+        "created_at": "t",
+        "updated_at": "t",
+    }
+    await svc.restore_from_bytes(
+        _archive({"users": [_ALICE], "household_zones": [zone]})
+    )
+    assert await db.fetchone("SELECT 1 FROM household_zones") is None

@@ -378,21 +378,19 @@ class DataExportService:
     async def _albums_hidden_from(self, viewer_user_id: str) -> frozenset[str]:
         """Every private household album *viewer_user_id* can't see — the
         gallery's one visibility rule (``ALBUM_VISIBLE_TO_SQL``)."""
-        rows = await self._db.fetchall(
+        hidden_albums = (
             "SELECT a.id FROM gallery_albums a WHERE a.space_id IS NULL"
-            " AND a.audience = 'chosen' AND NOT " + ALBUM_VISIBLE_TO_SQL,
+            " AND a.audience = 'chosen' AND NOT " + ALBUM_VISIBLE_TO_SQL
+        )
+        albums = await self._db.fetchall(
+            hidden_albums, (viewer_user_id, viewer_user_id)
+        )
+        # And the photos in them — a favourite names a photo, not its album.
+        items = await self._db.fetchall(
+            f"SELECT id FROM gallery_items WHERE album_id IN ({hidden_albums})",
             (viewer_user_id, viewer_user_id),
         )
-        albums = [r[0] for r in rows]
-        if not albums:
-            return frozenset()
-        # And the photos in them — a favourite names a photo, not its album.
-        marks = ",".join("?" for _ in albums)
-        items = await self._db.fetchall(
-            f"SELECT id FROM gallery_items WHERE album_id IN ({marks})",
-            tuple(albums),
-        )
-        return frozenset(albums) | frozenset(r[0] for r in items)
+        return frozenset(r[0] for r in albums) | frozenset(r[0] for r in items)
 
     async def export_to_bytes(
         self, user_id: str, *, viewer_user_id: str | None = None

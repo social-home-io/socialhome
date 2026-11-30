@@ -21,6 +21,7 @@ import asyncio
 import base64
 import io
 import logging
+import math
 import sqlite3
 import tarfile
 from dataclasses import dataclass
@@ -54,6 +55,11 @@ _COORD_COLUMNS: dict[str, tuple[str, ...]] = {
     "space_zones": ("latitude", "longitude"),
     "spaces": ("lat", "lon"),
 }
+
+#: Insert passes per table: a reply listed before the comment it answers
+#: goes in on a later pass. A dump lists rows in rowid order (parents
+#: first), so one pass is the rule; the cap bounds a crafted archive.
+_MAX_PASSES = 3
 
 #: Reminders a restore marks sent when their time already passed.
 _REMINDER_TABLE = "space_calendar_rsvp_reminders"
@@ -484,22 +490,23 @@ class BackupService:
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
                 raise BackupError(f"tables/{table}.json is not a list of rows")
             tables.append((table, rows))
-        for table, rows in tables:
-            await self._import_table(table, rows)
-
-        # Sync, I/O-bound phase: write the media files onto disk.
-        if media_files:
-            await asyncio.to_thread(self._write_restore_media, media_files)
-
-        # v_44 — the restored ``spaces`` rows may name an authority key (and
-        # epoch) the space's members have since moved past. Record the
-        # restore so the next boot rotates every hosted space with an
-        # authority history (``RecoveryReconnectService``).
-        await self._db.enqueue(
-            "INSERT INTO instance_config(key,value) VALUES(?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (BACKUP_RESTORED_AT_KEY, datetime.now(UTC).isoformat()),
-        )
+        try:
+            for table, rows in tables:
+                await self._import_table(table, rows)
+            # Sync, I/O-bound phase: write the media files onto disk.
+            if media_files:
+                await asyncio.to_thread(self._write_restore_media, media_files)
+        finally:
+            # v_44 — the restored ``spaces`` rows may name an authority key
+            # (and epoch) the space's members have since moved past. Record
+            # the restore so the next boot rotates every hosted space with an
+            # authority history (``RecoveryReconnectService``) — also when
+            # the restore stopped part-way: whatever went in is restored.
+            await self._db.enqueue(
+                "INSERT INTO instance_config(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (BACKUP_RESTORED_AT_KEY, datetime.now(UTC).isoformat()),
+            )
 
     def _read_restore_tar(
         self,
@@ -556,15 +563,22 @@ class BackupService:
     ) -> None:
         root = self._media_path.resolve()
         for rel_name, payload in media_files:
-            target = (root / rel_name).resolve()
+            try:
+                target = (root / rel_name).resolve()
+            except OSError, ValueError:
+                log.warning("backup: skipping media with a bad name: %r", rel_name)
+                continue
             if target == root or not target.is_relative_to(root):
                 # ``media/../x`` or an absolute name: never outside the dir.
                 log.warning(
                     "backup: skipping media outside the media dir: %r", rel_name
                 )
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(payload)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(payload)
+            except OSError as exc:
+                log.warning("backup: could not restore media %r: %s", rel_name, exc)
 
     async def _guard_db_is_empty(self) -> None:
         row = await self._db.fetchone("SELECT COUNT(*) AS n FROM users")
@@ -581,8 +595,9 @@ class BackupService:
         types = {r["name"]: (r["type"] or "").upper() for r in info}
         # Column names come from the archive: only the table's own columns
         # go into the statement (a crafted key is never SQL).
-        cols = [c for c in rows[0] if c in types]
-        unknown = sorted(set(rows[0]) - set(types))
+        keys = list(dict.fromkeys(k for row in rows for k in row))
+        cols = [c for c in keys if c in types]
+        unknown = sorted(set(keys) - set(types))
         if unknown:
             log.warning("backup: %s — ignoring unknown columns %s", table, unknown)
         if not cols:
@@ -596,13 +611,15 @@ class BackupService:
         sql = f"INSERT OR IGNORE INTO {table}({col_list}) VALUES({placeholders})"
         now_iso = datetime.now(UTC).isoformat()
         pending = rows
-        while pending:
+        passes = 0
+        while pending and passes < _MAX_PASSES:
+            passes += 1
             failed: list[tuple[dict, Exception]] = []
             for row in pending:
                 try:
                     clean = _restored_row(table, row, blob_cols, cleared, now_iso)
                     await self._db.enqueue(sql, tuple(clean.get(c) for c in cols))
-                except (sqlite3.Error, ValueError, TypeError) as exc:
+                except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
                     failed.append((row, exc))
             # A reply before the comment it answers (a self-reference) goes
             # in on the next pass; stop once a pass adds nothing.
@@ -663,7 +680,11 @@ def _restored_row(
     for col in _COORD_COLUMNS.get(table, ()):
         if row.get(col) is not None:
             # Coordinates are 4 dp everywhere (CLAUDE.md), an archive's too.
-            row[col] = round(float(row[col]), 4)
+            value = round(float(row[col]), 4)
+            limit = 90 if col in ("latitude", "lat") else 180
+            if not math.isfinite(value) or abs(value) > limit:
+                raise ValueError(f"{col}: {value} is no coordinate")
+            row[col] = value
     if (
         table == _REMINDER_TABLE
         and row.get("sent_at") is None
