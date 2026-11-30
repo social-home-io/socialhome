@@ -10378,8 +10378,23 @@ def cmd_mesh_direct() -> None:
     state = _load()
     if not state:
         raise SystemExit("run 'up' first")
-    space_id = _mesh_direct_space(state, step)
     a, c, d = (state["instances"][x] for x in ("a", "c", "d"))
+
+    def _claims_known() -> bool:
+        known = [
+            _rows(
+                label,
+                "SELECT MAX(proto_version) FROM space_instances WHERE instance_id = ?",
+                (other["instance_id"],),
+            )
+            for label, other in (("c", d), ("d", c))
+        ]
+        return all(r and (r[0][0] or 0) >= MESH_DIRECT_VERSION for r in known)
+
+    # Whether c and d already shared a space (in the ``all`` chain,
+    # ``remote-invite-routed``): then each holds the other's claim already.
+    knew_before = _claims_known()
+    space_id = _mesh_direct_space(state, step)
     for label, other in (("c", d), ("d", c)):
         if _rows(
             label,
@@ -10389,26 +10404,32 @@ def cmd_mesh_direct() -> None:
             raise SystemExit(f"{step}: {label} holds a row for its counterpart")
 
     # Each must know the other at v_98 (its mesh claim) before a link is
-    # allowed: the claim rides the capabilities announcement over the mesh,
-    # which the sync scheduler sends each new mesh-only member household at
-    # startup and then every 30 min — a restart makes it now.
-    for label in ("c", "d"):
-        _restart_with_webrtc(state, label, True, plain=True, http_only=True)
-    deadline = time.monotonic() + 180.0
+    # allowed. No restart and no 30-minute sweep: each greets the other with
+    # its claim the moment it first gets the other's member row (roster
+    # gossip / the host's snapshot), the other answers.
+    deadline = time.monotonic() + 90.0
     while time.monotonic() < deadline:
-        known = [
-            _rows(
-                label,
-                "SELECT MAX(proto_version) FROM space_instances WHERE instance_id = ?",
-                (other["instance_id"],),
-            )
-            for label, other in (("c", d), ("d", c))
-        ]
-        if all(r and (r[0][0] or 0) >= MESH_DIRECT_VERSION for r in known):
+        if _claims_known():
             break
         time.sleep(3.0)
     else:
-        raise SystemExit(f"{step}: c and d never learned each other's v_98 claim")
+        raise SystemExit(
+            f"{step}: c and d did not learn each other's v_98 claim within 90 s"
+            " of joining (no greeting on the new member row?)"
+        )
+    if not knew_before:
+        for label, other in (("c", d), ("d", c)):
+            if not _log_lines_matching(
+                label,
+                f"mesh member {other['instance_id']}: proto_version 0 -> ",
+            ):
+                raise SystemExit(
+                    f"{step}: {label} never took {other['instance_id']}'s claim"
+                )
+        print(
+            "  c and d learned each other's v_98 claim on joining — no restart,"
+            " no sweep ✓"
+        )
     # d adds a picture while the host is up (the item reaches c through it);
     # then the host goes down, so the file can only come from d.
     name, data = _mesh_picture(state, "d", "c", space_id, what=step)

@@ -2404,7 +2404,14 @@ async def test_a_kick_the_owner_never_heard_of_reaches_it_on_the_next_sync(world
         w.space_id, A_ID, "ua"
     )
     assert m_row.tombstoned and m_row.member_version == version
-    from_m = [(to, et, p) for s, to, et, p in w.sent if s == w.m_id]
+    # (m's version claim is not roster content: the snapshot gave m a
+    # household's first member row, which runs m's mesh announcement pass
+    # at once — and this world holds no confirmed row of o on m.)
+    from_m = [
+        (to, et, p)
+        for s, to, et, p in w.sent
+        if s == w.m_id and et is not FET.INSTANCE_CAPABILITIES_UPDATED
+    ]
     assert [(to, et) for to, et, _p in from_m] == [(w.o_id, FET.SPACE_MEMBER_LEFT)]
     restated = from_m[0][2]
     assert (restated["instance_id"], restated["user_id"]) == (A_ID, "ua")

@@ -1532,7 +1532,7 @@ the same direct exchange as everyone else, without any row being made.
 | | Household we hold a row for (paired / seat) | Member we hold no row for (v_98) |
 |---|---|---|
 | RTC signalling | its own sealed events (seat: through the GFS relay) | `SPACE_ROUTED` inners over the mesh (sealed to it, origin-signed) |
-| Who may open a link | paired, or a seat at v_97 seated with us | a household at v_98 (by its mesh claim) seated with us in a shared space — the same gate |
+| Who may open a link | paired, or a seat at v_97 seated with us | a household at v_98 (by its mesh claim, exchanged as soon as either household first gets the other's member row — [capabilities](./capabilities.md#sender-side-gating)) seated with us in a shared space — the same gate |
 | What the link carries | §24.11 envelopes, media and app frames | one-hop `SPACE_ROUTED` envelopes (`[origin, target]`, judged like any routed one) and the media frames of its direct answers |
 | A direct answer's key | the pair's session key | a **reply key** the request carried (`x25519-hkdf-sha256-v1`; the reader's half one per holder, the holder's ephemeral fresh per request) |
 | Leg order | link → web address → GFS relay | link → web address (`<base>/<inbox>` of that request) → the mesh route |

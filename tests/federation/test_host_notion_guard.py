@@ -96,7 +96,7 @@ ALLOWED: dict[tuple[str, str], str] = {
         "are WE the owner: no host to ask, so its paired members are asked; "
         "otherwise the targets come from acting_hosts()"
     ),
-    ("federation/sync/space/scheduler.py", "_tick_mesh_announce"): (
+    ("federation/sync/space/scheduler.py", "_mesh_announce_pass"): (
         "are WE the owner: then every member household is announced to"
     ),
     ("federation/sync/space/scheduler.py", "_tick_mesh_catchup"): (

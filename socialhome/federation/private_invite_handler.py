@@ -24,6 +24,7 @@ import base64
 import logging
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -285,6 +286,7 @@ class PrivateSpaceInviteHandler:
         "_icon_repo",
         "_local_area_budget",
         "_location_removed",
+        "_member_household_added",
         "_own_instance_id",
         "_pushes",
         "_remote_locations",
@@ -375,6 +377,8 @@ class PrivateSpaceInviteHandler:
         #: Pushes under way (:meth:`_push_to_gained`), held so none is
         #: collected mid-flight.
         self._pushes: set[asyncio.Task[None]] = set()
+        #: See :meth:`attach_member_household_added`. ``None`` → nothing.
+        self._member_household_added: Callable[[], None] | None = None
 
     def attach_space_service(self, space_service) -> None:
         """Wire :class:`SpaceService` post-construction (#114 phase 2).
@@ -390,6 +394,14 @@ class PrivateSpaceInviteHandler:
         """Wire the §4.4 replay (built after this handler) that brings a
         household the host's roster snapshot adds our recent rows."""
         self._space_resume = space_resume
+
+    def attach_member_household_added(self, added: Callable[[], None]) -> None:
+        """Wire ``added()`` (``SpaceSyncScheduler.nudge_mesh_announce``):
+        called when a seat gives a household its FIRST ``space_instances``
+        row here. Only from then can that household take our mesh version
+        claim, so the scheduler's announcement pass runs now instead of at
+        its next 30-minute sweep. Sync and cheap: it only starts that pass."""
+        self._member_household_added = added
 
     def attach_writer_certs(self, writer_certs: SpaceWriterCertService) -> None:
         """Wire the v_49 writer-cert holder (built after this handler)."""
@@ -2174,7 +2186,25 @@ class PrivateSpaceInviteHandler:
         if not tombstoned and await self._remote_members.list_for_instance(
             space_id, instance_id, include_tombstoned=False
         ):
+            # A household new to every space here (a co-member we may reach
+            # only over the mesh) can take our version claim only once this
+            # row exists: the scheduler's announcement pass runs now, not at
+            # its next 30-minute sweep.
+            new_household = not await self._space_repo.instance_in_any_space(
+                instance_id
+            )
             await self._space_repo.add_space_instance(space_id, instance_id)
+            if (
+                new_household
+                and self._member_household_added is not None
+                and not (
+                    self._federation is not None
+                    and await self._federation.is_confirmed_peer(instance_id)
+                )
+            ):
+                # A paired household gets our version from the confirmed-peer
+                # fan-out: only one we may reach over the mesh needs the pass.
+                self._member_household_added()
 
     async def _removed_without_admin_seat(
         self, space_id: str, instance_id: str
