@@ -299,14 +299,15 @@ async def test_yield_sets_the_current_turn():
         inbound_turn.release_turn(token)
     assert turn.is_set()
 
-    # A task the handler spawns inherits the turn and may yield it too.
-    child_turn = asyncio.Event()
-    token = inbound_turn.hold_turn(child_turn)
+    # A task the handler spawns inherits the context, not the handler's
+    # remaining work: its yield is a no-op.
+    parent_turn = asyncio.Event()
+    token = inbound_turn.hold_turn(parent_turn)
     try:
         await asyncio.create_task(_yields())
     finally:
         inbound_turn.release_turn(token)
-    assert child_turn.is_set()
+    assert not parent_turn.is_set()
 
 
 async def _yields() -> None:

@@ -14,6 +14,7 @@ import asyncio
 import dataclasses
 import logging
 import time
+from unittest.mock import MagicMock
 
 import aiohttp
 import aiolibdatachannel as rtc
@@ -1083,6 +1084,33 @@ async def test_an_answer_that_did_not_go_aborts_the_handshake():
     assert not t.has_peer("aaa-offerer")
     await t.close_all()
     await offerer.close_all()
+
+
+async def test_a_superseded_handshakes_lost_signal_leaves_its_replacement():
+    """Fable (inbound turn) M2: OFFER 1's handler runs on past its turn
+    while a second OFFER replaces its PeerConnection; when OFFER 1's ANSWER
+    then fails, there is nothing of its own left to close — closing would
+    tear down the replacement."""
+    from socialhome.federation.transport import _RtcPeer
+
+    async def _fail(et, payload) -> bool:
+        return False
+
+    peer = _RtcPeer(
+        instance_id="peer-replaced",
+        signaling=_fail,
+        inbound=_noop_inbound,
+    )
+    replacement = MagicMock()
+    peer._pc = replacement
+    ok = await peer._signal_or_abort(
+        object(),  # type: ignore[arg-type]  # the superseded pc
+        FederationEventType.FEDERATION_RTC_ANSWER,
+        {"sdp": "s"},
+    )
+    assert ok is False
+    assert peer._pc is replacement
+    replacement.close.assert_not_called()
 
 
 # ─── Facade lifecycle ──────────────────────────────────────────────────────

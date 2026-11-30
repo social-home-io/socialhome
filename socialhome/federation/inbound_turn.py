@@ -35,24 +35,27 @@ from contextvars import ContextVar, Token
 #: discovery flood.
 MAX_YIELDED_INBOUND: int = 4
 
-#: The current handler's turn, in a one-slot holder: emptied when the
-#: handler ends (:func:`release_turn`), so a task the handler spawned —
-#: which inherits this context and may outlive it — no longer reaches it.
-#: While the handler runs, its spawned tasks (a ``gather`` fan-out) may
-#: yield its turn too; that only lets the channel read on earlier.
-_turn: ContextVar[list[asyncio.Event] | None] = ContextVar(
+#: The current handler's turn and the task that holds it, in a one-slot
+#: holder: emptied when the handler ends (:func:`release_turn`). Only that
+#: task may yield it — a task the handler spawned inherits this context but
+#: not the handler's remaining work, so its yield is a no-op (Fable round 2).
+_turn: ContextVar[list[tuple[asyncio.Event, asyncio.Task | None]] | None] = ContextVar(
     "fed_inbound_turn",
     default=None,
 )
 
 
-def hold_turn(turn: asyncio.Event) -> Token[list[asyncio.Event] | None]:
-    """Make *turn* the current handler's turn (the receive loop waits on
-    it). Returns the token for :func:`release_turn`."""
-    return _turn.set([turn])
+def hold_turn(
+    turn: asyncio.Event,
+) -> Token[list[tuple[asyncio.Event, asyncio.Task | None]] | None]:
+    """Make *turn* the current task's turn (the receive loop waits on it).
+    Returns the token for :func:`release_turn`."""
+    return _turn.set([(turn, asyncio.current_task())])
 
 
-def release_turn(token: Token[list[asyncio.Event] | None]) -> None:
+def release_turn(
+    token: Token[list[tuple[asyncio.Event, asyncio.Task | None]] | None],
+) -> None:
     """Undo :func:`hold_turn`; tasks spawned meanwhile lose the turn too."""
     holder = _turn.get()
     if holder is not None:
@@ -63,7 +66,8 @@ def release_turn(token: Token[list[asyncio.Event] | None]) -> None:
 def yield_inbound_turn() -> None:
     """Hand the current DataChannel turn back before waiting on the mesh,
     so the frames behind this handler — the reply among them — are read.
-    No-op when the caller holds no turn (or its handler already ended)."""
+    No-op when the caller holds no turn: outside a handler, after its
+    handler ended, or in a task the handler spawned."""
     holder = _turn.get()
-    if holder:
-        holder[0].set()
+    if holder and holder[0][1] is asyncio.current_task():
+        holder[0][0].set()

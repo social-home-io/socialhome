@@ -731,7 +731,12 @@ class _RtcPeer:
             self.instance_id,
             event_type.value,
         )
-        if self._pc is pc and self._on_failed is not None:
+        if self._pc is not pc:
+            # A newer OFFER replaced this handshake meanwhile (its handler
+            # may run on past its turn, :mod:`.inbound_turn`): nothing of
+            # ours to close — closing would tear the replacement down.
+            return False
+        if self._on_failed is not None:
             await self._on_failed(self.instance_id, self)
         else:
             self.close()
