@@ -2027,8 +2027,9 @@ class SpaceService(
             )
         if self._federation_repo is None or self._federation is None:
             return released
+        # Every confirmed peer; only a space-session seat can end here
+        # (``revoke_space_session_if_orphaned`` leaves any other alone).
         seats = await self._federation_repo.list_instances(
-            source=InstanceSource.SPACE_SESSION.value,
             status=PairingStatus.CONFIRMED.value,
         )
         own = self._own_instance_id or ""

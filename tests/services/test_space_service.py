@@ -12479,7 +12479,7 @@ async def test_the_startup_sweep_ends_seats_of_spaces_gone_before_0160(stack):
     await stack.space_svc.sweep_unjoined_spaces()
     assert [c.args[0] for c in purger.purge.await_args_list] == ["gone-e"]
     kwargs = stack.space_svc._federation_repo.list_instances.await_args.kwargs
-    assert kwargs == {"source": "space_session", "status": "confirmed"}
+    assert kwargs == {"status": "confirmed"}
 
 
 async def test_dissolving_our_space_drops_its_household_rows_and_seats(stack):
