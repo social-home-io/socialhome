@@ -12202,6 +12202,19 @@ async def test_our_last_person_leaving_drops_the_spaces_household_rows(stack):
     assert await stack.space_repo.get(space.id) is not None
 
 
+async def test_a_member_households_own_leave_mints_no_key(stack, monkeypatch):
+    """A plain member household holds no seed: the host rotates on our
+    ``SPACE_INSTANCE_LEFT``. Rotating our own copy minted an epoch the host
+    never had — newer-looking than the host's, so on a rejoin the host's
+    real key for it was refused and the join's sync could not be read."""
+    space, (leaver,), _fed, _purger = await _joined_stub(stack)
+    rekeys = await _rekeys(stack, monkeypatch)
+    await stack.space_svc.remove_member(
+        space.id, actor_username="leaver", user_id=leaver.user_id
+    )
+    assert rekeys == []
+
+
 async def test_our_last_follower_unfollowing_drops_the_spaces_household_rows(stack):
     """An unfollow is the same self-leave (a follower is a member with the
     read-only role): the last one takes the household out of the space."""

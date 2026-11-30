@@ -3893,6 +3893,8 @@ below v_49 would read the event as "the whole household left" and drop the
 row while other users of that household may still be seated, ending no
 seat — so an older host is sent nothing, as before.
 
+**The leaver mints no key.** Only a household that may mint the space's keys rotates on a leave: the host, or a seed-holding delegated admin. A plain member household's own leave used to rotate its own copy too — an epoch the host never had, which on a rejoin beat the host's real key for that epoch (the newer `rotated_by` wins), so the join's §25.6 stream failed to decrypt. The host's rotation on `SPACE_INSTANCE_LEFT` is the one that counts.
+
 **The member household leaves the space too.** Once none of its people
 sits in a space hosted elsewhere — the last one left or unfollowed, the host removed or
 banned them (`SPACE_REMOTE_MEMBER_REMOVED`, `SPACE_MEMBER_BANNED`), or the

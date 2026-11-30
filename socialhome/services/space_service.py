@@ -4953,8 +4953,14 @@ class SpaceService(
         # A follower's leave (unfollow) or removal (not a ban) does not
         # rotate at once: the rotation is owed and batched (v_96,
         # :meth:`rotation_owed`). A local follower's household is this one
-        # and keeps the key anyway.
-        if target.role != SpaceRole.SUBSCRIBER:
+        # and keeps the key anyway. Only a household that may mint the
+        # space's keys rotates: the host, or a seed-holding delegated admin.
+        # A plain member household's leave is rotated by the host on its
+        # ``SPACE_INSTANCE_LEFT``; minting our own epoch would leave us a key
+        # the host never had, which beats the host's real one on a rejoin.
+        if target.role != SpaceRole.SUBSCRIBER and (
+            not self._hosted_elsewhere(space) or delegated_local
+        ):
             await self._rotate_and_distribute_space_key(space_id)
         # Last, once every send of the leave is made (or queued — co-members
         # also learn of it from the host's LEFT gossip): our last person in a
