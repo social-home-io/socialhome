@@ -11,6 +11,7 @@ Exposed as two repo classes to mirror the table split; helpers are shared.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -26,6 +27,7 @@ from ..domain.calendar import (
     CalendarRSVP,
     EventReminder,
     RSVPStatus,
+    series_answer_key,
 )
 from ..domain.tombstone import SpaceRowTombstone
 from ..utils.rrule import expand_rrule
@@ -144,6 +146,28 @@ _OCCURRENCE_KEY = "CASE WHEN COALESCE(e.rrule, '') = '' THEN e.start_dt ELSE ? E
 _ANSWERS_EVENT = (
     "(e.id IS NULL OR COALESCE(e.rrule, '') <> '' OR r.occurrence_at = e.start_dt)"
 )
+
+
+log = logging.getLogger(__name__)
+
+
+def _answer_key(event: CalendarEvent | None, occurrence_at: str) -> str | None:
+    """The key an answer naming *occurrence_at* is written under, or
+    ``None`` to write nothing: a series' answer names one of its dates
+    (:func:`series_answer_key`, so a household cannot pile up rows under
+    made-up dates, and one date has one key whatever offset it came in);
+    a one-off event's is resolved to its start in SQL
+    (``_OCCURRENCE_KEY``); an unknown event's matches no row anyway."""
+    if event is None or not event.rrule:
+        return occurrence_at
+    key = series_answer_key(event, occurrence_at)
+    if key is None:
+        log.warning(
+            "RSVP for event %s names %.64r, not a date of the series — not stored",
+            event.id,
+            occurrence_at,
+        )
+    return key
 
 
 def _chunks(items: Sequence[str], size: int = _MAX_SQL_PARAMS) -> Iterator[list[str]]:
@@ -421,6 +445,9 @@ class SqliteCalendarRepo:
         an event this household doesn't hold."""
         if not rsvp.occurrence_at:
             raise ValueError("CalendarRSVP.occurrence_at must be set")
+        key = _answer_key(await self.get_event(rsvp.event_id), rsvp.occurrence_at)
+        if key is None:
+            return
         await self._db.enqueue(
             f"""
             INSERT INTO calendar_event_rsvps(
@@ -435,7 +462,7 @@ class SqliteCalendarRepo:
             """,
             (
                 rsvp.user_id,
-                rsvp.occurrence_at,
+                key,
                 rsvp.status,
                 rsvp.updated_at,
                 rsvp.event_id,
@@ -457,6 +484,9 @@ class SqliteCalendarRepo:
         else:
             # The occurrence is resolved like :meth:`upsert_rsvp`'s (an
             # answer cannot outlive its event: the FK cascades).
+            key = _answer_key(await self.get_event(event_id), occurrence_at)
+            if key is None:
+                return
             await self._db.enqueue(
                 f"""
                 DELETE FROM calendar_event_rsvps
@@ -466,7 +496,7 @@ class SqliteCalendarRepo:
                         WHERE e.id=?
                    )
                 """,
-                (event_id, user_id, occurrence_at, event_id),
+                (event_id, user_id, key, event_id),
             )
 
     async def list_rsvps(
@@ -1084,6 +1114,13 @@ class SqliteSpaceCalendarRepo:
             raise ValueError(f"invalid RSVP status {rsvp.status!r}")
         if not rsvp.occurrence_at:
             raise ValueError("CalendarRSVP.occurrence_at must be set")
+        held = await self.get_event(rsvp.event_id)
+        key = _answer_key(
+            held[1] if held is not None and held[0] == space_id else None,
+            rsvp.occurrence_at,
+        )
+        if key is None:
+            return False
         n = await self._db.enqueue_rowcount(
             f"""
             INSERT INTO space_calendar_rsvps(
@@ -1098,7 +1135,7 @@ class SqliteSpaceCalendarRepo:
             """,
             (
                 rsvp.user_id,
-                rsvp.occurrence_at,
+                key,
                 rsvp.status,
                 rsvp.updated_at,
                 rsvp.event_id,
@@ -1118,6 +1155,13 @@ class SqliteSpaceCalendarRepo:
         """Delete an RSVP, scoped through its parent event (§24.11).
 
         The occurrence is resolved like :meth:`upsert_rsvp`'s."""
+        held = await self.get_event(event_id)
+        key = _answer_key(
+            held[1] if held is not None and held[0] == space_id else None,
+            occurrence_at,
+        )
+        if key is None:
+            return False
         n = await self._db.enqueue_rowcount(
             f"""
             DELETE FROM space_calendar_rsvps
@@ -1127,7 +1171,7 @@ class SqliteSpaceCalendarRepo:
                     WHERE e.id=? AND e.space_id=?
                )
             """,
-            (event_id, user_id, occurrence_at, event_id, space_id),
+            (event_id, user_id, key, event_id, space_id),
         )
         return n > 0
 

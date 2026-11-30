@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -762,15 +762,16 @@ async def test_a_stray_personal_row_is_no_answer_to_a_one_off_event(env):
 
 async def test_a_personal_series_keeps_its_per_date_answers(env):
     await _personal_event(env, rrule="FREQ=WEEKLY")
+    week2 = _P_OLD + timedelta(weeks=1)
     await _answer(env, "accepted", _P_OLD, "2099-01-01T10:00:00+00:00")
-    await _answer(env, "declined", _P_NEW, "2099-01-01T10:00:00+00:00")
+    await _answer(env, "declined", week2, "2099-01-01T10:00:00+00:00")
 
     rsvps = await env.cal_repo.list_rsvps("evt-1")
     assert [(r.occurrence_at, r.status) for r in rsvps] == [
         (_P_OLD.isoformat(), "accepted"),
-        (_P_NEW.isoformat(), "declined"),
+        (week2.isoformat(), "declined"),
     ]
-    by_new = await env.cal_repo.list_rsvps("evt-1", occurrence_at=_P_NEW.isoformat())
+    by_new = await env.cal_repo.list_rsvps("evt-1", occurrence_at=week2.isoformat())
     assert [r.status for r in by_new] == ["declined"]
 
 
@@ -1790,3 +1791,90 @@ async def test_a_series_answer_keeps_its_own_occurrence(env):
         await env.space_cal_repo.list_rsvps("cev-s", occurrence_at=start.isoformat())
         == []
     )
+
+
+# ── A series takes answers for its own dates only (M2) ───────────────────
+
+
+async def test_a_space_series_answer_for_a_made_up_date_is_not_stored(env):
+    """Every writer goes through ``upsert_rsvp``: a date the series does not
+    have is not stored (``False``), another offset of a real date is
+    stored once under the date's own key, and a withdrawal in yet another
+    offset finds it."""
+    await _seed_space(env, "m2-s")
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="m2-ev",
+            calendar_id="m2-s",
+            summary="weekly",
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            rrule="FREQ=WEEKLY",
+        ),
+        space_id="m2-s",
+    )
+
+    def answer(occ: str) -> CalendarRSVP:
+        return CalendarRSVP(
+            event_id="m2-ev",
+            user_id="uid-bob",
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            occurrence_at=occ,
+        )
+
+    for bad in ((start + timedelta(days=2)).isoformat(), "2099-07-08", "x" * 100):
+        assert not await env.space_cal_repo.upsert_rsvp(answer(bad), space_id="m2-s")
+    week2 = start + timedelta(weeks=1)
+    plus2 = timezone(timedelta(hours=2))
+    assert await env.space_cal_repo.upsert_rsvp(
+        answer(week2.astimezone(plus2).isoformat()), space_id="m2-s"
+    )
+    rows = await env.space_cal_repo.list_rsvps("m2-ev")
+    assert [r.occurrence_at for r in rows] == [week2.isoformat()]
+    assert await env.space_cal_repo.remove_rsvp(
+        "m2-ev",
+        "uid-bob",
+        occurrence_at=week2.astimezone(timezone(timedelta(hours=-3))).isoformat(),
+        space_id="m2-s",
+    )
+    assert await env.space_cal_repo.list_rsvps("m2-ev") == []
+
+
+async def test_a_buffered_answer_is_checked_when_its_series_arrives(env):
+    """Late and out of order: an answer that arrived before its event waits
+    in the buffer and is checked against the series when the series lands —
+    a real date is kept, a made-up one dropped."""
+    await _seed_space(env, "m2-b")
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    for user_id, occ in (
+        ("uid-bob", (start + timedelta(weeks=2)).isoformat()),
+        ("uid-carl", (start + timedelta(days=3)).isoformat()),
+    ):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="m2-late",
+            user_id=user_id,
+            occurrence_at=occ,
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            space_id="m2-b",
+        )
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="m2-late",
+            calendar_id="m2-b",
+            summary="weekly",
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            rrule="FREQ=WEEKLY",
+        ),
+        space_id="m2-b",
+    )
+    await env.space_cal_repo.flush_pending_rsvps("m2-late", space_id="m2-b")
+    rows = await env.space_cal_repo.list_rsvps("m2-late")
+    assert [(r.user_id, r.occurrence_at) for r in rows] == [
+        ("uid-bob", (start + timedelta(weeks=2)).isoformat())
+    ]

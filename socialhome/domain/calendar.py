@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from ..utils.rrule import expand_rrule
 from ..utils.timezones import is_valid_tz, local_date, zone_of
 from .errors import CalendarAttendeesInvalidError, CodedError
 
@@ -414,6 +415,46 @@ INVITE_STATUS_FOR_ANSWER: dict[str, str] = {
 ANSWER_FOR_INVITE_STATUS: dict[str, str] = {
     status: answer for answer, status in INVITE_STATUS_FOR_ANSWER.items()
 }
+
+
+def series_answer_key(event: CalendarEvent, occurrence_at: str) -> str | None:
+    """The ``occurrence_at`` an answer to series *event* for the date
+    *occurrence_at* is stored under — that date as the range read spells
+    it (so the app's per-date reads find it, one key per date whatever
+    offset the sender wrote) — or ``None`` when it names no date of the
+    series: off the rule, before the start, past its COUNT / UNTIL or the
+    expansion cap, or no instant at all (no time or no offset).
+
+    The series' own start is always one (RFC 5545: DTSTART is the first
+    instance), even when the rule itself would not emit it — a personal
+    invite's one answer for the whole series is keyed there. Every writer
+    of an answer goes through this (the repositories' ``upsert_rsvp`` /
+    ``remove_rsvp``), so a household answers only for dates the series
+    has, live, buffered or by sync alike.
+    """
+    if len(occurrence_at) > 64:
+        return None
+    try:
+        occ = datetime.fromisoformat(occurrence_at)
+    except ValueError:
+        return None
+    if occ.tzinfo is None or "T" not in occurrence_at:
+        return None
+    if occ == event.start:
+        return event.start.isoformat()
+    for start, _end in expand_rrule(
+        event.start,
+        event.end,
+        event.rrule,
+        # A second either side: an occurrence is kept by the expansion only
+        # when it ends after the window opens, and an event may last 0 s.
+        window_start=occ - timedelta(seconds=1),
+        window_end=occ + timedelta(seconds=1),
+        tz=event.tz,
+    ):
+        if start == occ:
+            return start.isoformat()
+    return None
 
 
 def material_changes(before: CalendarEvent, after: CalendarEvent) -> tuple[str, ...]:

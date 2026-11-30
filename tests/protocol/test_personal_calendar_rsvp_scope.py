@@ -14,7 +14,8 @@ real application registry and SQLite:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 from types import MappingProxyType
 
 import pytest
@@ -215,3 +216,107 @@ async def test_the_invited_household_answers_for_its_own_invitee(env):
         {"event_id": "ev-picnic", "user_id": "u-bob", "occurrence_at": OCC},
     )
     assert all(r[1] != "u-bob" for r in await _rsvps(db))
+
+
+# ── A series takes answers for its own dates only (M2) ───────────────────
+
+
+async def _weekly_picnic(db) -> None:
+    await SqliteCalendarRepo(db).save_event(
+        CalendarEvent(
+            id="ev-weekly",
+            calendar_id="cal-anna",
+            summary="Weekly picnic",
+            start=START,
+            end=START + timedelta(hours=2),
+            created_by="u-anna",
+            attendees=("u-bob",),
+            rsvp_enabled=True,
+            rrule="FREQ=WEEKLY",
+        )
+    )
+
+
+async def test_an_invited_household_cannot_fill_a_series_with_made_up_dates(env):
+    """Bob's household may answer for Bob, but only for dates the series
+    has: a made-up instant, a date off the rule or a non-date string is
+    not stored, so a household cannot pile rows under its invitee."""
+    app, db = env
+    await _weekly_picnic(db)
+    before = await _rsvps(db)
+    for occ in (
+        (START + timedelta(days=1)).isoformat(),  # a Thursday, not on the rule
+        (START + timedelta(weeks=1, minutes=1)).isoformat(),
+        (START - timedelta(weeks=1)).isoformat(),  # before the series starts
+        "x" * 5000,
+        "2026-06-17",
+    ):
+        await _send(
+            app,
+            FET.PERSONAL_CALENDAR_RSVP_UPDATED,
+            {
+                "event_id": "ev-weekly",
+                "user_id": "u-bob",
+                "status": "accepted",
+                "occurrence_at": occ,
+            },
+        )
+    assert await _rsvps(db) == before
+
+
+async def test_a_series_answer_lands_under_its_dates_own_key(env):
+    """Control: the series' start (the one answer an invitee gives in the
+    app) and a later date of the rule are taken — the latter written in
+    another offset is stored under the date's own key, once."""
+    app, db = env
+    await _weekly_picnic(db)
+    week2 = START + timedelta(weeks=2)
+    for occ in (OCC, week2.astimezone(timezone(timedelta(hours=2))).isoformat()):
+        await _send(
+            app,
+            FET.PERSONAL_CALENDAR_RSVP_UPDATED,
+            {
+                "event_id": "ev-weekly",
+                "user_id": "u-bob",
+                "status": "accepted",
+                "occurrence_at": occ,
+            },
+        )
+    assert [r for r in await _rsvps(db) if r[0] == "ev-weekly"] == [
+        ("ev-weekly", "u-bob", "accepted", OCC),
+        ("ev-weekly", "u-bob", "accepted", week2.isoformat()),
+    ]
+    # Withdrawing names the date in yet another spelling: still that date.
+    await _send(
+        app,
+        FET.PERSONAL_CALENDAR_RSVP_DELETED,
+        {
+            "event_id": "ev-weekly",
+            "user_id": "u-bob",
+            "occurrence_at": week2.astimezone(
+                timezone(timedelta(hours=-5))
+            ).isoformat(),
+        },
+    )
+    assert [r for r in await _rsvps(db) if r[0] == "ev-weekly"] == [
+        ("ev-weekly", "u-bob", "accepted", OCC),
+    ]
+
+
+async def test_an_invite_that_asks_no_answers_takes_none_from_the_invited_household(
+    env,
+):
+    """The organiser asked for no answers (``rsvp_enabled`` off): even the
+    invited household's own invitee's answer is not stored — the invitee's
+    copy is editable on their side, so the organiser's event decides."""
+    app, db = env
+    repo = SqliteCalendarRepo(db)
+    held = await repo.get_event("ev-picnic")
+    await repo.save_event(replace(held, rsvp_enabled=False))
+    before = await _rsvps(db)
+    await _send(
+        app,
+        FET.PERSONAL_CALENDAR_RSVP_UPDATED,
+        {"event_id": "ev-picnic", "user_id": "u-bob", "status": "accepted"},
+    )
+    assert await _rsvps(db) == before

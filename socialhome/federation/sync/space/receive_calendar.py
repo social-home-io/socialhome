@@ -17,6 +17,7 @@ from ....domain.calendar import (
     coerce_capacity,
     is_occurrence_id,
     material_changes,
+    series_answer_key,
 )
 from ....domain.events import CalendarEventDeleted, CalendarEventUpdated
 from ....domain.federation import FederationEvent
@@ -303,6 +304,13 @@ class CalendarMixin(ReceiverBase):
                 if user_id in at_start and occurrence_at != str(r.get("start") or ""):
                     continue
                 occurrence_at = one_off_key
+            elif one_off_key is None and stored is not None:
+                # A series' answer names one of its dates, keyed as the
+                # repository stores it — or it is no answer to keep.
+                series_date = series_answer_key(stored[1], occurrence_at)
+                if series_date is None:
+                    continue
+                occurrence_at = series_date
             stamp = stored_stamp(a.get("updated_at"))
             key = (user_id, occurrence_at)
             if key in stamps and _older(stamp, stamps[key]):

@@ -106,13 +106,32 @@ seats from zero.
 A recurring series is not re-keyed: its answers name dates of their own,
 and moving the series is a new set of dates; an answer for a date the
 series no longer has stays unseen (as before). Only the rows under the
-old start of an event that is one-off before and after the edit move (a
-stray row of the same person under the new date gives way to the live
-answer), and nothing else is deleted: any writer may edit an
+old start of an event that is one-off before and after the edit move.
+A row already under the date it moves onto can only be a stray (an
+older move's, or a dropped series rule's answer for that date), so it is
+cleared first — it never becomes anybody's answer (migration 0164, the
+same rule in the personal-invite trigger) — and nothing else is deleted:
+any writer may edit an
 event, so an edit that drops a series' rule (or puts it back) must not
 fold or lose its per-date answers. A row of a one-off event under any
 other date is no answer to it — no read counts, exports, syncs or acts
 on it — and comes back only if the event becomes a series again.
+
+### An answer to a series names one of its dates
+
+An RSVP (and a reminder's occurrence) to a recurring event names one of
+the series' own dates: its start, or a date its rule emits (within the
+expansion cap). Every writer goes through the repositories'
+`upsert_rsvp` / `remove_rsvp` — a local answer, a live `SPACE_RSVP_*` or
+`PERSONAL_CALENDAR_RSVP_*`, one buffered before its event arrived
+(checked when the event lands), and a §25.6 sync record — and an answer
+naming anything else (a date off the rule, before the start, past its
+COUNT / UNTIL, a string that is no instant) is not stored, with a
+WARNING. A date written in another offset is stored once, under the
+spelling the range read uses (`domain/calendar.py` `series_answer_key`),
+so a household cannot pile rows under its people with made-up dates.
+An answer for a date a later edit of the rule removed is dropped when it
+arrives late: it named no date the series still has.
 
 ### Personal-calendar RSVPs answer one invite
 

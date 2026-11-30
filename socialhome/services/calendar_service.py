@@ -34,6 +34,7 @@ from ..domain.calendar import (
     clean_attendees,
     clean_location,
     material_changes,
+    series_answer_key,
     validate_capacity,
 )
 from ..domain.child_protection import ProtectedCapability
@@ -77,7 +78,7 @@ from ..media_signer import strip_signature_query
 from ..repositories.calendar_repo import AbstractCalendarRepo, AbstractSpaceCalendarRepo
 from ..repositories.space_repo import AbstractSpaceRepo
 from ..utils.datetime import as_utc
-from ..utils.rrule import clean_rrule, expand_rrule
+from ..utils.rrule import clean_rrule
 from ..utils.timezones import is_valid_tz, parse_all_day_bound, parse_event_bound
 from .bus_publisher import BusPublisherMixin
 from .content_access import ContentAccessMixin
@@ -2637,28 +2638,15 @@ class SpaceCalendarService(
             # The same instant in the event's own spelling: the key its
             # answers and reminders are stored and moved under (0161).
             return event.start
-        # Recurring — check the rrule actually emits this occurrence.
-        window_end = max(
-            occ_dt + timedelta(seconds=1),
-            event.start + timedelta(days=365 * 5),
-        )
-        starts = {
-            s
-            for s, _ in expand_rrule(
-                event.start,
-                event.end,
-                event.rrule,
-                window_start=event.start,
-                window_end=window_end,
-                tz=event.tz,
-            )
-        }
-        if occ_dt not in starts:
+        # Recurring — one of the series' own dates, keyed as the range read
+        # spells it (the rule every writer of an answer goes through).
+        key = series_answer_key(event, occ_dt.isoformat())
+        if key is None:
             raise ValueError(
                 f"occurrence_at {occ_dt.isoformat()} is not a valid occurrence "
                 f"of event {event.id}",
             )
-        return occ_dt
+        return datetime.fromisoformat(key)
 
     async def _publish_federation_event_saved(
         self,

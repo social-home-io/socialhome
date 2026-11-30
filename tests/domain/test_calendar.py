@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
@@ -24,6 +24,7 @@ from socialhome.domain.calendar import (
     clean_location,
     is_occurrence_id,
     material_changes,
+    series_answer_key,
 )
 from socialhome.domain.errors import CalendarAttendeesInvalidError
 
@@ -381,3 +382,65 @@ def test_calendar_event_to_wire_dict_is_the_whole_event():
         "announce_in_feed": False,
         "capacity": None,
     }
+
+
+# ── series_answer_key: an answer to a series names one of its dates ──────
+
+
+def _series(rrule: str, *, tz: str = "Europe/Berlin") -> CalendarEvent:
+    start = datetime(2099, 6, 10, 16, 0, tzinfo=UTC)  # a Wednesday, 18:00 Berlin
+    return CalendarEvent(
+        id="ev-s",
+        calendar_id="cal",
+        summary="Choir",
+        start=start,
+        end=start + timedelta(hours=2),
+        created_by="u-a",
+        rrule=rrule,
+        tz=tz,
+    )
+
+
+def test_a_series_date_is_keyed_as_the_range_read_spells_it():
+    ev = _series("FREQ=WEEKLY")
+    week3 = ev.start + timedelta(weeks=3)
+    assert series_answer_key(ev, week3.isoformat()) == week3.isoformat()
+    # The same instant in another offset is the same date, one key.
+    other = week3.astimezone(timezone(timedelta(hours=-7))).isoformat()
+    assert series_answer_key(ev, other) == week3.isoformat()
+
+
+def test_the_series_start_is_always_one_of_its_dates():
+    """RFC 5545: DTSTART is the first instance — here a Wednesday start
+    on a Monday rule, which the expansion itself never emits. A personal
+    invite's one answer for the whole series is keyed there."""
+    ev = _series("FREQ=WEEKLY;BYDAY=MO")
+    assert series_answer_key(ev, ev.start.isoformat()) == ev.start.isoformat()
+
+
+def test_a_date_the_series_does_not_have_is_no_key():
+    ev = _series("FREQ=WEEKLY;COUNT=3")
+    for occ in (
+        ev.start + timedelta(days=1),  # off the rule
+        ev.start + timedelta(weeks=1, minutes=1),  # off the time
+        ev.start - timedelta(weeks=1),  # before the series
+        ev.start + timedelta(weeks=3),  # after its COUNT
+    ):
+        assert series_answer_key(ev, occ.isoformat()) is None
+
+
+def test_a_dst_shift_keeps_the_wall_clock_date():
+    """Weekly 18:00 Berlin: after the October change the date is 17:00Z."""
+    ev = _series("FREQ=WEEKLY")
+    winter = datetime(2099, 11, 4, 17, 0, tzinfo=UTC)
+    assert series_answer_key(ev, winter.isoformat()) == winter.isoformat()
+    assert series_answer_key(ev, winter.replace(hour=16).isoformat()) is None
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "soon", "2099-06-17", "2099-06-17T16:00:00", "x" * 5000]
+)
+def test_what_is_no_instant_is_no_key(bad):
+    """A date without a time, a time without an offset, or no date at all
+    names no instant of the series."""
+    assert series_answer_key(_series("FREQ=DAILY"), bad) is None

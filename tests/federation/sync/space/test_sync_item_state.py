@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -1054,3 +1054,48 @@ async def test_a_retraction_missed_for_over_a_month_still_heals(homes):
     assert await member.repos.space_poll.list_user_votes("post-1", "u-recent") == [
         "opt-b"
     ]
+
+
+async def test_a_hosts_series_answers_keep_to_the_series_dates(homes):
+    """§25.6: the host's record of a series carries answers in whatever
+    spelling it held; a member stores each under the date's own key — once,
+    and not dropped again as "no longer on the host's list" — and an
+    answer naming no date of the series is not stored."""
+    host, member = homes
+    seed = T0 + timedelta(days=3)
+    await host.repos.space_cal.save_event(
+        CalendarEvent(
+            id="ev-w",
+            calendar_id=SPACE,
+            summary="Weekly",
+            start=seed,
+            end=seed + timedelta(hours=1),
+            created_by=ANNA,
+            rrule="FREQ=WEEKLY",
+        ),
+        space_id=SPACE,
+    )
+    await _stream(host, member)
+    week2 = seed + timedelta(weeks=1)
+    exporter = host.exporters["calendar"]
+    records = await collect_batches(record_batches(exporter, SPACE))
+    (rec,) = [r for r in records if r["id"] == "ev-w"]
+    rec["rsvps"] = [
+        {
+            "user_id": CARL,
+            "occurrence_at": week2.astimezone(timezone(timedelta(hours=2))).isoformat(),
+            "status": "going",
+            "updated_at": "2026-11-02T10:00:00+00:00",
+        },
+        {
+            "user_id": ANNA,
+            "occurrence_at": (seed + timedelta(days=1)).isoformat(),
+            "status": "going",
+            "updated_at": "2026-11-02T10:00:00+00:00",
+        },
+    ]
+    rec["rsvps_at"] = "2026-11-03T10:00:00+00:00"
+    for _ in range(2):
+        await member.receiver._apply("calendar", SPACE, [rec], provider=HOST)
+    rows = await member.repos.space_cal.list_rsvps("ev-w")
+    assert [(r.user_id, r.occurrence_at) for r in rows] == [(CARL, week2.isoformat())]
