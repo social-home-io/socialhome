@@ -3356,3 +3356,68 @@ async def test_a_mesh_requesters_refused_begin_is_deferred_not_re_sent(svc, reas
         "mesh-provider",
         reason,
     )
+
+
+async def test_no_sync_session_is_made_once_stopping(svc):
+    """F8 re-review: between stop() (which closed every sync session) and
+    the transport's close, an OFFER, a BEGIN or a DIRECT_FAILED still
+    arriving makes no session — nobody would close it or await its drain."""
+    svc._stopping = True
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.begin_session = AsyncMock()
+    svc._sync_manager.apply_offer = AsyncMock()
+    svc._sync_manager.trigger_relay_sync = AsyncMock()
+    for etype, payload in (
+        ("SPACE_SYNC_BEGIN", {"sync_id": "s", "space_id": "sp"}),
+        ("SPACE_SYNC_OFFER", {"sync_id": "s", "sdp_offer": "x"}),
+        ("SPACE_SYNC_DIRECT_FAILED", {"sync_id": "s", "reason": "ice_timeout"}),
+    ):
+        handler = {
+            "SPACE_SYNC_BEGIN": svc._handle_space_sync_begin,
+            "SPACE_SYNC_OFFER": svc._handle_space_sync_offer,
+            "SPACE_SYNC_DIRECT_FAILED": svc._handle_space_sync_direct_failed,
+        }[etype]
+        await handler(_event(etype, payload, space_id="sp"))
+    svc._sync_manager.begin_session.assert_not_awaited()
+    svc._sync_manager.apply_offer.assert_not_awaited()
+    svc._sync_manager.trigger_relay_sync.assert_not_awaited()
+
+
+async def test_an_offer_handled_across_stop_closes_its_new_session(svc, monkeypatch):
+    """F8 re-review: an OFFER whose handler was already past the stopping
+    check when stop() ran closes the session it made instead of starting
+    a drain nobody owns."""
+    pending = SimpleNamespace(
+        provider_instance_id="peer-1",
+        space_id="sp",
+        sync_mode="initial",
+        have_seq=None,
+        roster_digest=None,
+        page_ref=None,
+        buckets=None,
+        fetch_have=None,
+    )
+    record = SimpleNamespace(rtc=object(), rtc_watcher=None)
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=pending)
+    svc._sync_manager.get_session = MagicMock(return_value=record)
+
+    async def _apply_offer(**_kw):
+        svc._stopping = True  # stop() ran while the offer was applied
+        return "answer"
+
+    svc._sync_manager.apply_offer = _apply_offer
+    monkeypatch.setattr(
+        FederationService, "is_confirmed_peer", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(FederationService, "send_event", AsyncMock())
+    await svc._handle_space_sync_offer(
+        _event(
+            "SPACE_SYNC_OFFER",
+            {"sync_id": "s", "sdp_offer": "x"},
+            from_instance="peer-1",
+            space_id="sp",
+        )
+    )
+    svc._sync_manager.close_session.assert_called_once_with("s")
+    assert record.rtc_watcher is None

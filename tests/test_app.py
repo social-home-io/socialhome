@@ -63,6 +63,7 @@ from socialhome.federation.event_dispatch_registry import EventDispatchRegistry
 from socialhome.federation.federation_service import FederationService
 from socialhome.federation.pairing_gfs_reach import PairingGfsReach
 from socialhome.federation.sync.space.pages import PAGE_KEY_WAIT_MAX, SyncPageService
+from socialhome.federation.transport import FederationTransport
 from socialhome.hardening import DEFAULT_JSON_MAX_BYTES
 from socialhome.infrastructure.gfs_route_discovery_scheduler import (
     GfsRouteDiscoveryScheduler,
@@ -325,8 +326,15 @@ async def test_cleanup_ends_sync_work_before_the_database_closes(tmp_dir, monkey
         row = await app_ref[0][K.db_key].fetchone("SELECT 1 AS one")
         order.append(("pages", row["one"]))
 
+    close_all = FederationTransport.close_all
+
+    async def _close_all(self) -> None:
+        await close_all(self)
+        order.append(("transport", 1))
+
     monkeypatch.setattr(FederationService, "stop", _fed_stop)
     monkeypatch.setattr(SyncPageService, "close", _pages_close)
+    monkeypatch.setattr(FederationTransport, "close_all", _close_all)
     cfg = Config(
         data_dir=str(tmp_dir),
         db_path=str(tmp_dir / "test.db"),
@@ -338,7 +346,8 @@ async def test_cleanup_ends_sync_work_before_the_database_closes(tmp_dir, monkey
     app_ref.append(app)
     async with TestClient(TestServer(app)) as tc:
         await tc.get("/healthz")
-    assert order == [("federation", 1), ("pages", 1)]
+    # Pages close after the transport: its inbound handlers feed them too.
+    assert order == [("federation", 1), ("transport", 1), ("pages", 1)]
 
 
 async def test_sync_pages_wire_the_verified_member_fetch(tmp_dir):

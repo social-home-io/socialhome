@@ -7087,7 +7087,8 @@ class FederationService:
         ``SPACE_SYNC_DIRECT_FAILED`` reply via the relay so the
         requester can fall back.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         payload = event.payload
         sync_id = payload.get("sync_id") or ""
@@ -7305,7 +7306,8 @@ class FederationService:
         fix the channel-open watcher set a local ``_ready`` event that
         nothing waited on — the happy path produced no useful state.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         payload = event.payload
         sync_id = payload.get("sync_id") or ""
@@ -7394,6 +7396,11 @@ class FederationService:
             payload={"sync_id": sync_id, "sdp_answer": sdp_answer},
             space_id=space_id,
         )
+        if self._stopping:
+            # stop() ran while this handler waited (it closed every session
+            # then): this one would be owned by nobody (F8).
+            self._sync_manager.close_session(sync_id)
+            return
         record = self._sync_manager.get_session(sync_id)
         if record is not None and record.rtc is not None:
             record.rtc_watcher = asyncio.create_task(
@@ -7534,7 +7541,8 @@ class FederationService:
         it was asked for: bounded and growing (the scheduler's
         ``DEFERRED_SYNC_RETRY_S`` × attempt, at most
         ``MAX_DEFERRED_SYNC_RETRIES`` until the space completes)."""
-        if record.sentinel_landed or self._sync_manager is None:
+        if record.sentinel_landed or self._sync_manager is None or self._stopping:
+            # Stopping: stop() closes the session; nothing is asked again.
             return
         if self._sync_manager.get_session(record.sync_id) is not record:
             # Closed already (reaped, ended) — not this drain's to report.
@@ -7673,7 +7681,8 @@ class FederationService:
         and a bounced BEGIN here would land back at the requester
         as a federation event they don't expect.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         sync_id = event.payload.get("sync_id") or ""
         if not sync_id:
