@@ -29180,8 +29180,9 @@ def cmd_calendar_changes() -> None:
 
     1. b creates an event capped at 2 seats (b itself is auto-going); a, c
        (and follower d) hold it.
-    2. b moves it by an hour and renames it; every copy follows. c's edit
-       of b's event is refused (403).
+    2. b moves it by an hour and renames it; every copy follows. c renames
+       it (the calendar is ``open``: any member edits any event) — b, a and
+       d follow and b stays its creator; follower d's edit is refused.
     3. a and c say "going" — both become ``requested`` on b; b approves a
        (``going``, now full) and c (``waitlist``); a and c hold the same.
     4. a declines — b promotes c to ``going``; a and c hold the same.
@@ -29234,7 +29235,11 @@ def cmd_calendar_changes() -> None:
         },
     )
     _must(f"{step}: b moves its event", st, body, ok=(200,))
-    host_start = ev_row("b")[1]
+
+    def at(raw: str) -> datetime:
+        got = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return got if got.tzinfo else got.replace(tzinfo=timezone.utc)
+
     _until_all(
         step,
         "b's edit",
@@ -29242,14 +29247,41 @@ def cmd_calendar_changes() -> None:
         lambda lb: (
             (r := ev_row(lb)) is not None
             and r[0] == "Capped workshop (moved)"
-            and r[1] == host_start
+            and at(r[1]) == new_start
         ),
     )
     print(f"  b's rename + move reached {', '.join(readers)} ✓")
-    st, body = _as(state, "c", "PATCH", f"{events}/{event_id}", {"summary": "mine now"})
-    _refused(step, "c editing b's event", st, body, want=(403, 404))
-    if ev_row("c")[0] != "Capped workshop (moved)":
-        raise SystemExit(f"{step}: c's refused edit changed c's copy: {ev_row('c')!r}")
+    # The calendar's access level is ``open``: any member edits any event,
+    # and the edit keeps the creator. c (on another household) renames it.
+    st, body = _as(
+        state, "c", "PATCH", f"{events}/{event_id}", {"summary": "Workshop (c)"}
+    )
+    _must(f"{step}: c renames b's event", st, body, ok=(200,))
+    b_uid = inst["b"]["user_id"]
+    _until_all(
+        step,
+        "c's rename",
+        ["b", "a", *followers],
+        lambda lb: (r := ev_row(lb)) is not None and r[0] == "Workshop (c)",
+    )
+    for label in ("a", "b", "c", *followers):
+        got = _rows(
+            label,
+            "SELECT created_by FROM space_calendar_events WHERE id=?",
+            (event_id,),
+        )
+        if got != [(b_uid,)]:
+            raise SystemExit(f"{step}: {label} holds the event as created by {got!r}")
+    print(
+        "  c's rename (open calendar) reached b, a"
+        + (", d" if followers else "")
+        + "; b stays its creator ✓"
+    )
+    if followers:
+        st, body = _as(
+            state, "d", "PATCH", f"{events}/{event_id}", {"summary": "follower"}
+        )
+        _refused(step, "follower d editing the event", st, body)
 
     def rsvp(label: str, user_id: str):
         rows = _rows(
@@ -29472,12 +29504,14 @@ def cmd_join_request_deny() -> None:
     )
     if filed[0][1] != message:
         raise SystemExit(f"{step}: c holds a's request with message {filed[0][1]!r}")
-    decide("a", "deny")
 
     def a_pending() -> bool:
         st, mine = _as(state, "a", "GET", "/api/me/join-requests")
         return st == 200 and space_id in (mine.get("pending_space_ids") or [])
 
+    if not a_pending():
+        raise SystemExit(f"{step}: a's own household does not show its request")
+    decide("a", "deny")
     _poll(f"{step}: a to learn of the denial", lambda: not a_pending(), timeout=60.0)
     if seated("a") or _lc_seated("c", space_id, a["user_id"]):
         raise SystemExit(f"{step}: a holds a seat after the denial")
@@ -29838,11 +29872,14 @@ def cmd_space_location_scope() -> None:
     share(fam_id, True)
     lat, lon = 52.520008, 13.404954
     fix(lat, lon)
-    got = _poll(
-        f"{step}: b to hold a's family pin", lambda: pins("b", fam_id), timeout=60.0
+    # Opting in re-sends a's current (Munich) position first; wait for the
+    # Berlin fix, which must arrive at 4 decimals.
+    want = (round(lat, 4), round(lon, 4))
+    _poll(
+        f"{step}: b to hold a's family pin at {want}",
+        lambda: [(r[1], r[2]) for r in pins("b", fam_id)] == [want],
+        timeout=60.0,
     )
-    if (got[0][1], got[0][2]) != (round(lat, 4), round(lon, 4)):
-        raise SystemExit(f"{step}: b holds a's pin at {got[0][1:]}, not 4 decimals")
     for label in ("c", *followers):
         if pins(label):
             raise SystemExit(

@@ -807,13 +807,15 @@ That single command runs the full sequence:
 The canonical ``all`` sequence runs ``up → pair → traffic →
 calendar → verify → relay-pair → visibility → moment-reach → invite-redeem →
 invite-redeem-routed → remote-invite-routed → space-post-routed →
-mesh-member-cert → space-media-blob → space-gallery-media-blob →
+mesh-member-cert → space-media-blob → space-gallery-media-blob → space-gallery-delete →
 space-sync-catchup-media → mesh-direct-fallback → mesh-direct → sync-https-fallback → admin-promote-kick →
 app-session → remote-invite-decline → group-dm → federated-moderation →
 space-report → forwarded-role-change → page-concurrent-edit →
 admin-revoke-rotation → rotation-offline-catchup → space-chat → space-follow-paired →
 space-follow-rotation →
-space-reaction → space-poll-vote → replay →
+space-reaction → space-poll-vote → space-post-edits → calendar-changes →
+space-task-delete → space-location-scope → join-request-deny →
+invite-token-revoke → replay →
 unpair → unpair-offline → gfs-up → gfs-pair → local-community →
 gfs-moment-profile → gfs-highlight-link → gfs-public-pages →
 gfs-moment-late-delete → gfs-join-request → gfs-space-follow →
@@ -958,6 +960,54 @@ harness.py up`` / ``pair`` / ``traffic`` / ``calendar`` / ``verify``
 ``sync-https-fallback`` / ``admin-promote-kick`` / ``app-session`` /
 ``remote-invite-decline`` / ``replay``);
 state is persisted to ``/tmp/sh-demo/state.json`` between calls.
+
+## Edits, deletes, refusals and scope (``all`` chain, 2026-11-30)
+
+Seven steps for flows no step reached before (see each ``cmd_*`` docstring). Each
+asserts what every household holds, and that a write that must be refused
+is refused where it is made and changes no copy anywhere.
+
+* ``space-post-edits`` — in Beta's space (owner b, members a + c, follower
+  household d after ``space-chat``): a's post edit reaches b, c and d with
+  ``edited_at``; c's edit of a's post and d's comment are refused (403); c's
+  comment, its edit and its delete reach a, b and d, a's edit of it is
+  refused; a's post delete reaches everyone and c's permalink answers 404
+  (``SPACE_POST_UPDATED`` / ``_DELETED``, ``SPACE_COMMENT_*``).
+* ``calendar-changes`` — b's event capped at 2 seats (b auto-going): its
+  rename + one-hour move reaches a, c and d; c renames it (the calendar is
+  ``open``: any member edits any event) and b, a, d follow with b still its
+  creator; follower d's edit is refused; a's and c's
+  "going" are ``requested`` on b; b approves both → a ``going``, c
+  ``waitlist`` on b, a and c; a declines → c promoted to ``going`` on all
+  three; a clears its RSVP → gone on b and c; b's delete reaches a, c and d
+  (``SPACE_CALENDAR_EVENT_UPDATED`` / ``_DELETED``, ``SPACE_RSVP_*``). Its own
+  event, so ``verify``'s checks on ``calendar``'s event are untouched.
+* ``space-task-delete`` — b's list with two tasks; d's delete is refused; c
+  deletes one (gone on a, b, d; the other kept); b deletes the list (the list
+  and its last task gone everywhere) (``SPACE_TASK_DELETED`` /
+  ``SPACE_TASK_LIST_DELETED``).
+* ``space-location-scope`` — a's live location goes only to the spaces it
+  shares in: a shares in Beta's space (b, c, d hold its pin), stops (the pin
+  is gone on all three), then shares only in a new private space with b and
+  posts a 6-decimal fix: b holds it at 4 decimals, c and d hold no pin of a at
+  all; a stops there too and b's pin is gone.
+* ``join-request-deny`` — c hosts a public "ask to join" space; b asks and
+  is approved (control); a asks with a message, c's queue shows it, c
+  denies: a's request closes on a and a holds no seat; c posts, b gets it,
+  a holds nothing of the space; d (not paired with c) is refused and c files
+  nothing; a asks again, c approves, a is seated and catches up the post
+  (``SPACE_JOIN_REQUEST`` → ``_DENIED`` / ``_APPROVED``).
+* ``invite-token-revoke`` — c's revoked link and its used-up single-use
+  link (after a redeemed it) seat nobody on a or b
+  (``SPACE_INVITE_TOKEN_REDEEM_DENY``).
+* ``space-gallery-delete`` (after ``space-gallery-media-blob``, while dave
+  is still a plain member) — in c's mesh space: dave's delete of c's photo
+  is refused; c's photo delete takes d's row and stored files; c's album
+  delete takes d's album and last photo; relay b never dispatched the inner
+  ``SPACE_GALLERY_ITEM_DELETED`` / ``_ALBUM_DELETED``.
+
+Every top-level step now prints ``=== step <name> ok|FAILED took <s>s`` so
+a chain's output shows where its time went.
 
 ## Owner-offline delegated authority — opt-in (``owner-offline``)
 
