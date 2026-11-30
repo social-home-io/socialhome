@@ -127,7 +127,9 @@ class CalendarMixin(ReceiverBase):
         Only when the stored row really changed (read back after the write,
         so a full stream re-sending what is held publishes nothing): a sync
         is no new edit, and a live update that arrives after it finds
-        nothing changed either — nobody is told twice."""
+        nothing changed either — nobody is told twice. A sync record names
+        no editor, so the update carries no ``actor_user_id`` (the bell
+        names nobody either)."""
         after = await self._space_calendar_repo.get_event(before.id)
         if after is None or after[0] != space_id or after[1] == before:
             return

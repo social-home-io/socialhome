@@ -394,3 +394,36 @@ async def test_a_sync_that_changes_nothing_publishes_nothing(homes):
     await _stream(host, member)
 
     assert updates == []
+
+
+async def test_an_event_first_learned_by_sync_is_no_update(homes):
+    """An event this household did not hold yet is new here, not edited:
+    no ``CalendarEventUpdated``."""
+    host, member = homes
+    updates: list = []
+
+    async def _seen(evt: CalendarEventUpdated) -> None:
+        updates.append(evt)
+
+    member.receiver._bus.subscribe(CalendarEventUpdated, _seen)
+    await _event(host)
+    await _stream(host, member)
+    assert updates == []
+
+
+async def test_a_cosmetic_change_by_sync_refreshes_but_tells_nobody(homes):
+    """A description edit learned by sync refreshes what shows the event
+    (one update) with no material change, so nobody gets a bell."""
+    host, member = homes
+    await _event(host)
+    await _stream(host, member)
+    updates = await _member_going_with_a_mirror(member)
+    held = (await host.repos.space_cal.get_event("ev-1"))[1]
+    await host.repos.space_cal.save_event(
+        replace(held, description="Bring a blanket"), space_id=SPACE
+    )
+    await _stream(host, member)
+    assert [(u.event.description, u.material_changes) for u in updates] == [
+        ("Bring a blanket", ())
+    ]
+    assert (await _bobs_copy(member)).description == "Bring a blanket"
