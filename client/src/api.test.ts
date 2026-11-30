@@ -387,6 +387,22 @@ describe('api.download — attachments with their file name', () => {
     expect(dispositionName(null)).toBeNull()
   })
 
+  it('reads parameters, never text inside a quoted name (a remote event title)', () => {
+    // The plain name is quoted text a remote member may choose: a
+    // ``filename*=`` inside it is not a parameter.
+    expect(dispositionName(
+      "attachment; filename=\"a filename*=UTF-8''pwn.html;z.ics\"",
+    )).toBe("a filename*=UTF-8''pwn.html;z.ics")
+    expect(dispositionName(
+      "attachment; filename=\"a filename*=UTF-8''pwn.html;z.ics\"; filename*=UTF-8''real.ics",
+    )).toBe('real.ics')
+    expect(dispositionName('attachment; filename="x\\"y.ics"')).toBe('x"y.ics')
+    expect(dispositionName('attachment; filename=plain.ics')).toBe('plain.ics')
+    expect(dispositionName("attachment; filename*=UTF-8''%ZZ; filename=\"ok.ics\"")).toBe('ok.ics')
+    // An unterminated quote never yields a later parameter.
+    expect(dispositionName("attachment; filename=\"x; filename*=UTF-8''pwn.html")).toBeNull()
+  })
+
   it('POSTs the body relative to <base href> and returns blob + name', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true, status: 200,

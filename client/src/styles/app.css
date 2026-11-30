@@ -20497,7 +20497,7 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
 }
 /* "Add to my calendar" promoted out of the kebab — sits on the RSVP
  * row as a sibling action so non-creators can find the .ics export
- * without hunting in the overflow menu. The icon-prefixed link
+ * without hunting in the overflow menu. The icon-prefixed button
  * styles as a quiet secondary affordance (text + emoji, no button
  * chrome) so the primary RSVP buttons stay visually dominant. On
  * narrow viewports the label is hidden so just the 📥 icon remains
@@ -20509,8 +20509,14 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   padding: 0.35em 0.6em;
   border-radius: var(--sh-radius-sm);
   color: var(--sh-text-muted);
-  text-decoration: none;
+  font: inherit;
   font-size: 0.9em;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  min-height: 36px;
+  min-width: 36px;
+  justify-content: center;
   margin-inline-start: auto;
 }
 .sh-event-card-ics:hover,

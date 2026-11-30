@@ -24,6 +24,7 @@
  */
 import { signal } from '@preact/signals'
 import { t } from '@/i18n/i18n'
+import { token } from '@/store/token'
 
 export type UploadPhase = 'uploading' | 'processing' | 'done' | 'failed'
 
@@ -122,8 +123,8 @@ export async function uploadWithProgress(
     // add-on instead of HA Core. An absolute ``/api/...`` bypassed
     // ``<base href>`` and 404'd (#303).
     xhr.open('POST', 'api/media/upload')
-    const token = localStorage.getItem('sh_token')
-    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    // XHR (not the api client) for upload progress; the same token signal.
+    if (token.value) xhr.setRequestHeader('Authorization', `Bearer ${token.value}`)
     xhr.send(formData)
   })
 }

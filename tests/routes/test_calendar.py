@@ -772,6 +772,38 @@ async def test_event_ics_endpoint_returns_vcalendar(client):
     assert "SUMMARY:Birthday" in body
 
 
+async def test_event_ics_is_an_authenticated_download_named_after_the_event(client):
+    """The SPA fetches the file with the caller's credentials (bearer in
+    standalone / ha, ingress headers in haos) and saves the Blob — a plain
+    link navigation carries no bearer and gets 401. The response names the
+    file after the event, so the saved file is not "export.ics"."""
+    await _seed_space(client)
+    now = datetime.now(UTC)
+    r = await client.post(
+        "/api/spaces/sp-cal/calendar/events",
+        json={
+            "summary": "Grillfest im Garten",
+            "start": now.isoformat(),
+            "end": (now + timedelta(hours=2)).isoformat(),
+        },
+        headers=_auth(client._tok),
+    )
+    eid = (await r.json())["id"]
+    url = f"/api/calendars/events/{eid}/export.ics"
+    assert (await client.get(url)).status == 401
+    r2 = await client.get(url, headers=_auth(client._tok))
+    assert r2.status == 200
+    disposition = r2.headers["Content-Disposition"]
+    assert disposition.startswith("attachment;")
+    assert 'filename="Grillfest im Garten.ics"' in disposition
+    # The caller's own reminders ride in it: revalidated every time.
+    assert r2.headers["Cache-Control"] == "private, no-cache"
+    # A conditional GET still answers 304 with no body.
+    etag = r2.headers["ETag"]
+    r3 = await client.get(url, headers={**_auth(client._tok), "If-None-Match": etag})
+    assert r3.status == 304
+
+
 async def test_event_ics_non_member_404(client):
     await _seed_space(client)
     now = datetime.now(UTC)

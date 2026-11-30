@@ -32,6 +32,7 @@ from aiohttp import web
 from .. import app_keys as K
 from ..auth import require_admin
 from ..hardening import DEFAULT_MEDIA_MAX_BYTES, read_body_capped
+from ..security import error_response
 from ..services.backup_service import (
     BackupError,
     BackupRestoreNotEmpty,
@@ -96,12 +97,12 @@ class BackupImportView(BaseView):
         require_admin(self.request)
         body = await read_body_capped(self.request, BACKUP_IMPORT_MAX_BYTES)
         if not body:
-            return web.json_response({"error": "empty body"}, status=422)
+            return error_response(422, "BACKUP_INVALID", "empty body")
         svc = self.svc(K.backup_service_key)
         try:
             await svc.restore_from_bytes(body)
         except BackupRestoreNotEmpty as exc:
-            return web.json_response({"error": str(exc)}, status=409)
+            return error_response(409, "BACKUP_NOT_EMPTY", str(exc))
         except BackupError as exc:
-            return web.json_response({"error": str(exc)}, status=422)
+            return error_response(422, "BACKUP_INVALID", str(exc))
         return self._json({"ok": True})

@@ -3,9 +3,11 @@
 Two surfaces:
 
 * Per-event download — :class:`CalendarEventIcsView` returns one VEVENT
-  for ``GET /api/calendars/events/{id}.ics``. Member-only via the
-  standard auth flow (session cookie or bearer token), so the URL is
-  shared like any other API URL.
+  for ``GET /api/calendars/events/{id}/export.ics``, as an attachment
+  named after the event. Member-only via the standard auth flow (bearer
+  token, or the ingress headers under haos): the SPA fetches it through
+  its ``api`` client and saves the Blob — a plain link navigation would
+  carry no bearer and get 401 in standalone / ha.
 
 * Per-(user, space) subscribable feed — :class:`SpaceCalendarFeedView`
   returns a multi-VEVENT VCALENDAR for the next 90 days at
@@ -19,6 +21,7 @@ Two surfaces:
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 from aiohttp import web
@@ -30,26 +33,55 @@ from ..serialization.ics import (
     serialize_event,
     serialize_feed,
 )
+from ..services.gallery_download import content_disposition, safe_label
 from ..services.space_member_guard import seat_of
 from .base import BaseView
 from .calendar import event_access
 
+#: Characters a ``Content-Disposition`` parser reads as syntax
+#: (``filename*=UTF-8''…;``), control characters and bidi overrides (a
+#: title could flip ``exe.ics`` into ``sci.exe``) — never left in a
+#: remote-chosen title. Joiners stay ("👨‍👩‍👧", Persian words).
+_UNSAFE_IN_NAME = re.compile(
+    "[=';%\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]"
+)
 
-def _ics_response(payload: bytes, *, request: web.BaseRequest) -> web.Response:
-    """Render an .ics body with proper headers + ETag conditional GET."""
+
+def ics_filename(summary: str) -> str:
+    """The file name an event downloads as. The title is chosen by any
+    member of the space, on any household: it keeps no control or bidi
+    character or bidi override, no header syntax, and — through the
+    gallery's ``safe_label`` — no path separator or reserved character,
+    at most 80 characters, ``event`` when nothing is left. Always
+    ``.ics``."""
+    return f"{safe_label(_UNSAFE_IN_NAME.sub(' ', summary), 'event')}.ics"
+
+
+def _ics_response(
+    payload: bytes, *, request: web.BaseRequest, filename: str | None = None
+) -> web.Response:
+    """Render an .ics body with proper headers + ETag conditional GET.
+    *filename*: served as an attachment under that name."""
     etag = feed_etag(payload)
     inm = request.headers.get("If-None-Match")
     if inm and inm == etag:
         return web.Response(status=304, headers={"ETag": etag})
+    headers = {
+        "ETag": etag,
+        # 15 min — calendar clients honour this and skip refetches.
+        "Cache-Control": "private, max-age=900",
+    }
+    if filename is not None:
+        # One person's download (their reminders ride as VALARMs): always
+        # revalidated (the ETag still answers 304), never handed from the
+        # browser cache to whoever signs in next on the same browser.
+        headers["Cache-Control"] = "private, no-cache"
+        headers["Content-Disposition"] = content_disposition(filename)
     return web.Response(
         body=payload,
         content_type="text/calendar",
         charset="utf-8",
-        headers={
-            "ETag": etag,
-            # 15 min — calendar clients honour this and skip refetches.
-            "Cache-Control": "private, max-age=900",
-        },
+        headers=headers,
     )
 
 
@@ -74,7 +106,9 @@ class CalendarEventIcsView(BaseView):
             user_id=ctx.user_id,
         )
         payload = serialize_event(event, reminders=reminders)
-        return _ics_response(payload, request=self.request)
+        return _ics_response(
+            payload, request=self.request, filename=ics_filename(event.summary)
+        )
 
 
 class SpaceCalendarFeedView(BaseView):

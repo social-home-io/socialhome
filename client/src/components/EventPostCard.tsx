@@ -16,7 +16,8 @@
  *   subscriber, or an archived space).
  * * Status pill — "You're going" / "Pending approval" / "On waitlist
  *   (#3)" — so the user always knows where they stand.
- * * "Add to my calendar" link to ``/api/calendars/events/{id}/export.ics``.
+ * * "Add to my calendar" button: saves ``/api/calendars/events/{id}/export.ics``
+ *   through the api client (``downloadEventIcs``).
  *
  * The component is intentionally read-mostly: capacity edits, host
  * approval, and reminder configuration live in the calendar event
@@ -27,12 +28,11 @@ import { signal } from '@preact/signals'
 import { api } from '@/api'
 import { Button } from '@/components/Button'
 import { CapacityStrip } from '@/components/CapacityStrip'
-import { EventOverflowMenu } from '@/components/EventOverflowMenu'
+import { EventOverflowMenu, downloadEventIcs } from '@/components/EventOverflowMenu'
 import { LocationLink } from '@/components/LocationLink'
 import { renderMarkdown } from '@/components/markdown'
 import { openEditEventDialog } from '@/components/CalendarEventDialog'
 import { showToast } from '@/components/Toast'
-import { addBase } from '@/baseUrl'
 import { t } from '@/i18n/i18n'
 import { currentUser } from '@/store/auth'
 import {
@@ -225,19 +225,19 @@ export function EventPostCard({ eventId }: EventPostCardProps) {
         ))}
         {/* ``Add to my calendar`` promoted out of the kebab — for
             non-creators it's the most useful follow-up, so it earns a
-            sibling slot next to the RSVP set. Uses a relative URL
-            (no leading slash) so the browser resolves it against
-            ``<base href>`` for the HA Supervisor ingress prefix. */}
-        <a
+            sibling slot next to the RSVP set. Downloaded through the api
+            client (bearer or ingress): a bare link got 401 in
+            standalone / ha. */}
+        <button
+          type="button"
           class="sh-event-card-ics"
-          href={addBase(`/api/calendars/events/${event.id}/export.ics`)}
-          download
+          onClick={() => void downloadEventIcs(event.id)}
           aria-label={t('event.add_to_calendar')}
           title={t('event.add_to_calendar')}
         >
           <span aria-hidden="true">📥</span>
           <span class="sh-event-card-ics-label">{t('event.add_to_calendar')}</span>
-        </a>
+        </button>
         <EventOverflowMenu
           eventId={event.id}
           showIcsItem={false}

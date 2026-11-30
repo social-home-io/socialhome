@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, fireEvent } from '@testing-library/preact'
 
-const { apiMock } = vi.hoisted(() => ({
+const { apiMock, downloadFile } = vi.hoisted(() => ({
   apiMock: { get: vi.fn(), post: vi.fn() },
+  downloadFile: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({ api: apiMock }))
+vi.mock('@/utils/download', () => ({ downloadFile }))
 
 vi.mock('@/components/Toast', () => ({
   showToast: vi.fn(),
@@ -298,10 +300,16 @@ describe('EventPostCard', () => {
     apiMock.get.mockResolvedValueOnce(futureEvent)
     const { container, findByText } = render(<EventPostCard eventId="ev-1" />)
     await findByText('Going')
-    const ics = container.querySelector('a.sh-event-card-ics')
+    // A button that downloads with the caller's auth — a bare link
+    // carried no bearer token and got 401 in standalone / ha.
+    const ics = container.querySelector('button.sh-event-card-ics') as HTMLButtonElement
     expect(ics).not.toBeNull()
-    expect(ics?.getAttribute('href')).toContain(
-      'api/calendars/events/ev-1/export.ics',
+    expect(container.querySelector('a[href*="export.ics"]')).toBeNull()
+    downloadFile.mockResolvedValueOnce(undefined)
+    fireEvent.click(ics)
+    expect(downloadFile).toHaveBeenCalledWith(
+      '/api/calendars/events/ev-1/export.ics',
+      'event.ics',
     )
   })
 
@@ -335,7 +343,7 @@ describe('EventPostCard', () => {
     expect(container.querySelector('.sh-event-card-rsvp-note')?.textContent)
       .toContain('RSVPs are for members')
     // Reading affordances stay: the ICS download is still offered.
-    expect(container.querySelector('a.sh-event-card-ics')).not.toBeNull()
+    expect(container.querySelector('.sh-event-card-ics')).not.toBeNull()
     expect(apiMock.post).not.toHaveBeenCalled()
   })
 

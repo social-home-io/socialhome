@@ -148,12 +148,26 @@ export class ApiError extends Error {
  *  else the plain ``filename="…"``; ``null`` when there is none. */
 export function dispositionName(header: string | null): string | null {
   if (!header) return null
-  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header)
-  if (star) {
-    try { return decodeURIComponent(star[1].trim()) } catch { /* fall through */ }
+  // Parameter by parameter (RFC 6266): a quoted value is one token, so a
+  // ``filename*=`` written INSIDE a quoted name (a remote member's event
+  // title) is never read as a parameter.
+  const params = new Map<string, string>()
+  const re = /;\s*([^\s=;]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/g
+  for (let m = re.exec(header); m; m = re.exec(header)) {
+    // An unterminated quote: everything after it is that one value — stop
+    // rather than read a ``filename*=`` out of it.
+    if (m[2] === undefined && m[3].trimStart().startsWith('"')) break
+    const key = m[1].toLowerCase()
+    if (!params.has(key)) {
+      params.set(key, m[2] !== undefined ? m[2].replace(/\\(.)/g, '$1') : m[3].trim())
+    }
   }
-  const plain = /filename\s*=\s*"([^"]*)"/i.exec(header) ?? /filename\s*=\s*([^;]+)/i.exec(header)
-  return plain ? plain[1].trim() : null
+  const star = /^UTF-8''(.+)$/i.exec(params.get('filename*') ?? '')
+  if (star) {
+    try { return decodeURIComponent(star[1]) } catch { /* fall through */ }
+  }
+  const plain = params.get('filename')
+  return plain ? plain : null
 }
 
 /** Per-request options shared by the JSON verbs. */

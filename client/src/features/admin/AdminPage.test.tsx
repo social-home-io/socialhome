@@ -8,6 +8,8 @@ vi.mock('@/api', () => ({
     post: vi.fn().mockResolvedValue({}),
     patch: vi.fn().mockResolvedValue({}),
     delete: vi.fn().mockResolvedValue(undefined),
+    download: vi.fn(),
+    postRaw: vi.fn(),
   },
 }))
 
@@ -37,8 +39,9 @@ describe('RecoveryKitPanel', () => {
   let revokeObjectURL: ReturnType<typeof vi.fn>
   let anchorClick: ReturnType<typeof vi.fn<() => void>>
 
-  beforeEach(() => {
-    localStorage.setItem('sh-token', 'test-tok')
+  beforeEach(async () => {
+    const { api } = await import('@/api')
+    ;(api.download as ReturnType<typeof vi.fn>).mockReset()
     createObjectURL = vi.fn(() => 'blob:fake')
     revokeObjectURL = vi.fn()
     // jsdom has no createObjectURL — stub the pair the download flow needs.
@@ -85,13 +88,13 @@ describe('RecoveryKitPanel', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('POSTs the passphrase and triggers a .shrk blob download on success', async () => {
+  it('POSTs the passphrase through the api client and saves the .shrk blob', async () => {
+    // Through the api client (bearer or ingress) — the old raw fetch read
+    // a token key that never exists, so standalone / ha got 401.
+    const { api } = await import('@/api')
+    const download = api.download as ReturnType<typeof vi.fn>
     const blob = new Blob(['sealed'], { type: 'application/octet-stream' })
-    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
-      ok: true,
-      status: 200,
-      blob: () => Promise.resolve(blob),
-    })
+    download.mockResolvedValue({ blob, filename: null })
 
     const { getByLabelText, getByText } = await renderRecoveryKit()
     const pass = getByLabelText(/^Passphrase$/i) as HTMLInputElement
@@ -99,12 +102,9 @@ describe('RecoveryKitPanel', () => {
     fireEvent.input(getByLabelText(/Confirm passphrase/i), { target: { value: 'correct-horse' } })
     fireEvent.click(getByText(/Generate & download/i))
 
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
-    const [url, init] = (fetch as ReturnType<typeof vi.fn>).mock.calls[0]
-    expect(url).toBe('api/recovery-kit')
-    expect(init.method).toBe('POST')
-    expect(init.headers.Authorization).toBe('Bearer test-tok')
-    expect(JSON.parse(init.body)).toEqual({ passphrase: 'correct-horse' })
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1))
+    expect(download).toHaveBeenCalledWith('/api/recovery-kit', { passphrase: 'correct-horse' })
+    expect(fetch).not.toHaveBeenCalled()
 
     await waitFor(() => expect(anchorClick).toHaveBeenCalled())
     expect(createObjectURL).toHaveBeenCalledWith(blob)
@@ -113,18 +113,16 @@ describe('RecoveryKitPanel', () => {
   })
 
   it('shows an error when the server rejects the request', async () => {
-    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
-      ok: false,
-      status: 422,
-      blob: () => Promise.resolve(new Blob()),
-    })
+    const { api } = await import('@/api')
+    const download = api.download as ReturnType<typeof vi.fn>
+    download.mockRejectedValue(new Error('422'))
 
     const { getByLabelText, getByText, findByRole } = await renderRecoveryKit()
     fireEvent.input(getByLabelText(/^Passphrase$/i), { target: { value: 'correct-horse' } })
     fireEvent.input(getByLabelText(/Confirm passphrase/i), { target: { value: 'correct-horse' } })
     fireEvent.click(getByText(/Generate & download/i))
 
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1))
     const alert = await findByRole('alert')
     expect(alert).toBeTruthy()
     expect(anchorClick).not.toHaveBeenCalled()

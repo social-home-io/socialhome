@@ -17,6 +17,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { useTitle } from '@/store/pageTitle'
 import { signal } from '@preact/signals'
 import { api } from '@/api'
+import { downloadFile, saveBlob } from '@/utils/download'
 import { currentUser } from '@/store/auth'
 import { spaceIconUrl } from '@/store/spaces'
 import { SpaceInlineGlyph } from '@/features/spaces/SpaceGlyph'
@@ -265,23 +266,10 @@ function MembersTab() {
   const exportUserData = async (u: User) => {
     if (!await confirmDialog(t('admin.members.export_confirm', { username: u.username }))) return
     try {
-      const resp = await fetch(`api/users/${u.user_id}/export`, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('sh-token') || ''}`,
-        },
-      })
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`)
-      }
-      const blob = await resp.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `socialhome-export-${u.username}.json`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      await downloadFile(
+        `/api/users/${encodeURIComponent(u.user_id)}/export`,
+        `socialhome-export-${u.username}.json`,
+      )
       showToast(t('admin.members.exported', { username: u.username }), 'success')
     } catch (e: unknown) {
       showToast(t('admin.export_failed', { error: String((e as Error)?.message ?? e) }), 'error')
@@ -886,24 +874,12 @@ function BackupTab() {
   const [importing, setImporting] = useState(false)
 
   const onExport = () => {
-    // Use a plain anchor so the browser streams the download via the
-    // standard Bearer-auth flow. `api` wraps JSON; this endpoint
-    // returns a gzip tarball.
-    fetch('api/backup/export', {
-      headers: {
-        Authorization: `Bearer ${localStorage.getItem('sh-token') || ''}`,
-      },
-    }).then(async (resp) => {
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-      const blob = await resp.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-      a.href = url
-      a.download = `socialhome-backup-${stamp}.tar.gz`
-      document.body.appendChild(a); a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+    // Through the api client (bearer or ingress), saved as a Blob — the
+    // endpoint returns a gzip tarball.
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    // Our stamped name, not the server's fixed one: backups don't overwrite.
+    api.download('/api/backup/export').then(({ blob }) => {
+      saveBlob(blob, `socialhome-backup-${stamp}.tar.gz`)
       showToast(t('admin.backup.downloaded'), 'success')
     }).catch((e: unknown) => {
       showToast(t('admin.export_failed', { error: String((e as Error)?.message ?? e) }), 'error')
@@ -915,19 +891,7 @@ function BackupTab() {
       t('admin.backup.restore_confirm', { name: file.name }), { destructive: true })) return
     setImporting(true)
     try {
-      const body = await file.arrayBuffer()
-      const resp = await fetch("api/backup/import", {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('sh-token') || ''}`,
-          'Content-Type': 'application/gzip',
-        },
-        body,
-      })
-      if (!resp.ok) {
-        const txt = await resp.text()
-        throw new Error(`HTTP ${resp.status}: ${txt}`)
-      }
+      await api.postRaw('/api/backup/import', await file.arrayBuffer(), 'application/gzip')
       showToast(t('admin.backup.restored'), 'success')
     } catch (e: unknown) {
       showToast(t('admin.backup.restore_failed', { error: String((e as Error)?.message ?? e) }), 'error')
@@ -996,27 +960,9 @@ export function RecoveryKitPanel() {
     setError(null)
     setBusy(true)
     try {
-      const resp = await fetch('api/recovery-kit', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('sh-token') || ''}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ passphrase }),
-      })
-      if (!resp.ok) {
-        setError(t('recoveryKit.err_failed'))
-        return
-      }
-      const blob = await resp.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
+      const { blob } = await api.download('/api/recovery-kit', { passphrase })
       const stamp = new Date().toISOString().slice(0, 10)
-      a.href = url
-      a.download = `socialhome-recovery-kit-${stamp}.shrk`
-      document.body.appendChild(a); a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      saveBlob(blob, `socialhome-recovery-kit-${stamp}.shrk`)
       // Don't leave the secret sitting in the DOM after it's served.
       setPassphrase('')
       setConfirm('')

@@ -860,6 +860,7 @@
   "event.edit": "Edit",
   "event.delete": "Delete",
   "event.add_to_calendar": "Add to my calendar",
+  "event.add_to_calendar_failed": "Couldn't download the calendar file. Try again.",
   "event.recurring_chip": "Repeats {freq}",
   "event.span.until": "until {time}",
   "event.host_hint_capped": "Members' \"going\" RSVPs need your approval.",

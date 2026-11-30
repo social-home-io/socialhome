@@ -3218,6 +3218,7 @@
   "event.starts": "Begint:",
   "event.ends": "Eindigt:",
   "event.add_to_calendar": "Aan mijn agenda toevoegen",
+  "event.add_to_calendar_failed": "Het agendabestand kon niet worden gedownload. Probeer het opnieuw.",
   "event.recurring_chip": "Herhaalt {freq}",
   "event.span.until": "tot {time}",
   "event.host_hint_capped": "Aanmeldingen van leden hebben jouw goedkeuring nodig.",

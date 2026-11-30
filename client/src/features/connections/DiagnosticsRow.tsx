@@ -8,6 +8,7 @@
  */
 import { useState } from 'preact/hooks'
 import { api } from '@/api'
+import { saveBlob } from '@/utils/download'
 import { t } from '@/i18n/i18n'
 import { showToast } from '@/components/Toast'
 import { AdvancedRow } from './AdvancedRow'
@@ -21,17 +22,8 @@ export function DiagnosticsRow() {
     try {
       const data = await api.get('/api/admin/diagnostics')
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-      a.download = `socialhome-diagnostics-${stamp}.json`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      // Revoke on the next tick — revoking synchronously can cancel the
-      // download in some browsers before it has read the blob.
-      setTimeout(() => URL.revokeObjectURL(url), 0)
+      saveBlob(blob, `socialhome-diagnostics-${stamp}.json`)
     } catch {
       showToast(t('connections.diag.failed'), 'error')
     } finally {
