@@ -25,6 +25,7 @@ from socialhome.domain.space import SpacePermissionError
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.repositories.conversation_repo import SqliteConversationRepo
 from socialhome.repositories.cp_repo import SqliteCpRepo
+from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.security import SENSITIVE_FIELDS
 from socialhome.services.child_protection_service import (
@@ -738,15 +739,18 @@ async def test_block_user_removes_minor_from_shared_spaces(env):
         "INSERT INTO space_members(space_id, user_id, role) VALUES(?, ?, 'member')",
         ("sp-adult", "bad-id"),
     )
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
     await svc.block_user_for_minor(
         minor_user_id="lila-id",
         blocked_user_id="bad-id",
         guardian_user_id="mom-id",
     )
-    row = await db.fetchone(
-        "SELECT 1 FROM space_members WHERE space_id='sp-adult' AND user_id='lila-id'",
+    # Through the one leave path (host and every household told), never a
+    # bare row delete.
+    spaces.leave_for.assert_awaited_once_with(
+        "sp-adult", user_id="lila-id", actor_user_id="mom-id"
     )
-    assert row is None
 
 
 # ─── list_conversations_for_minor + list_dm_contacts_for_minor ──────────
@@ -1315,13 +1319,25 @@ async def test_remote_user_placed_ignores_a_block_while_not_protected(env):
 # ─── A guardian removes their minor from a space ─────────────────────────
 
 
-async def test_a_guardians_kick_is_the_minors_leave(env):
-    """The seat ends through the space service's one leave path (host told,
-    roster on every household, release) — never a bare local delete."""
-    svc, _db = env
+async def _protected_lila_seated(svc, db):
+    await svc.enable_protection(
+        minor_username="lila", declared_age=12, actor_user_id="admin-id"
+    )
     await svc.add_guardian(
         minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
     )
+    svc.attach_space_repo(SqliteSpaceRepo(db))
+    await db.enqueue(
+        "INSERT INTO space_members(space_id, user_id, role)"
+        " VALUES('sp-adult', 'lila-id', 'member')"
+    )
+
+
+async def test_a_guardians_kick_is_the_minors_leave(env):
+    """The seat ends through the space service's one leave path (host told,
+    roster on every household, release) — never a bare local delete."""
+    svc, db = env
+    await _protected_lila_seated(svc, db)
     spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
     svc.attach_space_service(spaces)
     assert await svc.kick_from_space(
@@ -1331,7 +1347,36 @@ async def test_a_guardians_kick_is_the_minors_leave(env):
         "sp-adult", user_id="lila-id", actor_user_id="mom-id"
     )
     log = await svc.list_audit_log("lila-id")
-    assert [e["action"] for e in log] == ["kick_from_space"]
+    assert [e["action"] for e in log].count("kick_from_space") == 1
+
+
+async def test_a_guardian_row_gives_no_kick_once_protection_is_off(env):
+    """A guardian row left after protection was lifted (or set on an adult)
+    never ends an adult's seat."""
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    with pytest.raises(GuardianRequiredError):
+        await svc.kick_from_space(
+            minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+        )
+    spaces.leave_for.assert_not_awaited()
+
+
+async def test_a_kick_is_audited_even_when_the_leave_fails_part_way(env):
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    svc.attach_space_service(
+        SimpleNamespace(leave_for=AsyncMock(side_effect=RuntimeError("rotation")))
+    )
+    with pytest.raises(RuntimeError):
+        await svc.kick_from_space(
+            minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+        )
+    log = await svc.list_audit_log("lila-id")
+    assert "kick_from_space" in [e["action"] for e in log]
 
 
 async def test_only_the_minors_guardian_may_kick(env):
@@ -1348,12 +1393,14 @@ async def test_only_the_minors_guardian_may_kick(env):
 
 
 async def test_a_kick_of_a_minor_without_a_seat_records_nothing(env):
-    svc, _db = env
-    await svc.add_guardian(
-        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
-    )
-    svc.attach_space_service(SimpleNamespace(leave_for=AsyncMock(return_value=False)))
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    await db.enqueue("DELETE FROM space_members WHERE user_id='lila-id'")
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
     assert not await svc.kick_from_space(
         minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
     )
-    assert await svc.list_audit_log("lila-id") == []
+    spaces.leave_for.assert_not_awaited()
+    log = await svc.list_audit_log("lila-id")
+    assert "kick_from_space" not in [e["action"] for e in log]

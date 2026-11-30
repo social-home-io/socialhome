@@ -12448,6 +12448,17 @@ async def test_the_startup_sweep_keeps_a_seat_our_hosted_roster_holds(stack):
     purger.purge.assert_not_awaited()
 
 
+async def test_the_startup_sweep_keeps_a_seat_a_delegated_admins_roster_holds(stack):
+    """ "Host" is ``serves_as_host``: a delegated admin household that seated
+    a joiner whose row a crash cut keeps that joiner's seat too."""
+    _space, _people, fed, purger = await _joined_stub(stack)
+    space = await _make_delegated_admin_space(stack, delegation=True)
+    await _seat(stack.space_svc._remote_members, space.id, "peer-x", "u-x")
+    _seat_list(stack, fed, purger, ["peer-x"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    purger.purge.assert_not_awaited()
+
+
 async def test_the_startup_sweep_keeps_a_plainly_archived_space(stack):
     """A plain (reversible) archive has not ended: our people still sit in
     it, so its rows and seats stay."""

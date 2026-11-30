@@ -531,8 +531,13 @@ class InMemoryOutboxRepo:
     async def purge_terminal(self, cutoff_iso: str, *, limit: int = 5000) -> int:
         return 0
 
-    async def count_pending_for(self, instance_id: str) -> int:
-        return sum(1 for e in self.enqueued if e["instance_id"] == instance_id)
+    async def count_pending_for(self, instance_id: str, *, except_types=()) -> int:
+        return sum(
+            1
+            for e in self.enqueued
+            if e["instance_id"] == instance_id
+            and FederationEventType(e["event_type"]).value not in except_types
+        )
 
     async def count_failed_for(self, instance_id: str) -> int:
         return 0
@@ -7117,7 +7122,13 @@ async def test_has_queued_for_answers_per_household():
         event_type=FederationEventType.SPACE_INSTANCE_LEFT,
         payload_json="{}",
     )
+    await outbox.enqueue(
+        instance_id="peer-c",
+        event_type=FederationEventType.INSTANCE_CAPABILITIES_UPDATED,
+        payload_json="{}",
+    )
     assert await svc.has_queued_for("peer-b") is True
+    # The start-up capabilities announce keeps no seat alive.
     assert await svc.has_queued_for("peer-c") is False
 
 

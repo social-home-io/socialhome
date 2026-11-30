@@ -81,6 +81,7 @@ from ..federation.host_equivalence import (
     acting_hosts,
     acts_as_host,
     member_household_here,
+    serves_as_host,
     touches_owner_household,
 )
 from ..federation.host_hop import HOST_HOP_UNAVAILABLE
@@ -2011,8 +2012,9 @@ class SpaceService(
         on (the purge would drop it). No notice: each side ends its own.
         Each space and seat fails on its own. Mailboxes a purged seat
         needed go at the mailbox sweep's next tick (they are not loaded
-        yet). See ``docs/protocol/spaces.md``. Returns how many spaces were
-        released."""
+        yet). Startup only, before any transport or join runs: it takes no
+        seating or redeem lock. See ``docs/protocol/spaces.md``. Returns how
+        many spaces were released."""
         released = 0
         for space_id in await self._spaces.list_spaces_with_instances():
             try:
@@ -2042,12 +2044,7 @@ class SpaceService(
             if seat.id in shared:
                 continue
             try:
-                if (
-                    self._remote_members is not None
-                    and await self._remote_members.holds_seat_in_hosted_space(
-                        seat.id, own
-                    )
-                ):
+                if await self._seated_where_we_host(seat.id, own):
                     continue
                 if await self._federation.has_queued_for(seat.id):
                     continue
@@ -2055,6 +2052,21 @@ class SpaceService(
             except Exception:
                 log.exception("spaces: startup seat check of %s failed", seat.id)
         return released
+
+    async def _seated_where_we_host(self, instance_id: str, own: str) -> bool:
+        """Whether *instance_id* holds a live seat in a space THIS household
+        serves as host of (owner, or delegated admin —
+        :func:`serves_as_host`): our own roster justifies its seat even
+        before its ``space_instances`` row exists (a redeem whose row a
+        crash cut)."""
+        if self._remote_members is None:
+            return False
+        for space_id in await self._remote_members.list_spaces_seating(instance_id):
+            if await serves_as_host(
+                self._spaces, await self._spaces.get(space_id), own_instance_id=own
+            ):
+                return True
+        return False
 
     async def end_space_session_if_unused(self, instance_id: str) -> bool:
         """v_89 — a household left a space's member directory: end its

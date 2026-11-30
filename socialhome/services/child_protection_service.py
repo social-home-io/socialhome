@@ -362,16 +362,23 @@ class ChildProtectionService:
             "guardian_block",
             lambda gate: gate.on_guardian_block(minor_user_id, blocked_user_id),
         )
-        # §CP.F2: drop the minor from any space that also has the
-        # blocked user as a member. Failure here is logged but never
-        # blocks the block itself.
-        try:
-            await self._repo.remove_minor_from_blocked_user_spaces(
-                minor_user_id=minor_user_id,
-                blocked_user_id=blocked_user_id,
-            )
-        except Exception as exc:  # defensive — schema may vary
-            log.debug("CP.F2 space auto-removal skipped: %s", exc, exc_info=True)
+        # §CP.F2: the minor leaves every space the blocked person also sits
+        # in — each through the one leave path (the host and every member
+        # household learn of it). A failure is logged and never blocks the
+        # block itself, nor the other spaces.
+        if self._space_service is None:
+            return
+        for space_id in await self._repo.list_spaces_shared_with(
+            minor_user_id=minor_user_id, blocked_user_id=blocked_user_id
+        ):
+            try:
+                await self._space_service.leave_for(
+                    space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
+                )
+            except Exception:
+                log.exception(
+                    "CP.F2: %s could not leave space %s", minor_user_id, space_id
+                )
 
     async def list_blocks_for_minor(
         self,
@@ -552,21 +559,32 @@ class ChildProtectionService:
         household learn of it, and the household leaves the space when the
         minor was its last person there. Returns ``True`` when a seat
         ended, ``False`` when the minor held none.
+
+        Only while the person IS a protected minor: a guardian row left
+        from before protection was lifted (or set on an adult) gives no
+        right to end an adult's seat. The guardian's action is audited even
+        when a later step of the leave fails.
         """
         await self._require_guardian(guardian_user_id, minor_user_id)
-        if self._space_service is None:
+        if not await self._repo.is_minor(minor_user_id):
+            raise GuardianRequiredError(
+                f"User {minor_user_id!r} is not a protected minor"
+            )
+        if self._space_service is None or self._space_repo is None:
             raise RuntimeError("space_service not attached")
-        if not await self._space_service.leave_for(
-            space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
-        ):
+        if await self._space_repo.get_member(space_id, minor_user_id) is None:
             return False
-        await self.record_action(
-            minor_id=minor_user_id,
-            guardian_id=guardian_user_id,
-            action="kick_from_space",
-            detail={"space_id": space_id},
-        )
-        return True
+        try:
+            return await self._space_service.leave_for(
+                space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
+            )
+        finally:
+            await self.record_action(
+                minor_id=minor_user_id,
+                guardian_id=guardian_user_id,
+                action="kick_from_space",
+                detail={"space_id": space_id},
+            )
 
     # ─── Guardian audit log (§CP, §25.8 business logic) ──────────────────
 

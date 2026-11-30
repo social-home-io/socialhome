@@ -708,13 +708,11 @@ async def test_any_new_key_pays_the_debt(repo):
     assert await repo.owed_rotation_since("sp1") is None
 
 
-async def test_holds_seat_in_hosted_space_counts_live_seats_where_we_host(repo):
-    """Only a live seat in a space hosted by *own_instance_id* counts."""
+async def test_list_spaces_seating_names_live_seats_only(repo):
     await repo.add(
         space_id="sp1", instance_id="i-a", user_id="u1", user_pk=None, display_name=None
     )
-    assert await repo.holds_seat_in_hosted_space("i-a", "host") is True
-    assert await repo.holds_seat_in_hosted_space("i-a", "elsewhere") is False
-    assert await repo.holds_seat_in_hosted_space("i-b", "host") is False
+    assert await repo.list_spaces_seating("i-a") == ["sp1"]
+    assert await repo.list_spaces_seating("i-b") == []
     await repo.remove("sp1", "i-a", "u1")
-    assert await repo.holds_seat_in_hosted_space("i-a", "host") is False
+    assert await repo.list_spaces_seating("i-a") == []

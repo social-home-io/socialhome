@@ -159,9 +159,7 @@ class AbstractSpaceRemoteMemberRepo(Protocol):
 
     async def list_spaces_owing_rotation(self) -> list[tuple[str, str]]: ...
 
-    async def holds_seat_in_hosted_space(
-        self, instance_id: str, own_instance_id: str
-    ) -> bool: ...
+    async def list_spaces_seating(self, instance_id: str) -> list[str]: ...
 
 
 class SqliteSpaceRemoteMemberRepo:
@@ -639,20 +637,14 @@ class SqliteSpaceRemoteMemberRepo:
         )
         return [(str(r["space_id"]), str(r["since"])) for r in rows]
 
-    async def holds_seat_in_hosted_space(
-        self, instance_id: str, own_instance_id: str
-    ) -> bool:
-        """Whether *instance_id* holds a live seat in a space hosted HERE —
-        a seat our own roster still justifies, even before its
-        ``space_instances`` row exists (a redeem whose row a crash cut)."""
-        row = await self._db.fetchone(
-            "SELECT 1 FROM space_remote_members m"
-            " JOIN spaces s ON s.id = m.space_id"
-            " WHERE m.instance_id=? AND m.tombstoned=0"
-            " AND s.owner_instance_id=? LIMIT 1",
-            (instance_id, own_instance_id),
+    async def list_spaces_seating(self, instance_id: str) -> list[str]:
+        """Every space in which *instance_id* holds a live seat."""
+        rows = await self._db.fetchall(
+            "SELECT DISTINCT space_id FROM space_remote_members"
+            " WHERE instance_id=? AND tombstoned=0 ORDER BY space_id",
+            (instance_id,),
         )
-        return row is not None
+        return [r["space_id"] for r in rows]
 
 
 #: The owed-rotation question in one statement. ``removed_at`` is SQLite's

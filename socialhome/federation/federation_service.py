@@ -1186,8 +1186,19 @@ class FederationService:
     async def has_queued_for(self, instance_id: str) -> bool:
         """Whether any envelope for ``instance_id`` is still pending in the
         outbox (one pinned on the ceiling backoff included) — a seat that
-        carries one must not be purged, or the envelope goes with it."""
-        return await self._outbox_repo.count_pending_for(instance_id) > 0
+        carries one must not be purged, or the envelope goes with it. The
+        capabilities announce every start queues for every seat is left
+        out: it says nothing a seat that ends needs, and counting it kept a
+        stale seat alive for good."""
+        return (
+            await self._outbox_repo.count_pending_for(
+                instance_id,
+                except_types=frozenset(
+                    {FederationEventType.INSTANCE_CAPABILITIES_UPDATED.value}
+                ),
+            )
+            > 0
+        )
 
     async def drop_queued_with_key_prefix(self, instance_id: str, prefix: str) -> int:
         """Drop the not-yet-delivered envelopes for ``instance_id`` whose
