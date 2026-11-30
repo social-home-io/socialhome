@@ -8606,6 +8606,7 @@ class SpaceService(
         ):
             accept_payload.update(mesh_member_claim(self._federation.own_identity_pk))
         fresh_seat = opened is not None and await self._spaces.get(space_id) is None
+        joined: SpaceMember | None = None
         try:
             if opened is not None and join is not None:
                 await seat_join_stub(
@@ -8623,6 +8624,12 @@ class SpaceService(
                     space_crypto_service=self._space_crypto,
                     inviter_identity_pk=opened.inviter_identity_pk,
                 )
+            # Our person is seated BEFORE the ACCEPT goes out: the host
+            # answers it with its roster snapshot (on the HTTPS inbox while
+            # this send still waits), and a roster entry makes its
+            # household's row only while one of our people sits in the
+            # space (``member_household_here``).
+            joined = await self._seat_accepting_member(space_id, user_id)
             result = await self._federation.send_with_mesh_fallback(
                 to_instance_id=host_instance,
                 event_type=FederationEventType.SPACE_PRIVATE_INVITE_ACCEPT,
@@ -8660,6 +8667,9 @@ class SpaceService(
                     space_id,
                 )
                 await self._purge_unjoined_stub(space_id)
+            elif joined is not None:
+                # The stub predates this accept: only our new seat goes.
+                await self._spaces.delete_member(space_id, user_id)
             raise
         await self._spaces.update_invitation_status(
             invite["id"],
@@ -8695,14 +8705,19 @@ class SpaceService(
             host_instance_id=host_instance,
             roster_digest=await self.roster_digest_for(space_id, host_instance),
         )
-        # §D1b — seat the local membership row pointing at the stub
-        # seated above from the invitation's snapshot (or, for an
-        # invitation received before 0093, pre-seated on receipt).
-        # ``list_for_user`` JOINs on ``space_members``, so this is
-        # what actually surfaces the space in the invitee's
-        # ``/api/spaces``. No stub (older sender, no metadata shipped):
-        # log + skip — the space shows up once SPACE_CONFIG_CHANGED
-        # upserts it.
+        return joined
+
+    async def _seat_accepting_member(
+        self, space_id: str, user_id: str
+    ) -> SpaceMember | None:
+        """§D1b — seat the local membership row pointing at the stub seated
+        from the invitation's snapshot (or, for an invitation received
+        before 0093, pre-seated on receipt). ``list_for_user`` JOINs on
+        ``space_members``, so this is what actually surfaces the space in
+        the invitee's ``/api/spaces``. No stub (older sender, no metadata
+        shipped): log + skip — the space shows up once SPACE_CONFIG_CHANGED
+        upserts it. Returns the new seat, or ``None`` when the person sat
+        there already or there is no stub."""
         stub = await self._spaces.get(space_id)
         if stub is None:
             log.warning(
