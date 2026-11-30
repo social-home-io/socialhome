@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -636,6 +637,34 @@ async def test_clear_rsvp_removes_row_and_publishes_delete(federated_cal_env):
         and "status" not in row[2]
         for row in e.sent
     )
+
+
+async def test_an_invite_answer_follows_the_organisers_move(federated_cal_env):
+    """0162: the organiser moved the one-off event (the mirror took the
+    update): the answer moves with it, an answer after the move replaces
+    it, and withdrawing after the move clears it — one answer, never two."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="accepted")
+    moved = invite.start + timedelta(days=1)
+    await e.cal_repo.save_event(
+        replace(invite, start=moved, end=moved + timedelta(hours=2))
+    )
+    rsvps = await e.cal_repo.list_rsvps(invite.id)
+    assert [(r.occurrence_at, r.status) for r in rsvps] == [
+        (moved.isoformat(), "accepted")
+    ]
+
+    e.sent.clear()
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="declined")
+    rsvps = await e.cal_repo.list_rsvps(invite.id)
+    assert [(r.occurrence_at, r.status) for r in rsvps] == [
+        (moved.isoformat(), "declined")
+    ]
+    assert [row[2]["occurrence_at"] for row in e.sent] == [moved.isoformat()]
+
+    await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
+    assert await e.cal_repo.list_rsvps(invite.id) == []
 
 
 async def test_clear_rsvp_unknown_event_is_noop(federated_cal_env):
