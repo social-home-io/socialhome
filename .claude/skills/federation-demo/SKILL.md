@@ -1334,8 +1334,10 @@ and a records it (``gfs_withdrawn_listings``). b and d join by invitation.
    pins K2; GFS A re-pins from the owner's cert; GFS B re-pins from the
    pin-only publish and stays withdrawn; a records K2 as what B confirmed.
    e holds no seat. Then e plays a removed admin that **refuses to
-   forget**: the harness writes its seat and the wrapped K1 seed back into
-   e's database (the one place the step writes app state), e signs a rename
+   forget**: the harness writes its seat, the wrapped K1 seed and its member
+   household rows (``space_instances`` — e released them with its last seat,
+   #1449, and without them the rename reaches nobody) back into e's
+   database (the one place the step writes app state), e signs a rename
    with K1, and d must log a refusal of that frame and keep the name.
 4. **Removed by another admin, owner away.** e joins again (admin link,
    approval) and holds the K2 seed; a makes d's person an admin too. a is
