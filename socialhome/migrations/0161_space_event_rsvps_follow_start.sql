@@ -13,8 +13,10 @@
 -- 1. Trigger ``space_calendar_events_rsvps_follow_start`` — when a live
 --    one-off event (no ``rrule`` before or after the write) moves its start,
 --    the RSVPs and reminders under the OLD start move to the new one: one
---    answer per person (one already under the new start — written after the
---    move — wins), one reminder per person and offset; a reminder's
+--    answer per person — the one under the old start, the live answer; a row
+--    under the new start can only be a stray (a dropped series rule's date,
+--    an older move), since every answer to a one-off event is stored under
+--    its start — and one reminder per person and offset; a reminder's
 --    ``fire_at`` is recomputed from the new start (UTC), armed again if that
 --    time is ahead, closed if the event itself has passed (or the instant
 --    is out of SQLite's date range). Every writer reaches it — a local edit,
@@ -77,25 +79,25 @@ WHEN NEW.start_dt <> OLD.start_dt
 BEGIN
     DELETE FROM space_calendar_rsvps
      WHERE event_id = NEW.id
-       AND occurrence_at = OLD.start_dt
+       AND occurrence_at = NEW.start_dt
        AND EXISTS (
            SELECT 1 FROM space_calendar_rsvps k
             WHERE k.event_id = NEW.id
               AND k.user_id = space_calendar_rsvps.user_id
-              AND k.occurrence_at = NEW.start_dt
+              AND k.occurrence_at = OLD.start_dt
        );
     UPDATE space_calendar_rsvps
        SET occurrence_at = NEW.start_dt
      WHERE event_id = NEW.id AND occurrence_at = OLD.start_dt;
     DELETE FROM space_calendar_rsvp_reminders
      WHERE event_id = NEW.id
-       AND occurrence_at = OLD.start_dt
+       AND occurrence_at = NEW.start_dt
        AND EXISTS (
            SELECT 1 FROM space_calendar_rsvp_reminders k
             WHERE k.event_id = NEW.id
               AND k.user_id = space_calendar_rsvp_reminders.user_id
               AND k.minutes_before = space_calendar_rsvp_reminders.minutes_before
-              AND k.occurrence_at = NEW.start_dt
+              AND k.occurrence_at = OLD.start_dt
        );
     UPDATE space_calendar_rsvp_reminders
        SET occurrence_at = NEW.start_dt,

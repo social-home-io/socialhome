@@ -257,7 +257,9 @@ class CalendarMixin(ReceiverBase):
                 str(a.get("user_id") or "")
                 for a in r["rsvps"]
                 if isinstance(a, dict)
-                and str(a.get("occurrence_at") or "") == one_off_key
+                # Under the start as we store it, or as the host spells it.
+                and str(a.get("occurrence_at") or "")
+                in (one_off_key, str(r.get("start") or ""))
             }
             if one_off_key is not None
             else set()
@@ -273,7 +275,7 @@ class CalendarMixin(ReceiverBase):
             if not user_id or not occurrence_at or status not in RSVPStatus.ALL:
                 continue
             if one_off_key is not None and occurrence_at != one_off_key:
-                if user_id in at_start:
+                if user_id in at_start and occurrence_at != str(r.get("start") or ""):
                     continue
                 occurrence_at = one_off_key
             stamp = stored_stamp(a.get("updated_at"))

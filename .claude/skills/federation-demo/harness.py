@@ -29348,10 +29348,8 @@ def cmd_calendar_changes() -> None:
     4. a clears its RSVP — its row is gone on b and c.
     5. b moves the event a day later: on b, a, c (and d) every answer the
        household held follows the start, nothing is left under the old one,
-       and b, a and c show b and c going. a asks again and b approves: still
-       full, so a is waitlisted on b, a and c. (Follower d does not hold c's
-       answers at all — it refuses c's RSVPs, a separate finding; the step
-       prints a NOTE instead of failing on it.)
+       and b and c are going. a asks again and b approves: still full, so a
+       is waitlisted on every household.
     6. b renames it; every copy follows. c renames it (the calendar is
        ``open``: any member edits any event) — b, a and d follow and b stays
        its creator; follower d's edit is refused.
@@ -29484,19 +29482,13 @@ def cmd_calendar_changes() -> None:
         lambda lb: before[lb] is not None and answers(lb) == before[lb],
     )
     want = {b_uid: "going", c_uid: "going"}
-    for label in ("b", "a", "c"):
+    for label in everyone:
         if answers(label) != want:
             raise SystemExit(f"{step}: {label} holds {answers(label)!r} after the move")
     print(
-        "  b moved the event: every answer followed the start on "
-        f"{', '.join(everyone)}; b and c going on b, a and c ✓"
+        "  b moved the event: every answer followed the start; b and c going on "
+        f"{', '.join(everyone)} ✓"
     )
-    for label in followers:
-        if answers(label) != want:
-            # Reported 2026-11-30 (not this step's subject): follower
-            # household d refuses c's own RSVPs ("not a member of the
-            # sending household") — it holds no seat of c's household.
-            print(f"  NOTE: follower {label} holds {answers(label)!r}, not {want!r}")
     st, body = _as(state, "a", "POST", rsvp_url, {"status": "going"})
     _must(f"{step}: a asks for a seat after the move", st, body)
     _until_all(
@@ -29511,10 +29503,13 @@ def cmd_calendar_changes() -> None:
     _until_all(
         step,
         "a waitlisted on the moved (full) event",
-        ["b", "a", "c"],
+        everyone,
         lambda lb: answers(lb) == want,
     )
-    print("  a asked again: still full (2 going), a on the waitlist — on b, a and c ✓")
+    print(
+        "  a asked again: still full (2 going), a on the waitlist — on "
+        f"{', '.join(everyone)} ✓"
+    )
 
     st, body = _as(
         state, "b", "PATCH", f"{events}/{event_id}", {"summary": "Capped workshop II"}

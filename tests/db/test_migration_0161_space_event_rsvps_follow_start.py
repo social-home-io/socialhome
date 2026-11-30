@@ -185,15 +185,19 @@ def test_a_move_re_keys_only_what_was_under_the_old_start(tmp_path):
     _event(c, "ev", OLD)
     _rsvp(c, "ev", "u-b", OLD, "going", "2099-01-01 10:00:00")
     _rsvp(c, "ev", "u-c", OLDER, "maybe", "2099-01-01 10:00:00")  # a stray
-    # An answer that already reached the new start (sent after the move).
+    # A stray under the new date (a dropped series rule's answer for it):
+    # the live answer under the old start wins (security review G-1).
     _rsvp(c, "ev", "u-d", OLD, "going", "2099-01-01 10:00:00")
-    _rsvp(c, "ev", "u-d", NEW, "declined", "2099-01-01 09:00:00")
+    _rsvp(c, "ev", "u-d", NEW, "declined", "2099-01-02 09:00:00")
+    _reminder(c, "ev", "u-d", OLD, 15)
+    _reminder(c, "ev", "u-d", NEW, 15, sent="2099-01-01T00:00:00+00:00")
     c.execute("UPDATE space_calendar_events SET start_dt=?, end_dt=?", (NEW, NEW))
     assert _rsvps(c, "ev") == [
         ("u-b", NEW, "going"),
         ("u-c", OLDER, "maybe"),
-        ("u-d", NEW, "declined"),
+        ("u-d", NEW, "going"),
     ]
+    assert _reminders(c, "ev") == [("u-d", NEW, 15, "2099-06-11T18:45:00+00:00", None)]
 
 
 def test_a_move_out_of_sqlites_date_range_still_saves(tmp_path):

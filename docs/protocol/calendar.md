@@ -107,8 +107,8 @@ A recurring series is not re-keyed: its answers name dates of their own,
 and moving the series is a new set of dates; an answer for a date the
 series no longer has stays unseen (as before). Only the rows under the
 old start of an event that is one-off before and after the edit move (a
-person's row under the old start goes only when they already answered
-under the new one), and nothing else is deleted: any writer may edit an
+stray row of the same person under the new date gives way to the live
+answer), and nothing else is deleted: any writer may edit an
 event, so an edit that drops a series' rule (or puts it back) must not
 fold or lose its per-date answers. A row of a one-off event under any
 other date is no answer to it — no read counts, exports, syncs or acts
