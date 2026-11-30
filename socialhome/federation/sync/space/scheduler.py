@@ -51,8 +51,9 @@ Triggers:
    paired household — an accepted invitation, a redeemed invite link or an
    approved join request, all of which publish :class:`SpaceMemberJoined`:
    ask it for the space now, not at the next periodic tick, unless a
-   stream from it already applied cleanly here. A host reachable only over the mesh is the
-   accept's own ``begin_mesh_catchup_sync`` (trigger 4).
+   stream from it already applied cleanly here. A host reachable only
+   over the mesh is the accept's own ``begin_mesh_catchup_sync``, or else
+   the periodic mesh catch-up (trigger 4).
 11. **Inviter re-proof** — the space key rotated and this household was
     invited by a delegated admin (:class:`SpaceInviterReproofDue`): that
     admin gets the incremental BEGIN now; its sentinel's inviter proof for
@@ -909,11 +910,14 @@ class SpaceSyncScheduler:
         — the accept's ``begin_mesh_catchup_sync`` is a no-op for a paired
         host, leaving the new member with an empty space (no albums, so a
         photo shared into one was refused here) until the next periodic
-        tick, up to 30 minutes later. Every way in (invite, link, approved
-        request) ends in :class:`SpaceMemberJoined`, so all of them ask;
-        the host's own seats and a household already in sync ask nothing. Skipped for a host a stream already
-        applied cleanly from (``applied_seq``, migration 0087): a second
-        person of a household that is already in the space costs nothing.
+        tick, up to 30 minutes later. Every way in (an accepted invitation,
+        a redeemed link, an approved join request) ends in
+        :class:`SpaceMemberJoined`, so all of them ask. Skipped for our own
+        space, and for a host a stream already applied cleanly from
+        (``applied_seq``, migration 0087): a second person of a household
+        that is already in the space costs nothing. A host reachable only
+        over the mesh is left to the accept's own ``begin_mesh_catchup_sync``
+        (an accepted invitation) or the periodic mesh catch-up (trigger 4).
         A BEGIN that overtakes the accept is refused ``not_seated`` — not
         terminal; the periodic tick asks again."""
         try:
