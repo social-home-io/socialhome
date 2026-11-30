@@ -34,13 +34,11 @@ from socialhome.global_server import space_media_on_demand as od_mod
 from socialhome.global_server.app_keys import (
     gfs_channel_repo_key,
     gfs_fed_repo_key,
-    gfs_space_media_auth_key,
     gfs_space_media_on_demand_key,
     gfs_space_media_store_key,
     gfs_ws_registry_key,
 )
 from socialhome.global_server.blob_store import BLOB_OVERHEAD
-from socialhome.global_server.channels import ChannelEpochTooSoon
 from socialhome.global_server.config import GfsConfig, SpaceMediaOnDemandConfig
 from socialhome.global_server.domain import ClientInstance, GfsSpaceMedia
 from socialhome.global_server.server import create_gfs_app
@@ -307,29 +305,6 @@ async def test_fresh_content_is_re_uploaded_into_the_cache(gfs):
     assert resp.status == 200 and await resp.read() == data
     stats = await gfs.app_[gfs_space_media_on_demand_key].stats()
     assert stats["reuploads"] == 1 and stats["streams_served"] == 1
-
-
-async def test_a_not_yet_keyed_writer_epoch_streams_and_stores_nothing(
-    gfs, monkeypatch
-):
-    """F6: the holder's cache authorization names an epoch the channel has
-    not keyed yet ("not yet", not a refusal): the reader still gets the
-    stream, nothing is stored — never a 500 after the bytes arrived."""
-    data, bid = _blob()
-    await _mark_stored(gfs, bid, ago=3600)
-
-    async def not_yet(*_a, **_kw):
-        raise ChannelEpochTooSoon(30)
-
-    monkeypatch.setattr(
-        type(gfs.app_[gfs_space_media_auth_key]), "authorize_upload", not_yet
-    )
-    ws = await _connect(gfs, HOST)
-    reader = asyncio.create_task(_want(gfs, bid))
-    frame, status, body = await _answer(gfs, ws, HOST, HOST_SEED, data)
-    assert frame["mode"] == "cache"
-    assert (status, body) == (200, {"stored": False})
-    assert await (await reader).read() == data
 
 
 @pytest.mark.parametrize(

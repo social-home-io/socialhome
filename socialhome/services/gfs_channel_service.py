@@ -194,7 +194,7 @@ class _ItemQueue(Protocol):
     """The durable space item queue (:mod:`.space_item_outbox`), as far as
     the hold needs it."""
 
-    async def expedite(self, gfs_id: str) -> None: ...
+    async def expedite(self, gfs_id: str, *, space_id: str | None = None) -> None: ...
 
 
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
@@ -427,7 +427,7 @@ class GfsChannelService:
         more (its epoch notice landed, or was given up): the items the hold
         kept back (:meth:`deliver_item`) go now, not at their backoff."""
         if self._item_queue is not None:
-            await self._item_queue.expedite(conn_id)
+            await self._item_queue.expedite(conn_id, space_id=space_id)
 
     def attach_sync_scheduler(self, scheduler: _SyncScheduler) -> None:
         """The §25.6 scheduler a publish-only member asks for a catch-up
@@ -2362,11 +2362,20 @@ class GfsChannelService:
     async def _send_unless_held(
         self, conn: GfsConnection, item: GfsPublish
     ) -> PublishOutcome:
-        """:meth:`_send`, unless the space holds *conn* (the hold of
-        :meth:`_first_attempt`): then wait, nothing sent."""
-        if self._retry.pending(conn.id, item.space_id):
+        """:meth:`_send`, unless the space holds *conn* (:meth:`holds`): then
+        wait, nothing sent. A hold that drains between this check and the
+        queue's backoff write only costs that row its backoff step."""
+        if self.holds(conn.id, item.space_id):
             return PublishOutcome.transient()
         return await self._send(conn, item)
+
+    def holds(self, gfs_id: str, space_id: str) -> bool:
+        """Whether *space_id* holds GFS *gfs_id*: something of the space —
+        its epoch notice, which pins the new epoch's writer key — waits in
+        the retry queue there, and the space's later sends wait behind it
+        (the hold of :meth:`_first_attempt`; the durable queue's items and
+        file uploads respect it too, F6)."""
+        return self._retry.pending(gfs_id, space_id)
 
     async def _post_item(
         self, conn: GfsConnection, space_id: str, data: dict

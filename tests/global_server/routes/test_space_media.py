@@ -25,7 +25,6 @@ from socialhome.crypto import b64url_encode, ed25519_public_key, sign_ed25519
 from socialhome.domain.gfs_space_media import (
     ADDR_SUITE_SM1P,
     AUTH_CHANNEL,
-    AUTH_WRITER_KEY,
     CHANNEL_MEDIA_DELETE_PREFIX,
     PIECE_PROOF_HEADER,
     SCOPE_CHANNEL,
@@ -61,7 +60,6 @@ from socialhome.global_server.space_media_auth import (
     is_space_media_write,
 )
 from socialhome.moment_public_media import MAX_BLOB_BYTES, PAD_BUCKETS
-from socialhome.writer_key import sign_with_writer_key
 
 SMALL = PAD_BUCKETS[1] + BLOB_OVERHEAD
 CHANNEL = "0f" * 16
@@ -579,27 +577,6 @@ async def test_every_channel_auth_failure_is_the_same_403(gfs, case):
     r = await gfs.put(url, data=data, headers=headers)
     assert r.status == 403
     assert await r.json() == _REFUSED
-
-
-async def test_a_writer_key_upload_at_an_epoch_not_keyed_yet_is_429(gfs):
-    """F6: an upload at an epoch ahead of the channel, whose writer key is
-    not pinned yet, is "not yet" — 429 + ``Retry-After`` (the household's
-    queue retries it), never the 403 its author would be told about."""
-    data = os.urandom(SMALL)
-    claim = _ch_claim(data)
-    epoch = 4
-    sig = sign_with_writer_key(
-        os.urandom(32), claim.writer_signing_bytes(kind=AUTH_WRITER_KEY, epoch=epoch)
-    )
-    auth = SpaceMediaUploadAuth(
-        claim=claim, kind=AUTH_WRITER_KEY, sig=sig, sig_suite="ed25519", epoch=epoch
-    )
-    r = await gfs.put(
-        _ch_url(data), data=data, headers={SPACE_MEDIA_AUTH_HEADER: auth.to_header()}
-    )
-    assert r.status == 429
-    assert 1 <= int(r.headers["Retry-After"]) <= 60
-    assert await gfs.app_[gfs_space_media_store_key]._repo.get_blob(_bid(data)) is None
 
 
 async def test_the_scoped_write_paths_are_gone(gfs):

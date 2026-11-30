@@ -151,9 +151,6 @@ class ChannelPublishAnonView(_ChannelView):
         )
         try:
             await svc.publish_anon(req, client_ip=self.client_bucket())
-        except ChannelEpochTooSoon as exc:
-            # Not yet (F6): the epoch's writer key is not pinned here yet.
-            return self._limited(exc.retry_after_s)
         except ChannelRateLimited:
             return self._limited()
         except ChannelBusy:

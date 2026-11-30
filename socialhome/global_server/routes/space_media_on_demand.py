@@ -58,7 +58,6 @@ from ...moment_public_media import MAX_BLOB_BYTES
 from .. import app_keys as K
 from ..admin_service import verify_report_signature
 from ..blob_store import MediaRefused, check_size
-from ..channels import ChannelEpochTooSoon
 from ..space_media_on_demand import (
     BUSY,
     DECLINE_BAD_HINT,
@@ -314,10 +313,8 @@ class GfsMediaServeView(GfsBaseView):
                 scope_id=session.scope_id,
                 blob_id=session.blob_id,
             )
-        except (InvalidSpaceMediaAuth, PermissionError, ChannelEpochTooSoon) as exc:
-            # Refused, or not yet (F6: the writer key's epoch is not keyed
-            # here yet): streamed only.
-            log.debug("space media on demand: not stored: %r", exc)
+        except (InvalidSpaceMediaAuth, PermissionError) as exc:
+            log.debug("space media on demand: not stored: %s", exc)
             return False
         store = self.svc(K.gfs_space_media_store_key)
         if session.proof is not None:

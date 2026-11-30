@@ -1293,6 +1293,10 @@ class SpaceMediaGfsUploader:
         conn = await self._target(row.space_id, row.gfs_id)
         if conn is None:
             return PublishOutcome.gone()
+        if self._channels is not None and self._channels.holds(conn.id, row.space_id):
+            # F6: the space's epoch notice waits for this GFS — nothing is
+            # sealed or sent meanwhile; the hold's end makes the row due.
+            return PublishOutcome.transient()
         limit = await self._gfs.space_media_max_blob(conn, scope=scope)
         if limit is None and self._gfs.capability_unknown(conn):
             # Unreachable right now: no verdict — the row waits.

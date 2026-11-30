@@ -489,6 +489,62 @@ async def test_writer_key_is_pinned_only_at_the_current_epoch(gfs) -> None:
     assert (await repo.get(gfs.ch.id)).writer_pk_for(3) == now.writer_pk
 
 
+async def test_the_next_epochs_writer_key_is_pinned_while_its_notice_waits(gfs) -> None:
+    """F6: the owner rotated within a minute of the last raise, so its
+    notice for the next epoch is 429 (the one-epoch-a-minute step) — but
+    the notice IS verified, so its writer key for that next epoch (the one
+    every cert, pass and publish is already admitted at) is pinned at once.
+    Members publishing at the new epoch right after their rekey are taken,
+    under that verified key — never a 403 their authors are told about.
+    The epoch itself still waits for the step; only the next epoch is
+    pinned early, and a forged key still gets the uniform refusal."""
+    await _ready(gfs, epoch=3)
+    await _seat(gfs, gfs.other)
+    repo = gfs.app_[gfs_channel_repo_key]
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4))
+    assert resp.status == 429
+    row = await repo.get(gfs.ch.id)
+    assert row.epoch == 3  # the step bound still holds
+    assert row.writer_pk_for(4) == gfs.ch.writer(4).writer_key_cert.writer_pk
+    assert row.writer_pk_for(3) == gfs.ch.writer(3).writer_key_cert.writer_pk
+    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4))
+    assert resp.status == 200, await resp.text()
+    assert len(await _queued(gfs, gfs.other)) == 1
+    # Still the current epoch's key too.
+    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
+    assert resp.status == 200, await resp.text()
+    # A forged key for the next epoch: the uniform refusal.
+    await _refused(
+        await gfs.post(
+            "/gfs/channels/publish-anon",
+            json=_anon_body(gfs.ch, 4, writer_seed=os.urandom(32)),
+        )
+    )
+    # Two ahead is never pinned early.
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(5))
+    assert resp.status == 429
+    assert (await repo.get(gfs.ch.id)).writer_pk_for(5) is None
+    await _refused(
+        await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 5))
+    )
+    # The notice lands after the step: the same key, nothing changes.
+    _advance(gfs, 61)
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
+    assert resp.status == 200
+    assert (await resp.json())["writer_pk"] == gfs.ch.writer(
+        4
+    ).writer_key_cert.writer_pk
+
+
+async def test_a_notice_without_a_writer_key_pins_nothing_early(gfs) -> None:
+    await _ready(gfs, epoch=3)
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, pin=False))
+    assert resp.status == 429
+    assert (await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)).writer_pk_for(
+        4
+    ) is None
+
+
 # ── Seats ────────────────────────────────────────────────────────────────
 
 
@@ -747,60 +803,15 @@ async def test_anonymous_publish_refusals(gfs) -> None:
             json=_anon_body(gfs.ch, 3, writer_seed=os.urandom(32)),
         )
     )
-    # No pin for an epoch the channel already passed (never "not yet").
+    # No pin for that epoch.
     await _refused(
-        await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 2))
+        await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4))
     )
     # Identity fields are malformed, not ignored.
     body = _anon_body(gfs.ch, 3)
     body["instance_id"] = gfs.member.instance_id
     resp = await gfs.post("/gfs/channels/publish-anon", json=body)
     assert resp.status == 400
-
-
-async def test_a_publish_at_an_epoch_not_keyed_yet_is_a_429_not_a_refusal(gfs) -> None:
-    """F6: the owner rotated while its notice for the new epoch waits out
-    the one-epoch-a-minute bound (429), and members already publish at the
-    new epoch. No writer key is pinned for it YET: "not yet" — 429 with
-    ``Retry-After`` (as a pass ahead of the open epochs), so the household's
-    queue retries it, never a 403 its author is told is unsent. Once the
-    notice lands, the same item is taken. An epoch the channel passed
-    stays a refusal."""
-    resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register())
-    assert resp.status == 201
-    # No notice yet: nothing is keyed, not yet.
-    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 429
-    assert int(resp.headers["Retry-After"]) == SUBSCRIBE_NOT_YET_RETRY_S
-    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(3))
-    assert resp.status == 200
-    await _seat(gfs, gfs.other)
-    # The next epoch's notice is too soon (the step bound) ...
-    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4))
-    assert resp.status == 429
-    # ... so an item at 4 is not yet: retry when that notice may land.
-    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4))
-    assert resp.status == 429
-    assert 50 <= int(resp.headers["Retry-After"]) <= 60
-    # Two ahead: two steps.
-    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 5))
-    assert resp.status == 429
-    assert 110 <= int(resp.headers["Retry-After"]) <= 120
-    # "Not yet" took nothing.
-    assert await _queued(gfs, gfs.other) == []
-    # An epoch the channel passed: refused, as before.
-    await _refused(
-        await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 2))
-    )
-    # The notice lands a minute on: the retried item is taken.
-    _advance(gfs, 61)
-    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
-    assert resp.status == 200
-    resp = await gfs.post(
-        "/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4, ts=_now(61))
-    )
-    assert resp.status == 200, await resp.text()
-    assert len(await _queued(gfs, gfs.other)) == 1
 
 
 # ── F5: a follower holding the writer key cannot flood a channel ─────────

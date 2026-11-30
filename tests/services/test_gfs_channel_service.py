@@ -2804,10 +2804,10 @@ class _Outbox:
     """The item queue's side of the hold: which GFSs were made due."""
 
     def __init__(self) -> None:
-        self.expedited: list[str] = []
+        self.expedited: list[tuple[str, str | None]] = []
 
-    async def expedite(self, gfs_id: str) -> None:
-        self.expedited.append(gfs_id)
+    async def expedite(self, gfs_id: str, *, space_id: str | None = None) -> None:
+        self.expedited.append((gfs_id, space_id))
 
 
 def _gfs_clock(env, seconds: int) -> None:
@@ -2831,18 +2831,17 @@ async def _rotate_while_the_notice_waits(env, epoch: int = 4) -> GfsConnection:
     return conn
 
 
-async def test_f6_an_item_at_an_epoch_not_keyed_yet_waits_and_lands_after_the_notice(
-    env,
-):
+async def test_f6_a_members_item_right_after_a_rotation_is_taken(env):
     """F6 (the GFS demo, 2 of 2 runs): right after a rotation, items at the
-    new epoch reached the GFS before the 429'd notice pinned its writer
-    key; the GFS's refusal was final and 25 items were "unsent". Now the
-    GFS says "not yet" (429 + Retry-After): the durable queue keeps the
-    item, and once the owner's notice is retried and lands, it goes."""
+    new epoch reached the GFS while the owner's notice for it waited out
+    the one-epoch-a-minute step (429); nothing was pinned for that epoch,
+    the GFS refused them for good and 25 items were "unsent". The 429'd
+    notice is verified, so the GFS now pins the next epoch's writer key at
+    once: the member's item is taken, and the notice itself still lands
+    from the retry queue."""
     conn = await _rotate_while_the_notice_waits(env)
     outcome = await env.other.svc.deliver_item(_queued_row("conn-1", epoch=4))
-    assert outcome.kind == "transient"
-    assert outcome.retry_after_s is not None and outcome.retry_after_s > 0
+    assert outcome.kind == "delivered"
     # The notice's retry lands a minute later (the GFS step bound).
     _gfs_clock(env, 61)
     env.owner.svc._retry.expedite(SPACE_ID)
@@ -2850,9 +2849,7 @@ async def test_f6_an_item_at_an_epoch_not_keyed_yet_waits_and_lands_after_the_no
     assert not env.owner.svc._retry.pending(conn.id, SPACE_ID)
     channel_id = env.owner.spaces.channels[SPACE_ID][0]
     row = await env.app[gfs_channel_repo_key].get(channel_id)
-    assert row.writer_pk_for(_wire(env, channel_id, 4)) is not None
-    outcome = await env.other.svc.deliver_item(_queued_row("conn-1", epoch=4))
-    assert outcome.kind == "delivered"
+    assert row.epoch == _wire(env, channel_id, 4)
 
 
 async def test_f6_the_queue_holds_a_spaces_items_while_its_notice_waits(env):
@@ -2878,7 +2875,8 @@ async def test_f6_the_queue_holds_a_spaces_items_while_its_notice_waits(env):
     _gfs_clock(env, 61)
     svc._retry.expedite(SPACE_ID)
     await svc._retry._run_due()
-    assert outbox.expedited == [conn.id]
+    # Only that space's rows on that GFS: another space keeps its wait.
+    assert outbox.expedited == [(conn.id, SPACE_ID)]
     assert (await svc.deliver_item(_queued_row(conn.id, epoch=4))).kind == "delivered"
 
 
