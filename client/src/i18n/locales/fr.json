@@ -3250,6 +3250,7 @@
   "event.answers.declined": "Ne peut pas",
   "event.answers.no_answer": "Pas encore de réponse",
   "event.answers.guest": "Personne invitée",
+  "event.answers.load_failed": "Impossible de charger les réponses.",
   "event.status.going": "Vous venez",
   "event.status.maybe": "Vous viendrez peut-être",
   "event.status.declined": "Vous ne venez pas",

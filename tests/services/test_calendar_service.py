@@ -3981,3 +3981,26 @@ async def test_a_guardian_block_keeps_an_invitee_from_answering(federated_cal_en
         )
     assert await e.cal_repo.list_rsvps(invite.id) == []
     assert e.sent == []
+
+
+async def test_invite_answers_speak_the_apps_words(federated_cal_env):
+    """The app answers going / maybe / declined; the invite stores and
+    sends accepted / tentative / declined; reads come back in the app's
+    words. Any other word is refused before anything is stored."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    with pytest.raises(ValueError, match="going, maybe or declined"):
+        await e.cal_svc.answer_invite(
+            event_id=invite.id, user_id="uid-anna", answer="accepted"
+        )
+    await e.cal_svc.answer_invite(
+        event_id=invite.id, user_id="uid-anna", answer="maybe"
+    )
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["tentative"]
+    assert [r.status for r in await e.cal_svc.invite_answers(invite.id)] == ["maybe"]
+    await e.cal_svc.withdraw_invite_answer(event_id=invite.id, user_id="uid-anna")
+    assert await e.cal_svc.invite_answers(invite.id) == []
+    with pytest.raises(KeyError):
+        await e.cal_svc.withdraw_invite_answer(event_id="ghost", user_id="uid-anna")
+    with pytest.raises(KeyError):
+        await e.cal_svc.invite_answers("ghost")

@@ -893,6 +893,7 @@
   "event.answers.declined": "Can't make it",
   "event.answers.no_answer": "No answer yet",
   "event.answers.guest": "Guest",
+  "event.answers.load_failed": "Couldn't load the answers.",
 
   "event.status.going": "You're going",
   "event.status.maybe": "You're tentative",

@@ -21,6 +21,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from ..domain.calendar import (
+    ANSWER_FOR_INVITE_STATUS,
+    INVITE_STATUS_FOR_ANSWER,
     Calendar,
     CalendarEvent,
     CalendarEventCopy,
@@ -1144,11 +1146,32 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             updated_at=datetime.now(UTC).isoformat(),
         )
 
-    async def list_rsvps(self, event_id: str) -> list[CalendarRSVP]:
-        """The answers held for a personal event: on the organiser's
-        household every invitee's, on an invitee's copy their own."""
+    # ── Invite answers in the app's words (going / maybe / declined) ────
+
+    async def answer_invite(self, *, event_id: str, user_id: str, answer: str) -> None:
+        """:meth:`set_rsvp` with the app's answer (the space RSVP words),
+        stored and sent as the invite's own status."""
+        status = INVITE_STATUS_FOR_ANSWER.get(answer)
+        if status is None:
+            raise ValueError("Answer going, maybe or declined.")
+        await self.set_rsvp(event_id=event_id, user_id=user_id, status=status)
+
+    async def withdraw_invite_answer(self, *, event_id: str, user_id: str) -> None:
+        """:meth:`clear_rsvp`, but an unknown event is a 404."""
+        await self.get_event(event_id)
+        await self.clear_rsvp(event_id=event_id, user_id=user_id)
+
+    async def invite_answers(self, event_id: str) -> list[CalendarRSVP]:
+        """Who answered a personal event, in the app's words: on the
+        organiser's household every invitee's answer, on an invitee's copy
+        their own. Readable like the event itself (household trust)."""
         await self._require_calendar_enabled()
-        return await self._repo.list_rsvps(event_id)
+        await self.get_event(event_id)
+        return [
+            replace(r, status=ANSWER_FOR_INVITE_STATUS[r.status])
+            for r in await self._repo.list_rsvps(event_id)
+            if r.status in ANSWER_FOR_INVITE_STATUS
+        ]
 
     async def _require_invitee(self, invite: CalendarEvent, user_id: str) -> None:
         """Refuse an answer ``user_id`` can't give to ``invite``.

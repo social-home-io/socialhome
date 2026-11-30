@@ -3277,6 +3277,7 @@
   "event.answers.declined": "No puede",
   "event.answers.no_answer": "Aún sin respuesta",
   "event.answers.guest": "Persona invitada",
+  "event.answers.load_failed": "No se pudieron cargar las respuestas.",
   "event.status.going": "Asistirás",
   "event.status.maybe": "Tal vez asistas",
   "event.status.declined": "No asistirás",

@@ -44,12 +44,19 @@ interface Props {
 
 export function InviteAnswers({ event, mode, ended }: Props) {
   const id = storedEventId(event)
-  // user_id → answer; ``undefined`` while loading.
+  // user_id → answer; ``undefined`` while loading or after a failed load.
   const [answers, setAnswers] = useState<Record<string, Answer> | undefined>(undefined)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [busy, setBusy] = useState<Answer | 'withdraw' | null>(null)
+  const headingId = `sh-invite-answers-${id}`
 
   useEffect(() => {
     let live = true
+    // A new event (or a retry) starts from nothing: never show the
+    // previous event's answers while this one loads.
+    setAnswers(undefined)
+    setFailed(false)
     if (mode === 'review') void loadCalendarInvitees()
     api.get(`/api/calendars/events/${encodeURIComponent(id)}/rsvps`)
       .then((body) => {
@@ -57,32 +64,48 @@ export function InviteAnswers({ event, mode, ended }: Props) {
         const rows = (body as { rsvps?: Array<{ user_id: string; status: Answer }> })?.rsvps ?? []
         setAnswers(Object.fromEntries(rows.map(r => [r.user_id, r.status])))
       })
-      .catch(() => { if (live) setAnswers({}) })
+      .catch(() => { if (live) setFailed(true) })
     return () => { live = false }
-  }, [id, mode])
+  }, [id, mode, attempt])
+
+  // A failed load is not "nobody answered": say so, and offer a retry.
+  const loadFailed = failed && (
+    <p class="sh-invite-answers__error" role="status">
+      {t('event.answers.load_failed')}{' '}
+      <Button variant="ghost" onClick={() => setAttempt(n => n + 1)}>
+        {t('common.try_again')}
+      </Button>
+    </p>
+  )
 
   if (mode === 'review') {
     const people = event.attendees ?? []
     return (
-      <section class="sh-invite-answers" aria-label={t('event.answers.heading')}>
-        <h4 class="sh-invite-answers__heading">{t('event.answers.heading')}</h4>
-        <ul class="sh-invite-answers__list">
-          {people.map((uid) => {
-            const status = answers?.[uid]
-            return (
-              <li key={uid} class="sh-invite-answers__row">
-                <span class="sh-invite-answers__name">
-                  {findInvitee(uid)?.display_name || t('event.answers.guest')}
-                </span>
-                <span
-                  class={`sh-event-status-pill${status ? ` sh-event-status-pill--${status}` : ''}`}
-                >
-                  {status ? t(`event.answers.${status}`) : t('event.answers.no_answer')}
-                </span>
-              </li>
-            )
-          })}
-        </ul>
+      <section class="sh-invite-answers" aria-labelledby={headingId}>
+        <h4 id={headingId} class="sh-invite-answers__heading">{t('event.answers.heading')}</h4>
+        {loadFailed}
+        {answers === undefined && !failed && (
+          <p class="sh-invite-answers__loading" aria-busy="true">{t('common.loading')}</p>
+        )}
+        {answers !== undefined && (
+          <ul class="sh-invite-answers__list">
+            {people.map((uid) => {
+              const status = answers[uid]
+              return (
+                <li key={uid} class="sh-invite-answers__row">
+                  <span class="sh-invite-answers__name">
+                    {findInvitee(uid)?.display_name || t('event.answers.guest')}
+                  </span>
+                  <span
+                    class={`sh-event-status-pill${status ? ` sh-event-status-pill--${status}` : ''}`}
+                  >
+                    {status ? t(`event.answers.${status}`) : t('event.answers.no_answer')}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
       </section>
     )
   }
@@ -117,30 +140,33 @@ export function InviteAnswers({ event, mode, ended }: Props) {
     }
   }
   return (
-    <div class="sh-event-rsvp" role="group" aria-label={t('event.rsvp.aria')}>
-      {ANSWERS.map(({ status, emoji }) => (
-        <Button
-          key={status}
-          variant={mine === status ? 'primary' : 'secondary'}
-          aria-pressed={mine === status}
-          loading={busy === status}
-          disabled={ended || answers === undefined || busy !== null}
-          title={ended ? t('event.has_ended_tooltip') : undefined}
-          onClick={() => void answer(status)}
-        >
-          <span aria-hidden="true">{emoji}</span> {t(`event.rsvp.${status}`)}
-        </Button>
-      ))}
-      {mine && !ended && (
-        <Button
-          variant="ghost"
-          loading={busy === 'withdraw'}
-          disabled={busy !== null}
-          onClick={() => void withdraw()}
-        >
-          {t('event.rsvp.withdraw')}
-        </Button>
-      )}
-    </div>
+    <>
+      {loadFailed}
+      <div class="sh-event-rsvp" role="group" aria-label={t('event.rsvp.aria')}>
+        {ANSWERS.map(({ status, emoji }) => (
+          <Button
+            key={status}
+            variant={mine === status ? 'primary' : 'secondary'}
+            aria-pressed={mine === status}
+            loading={busy === status}
+            disabled={ended || answers === undefined || busy !== null}
+            title={ended ? t('event.has_ended_tooltip') : undefined}
+            onClick={() => void answer(status)}
+          >
+            <span aria-hidden="true">{emoji}</span> {t(`event.rsvp.${status}`)}
+          </Button>
+        ))}
+        {mine && !ended && (
+          <Button
+            variant="ghost"
+            loading={busy === 'withdraw'}
+            disabled={busy !== null}
+            onClick={() => void withdraw()}
+          >
+            {t('event.rsvp.withdraw')}
+          </Button>
+        )}
+      </div>
+    </>
   )
 }

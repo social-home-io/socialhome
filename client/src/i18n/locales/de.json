@@ -3255,6 +3255,7 @@
   "event.answers.declined": "Kann nicht",
   "event.answers.no_answer": "Noch keine Antwort",
   "event.answers.guest": "Gast",
+  "event.answers.load_failed": "Die Antworten konnten nicht geladen werden.",
   "event.status.going": "Du bist dabei",
   "event.status.maybe": "Du kommst vielleicht",
   "event.status.declined": "Nicht dabei",

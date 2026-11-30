@@ -3250,6 +3250,7 @@
   "event.answers.declined": "Kan niet",
   "event.answers.no_answer": "Nog geen antwoord",
   "event.answers.guest": "Gast",
+  "event.answers.load_failed": "De antwoorden konden niet worden geladen.",
   "event.status.going": "Je komt",
   "event.status.maybe": "Je komt misschien",
   "event.status.declined": "Je komt niet",

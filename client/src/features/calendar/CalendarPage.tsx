@@ -19,7 +19,6 @@ import type { RowDecor } from '@/components/CalendarEventRow'
 import { EventOverflowMenu } from '@/components/EventOverflowMenu'
 import { LocationLink } from '@/components/LocationLink'
 import { SegmentedSwitch } from '@/components/SegmentedSwitch'
-import { HostApprovalQueue } from '@/components/HostApprovalQueue'
 import { InviteAnswers } from '@/components/InviteAnswers'
 import { ReminderPicker } from '@/components/ReminderPicker'
 import { showToast } from '@/components/Toast'
@@ -541,14 +540,11 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
           <span>{t('event.ends')} {bounds.ends}</span>
         </div>
         {answerMode && (
-          <InviteAnswers event={e} mode={answerMode} ended={isEventEnded(e)} />
+          // A series invite takes one answer for the whole series, open
+          // while the series runs — not closed by one past occurrence.
+          <InviteAnswers event={e} mode={answerMode} ended={!e.rrule && isEventEnded(e)} />
         )}
         <ReminderPicker eventId={e.id} occurrenceAt={e.rrule ? e.start : null} />
-        {e.capacity != null && (
-          e.created_by === myUid || currentUser.value?.is_admin
-        ) && (
-          <HostApprovalQueue eventId={e.id} spaceId={null} occurrenceAt={e.rrule ? e.start : null} />
-        )}
         <div class="sh-event-admin sh-row">
           <Button variant="secondary" onClick={() => handleEdit(e)}>{t('event.edit')}</Button>
           <Button variant="danger" onClick={() => handleDelete(e.id)}>{t('event.delete')}</Button>

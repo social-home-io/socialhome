@@ -79,3 +79,48 @@ describe('InviteAnswers — whose answer', () => {
     expect(u.queryByRole('button', { name: 'Withdraw answer' })).toBeNull()
   })
 })
+
+describe('InviteAnswers — a failed load', () => {
+  beforeEach(() => {
+    vi.mocked(api.get).mockReset()
+  })
+
+  it('says the answers could not load, keeps the buttons shut, and retries', async () => {
+    vi.mocked(api.get)
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ rsvps: [{ user_id: 'u1', status: 'maybe' }] })
+    const u = render(<InviteAnswers event={event} mode="answer" ended={false} />)
+    await waitFor(() => expect(u.getByText("Couldn't load the answers.")).toBeTruthy())
+    expect((u.getByRole('button', { name: /Going/ }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(u.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => {
+      expect(u.getByRole('button', { name: /Maybe/ }).getAttribute('aria-pressed')).toBe('true')
+    })
+    expect(u.queryByText("Couldn't load the answers.")).toBeNull()
+  })
+
+  it("the organiser's list is never read as 'no answer yet' when it failed to load", async () => {
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      if (url.endsWith('/rsvps')) throw new Error('Offline')
+      return { instances: [] }
+    })
+    const own = { ...event, id: 'ev-own', origin: 'local' as const, attendees: ['u-bob'] }
+    const u = render(<InviteAnswers event={own} mode="review" ended={false} />)
+    await waitFor(() => expect(u.getByText("Couldn't load the answers.")).toBeTruthy())
+    expect(u.queryByText('No answer yet')).toBeNull()
+    expect(u.getByRole('region', { name: 'Answers' })).toBeTruthy()
+  })
+
+  it("never shows the previous event's answer while the next one loads", async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ rsvps: [{ user_id: 'u1', status: 'going' }] })
+    const u = render(<InviteAnswers event={event} mode="answer" ended={false} />)
+    await waitFor(() => {
+      expect(u.getByRole('button', { name: /Going/ }).getAttribute('aria-pressed')).toBe('true')
+    })
+    vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}))
+    u.rerender(<InviteAnswers event={{ ...event, id: 'ri-2' }} mode="answer" ended={false} />)
+    await waitFor(() => {
+      expect(u.getByRole('button', { name: /Going/ }).getAttribute('aria-pressed')).toBe('false')
+    })
+  })
+})

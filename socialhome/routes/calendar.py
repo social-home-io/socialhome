@@ -14,12 +14,7 @@ from ..app_keys import (
     media_signer_key,
     user_repo_key,
 )
-from ..domain.calendar import (
-    ANSWER_FOR_INVITE_STATUS,
-    INVITE_STATUS_FOR_ANSWER,
-    CalendarEvent,
-    CalendarEventCopy,
-)
+from ..domain.calendar import CalendarEvent, CalendarEventCopy
 from ..domain.child_protection import name_only
 from ..domain.errors import CodedError, NotFoundError
 from ..domain.space import CONTENT_AUTHORITY_ROLES, SpaceMember
@@ -780,15 +775,8 @@ class CalendarEventRsvpView(BaseView):
         occurrence_at = body.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
         if await space_cal_svc.resolve_space_id(event_id) is None:
-            invite_status = INVITE_STATUS_FOR_ANSWER.get(status)
-            if invite_status is None:
-                return error_response(
-                    422, "UNPROCESSABLE", "Answer going, maybe or declined."
-                )
-            cal_svc = self.svc(calendar_service_key)
-            await cal_svc.get_event(event_id)  # 404 for an unknown id
-            await cal_svc.set_rsvp(
-                event_id=event_id, user_id=ctx.user_id, status=invite_status
+            await self.svc(calendar_service_key).answer_invite(
+                event_id=event_id, user_id=ctx.user_id, answer=status
             )
             return web.json_response({"ok": True, "status": status})
 
@@ -821,9 +809,9 @@ class CalendarEventRsvpView(BaseView):
         occurrence_at = self.request.query.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
         if await space_cal_svc.resolve_space_id(event_id) is None:
-            cal_svc = self.svc(calendar_service_key)
-            await cal_svc.get_event(event_id)  # 404 for an unknown id
-            await cal_svc.clear_rsvp(event_id=event_id, user_id=ctx.user_id)
+            await self.svc(calendar_service_key).withdraw_invite_answer(
+                event_id=event_id, user_id=ctx.user_id
+            )
             return web.json_response({"ok": True})
 
         space_id, _event, _member = await event_access(
@@ -1142,33 +1130,15 @@ class CalendarEventRsvpsView(BaseView):
         occurrence_at = self.request.query.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
         if await space_cal_svc.resolve_space_id(event_id) is None:
-            cal_svc = self.svc(calendar_service_key)
-            await cal_svc.get_event(event_id)  # 404 for an unknown id
-            answers = [
-                r
-                for r in await cal_svc.list_rsvps(event_id)
-                if r.status in ANSWER_FOR_INVITE_STATUS
-            ]
-            return web.json_response(
-                {
-                    "rsvps": [
-                        {
-                            "user_id": r.user_id,
-                            "status": ANSWER_FOR_INVITE_STATUS[r.status],
-                            "updated_at": r.updated_at,
-                            "occurrence_at": r.occurrence_at,
-                        }
-                        for r in answers
-                    ],
-                }
+            rsvps = await self.svc(calendar_service_key).invite_answers(event_id)
+        else:
+            # Who RSVP'd is space content — members of the event's own
+            # space only (same gate as the event read).
+            await event_access(self, event_id, ctx.user_id)
+            rsvps = await space_cal_svc.list_rsvps(
+                event_id,
+                occurrence_at=occurrence_at,
             )
-        # Who RSVP'd is space content — members of the event's own
-        # space only (same gate as the event read).
-        await event_access(self, event_id, ctx.user_id)
-        rsvps = await space_cal_svc.list_rsvps(
-            event_id,
-            occurrence_at=occurrence_at,
-        )
         return web.json_response(
             {
                 "rsvps": [
