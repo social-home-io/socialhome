@@ -378,7 +378,7 @@ class PrivateSpaceInviteHandler:
         #: collected mid-flight.
         self._pushes: set[asyncio.Task[None]] = set()
         #: See :meth:`attach_member_household_added`. ``None`` → nothing.
-        self._member_household_added: Callable[[], None] | None = None
+        self._member_household_added: Callable[[str], None] | None = None
 
     def attach_space_service(self, space_service) -> None:
         """Wire :class:`SpaceService` post-construction (#114 phase 2).
@@ -395,12 +395,14 @@ class PrivateSpaceInviteHandler:
         household the host's roster snapshot adds our recent rows."""
         self._space_resume = space_resume
 
-    def attach_member_household_added(self, added: Callable[[], None]) -> None:
-        """Wire ``added()`` (``SpaceSyncScheduler.nudge_mesh_announce``):
-        called when a seat gives a household its FIRST ``space_instances``
-        row here. Only from then can that household take our mesh version
-        claim, so the scheduler's announcement pass runs now instead of at
-        its next 30-minute sweep. Sync and cheap: it only starts that pass."""
+    def attach_member_household_added(self, added: Callable[[str], None]) -> None:
+        """Wire ``added(household)`` (``SpaceSyncScheduler
+        .nudge_mesh_announce``): called when a seat gives a household its
+        FIRST ``space_instances`` row here — a household new to us, or back
+        after it shared no space with us for a while. Only from then can
+        that household take our mesh version claim, so the scheduler's
+        announcement pass runs now instead of at its next 30-minute sweep.
+        Sync and cheap: it only starts that pass."""
         self._member_household_added = added
 
     def attach_writer_certs(self, writer_certs: SpaceWriterCertService) -> None:
@@ -1047,23 +1049,15 @@ class PrivateSpaceInviteHandler:
             remaining = await self._space_repo.list_local_member_user_ids(space_id)
             if not remaining:
                 await self._space_repo.mark_dissolved(space_id)
-                # Stop treating the host as a member household of a space
-                # we are no longer in — otherwise every later fan-out still
-                # targets them, and (§D2b) the space-scoped seat we hold
-                # for them never looks orphaned, so it is never revoked.
-                await self._space_repo.remove_space_instance(
-                    space_id,
-                    event.from_instance,
-                )
                 if self._space_service is not None:
-                    # ``notify=False``: the host initiated this, and on the
-                    # §D2b path it has already dropped its own row — a
-                    # CLEANUP back would land on a household that no longer
-                    # has a row for us and be refused at the lookup step.
-                    await self._space_service.revoke_space_session_if_orphaned(
-                        event.from_instance,
-                        notify=False,
-                    )
+                    # We are no member household of it any more: every row
+                    # of the space goes — otherwise later fan-outs and the
+                    # sync sweep still target its households, and (§D2b) the
+                    # seats we hold for them never look orphaned. The stub
+                    # ended (dissolved above), so the host's seat goes too,
+                    # without a CLEANUP: the host initiated this and has
+                    # already dropped its own row.
+                    await self._space_service.release_unjoined_space(space_id)
             # A local community's host turned our accept into a join request
             # for its admins (the home near the edge of its area): keep our
             # side of it, like an "Ask to join", so their answer
@@ -2204,7 +2198,7 @@ class PrivateSpaceInviteHandler:
             ):
                 # A paired household gets our version from the confirmed-peer
                 # fan-out: only one we may reach over the mesh needs the pass.
-                self._member_household_added()
+                self._member_household_added(instance_id)
 
     async def _removed_without_admin_seat(
         self, space_id: str, instance_id: str

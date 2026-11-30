@@ -120,7 +120,7 @@ from ....domain.federation import (
     RemoteInstance,
 )
 from ....domain.federation_capabilities import FederationCapability
-from ....domain.space import Space, SpaceType
+from ....domain.space import Space, SpaceType, space_ended
 from ....infrastructure.event_bus import EventBus
 from ....infrastructure.reconnect_queue import P1_SECURITY, P4_DM, P6_PRODUCTIVITY
 from ...host_equivalence import acting_hosts
@@ -746,17 +746,21 @@ class SpaceSyncScheduler:
         version-gated broadcasts (a reaction, a bazaar listing) skip us."""
         self._mesh_announce = announce
 
-    def nudge_mesh_announce(self) -> None:
-        """A seat just gave a household its first ``space_instances`` row
+    def nudge_mesh_announce(self, household: str) -> None:
+        """A seat just gave *household* its first ``space_instances`` row
         here (``PrivateSpaceInviteHandler``): run the announcement pass of
         the mesh sweep now, so a household that joined mid-run gets our
         version claim — and a v_98 direct link is let in — without waiting
         for the next 30-minute tick. The same pass, not a new path: one
-        household at a time, those told this process skipped. A nudged pass
-        tries only households never tried yet: one an earlier attempt
-        failed for stays on the tick's slow-down, so frequent joins never
-        probe it more often. Nudges while a pass runs coalesce into one more
-        pass. Sync: only starts it."""
+        household at a time, those told this process skipped. A household
+        told earlier this run is told again: it has shared no space with us
+        since (we, or it, left the last one, and the rows — with the version
+        on them — went on both sides), so that telling no longer holds. A
+        nudged pass tries only households never tried yet: one an earlier
+        attempt failed for stays on the tick's slow-down, so frequent joins
+        never probe it more often. Nudges while a pass runs coalesce into
+        one more pass. Sync: only starts it."""
+        self._mesh_announced.discard(household)
         if self._mesh_announce is None or self._stop.is_set():
             return
         task = self._mesh_announce_task
@@ -1805,14 +1809,12 @@ class SpaceSyncScheduler:
         member with the read-only role on every path, so it BEGINs its host
         like a member, and gets what a member gets — P10). A bare
         mirror with no seat of ours never contacts the host."""
-        out: list[Space] = []
-        for space in await self._list_local_spaces():
-            host = space.owner_instance_id
-            if not host or host == self._own_instance_id:
-                continue
-            if await self._holds_seat(space):
-                out.append(space)
-        return out
+        return [
+            space
+            for space in await self._list_local_spaces()
+            if space.owner_instance_id
+            and space.owner_instance_id != self._own_instance_id
+        ]
 
     async def _holds_seat(self, space: Space) -> bool:
         """Whether one of our own people holds a seat (any role) in *space*."""
@@ -1825,18 +1827,28 @@ class SpaceSyncScheduler:
         return any(m.user_id in ours for m in members)
 
     async def _list_local_spaces(self) -> list[Space]:
+        """The spaces we sync: every space we host, and every space hosted
+        elsewhere — of any type, a GLOBAL one included (a household seated
+        from an invite link or through the GFS too) — in which one of our
+        people holds a seat and that has not ended for us. A space our last
+        person left, one that ended on its host, or a bare (directory)
+        mirror with no seat is no space of ours: whatever rows it still
+        holds, nobody is asked for it."""
         spaces = (
             await self._space_repo.list_by_type(SpaceType.HOUSEHOLD)
             + await self._space_repo.list_by_type(SpaceType.PUBLIC)
             + await self._space_repo.list_by_type(SpaceType.PRIVATE)
+            + await self._space_repo.list_by_type(SpaceType.GLOBAL)
         )
-        # A GLOBAL space is synced like any other for its members and
-        # followers (a household seated from an invite link or through the
-        # GFS included) — never for a bare directory mirror with no seat.
-        for space in await self._space_repo.list_by_type(SpaceType.GLOBAL):
-            if await self._holds_seat(space):
-                spaces.append(space)
-        return [s for s in spaces if not s.dissolved]
+        out: list[Space] = []
+        for space in spaces:
+            if space.dissolved:
+                continue
+            if space.owner_instance_id == self._own_instance_id or (
+                not space_ended(space) and await self._holds_seat(space)
+            ):
+                out.append(space)
+        return out
 
     async def _list_local_space_ids(self) -> list[str]:
         return [s.id for s in await self._list_local_spaces()]

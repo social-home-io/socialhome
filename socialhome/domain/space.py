@@ -1816,6 +1816,15 @@ class Space:
     owner_statement: str | None = None
 
 
+def space_ended(space: Space) -> bool:
+    """Has ``space`` ended for this household for good? Dissolved here, or
+    ended on its host — archived with a reason (the host dissolved it, or
+    removed us). Our people keep a read-only copy of such a space, but it
+    has no member households any more. A plain (reversible) archive has
+    not ended."""
+    return space.dissolved or (space.archived and bool(space.archived_reason))
+
+
 def takes_follows(space: Space | None, own_instance_id: str) -> bool:
     """May another household's person follow ``space`` here (v_96)? Only a
     live (not dissolved, not archived) ``public`` / ``global`` space THIS

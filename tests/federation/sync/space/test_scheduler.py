@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
@@ -1673,21 +1674,93 @@ async def test_a_nudge_announces_to_a_household_that_joined_mid_run(
     sched._space_repo._members["sp-ours"].append("new-1")
     gate.clear()
     entered.clear()
-    sched.nudge_mesh_announce()
+    sched.nudge_mesh_announce("new-1")
     await asyncio.wait_for(entered.wait(), timeout=1.0)
     # A pass is under way (held at the gate): more nudges coalesce.
     sched._space_repo._members["sp-ours"].append("new-2")
-    sched.nudge_mesh_announce()
-    sched.nudge_mesh_announce()
+    sched.nudge_mesh_announce("new-2")
+    sched.nudge_mesh_announce("new-2")
     gate.set()
     await _drain()
     assert announced == ["old", "new-1", "new-2"]
 
     await sched.stop()
     sched._space_repo._members["sp-ours"].append("new-3")
-    sched.nudge_mesh_announce()
+    sched.nudge_mesh_announce("new-3")
     await _drain()
     assert announced == ["old", "new-1", "new-2"]
+
+
+async def test_a_nudge_tells_a_household_told_before_it_left_every_space_here(
+    bus, queue, sync_manager
+):
+    """A nudge names a household that just got its FIRST member row here.
+    If we told it our version earlier this run, it has since shared no space
+    with us — it dropped our rows (and our version) when one of us left —
+    so that telling no longer holds: it is told again, without a restart."""
+    fed = _FakeFederation()
+    sched = _mesh_sched(
+        bus, queue, sync_manager, fed, [_space("sp-ours", owner_instance_id="self")]
+    )
+    sched._space_repo._members.update({"sp-ours": ["self", "back"]})
+    announced: list[str] = []
+
+    async def _announce(instance_id: str) -> bool:
+        announced.append(instance_id)
+        return True
+
+    sched.attach_mesh_announce(_announce)
+    await sched._tick_mesh_announce()
+    assert announced == ["back"]
+    sched.nudge_mesh_announce("back")
+    assert sched._mesh_announce_task is not None
+    await sched._mesh_announce_task
+    assert announced == ["back", "back"]
+
+
+async def test_the_sweeps_skip_a_space_none_of_our_people_is_in(
+    bus, queue, sync_manager
+):
+    """A space hosted elsewhere that our last person left (or that ended
+    for us) is no space of ours: no confirmed peer is asked for it — not on
+    the tick, not on a pairing — whatever rows were left behind. A space we
+    host is always ours."""
+    fed = _FakeFederation(confirmed={"peer-a"})
+    left = _space("sp-left", owner_instance_id="peer-a")
+    ended = dataclasses.replace(
+        _space("sp-ended", owner_instance_id="peer-a"),
+        archived=True,
+        archived_reason="dissolved",
+    )
+    repo = _FakeSpaceRepo(
+        spaces_by_type={
+            SpaceType.HOUSEHOLD: [_space("sp-ours"), left, ended],
+        },
+        members_by_space={
+            "sp-ours": ["self", "peer-a"],
+            "sp-left": ["peer-a"],
+            "sp-ended": ["peer-a"],
+        },
+        local_roles={"sp-left": []},
+    )
+    sched = SpaceSyncScheduler(
+        bus=bus,
+        federation=fed,
+        federation_repo=_FakeFedRepo([_peer("peer-a")]),
+        space_repo=repo,
+        queue=queue,
+        own_instance_id="self",
+        sync_manager=sync_manager,
+    )
+    sched.wire()
+    await queue.start()
+    try:
+        await sched._tick_sweeps()
+        await bus.publish(PairingConfirmed(instance_id="peer-a"))
+        await _settle()
+    finally:
+        await queue.stop()
+    assert {b["space_id"] for b in _begins(fed)} == {"sp-ours"}
 
 
 async def test_a_nudged_pass_leaves_a_failed_household_to_the_tick(
@@ -1711,7 +1784,7 @@ async def test_a_nudged_pass_leaves_a_failed_household_to_the_tick(
     await sched._tick_mesh_announce()
     assert tried == ["away"]
     sched._space_repo._members["sp-ours"].append("new")
-    sched.nudge_mesh_announce()
+    sched.nudge_mesh_announce("new")
     assert sched._mesh_announce_task is not None
     await sched._mesh_announce_task
     assert tried == ["away", "new"]
@@ -1736,7 +1809,7 @@ async def test_stop_waits_for_a_nudged_pass(bus, queue, sync_manager):
         return True
 
     sched.attach_mesh_announce(_announce)
-    sched.nudge_mesh_announce()
+    sched.nudge_mesh_announce("a1")
     await asyncio.wait_for(started.wait(), timeout=1.0)
     stopping = asyncio.create_task(sched.stop())
     await asyncio.sleep(0)

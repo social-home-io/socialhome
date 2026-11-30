@@ -99,8 +99,9 @@ class SpaceMembershipInboundHandlers:
         #: the owner's bans apply.
         self._seat_repo = seat_repo
         self._federation: FederationService | None = None
-        #: v_49 — the host side of a member household's leave. Built after
-        #: these handlers, so wired late; absent → the old row-only drop.
+        #: v_49 — the host side of a member household's leave, and the
+        #: household leaving a space that ended for it. Built after these
+        #: handlers, so wired late; absent → the old row-only drop.
         self._space_service: SpaceService | None = None
 
     def attach_space_service(self, space_service: SpaceService) -> None:
@@ -226,6 +227,7 @@ class SpaceMembershipInboundHandlers:
             )
             return
         await self._space_repo.set_archived(space_id, True, reason="dissolved")
+        await self._release(space_id)
         await self._bus.publish(RemoteSpaceDissolved(space_id=space_id))
 
     async def _on_sync_rejected(self, event: FederationEvent) -> None:
@@ -285,7 +287,15 @@ class SpaceMembershipInboundHandlers:
         if space.archived_reason:
             return  # already terminally archived — idempotent
         await self._space_repo.set_archived(space_id, True, reason=reason)
+        await self._release(space_id)
         await self._bus.publish(RemoteSpaceDissolved(space_id=space_id))
+
+    async def _release(self, space_id: str) -> None:
+        """The space ended for us, or lost our last person: the household
+        stops being a member household of it
+        (:meth:`SpaceService.release_unjoined_space`, which decides)."""
+        if self._space_service is not None:
+            await self._space_service.release_unjoined_space(space_id)
 
     async def _joined_after(self, space_id: str, removed_at: object) -> bool:
         """Whether a local member of *space_id* joined after *removed_at*
@@ -587,6 +597,9 @@ class SpaceMembershipInboundHandlers:
             reason=reason,
             owner_ban=owner_ban,
         )
+        # The ban dropped the person's seat: with our last person gone the
+        # household leaves the space.
+        await self._release(space_id)
         await self._bus.publish(
             RemoteSpaceMemberBanned(
                 space_id=space_id,

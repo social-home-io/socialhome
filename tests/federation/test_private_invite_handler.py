@@ -1295,6 +1295,36 @@ async def test_member_removed_clears_local_stub_when_last_member_leaves(handler)
     handler.space_repo.mark_dissolved.assert_awaited_once_with("sp-remote")
 
 
+async def test_the_hosts_removal_of_our_last_person_releases_the_space(handler):
+    """Not only the host's row: the household stops being a member
+    household of the space it was removed from — every row of it goes,
+    through the one release path (which ends the now-unjustified seats)."""
+    handler.space_repo.delete_member = AsyncMock()
+    handler.space_repo.list_local_member_user_ids = AsyncMock(return_value=[])
+    handler.space_repo.get = AsyncMock(
+        return_value=SimpleNamespace(owner_instance_id="peer-1")
+    )
+    handler.space_repo.mark_dissolved = AsyncMock()
+    order: list[str] = []
+    handler.space_repo.mark_dissolved.side_effect = lambda *_a: order.append(
+        "dissolved"
+    )
+    space_service = AsyncMock()
+    space_service.release_unjoined_space.side_effect = lambda *_a: order.append(
+        "released"
+    )
+    handler.h.attach_space_service(space_service)
+    await handler.h._on_member_removed(
+        _event(
+            "SPACE_REMOTE_MEMBER_REMOVED",
+            {"space_id": "sp-remote", "user_id": "u-self"},
+        )
+    )
+    space_service.release_unjoined_space.assert_awaited_once_with("sp-remote")
+    # Dissolved first: the release then ends the host's seat as well.
+    assert order == ["dissolved", "released"]
+
+
 async def test_member_removed_clears_the_stub_though_the_hosts_people_stay(
     handler,
 ):

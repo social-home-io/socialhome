@@ -1946,10 +1946,10 @@ async def test_a_stale_joined_never_makes_a_removed_household_a_target(tmp_dir):
 # ── A new member household learns our version now, not at the sweep ──
 
 
-def _nudges(h) -> list[int]:
-    """Count the nudges the handler gives the mesh announcement pass."""
-    calls: list[int] = []
-    h.attach_member_household_added(lambda: calls.append(1))
+def _nudges(h) -> list[str]:
+    """The households the handler nudges the mesh announcement pass for."""
+    calls: list[str] = []
+    h.attach_member_household_added(calls.append)
     return calls
 
 
@@ -1967,13 +1967,13 @@ async def test_a_household_new_to_every_space_here_nudges_the_announcement(
     j = FederationEventType.SPACE_MEMBER_JOINED
     payload = _signed_payload(j, seed=seed, member_version=1)
     await h._on_space_member_joined(_event(j, payload))
-    assert calls == [1]
+    assert calls == [MEMBER_INSTANCE]
     assert MEMBER_INSTANCE in await spaces.list_member_instances(SPACE_ID)
     await h._on_space_member_joined(_event(j, payload))
     await h._on_space_member_joined(
         _event(j, _signed_payload(j, seed=seed, member_version=2, user_id="ru2"))
     )
-    assert calls == [1]
+    assert calls == [MEMBER_INSTANCE]
     await db.shutdown()
 
 
@@ -1998,7 +1998,7 @@ async def test_the_hosts_snapshot_nudges_for_a_household_its_join_seat_left_rowl
     await h._on_space_roster_snapshot(
         _snapshot([_entry(j, _signed_payload(j, seed=seed, member_version=1))])
     )
-    assert calls == [1]
+    assert calls == [MEMBER_INSTANCE]
     await db.shutdown()
 
 
@@ -2047,5 +2047,24 @@ async def test_no_nudge_for_a_paired_household(tmp_dir):
             ),
         )
     )
-    assert calls == [1]
+    assert calls == ["mesh-x"]
+    await db.shutdown()
+
+
+async def test_a_household_back_after_we_left_the_space_nudges_again(tmp_dir):
+    """We left the space (its rows went, the household's version with them)
+    and joined it again within the same run: the host's snapshot makes the
+    household's row anew, so it is new to every space here again and the
+    pass is nudged for it — it re-learns our version without a restart."""
+    h, spaces, _remote, db, seed = await _make_handler(tmp_dir)
+    calls = _nudges(h)
+    j = FederationEventType.SPACE_MEMBER_JOINED
+    entry = _entry(j, _signed_payload(j, seed=seed, member_version=1))
+    await h._on_space_roster_snapshot(_snapshot([entry]))
+    assert calls == [MEMBER_INSTANCE]
+    # Our last person left: ``SpaceService.release_unjoined_space``.
+    await spaces.remove_space_instance(SPACE_ID, MEMBER_INSTANCE)
+    await h._on_space_roster_snapshot(_snapshot([entry]))
+    assert calls == [MEMBER_INSTANCE, MEMBER_INSTANCE]
+    assert MEMBER_INSTANCE in await spaces.list_member_instances(SPACE_ID)
     await db.shutdown()

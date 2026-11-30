@@ -77,7 +77,11 @@ from ..domain.relay_media_frame import (
     space_item_too_large,
 )
 from ..federation.gfs_join_request import APPROVAL_TOKEN_TTL, unverified_names
-from ..federation.host_equivalence import acts_as_host, touches_owner_household
+from ..federation.host_equivalence import (
+    acting_hosts,
+    acts_as_host,
+    touches_owner_household,
+)
 from ..federation.host_hop import HOST_HOP_UNAVAILABLE
 from ..federation.invite_code import (
     build_invite_code,
@@ -284,6 +288,7 @@ from ..domain.space import (
     restricted_access_changes,
     role_change_allowed,
     role_change_event_type,
+    space_ended,
     takes_follows,
     validate_space_link_url,
 )
@@ -1923,6 +1928,60 @@ class SpaceService(
             "space is left to justify it",
             instance_id,
         )
+        return True
+
+    async def release_unjoined_space(self, space_id: str) -> bool:
+        """The one place a household stops being a member household of a
+        space hosted elsewhere: called by every path that ends our people's
+        seats there (a leave, the host's removal or ban, the space ending on
+        its host). Once none of our people sits in it — or it ended for us
+        (:func:`space_ended`: our people keep a read-only copy, but nobody
+        is a member any more) — its ``space_instances`` rows go, and with
+        them all that rides them: the fan-out targets, the sync sweep's
+        BEGINs and watermarks, the households' mesh claims and mailboxes.
+        A rejoin then starts from fresh rows, like a first join. The space
+        and its content stay as they are (a leave deletes nothing user
+        visible).
+
+        A §D2b seat no shared space justifies any more ends too, without a
+        notice (each side ends its own: the host on our leave, a co-member
+        on the host's LEFT gossip). The seat of a household acting as host
+        stays while the space has not ended: our ``SPACE_INSTANCE_LEFT`` may
+        still be queued on it, and the host's ``SPACE_SESSION_CLEANUP``
+        ends it once the leave arrived. Returns whether rows were dropped.
+        """
+        space = await self._spaces.get(space_id)
+        if space is None or not self._hosted_elsewhere(space):
+            return False
+        ended = space_ended(space)
+        if not ended and await self._spaces.list_local_member_user_ids(space_id):
+            return False
+        households = await self._spaces.list_member_instances(space_id)
+        if not households:
+            return False
+        keep = (
+            set()
+            if ended
+            else set(
+                await acting_hosts(
+                    self._spaces,
+                    self._remote_members,
+                    space,
+                    own_instance_id=self._own_instance_id or "",
+                )
+            )
+        )
+        for instance_id in households:
+            await self._spaces.remove_space_instance(space_id, instance_id)
+        log.info(
+            "space %s: none of our people is in it any more — dropped its %d "
+            "member household row(s)",
+            space_id,
+            len(households),
+        )
+        for instance_id in households:
+            if instance_id not in keep:
+                await self.revoke_space_session_if_orphaned(instance_id, notify=False)
         return True
 
     async def end_space_session_if_unused(self, instance_id: str) -> bool:
@@ -4879,13 +4938,15 @@ class SpaceService(
         await self._end_local_seat(
             space, target, actor_user_id=actor.user_id, is_self=is_self
         )
-        if target.role == SpaceRole.SUBSCRIBER:
-            # A follower's leave (unfollow) or removal (not a ban) does not
-            # rotate at once: the rotation is owed and batched (v_96,
-            # :meth:`rotation_owed`). A local follower's household is this
-            # one and keeps the key anyway.
-            return
-        await self._rotate_and_distribute_space_key(space_id)
+        # A follower's leave (unfollow) or removal (not a ban) does not
+        # rotate at once: the rotation is owed and batched (v_96,
+        # :meth:`rotation_owed`). A local follower's household is this one
+        # and keeps the key anyway.
+        if target.role != SpaceRole.SUBSCRIBER:
+            await self._rotate_and_distribute_space_key(space_id)
+        # Last, once every send of the leave went out: our last person in a
+        # space hosted elsewhere takes the household out of it.
+        await self.release_unjoined_space(space_id)
 
     async def _end_local_seat(
         self,
@@ -8353,10 +8414,8 @@ class SpaceService(
 
     async def _purge_unjoined_stub(self, space_id: str) -> None:
         """Drop a stub nobody here joined, with everything that came with it:
-        its household rows (``space_instances`` has no cascade), then the
-        space row and its cascaded graph, collecting media first."""
-        for instance_id in await self._spaces.list_member_instances(space_id):
-            await self._spaces.remove_space_instance(space_id, instance_id)
+        the space row and its cascaded graph (its household rows go with it,
+        migration 0160), collecting media first."""
         await purge_space_and_media(
             space_repo=self._spaces,
             media_dir=self._media_dir,
