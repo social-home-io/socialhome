@@ -8476,8 +8476,15 @@ class SpaceService(
                 )
         except Exception:
             # A failed accept took its seat back: rows a roster entry made
-            # meanwhile go too, when none of our people is left there.
-            await self.release_unjoined_space(str(invite["space_id"]))
+            # meanwhile go too, when none of our people is left there. Never
+            # in place of the accept's own error.
+            try:
+                await self.release_unjoined_space(str(invite["space_id"]))
+            except Exception:
+                log.exception(
+                    "space %s: releasing after a failed accept failed",
+                    invite["space_id"],
+                )
             raise
         await self._bus.publish(
             SpaceInviteAnswered(
