@@ -42,6 +42,7 @@ from socialhome.domain.events import (
     SpaceDelegationBlocked,
     SpaceJoinRequested,
     SpaceMemberJoined,
+    SpaceMemberLeft,
     SpaceModerationQueued,
     SpacePostCreated,
     SpaceRemoteSeatLive,
@@ -12317,6 +12318,49 @@ async def test_a_guardians_removal_is_the_minors_leave_on_every_household(stack)
     assert not await stack.space_svc.leave_for(
         space.id, user_id=minor.user_id, actor_user_id=guardian.user_id
     )
+
+
+async def test_a_guardians_removal_in_a_space_we_host_rotates_and_keeps_rows(
+    stack, monkeypatch
+):
+    """Hosted here: the leave rotates the content key (we mint it) and the
+    other households' rows stay — we host the space."""
+    await stack.provision_user("hosty")
+    space = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    minor = await stack.provision_user("kid")
+    await stack.space_repo.save_member(
+        SpaceMember(
+            space_id=space.id, user_id=minor.user_id, role="member", joined_at="t"
+        )
+    )
+    await stack.space_repo.add_space_instance(space.id, "peer-c")
+    rekeys = await _rekeys(stack, monkeypatch)
+    left: list = []
+    stack.bus.subscribe(SpaceMemberLeft, left.append)
+    assert await stack.space_svc.leave_for(
+        space.id, user_id=minor.user_id, actor_user_id="mom-id"
+    )
+    assert rekeys == [space.id]
+    assert [e.user_id for e in left] == [minor.user_id]
+    assert "peer-c" in await stack.space_repo.list_member_instances(space.id)
+
+
+async def test_a_guardians_removal_of_a_following_minor_does_not_rotate(
+    stack, monkeypatch
+):
+    await stack.provision_user("hosty")
+    space = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    minor = await stack.provision_user("kid")
+    await stack.space_repo.save_member(
+        SpaceMember(
+            space_id=space.id, user_id=minor.user_id, role="subscriber", joined_at="t"
+        )
+    )
+    rekeys = await _rekeys(stack, monkeypatch)
+    assert await stack.space_svc.leave_for(
+        space.id, user_id=minor.user_id, actor_user_id="mom-id"
+    )
+    assert rekeys == []
 
 
 async def test_a_guardians_removal_never_ends_an_owners_seat(stack):

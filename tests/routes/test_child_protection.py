@@ -591,9 +591,24 @@ async def test_guardian_kick_ends_the_minors_seat(client):
     )
     await _seed_space(client, sid="sp-k")
     await _seat(client, "sp-k", "lila-id", "member")
+    r = await client.post(
+        "/api/cp/users/lila/protection",
+        json={"enabled": True, "declared_age": 12},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 204
     r = await client.post("/api/cp/minors/lila-id/spaces/sp-k/kick", headers=mom)
     assert r.status == 200
     assert (await r.json())["removed"] is True
+    # Both audits name the guardian: the action and the membership change.
+    cp = client.app[K.child_protection_service_key]
+    actions = await cp.list_audit_log("lila-id")
+    assert any(
+        a["action"] == "kick_from_space" and a["guardian_id"] == "mom-id"
+        for a in actions
+    )
+    changes = await cp.get_membership_audit("lila-id", "mom-id")
+    assert [(c["action"], c["actor_id"]) for c in changes] == [("removed", "mom-id")]
     row = await client._db.fetchone(
         "SELECT 1 FROM space_members WHERE space_id='sp-k' AND user_id='lila-id'"
     )
@@ -602,7 +617,7 @@ async def test_guardian_kick_ends_the_minors_seat(client):
     assert (await r.json())["removed"] is False
 
 
-async def test_kick_by_someone_not_the_minors_guardian_403(client):
+async def test_kick_by_someone_not_the_minors_guardian_even_an_admin_403(client):
     await _seed_minor(client)
     await _seed_space(client, sid="sp-k")
     await _seat(client, "sp-k", "lila-id", "member")

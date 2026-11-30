@@ -11086,8 +11086,13 @@ class SpaceService(
         space = await self._spaces.get(space_id)
         if space is None:
             return
-        await self._end_local_seat(space, existing, actor_user_id=user_id, is_self=True)
-        await self.release_unjoined_space(space_id)
+        await self._leave_local_seat(
+            space,
+            existing,
+            actor_user_id=user_id,
+            is_self=True,
+            delegated_local=False,  # a follower's seat never rotates at once
+        )
 
     async def list_subscriptions(self, user_id: str) -> list[dict]:
         return await self._spaces.list_subscriptions_for_user(user_id)

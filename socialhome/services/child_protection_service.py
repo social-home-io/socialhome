@@ -144,9 +144,8 @@ class ChildProtectionService:
         self._gates[type(gate)] = gate
 
     def attach_space_repo(self, space_repo) -> None:
-        """Wire :class:`AbstractSpaceRepo` so ``kick_from_space`` can
-        remove a minor directly (bypassing the usual admin-or-self check
-        while still emitting ``SpaceMemberLeft`` via the bus)."""
+        """Wire :class:`AbstractSpaceRepo` for the guardian's space views
+        (``list_spaces_for_minor``) and the age-gate seat check."""
         self._space_repo = space_repo
 
     def attach_space_service(self, svc: SpaceService) -> None:
