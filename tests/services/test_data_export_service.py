@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 
 import pytest
 
@@ -11,8 +13,10 @@ from socialhome.crypto import (
     generate_identity_keypair,
 )
 from socialhome.db.database import AsyncDatabase
+from socialhome.db.migrations import run_migrations
 from socialhome.services.data_export_service import (
     EXPORTABLE_QUERIES,
+    NOT_IN_USER_EXPORT,
     DataExport,
     DataExportService,
 )
@@ -104,19 +108,78 @@ def test_dropped_contact_request_table_is_not_exported():
     assert "dm_contact_requests" not in {t for t, _ in EXPORTABLE_QUERIES}
 
 
-# ─── Skip unknown tables silently ───────────────────────────────────────
+# ─── A broken query fails loudly ────────────────────────────────────────
 
 
-async def test_export_skips_table_that_doesnt_exist(env, monkeypatch):
-    """A table missing from the schema is logged and skipped."""
+async def test_export_fails_loudly_on_a_table_that_doesnt_exist(env, monkeypatch):
+    """A query the schema can't run is an error, never a silent gap: the
+    old skip hid that ``feed_comments`` / ``calendar_rsvps`` don't exist and
+    that ``pages`` / ``polls`` / ``poll_votes`` queried missing columns."""
     _, svc = env
-    # Inject a fake table reference at the start.
     monkeypatch.setattr(
         "socialhome.services.data_export_service.EXPORTABLE_QUERIES",
         (("definitely_not_a_table", "WHERE x = ?"),) + EXPORTABLE_QUERIES,
     )
-    out = await svc.export_for_user("alice-id")
-    assert "definitely_not_a_table" not in out.tables
+    with pytest.raises(sqlite3.OperationalError):
+        await svc.export_for_user("alice-id")
+
+
+# ─── Schema guards: the lists can't drift from the schema ───────────────
+
+
+@pytest.fixture(scope="module")
+def schema():
+    conn = sqlite3.connect(":memory:")
+    run_migrations(conn)
+    yield conn
+    conn.close()
+
+
+def _tables(conn: sqlite3.Connection) -> set[str]:
+    return {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master"
+            " WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+
+
+def test_every_export_query_runs_against_the_schema(schema):
+    for table, where in EXPORTABLE_QUERIES:
+        schema.execute(f"SELECT * FROM {table} {where}", ("x",) * where.count("?"))
+
+
+#: A column that names a person — the subject's rows are found through one.
+_PERSON_COLUMN = re.compile(
+    r"(^|_)(user_id|username|author|created_by|uploaded_by|submitted_by)$"
+    r"|_user_id$|_user$|_by$"
+)
+
+
+def test_every_table_about_a_person_is_exported_or_left_out_on_purpose(schema):
+    """A new table with a person column goes in ``EXPORTABLE_QUERIES`` or
+    ``NOT_IN_USER_EXPORT`` (with its reason) — never left out by accident."""
+    exported = {t for t, _ in EXPORTABLE_QUERIES}
+    missing = (
+        {
+            t
+            for t in _tables(schema)
+            if any(
+                _PERSON_COLUMN.search(r[1])
+                for r in schema.execute(f"PRAGMA table_info({t})")
+            )
+        }
+        - exported
+        - set(NOT_IN_USER_EXPORT)
+    )
+    assert missing == set()
+
+
+def test_left_out_tables_exist_and_are_not_exported(schema):
+    assert set(NOT_IN_USER_EXPORT) - _tables(schema) == set()
+    assert set(NOT_IN_USER_EXPORT) & {t for t, _ in EXPORTABLE_QUERIES} == set()
+    assert all(reason.strip() for reason in NOT_IN_USER_EXPORT.values())
 
 
 # ─── export_to_bytes ────────────────────────────────────────────────────
@@ -140,7 +203,12 @@ def test_exportable_queries_cover_user_facing_surfaces():
     for required in (
         "users",
         "feed_posts",
-        "feed_comments",
+        "post_comments",
+        "calendar_event_rsvps",
+        "space_calendar_rsvps",
+        "space_calendar_rsvp_reminders",
+        "poll_votes",
+        "space_poll_votes",
         "conversation_messages",
         "tasks",
         "timetables",
@@ -354,3 +422,77 @@ async def test_someone_elses_export_leaves_out_private_albums(env):
     )
     chosen = await svc.export_for_user("alice-id", viewer_user_id="bob-id")
     assert len(chosen.tables["gallery_albums"]) == 2
+
+
+async def test_export_brings_the_subjects_rsvps_comments_polls_and_pages(env):
+    """The tables the old list misnamed (``feed_comments``,
+    ``calendar_rsvps``) or queried through missing columns (``pages.author``,
+    ``polls.author``, ``poll_votes.user_id``) now come through — the
+    subject's rows only."""
+    db, svc = env
+    seed = [
+        (
+            "INSERT INTO feed_posts(id, author, type, content)"
+            " VALUES('p1', 'alice-id', 'poll', 'q'), ('p2', 'bob-id', 'poll', 'q')"
+        ),
+        (
+            "INSERT INTO post_comments(id, post_id, author, type, content)"
+            " VALUES('c1', 'p2', 'alice-id', 'text', 'mine'),"
+            " ('c2', 'p1', 'bob-id', 'text', 'his')"
+        ),
+        "INSERT INTO polls(post_id, question) VALUES('p1', 'Pizza?'), ('p2', 'Pasta?')",
+        (
+            "INSERT INTO poll_options(id, post_id, text, position)"
+            " VALUES('o1', 'p1', 'yes', 0), ('o2', 'p2', 'yes', 0)"
+        ),
+        (
+            "INSERT INTO poll_votes(option_id, voter_user_id)"
+            " VALUES('o2', 'alice-id'), ('o1', 'bob-id')"
+        ),
+        (
+            "INSERT INTO pages(id, title, content, created_by)"
+            " VALUES('pg1', 'Mine', 'x', 'alice-id'), ('pg2', 'His', 'y', 'bob-id')"
+        ),
+        (
+            "INSERT INTO calendars(id, name, owner_username)"
+            " VALUES('cal1', 'Home', 'alice')"
+        ),
+        (
+            "INSERT INTO calendar_events(id, calendar_id, summary, start_dt,"
+            " end_dt, created_by) VALUES('e1', 'cal1', 'Dinner',"
+            " '2026-12-01T18:00:00+00:00', '2026-12-01T19:00:00+00:00', 'bob-id')"
+        ),
+        (
+            "INSERT INTO calendar_event_rsvps(event_id, user_id, occurrence_at,"
+            " status) VALUES('e1', 'alice-id', '2026-12-01T18:00:00+00:00',"
+            " 'accepted'), ('e1', 'bob-id', '2026-12-01T18:00:00+00:00',"
+            " 'declined')"
+        ),
+        (
+            "INSERT INTO space_calendar_rsvps(event_id, user_id, occurrence_at,"
+            " status) VALUES('se1', 'alice-id', '2026-12-02T18:00:00+00:00',"
+            " 'going'), ('se1', 'bob-id', '2026-12-02T18:00:00+00:00', 'going')"
+        ),
+    ]
+    for sql in seed:
+        await db.enqueue(sql)
+    out = await svc.export_for_user("alice-id")
+    t = out.tables
+    assert [r["id"] for r in t["post_comments"]] == ["c1"]
+    assert [r["post_id"] for r in t["polls"]] == ["p1"]
+    assert [r["option_id"] for r in t["poll_votes"]] == ["o2"]
+    assert [r["id"] for r in t["pages"]] == ["pg1"]
+    assert [r["id"] for r in t["calendars"]] == ["cal1"]
+    assert [r["user_id"] for r in t["calendar_event_rsvps"]] == ["alice-id"]
+    assert [r["user_id"] for r in t["space_calendar_rsvps"]] == ["alice-id"]
+
+
+async def test_export_writes_a_profile_picture_as_base64(env):
+    db, svc = env
+    await db.enqueue(
+        "INSERT INTO user_profile_pictures(user_id, bytes_webp, hash, width,"
+        " height) VALUES('alice-id', X'52494646', 'h1', 1, 1)"
+    )
+    parsed = json.loads(await svc.export_to_bytes("alice-id"))
+    pic = parsed["tables"]["user_profile_pictures"][0]
+    assert pic["bytes_webp"] == "UklGRg=="

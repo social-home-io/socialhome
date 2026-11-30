@@ -13,6 +13,7 @@ belong to or were authored by the specified user.
 
 from __future__ import annotations
 
+import base64
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -53,6 +54,8 @@ _SCRUB_FIELDS: frozenset[str] = frozenset(
 #: moderator. The subject keeps their own ``payload_json``.
 _TABLE_SCRUB_FIELDS: dict[str, frozenset[str]] = {
     "space_moderation_queue": frozenset({"current_snapshot", "reviewed_by"}),
+    # Who handled the subject's report is the moderator's business.
+    "content_reports": frozenset({"resolved_by", "sole_reviewer_user_id"}),
 }
 
 
@@ -81,35 +84,72 @@ def _about_hidden(table: str, row: dict, hidden: frozenset[str]) -> bool:
     return False
 
 
+#: The subject's own name, for the tables that link a person by username.
+_OWN_USERNAME = "(SELECT username FROM users WHERE user_id = ?)"
+
+#: Every table holding the subject's own rows, and the clause that picks
+#: exactly those rows (each ``?`` is bound to the subject's ``user_id``).
+#: A test runs every query against the migrated schema, and makes every
+#: table with a person column appear here or in :data:`NOT_IN_USER_EXPORT`.
 EXPORTABLE_QUERIES: tuple[tuple[str, str], ...] = (
+    # Profile and household-wide personal settings.
     ("users", "WHERE user_id = ?"),
+    ("user_profile_pictures", "WHERE user_id = ?"),
+    ("user_blocks", "WHERE blocker_user_id = ?"),
+    ("user_follows", "WHERE follower_user_id = ?"),
+    ("user_aliases", "WHERE viewer_user_id = ?"),
+    ("peer_user_visibility", "WHERE user_id = ?"),
+    ("presence", f"WHERE username = {_OWN_USERNAME}"),
+    ("app_kv", "WHERE user_id = ?"),
+    # Feed.
     ("feed_posts", "WHERE author = ?"),
-    ("feed_comments", "WHERE author = ?"),
+    ("post_comments", "WHERE author = ?"),
+    ("polls", "WHERE post_id IN (SELECT id FROM feed_posts WHERE author = ?)"),
+    ("poll_votes", "WHERE voter_user_id = ?"),
+    ("schedule_responses", "WHERE user_id = ?"),
     ("saved_posts", "WHERE user_id = ?"),
-    # Which moments the subject saved (decision 6b) — ids and when; the
-    # moments themselves are other people's content.
+    ("feed_read_positions", "WHERE user_id = ?"),
+    ("post_drafts", f"WHERE username = {_OWN_USERNAME}"),
+    # Moments and highlights. Which moments the subject saved (decision
+    # 6b) — ids and when; the moments themselves are other people's content.
+    ("moments", "WHERE author_user_id = ? AND deleted_at IS NULL"),
+    ("moment_reactions", "WHERE reactor_user_id = ?"),
     ("moment_saves", "WHERE user_id = ?"),
+    ("moment_public_follows", "WHERE follower_user_id = ?"),
+    ("highlights", "WHERE author_user_id = ?"),
+    (
+        "highlight_frames",
+        "WHERE highlight_id IN (SELECT id FROM highlights WHERE author_user_id = ?)",
+    ),
+    ("highlight_frame_reactions", "WHERE reactor_user_id = ?"),
+    ("highlight_frame_views", "WHERE viewer_user_id = ?"),
+    # Spaces: the subject's seats, settings and own content.
+    ("space_members", "WHERE user_id = ?"),
+    ("space_member_profile_pictures", "WHERE user_id = ?"),
+    ("space_aliases", f"WHERE local_username = {_OWN_USERNAME}"),
+    ("space_notif_prefs", "WHERE user_id = ?"),
+    ("pinned_sidebar_spaces", "WHERE user_id = ?"),
+    ("hidden_public_spaces", "WHERE user_id = ?"),
+    ("space_posts", "WHERE author = ?"),
     ("space_post_comments", "WHERE author = ?"),
+    ("space_poll_votes", "WHERE voter_user_id = ?"),
+    ("space_schedule_responses", "WHERE user_id = ?"),
     # The subject's own submissions to space moderation queues (§4.3) —
     # pending, decided or expired; content NULLed by the 7-day purge.
     ("space_moderation_queue", "WHERE submitted_by = ?"),
-    ("space_posts", "WHERE author = ?"),
-    ("conversation_messages", "WHERE sender_user_id = ?"),
-    ("message_reactions", "WHERE user_id = ?"),
-    ("tasks", "WHERE created_by = ?"),
-    ("task_comments", "WHERE author = ?"),
-    ("timetables", "WHERE created_by = ?"),
+    ("space_calendar_events", "WHERE created_by = ? AND deleted_at IS NULL"),
+    ("space_calendar_rsvps", "WHERE user_id = ?"),
+    ("space_calendar_rsvp_reminders", "WHERE user_id = ?"),
+    ("space_task_lists", "WHERE created_by = ? AND deleted_at IS NULL"),
+    ("space_tasks", "WHERE created_by = ? AND deleted_at IS NULL"),
+    ("space_pages", "WHERE created_by = ? AND deleted_at IS NULL"),
     ("space_timetables", "WHERE created_by = ?"),
-    ("calendar_events", "WHERE created_by = ?"),
-    ("calendar_rsvps", "WHERE user_id = ?"),
-    ("pages", "WHERE author = ?"),
+    ("space_zones", "WHERE created_by = ? AND deleted_at IS NULL"),
     # A tombstone (migration 0085) is a deleted row, not the subject's content.
     ("stickies", "WHERE author = ? AND deleted_at IS NULL"),
-    ("polls", "WHERE author = ?"),
-    ("poll_votes", "WHERE user_id = ?"),
-    ("schedule_responses", "WHERE user_id = ?"),
     ("bazaar_listings", "WHERE seller_user_id = ?"),
     ("bazaar_bids", "WHERE bidder_user_id = ?"),
+    ("bazaar_offers", "WHERE offerer_user_id = ?"),
     # The seller's own questions and answers on their listings (v_75);
     # a removal marker holds no words.
     (
@@ -119,16 +159,88 @@ EXPORTABLE_QUERIES: tuple[tuple[str, str], ...] = (
             " (SELECT post_id FROM bazaar_listings WHERE seller_user_id = ?)"
         ),
     ),
-    ("notifications", "WHERE user_id = ?"),
+    ("saved_bazaar_listings", "WHERE user_id = ?"),
+    ("content_reports", "WHERE reporter_user_id = ?"),
+    # Conversations.
+    ("conversations", "WHERE created_by = ?"),
+    ("conversation_members", f"WHERE username = {_OWN_USERNAME}"),
+    ("conversation_messages", "WHERE sender_user_id = ?"),
+    ("message_reactions", "WHERE user_id = ?"),
+    ("call_sessions", "WHERE initiator_user_id = ? OR callee_user_id = ?"),
+    # Household planning.
+    ("task_lists", "WHERE created_by = ?"),
+    ("tasks", "WHERE created_by = ?"),
+    ("task_comments", "WHERE author = ?"),
+    ("task_attachments", "WHERE uploaded_by = ?"),
+    ("timetables", "WHERE created_by = ?"),
+    ("calendars", f"WHERE owner_username = {_OWN_USERNAME}"),
+    ("calendar_events", "WHERE created_by = ?"),
+    ("calendar_event_rsvps", "WHERE user_id = ?"),
+    ("pages", "WHERE created_by = ?"),
     ("shopping_list_items", "WHERE created_by = ?"),
-    ("user_blocks", "WHERE blocker_user_id = ?"),
     ("gallery_albums", "WHERE owner_user_id = ? AND deleted_at IS NULL"),
     ("gallery_items", "WHERE uploaded_by = ? AND deleted_at IS NULL"),
+    ("gallery_favourites", "WHERE user_id = ?"),
+    ("notifications", "WHERE user_id = ?"),
     ("push_subscriptions", "WHERE user_id = ?"),
-    ("hidden_public_spaces", "WHERE user_id = ?"),
-    ("space_notif_prefs", "WHERE user_id = ?"),
-    ("call_sessions", "WHERE initiator_user_id = ? OR callee_user_id = ?"),
 )
+
+#: Tables that name a person but hold none of the subject's own data to
+#: hand over, each with the reason. Together with :data:`EXPORTABLE_QUERIES`
+#: this covers every table with a person column (a test holds it to the
+#: schema), so a new one is decided on, not forgotten.
+NOT_IN_USER_EXPORT: dict[str, str] = {
+    "api_tokens": "login credentials (token hashes)",
+    "platform_tokens": "login credentials (token hashes)",
+    "platform_users": "login credentials (password hash); profile is in users",
+    "password_reset_tokens": "one-time login credentials",
+    "space_calendar_feed_tokens": "the token is the calendar feed's credential",
+    "space_invite_tokens": "a space's invite credentials",
+    "space_bots": "a space's bot and its token",
+    "space_keys": "a space's encryption keys",
+    "moment_public_keys": "encryption keys",
+    "moment_public_shares": "encryption keys of share links",
+    "moment_public_registrations": "GFS registration bookkeeping",
+    "auth_audit_log": "the household's security log (IP addresses)",
+    "app_group_held": "a live game session, gone when it ends",
+    "app_group_sessions": "a live game session, gone when it ends",
+    "app_pending_sessions": "a live game session, gone when it ends",
+    "installed_apps": "a household install, not personal data",
+    "media_transcode_jobs": "a media conversion queue",
+    "call_quality_samples": "call telemetry",
+    "conversation_delivery_state": "delivery bookkeeping",
+    "conversation_message_gaps": "delivery bookkeeping",
+    "conversation_relay_paths": "delivery bookkeeping",
+    "conversation_sender_sequences": "delivery bookkeeping",
+    "highlight_stamps": "delivery bookkeeping",
+    "space_item_outbox": "delivery queue",
+    "pending_federated_rsvps": "other households' answers in flight",
+    "conversation_remote_members": "other households' people",
+    "remote_presence": "other households' people",
+    "remote_users": "other households' people",
+    "space_remote_members": "other households' people",
+    "space_remote_member_locations": "other households' people",
+    "space_author_profiles": "a space's signed copy of profiles (from users)",
+    "gallery_album_audience": "who else may see an album — other people",
+    "page_edit_history": "earlier versions of shared pages: others' words",
+    "space_page_snapshots": "earlier versions of shared pages: others' words",
+    "moment_reaction_removals": "markers of reactions taken back",
+    "blocked_discover_instances": "a household moderation decision",
+    "household_instance_bans": "a household moderation decision",
+    "space_bans": "a space moderation decision about someone",
+    "space_instance_bans": "a space moderation decision",
+    "space_join_requests": "a space's join requests, about the applicant",
+    "space_invitations": "invitations, about the invited person",
+    "space_admin_proposals": "space governance between households",
+    "space_admin_proposal_votes": "space governance between households",
+    "spaces": "a space's settings, not a person's data",
+    "cp_guardians": "child-protection records, kept by guardians and admins",
+    "cp_minor_blocks": "child-protection records, kept by guardians and admins",
+    "guardian_audit_log": "child-protection records, kept by guardians and admins",
+    "minor_space_memberships_audit": (
+        "child-protection records, kept by guardians and admins"
+    ),
+}
 
 
 @dataclass(slots=True, frozen=True)
@@ -175,15 +287,13 @@ class DataExportService:
             hidden = await self._albums_hidden_from(viewer_user_id)
         tables: dict[str, list[dict]] = {}
         for table, where_clause in EXPORTABLE_QUERIES:
-            params = (user_id,) if where_clause.count("?") == 1 else (user_id, user_id)
-            try:
-                rows = await self._db.fetchall(
-                    f"SELECT * FROM {table} {where_clause}",
-                    params,
-                )
-            except Exception as exc:  # defensive
-                log.debug("data_export: skipping %s: %s", table, exc, exc_info=True)
-                continue
+            # No try/except: a query the schema can't run fails the export
+            # instead of quietly leaving a table out (a schema-guard test
+            # runs every query).
+            rows = await self._db.fetchall(
+                f"SELECT * FROM {table} {where_clause}",
+                (user_id,) * where_clause.count("?"),
+            )
             kept = [dict(r) for r in rows]
             if hidden:
                 kept = [r for r in kept if not _about_hidden(table, r, hidden)]
@@ -218,5 +328,12 @@ class DataExportService:
                 "tables": export.tables,
             },
             option=orjson.OPT_INDENT_2,
-            default=str,
+            default=_json_default,
         )
+
+
+def _json_default(value: object) -> str:
+    """A BLOB (a profile picture) as base64; anything else as ``str``."""
+    if isinstance(value, bytes | bytearray | memoryview):
+        return base64.b64encode(bytes(value)).decode("ascii")
+    return str(value)

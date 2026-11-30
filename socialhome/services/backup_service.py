@@ -17,6 +17,7 @@ admin nuking a populated household by mistake.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import logging
 import tarfile
@@ -30,6 +31,7 @@ import orjson
 from ..db import AsyncDatabase
 from ..domain.picture_hash import clean_picture_hash
 from ..utils.timezones import canonical_event_bound
+from .recovery_kit_service import TRUST_TABLES
 
 log = logging.getLogger(__name__)
 
@@ -47,54 +49,123 @@ _PICTURE_HASH_TABLES: frozenset[str] = frozenset(
 
 # ─── What's safe to export ────────────────────────────────────────────────
 
-#: Tables included in the export. The instance_identity row carries
-#: KEK-encrypted private keys and is intentionally **excluded** —
-#: re-pair from scratch on restore.
+#: Tables included in the export, in **restore order**: restore inserts them
+#: in this order with foreign keys on, so every parent comes before its
+#: children. A parent in the Recovery Kit's trust layer (``remote_instances``,
+#: ``spaces``) is restored by the kit first; a ``SET NULL`` reference to a
+#: table the backup leaves out (``space_posts.bot_id``) is cleared on
+#: restore. Every table of the schema is in exactly one of this tuple,
+#: :data:`NEVER_EXPORT` or :data:`SKIPPED_TABLES` — a test holds the three
+#: to the migrated schema so a renamed or new table can't silently drop out.
 EXPORTABLE_TABLES: tuple[str, ...] = (
+    # People and the household.
     "users",
-    "remote_users",
+    "user_profile_pictures",
+    "remote_users",  # FK remote_instances — needs the Recovery Kit first
+    "peer_user_visibility",  # FK remote_instances — same
     "user_blocks",
+    "user_follows",
+    "user_aliases",
+    "cp_guardians",
+    "cp_minor_blocks",
+    "guardian_audit_log",
+    "minor_space_memberships_audit",
+    "preferences",
+    "household_theme",
+    "household_zones",
+    "household_instance_bans",
+    "blocked_discover_instances",
+    "content_reports",
+    "installed_apps",
+    "app_kv",
+    # Highlights before feed posts (``feed_posts.linked_highlight_id``).
+    "highlights",
+    "highlight_frames",
+    "highlight_frame_reactions",
+    "highlight_frame_views",
+    "highlight_stamps",
     "feed_posts",
-    "feed_comments",
+    "post_comments",
     "saved_posts",
-    "spaces",
-    "space_members",
-    "space_aliases",
-    "space_posts",
-    "space_post_comments",
+    "feed_read_positions",
     "polls",
     "poll_options",
     "poll_votes",
     "schedule_poll_meta",
     "schedule_slots",
     "schedule_responses",
-    "conversations",
-    "conversation_members",
-    "conversation_messages",
-    "message_reactions",
-    "task_lists",
-    "tasks",
-    "timetables",
-    "space_timetables",
-    "calendars",
-    "calendar_events",
-    "calendar_rsvps",
-    "pages",
-    "page_edit_history",
-    "stickies",
-    "shopping_list_items",
-    "shopping_stores",
-    "preferences",
-    "household_theme",
-    "household_zones",
+    "moments",
+    "moment_hashtags",
+    "moment_reactions",
+    "moment_reaction_removals",
+    "moment_saves",
+    # Spaces and their content.
+    "spaces",
+    "space_members",
+    "space_remote_members",
+    "space_aliases",
+    "space_bans",
+    "space_instance_bans",
+    "space_covers",
+    "space_icons",
+    "space_member_profile_pictures",
+    "space_author_profiles",
     "space_themes",
     "space_links",
-    "post_drafts",
-    "notifications",
+    "space_notif_prefs",
+    "pinned_sidebar_spaces",
+    "hidden_public_spaces",
+    "space_posts",
+    "space_post_comments",
+    "space_polls",
+    "space_poll_options",
+    "space_poll_votes",
+    "space_schedule_poll_meta",
+    "space_schedule_slots",
+    "space_schedule_responses",
+    "space_moderation_queue",
+    "space_calendar_events",
+    "space_calendar_rsvps",
+    "space_calendar_rsvp_reminders",
+    "space_task_lists",
+    "space_tasks",
+    "space_pages",
+    "space_page_snapshots",
+    "space_timetables",
+    "space_zones",
+    "stickies",
     "bazaar_listings",
     "bazaar_bids",
+    "bazaar_offers",
     # A listing's questions and answers (v_75) — after its listing (FK).
     "bazaar_listing_faq",
+    "saved_bazaar_listings",
+    # Conversations after bazaar listings (``conversations.bazaar_listing_id``).
+    "conversations",
+    "conversation_members",
+    "conversation_remote_members",
+    "conversation_messages",
+    "message_reactions",
+    "call_sessions",
+    # Household planning.
+    "task_lists",
+    "tasks",
+    "task_comments",
+    "task_attachments",
+    "timetables",
+    "calendars",
+    "calendar_events",
+    "calendar_event_rsvps",
+    "pages",
+    "page_edit_history",
+    "shopping_stores",
+    "shopping_list_items",
+    "gallery_albums",
+    "gallery_items",
+    "gallery_album_audience",
+    "gallery_favourites",
+    "post_drafts",
+    "notifications",
 )
 
 #: Tables whose names appear in the export but must NEVER appear on the
@@ -110,10 +181,87 @@ NEVER_EXPORT: frozenset[str] = frozenset(
         "remote_instances",  # contains KEK-wrapped session keys
         "api_tokens",  # token hashes — useless out of context but still secret
         "platform_tokens",
+        "platform_users",  # password hashes
+        "password_reset_tokens",
         "push_subscriptions",
+        "space_bots",  # bot token hashes
+        "space_calendar_feed_tokens",  # the token IS the .ics feed auth
+        "space_invite_tokens",  # bearer invite tokens
+        "highlight_public_tokens",
     }
 )
 
+#: Tables a backup leaves out on purpose — no secret, but nothing a restore
+#: should bring back: transport and sync state the household rebuilds after
+#: reconnecting, caches of other households' data, in-flight work, logs, and
+#: the instance's own bookkeeping.
+SKIPPED_TABLES: frozenset[str] = frozenset(
+    {
+        # Federation transport, routing and sync state.
+        "federation_outbox",
+        "federation_outbox_payloads",
+        "federation_replay_cache",
+        "dm_relay_seen",
+        "dm_media_outbox",
+        "space_media_outbox",
+        "space_item_outbox",
+        "space_media_refs",
+        "space_instances",
+        "space_sync_pages",
+        "conversation_relay_paths",
+        "conversation_delivery_state",
+        "conversation_message_gaps",
+        "conversation_sender_sequences",
+        "pairing_relay",
+        "network_discovery",
+        "peer_gfs_routes",
+        "peer_space_directory",
+        "gfs_connections",
+        "gfs_channel_withdrawals",
+        "gfs_space_publications",
+        "gfs_withdrawn_listings",
+        "moment_public_follows",
+        "moment_public_registrations",
+        "public_space_cache",
+        "public_space_join_pins",
+        # Live or other households' state.
+        "presence",
+        "remote_presence",
+        "space_remote_member_locations",
+        # In-flight requests, sessions and jobs.
+        "pending_federated_rsvps",
+        "space_join_requests",
+        "space_invitations",
+        "space_admin_proposals",
+        "space_admin_proposal_votes",
+        "local_area_attempts",
+        "app_engine_state",
+        "app_group_held",
+        "app_group_sessions",
+        "app_pending_sessions",
+        "media_transcode_jobs",
+        "task_deadline_notifications",
+        # Logs and telemetry.
+        "auth_audit_log",
+        "call_quality_samples",
+        # The instance's own bookkeeping, and the full-text index (derived;
+        # the gallery's triggers refill their part on restore, and a
+        # restored copy would duplicate it) with its FTS5 shadow tables.
+        "instance_config",
+        "sync_seq_counter",  # restored rows take fresh sync_seq numbers
+        "schema_version",
+        "search_index",
+        "search_index_config",
+        "search_index_content",
+        "search_index_data",
+        "search_index_docsize",
+        "search_index_idx",
+    }
+)
+
+#: A ``bytes`` (BLOB) value in a table dump is written as this one-key
+#: object — JSON has no bytes type — and turned back into bytes on restore.
+_BYTES_KEY = "$b64"
 
 #: instance_config key recording when a backup was last restored (v_44).
 BACKUP_RESTORED_AT_KEY = "backup.restored_at"
@@ -230,7 +378,7 @@ class BackupService:
                 continue
             rows = await self._dump_table(table)
             table_payloads.append(
-                (table, orjson.dumps(rows)),
+                (table, orjson.dumps(rows, default=_encode_bytes)),
             )
         return manifest_payload, table_payloads
 
@@ -265,11 +413,10 @@ class BackupService:
             self._tar_add_media(tar)
 
     async def _dump_table(self, table: str) -> list[dict]:
-        try:
-            rows = await self._db.fetchall(f"SELECT * FROM {table}")
-        except Exception as exc:  # pragma: no cover
-            log.warning("backup: skipping %s due to %s", table, exc, exc_info=True)
-            return []
+        # No try/except: a table that can't be read fails the backup loudly
+        # instead of shipping an archive without it (a schema-guard test
+        # keeps every listed table real).
+        rows = await self._db.fetchall(f"SELECT * FROM {table}")
         return [dict(r) for r in rows]
 
     def _tar_add_media(self, tar: tarfile.TarFile) -> None:
@@ -308,8 +455,10 @@ class BackupService:
 
         # Async phase: replay each table's rows through the DB writer
         # queue so they get the normal aiosqlite WAL coalescing.
-        for table, payload in table_payloads:
-            rows = orjson.loads(payload)
+        # Parents first, whatever order the archive lists its members in.
+        order = {t: i for i, t in enumerate(EXPORTABLE_TABLES)}
+        for table, payload in sorted(table_payloads, key=lambda tp: order[tp[0]]):
+            rows = [_decode_bytes(r) for r in orjson.loads(payload)]
             await self._import_table(table, rows)
 
         # Sync, I/O-bound phase: write the media files onto disk.
@@ -396,6 +545,9 @@ class BackupService:
         if not rows:
             return
         cols = list(rows[0].keys())
+        # A ``SET NULL`` reference to a table no restore brings back (a
+        # space post's bot) is cleared, so the row itself isn't lost.
+        cleared = await self._dangling_set_null_columns(table)
         placeholders = ", ".join("?" for _ in cols)
         col_list = ", ".join(cols)
         sql = f"INSERT OR IGNORE INTO {table}({col_list}) VALUES({placeholders})"
@@ -423,6 +575,8 @@ class BackupService:
                     **row,
                     "picture_hash": clean_picture_hash(row.get("picture_hash")),
                 }
+            if cleared:
+                row = {**row, **dict.fromkeys(cleared)}
             params = tuple(row.get(c) for c in cols)
             try:
                 await self._db.enqueue(sql, params)
@@ -430,3 +584,31 @@ class BackupService:
                 log.warning(
                     "backup: row import failed for %s: %s", table, exc, exc_info=True
                 )
+
+    async def _dangling_set_null_columns(self, table: str) -> tuple[str, ...]:
+        """Columns of *table* that reference, ``ON DELETE SET NULL``, a table
+        neither the backup nor the Recovery Kit restores."""
+        restored = set(EXPORTABLE_TABLES) | set(TRUST_TABLES)
+        fks = await self._db.fetchall(f"PRAGMA foreign_key_list({table})")
+        return tuple(
+            fk["from"]
+            for fk in fks
+            if fk["table"] not in restored and fk["on_delete"] == "SET NULL"
+        )
+
+
+def _encode_bytes(value: object) -> dict[str, str]:
+    """orjson ``default``: a BLOB cell becomes ``{"$b64": "..."}``."""
+    if isinstance(value, bytes | bytearray | memoryview):
+        return {_BYTES_KEY: base64.b64encode(bytes(value)).decode("ascii")}
+    raise TypeError(f"unserialisable {type(value).__name__}")
+
+
+def _decode_bytes(row: dict) -> dict:
+    """Turn every ``{"$b64": "..."}`` cell of a restored row back into bytes."""
+    return {
+        k: base64.b64decode(v[_BYTES_KEY])
+        if isinstance(v, dict) and set(v) == {_BYTES_KEY}
+        else v
+        for k, v in row.items()
+    }

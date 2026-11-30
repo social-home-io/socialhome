@@ -1018,6 +1018,25 @@ marker so it fires exactly once) so peers re-point at the possibly-new inbox
 URL; the §4.4 sync below then re-pulls content over the re-established
 transport.
 
+**What the data backup and the data export hold.** Every table of the
+schema is in exactly one of three lists of `services/backup_service.py`:
+`EXPORTABLE_TABLES` (backed up, in restore order — parents first),
+`NEVER_EXPORT` (secrets: keys, token hashes, password hashes, bearer invite
+and feed tokens) or `SKIPPED_TABLES` (transport / sync state, caches of other
+households, in-flight work, logs, the full-text index and the instance's own
+bookkeeping). A schema test holds the three to the migrated schema, so a
+renamed or new table can't silently drop out of the backup (until 2026-11
+`feed_comments` and `calendar_rsvps` named no table, so no backup held a feed
+comment or an RSVP). Restore inserts with foreign keys on: a parent of the
+Recovery Kit's trust layer (`remote_instances`) is there when the Kit was
+restored first, and a `SET NULL` reference to a table no restore brings back
+(a space post's bot) is cleared instead of losing the row. BLOB cells (profile
+pictures, space covers) travel as `{"$b64": …}`. The per-person export
+(`services/data_export_service.py`) works the same way: `EXPORTABLE_QUERIES`
+picks the subject's own rows only, and every table with a person column is in
+it or in `NOT_IN_USER_EXPORT` with its reason; a query the schema can't run
+fails the export instead of leaving a table out.
+
 ### Replay cache
 
 Every accepted envelope's `msg_id` lands in `federation_replay_cache`

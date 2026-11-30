@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 import tarfile
 
 import pytest
@@ -13,13 +14,17 @@ from socialhome.crypto import (
     generate_identity_keypair,
 )
 from socialhome.db.database import AsyncDatabase
+from socialhome.db.migrations import run_migrations
+from socialhome.security import SENSITIVE_FIELDS
 from socialhome.services.backup_service import (
     EXPORTABLE_TABLES,
     NEVER_EXPORT,
+    SKIPPED_TABLES,
     BackupError,
     BackupRestoreNotEmpty,
     BackupService,
 )
+from socialhome.services.recovery_kit_service import TRUST_TABLES
 
 
 @pytest.fixture
@@ -412,3 +417,184 @@ async def test_restore_of_a_backup_naming_contact_requests_still_works(tmp_dir):
     )
     assert gone is None
     await db.shutdown()
+
+
+# ─── Schema guards: the lists can't drift from the schema ────────────────
+
+
+@pytest.fixture(scope="module")
+def schema():
+    conn = sqlite3.connect(":memory:")
+    run_migrations(conn)
+    yield conn
+    conn.close()
+
+
+def _schema_tables(conn: sqlite3.Connection) -> set[str]:
+    return {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master"
+            " WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+
+
+def test_every_listed_table_exists_in_the_schema(schema):
+    """A listed name the schema doesn't have (``feed_comments``,
+    ``calendar_rsvps``) dumped nothing — every feed comment and every RSVP
+    was missing from every backup."""
+    tables = _schema_tables(schema)
+    listed = set(EXPORTABLE_TABLES) | NEVER_EXPORT | SKIPPED_TABLES
+    assert listed - tables == set()
+
+
+def test_every_schema_table_is_backed_up_or_left_out_on_purpose(schema):
+    """A new table goes in ``EXPORTABLE_TABLES``, ``NEVER_EXPORT`` or
+    ``SKIPPED_TABLES`` — never left out of the backup by accident."""
+    tables = _schema_tables(schema)
+    listed = set(EXPORTABLE_TABLES) | NEVER_EXPORT | SKIPPED_TABLES
+    assert tables - listed == set()
+
+
+def test_the_three_lists_do_not_overlap():
+    exp = set(EXPORTABLE_TABLES)
+    assert exp & NEVER_EXPORT == set()
+    assert exp & SKIPPED_TABLES == set()
+    assert NEVER_EXPORT & SKIPPED_TABLES == set()
+    assert len(EXPORTABLE_TABLES) == len(exp)
+
+
+def test_backed_up_tables_carry_no_secret_columns(schema):
+    """No crypto / auth column of ``SENSITIVE_FIELDS`` (nor a bearer
+    ``token``) enters a backup. A person's own e-mail, phone, birthday and
+    child-protection flags are household data a restore needs, and stay.
+    ``spaces.identity_private_key`` is the KEK-wrapped seed of an owned space
+    — useless without the KEK, which never leaves the data directory."""
+    conn = schema
+    personal = {
+        "email",
+        "phone",
+        "date_of_birth",
+        "declared_age",
+        "is_minor",
+        "child_protection_enabled",
+    }
+    secret = (SENSITIVE_FIELDS - personal) | {"token", "token_hash"}
+    found = {
+        (t, r[1])
+        for t in EXPORTABLE_TABLES
+        for r in conn.execute(f"PRAGMA table_info({t})")
+        if r[1] in secret
+    }
+    assert found - {("spaces", "identity_private_key")} == set()
+
+
+def test_restore_order_puts_every_parent_first(schema):
+    """Restore inserts in ``EXPORTABLE_TABLES`` order with foreign keys on.
+    Each parent comes first (or is restored by the Recovery Kit before the
+    backup), or the reference is a ``SET NULL`` one the restore clears."""
+    conn = schema
+    pos = {t: i for i, t in enumerate(EXPORTABLE_TABLES)}
+    bad = []
+    for t in EXPORTABLE_TABLES:
+        for fk in conn.execute(f"PRAGMA foreign_key_list({t})"):
+            target, on_delete = fk[2], fk[6]
+            if target == t or target in TRUST_TABLES:
+                continue
+            if target in pos and pos[target] < pos[t]:
+                continue
+            if target not in pos and on_delete == "SET NULL":
+                continue
+            bad.append((t, fk[3], target))
+    assert bad == []
+
+
+async def test_restore_brings_back_rsvps_comments_and_space_events(tmp_dir):
+    """Every RSVP table, feed comments and space events come back, and a
+    reference to a table the backup leaves out (a space bot) is cleared
+    instead of losing the row."""
+    src = AsyncDatabase(tmp_dir / "src.db", batch_timeout_ms=10)
+    await src.startup()
+    seed = [
+        (
+            "INSERT INTO users(username, user_id, display_name)"
+            " VALUES('alice', 'a', 'Alice')"
+        ),
+        (
+            "INSERT INTO user_profile_pictures(user_id, bytes_webp, hash, width,"
+            " height) VALUES('a', X'52494646', 'h1', 1, 1)"
+        ),
+        (
+            "INSERT INTO feed_posts(id, author, type, content)"
+            " VALUES('p1', 'a', 'text', 'hi')"
+        ),
+        (
+            "INSERT INTO post_comments(id, post_id, author, type, content)"
+            " VALUES('c1', 'p1', 'a', 'text', 'nice')"
+        ),
+        (
+            "INSERT INTO calendars(id, name, owner_username)"
+            " VALUES('cal1', 'Home', 'alice')"
+        ),
+        (
+            "INSERT INTO calendar_events(id, calendar_id, summary, start_dt,"
+            " end_dt, created_by) VALUES('e1', 'cal1', 'Dinner',"
+            " '2026-12-01T18:00:00+00:00', '2026-12-01T19:00:00+00:00', 'a')"
+        ),
+        (
+            "INSERT INTO calendar_event_rsvps(event_id, user_id, occurrence_at,"
+            " status) VALUES('e1', 'a', '2026-12-01T18:00:00+00:00', 'accepted')"
+        ),
+        (
+            "INSERT INTO spaces(id, name, owner_instance_id, owner_username,"
+            " identity_public_key) VALUES('s1', 'Club', 'iid', 'alice', 'pk')"
+        ),
+        "INSERT INTO space_members(space_id, user_id, role) VALUES('s1', 'a', 'owner')",
+        (
+            "INSERT INTO space_bots(bot_id, space_id, scope, slug, name,"
+            " icon, created_by, token_hash) VALUES('b1', 's1', 'space', 'bot', 'Bot', 'x',"
+            " 'a', 'th')"
+        ),
+        (
+            "INSERT INTO space_posts(id, space_id, author, bot_id, type, content)"
+            " VALUES('sp1', 's1', 'a', 'b1', 'text', 'from a bot')"
+        ),
+        (
+            "INSERT INTO space_calendar_events(id, space_id, summary, start_dt,"
+            " end_dt, created_by) VALUES('se1', 's1', 'Match',"
+            " '2026-12-02T18:00:00+00:00', '2026-12-02T19:00:00+00:00', 'a')"
+        ),
+        (
+            "INSERT INTO space_calendar_rsvps(event_id, user_id, occurrence_at,"
+            " status) VALUES('se1', 'a', '2026-12-02T18:00:00+00:00', 'going')"
+        ),
+        (
+            "INSERT INTO space_calendar_rsvp_reminders(event_id, user_id,"
+            " occurrence_at, minutes_before, fire_at) VALUES('se1', 'a',"
+            " '2026-12-02T18:00:00+00:00', 30, '2026-12-02T17:30:00+00:00')"
+        ),
+    ]
+    for sql in seed:
+        await src.enqueue(sql)
+    blob = await BackupService(src, tmp_dir / "m-src").export_to_bytes()
+    await src.shutdown()
+
+    tgt = AsyncDatabase(tmp_dir / "tgt.db", batch_timeout_ms=10)
+    await tgt.startup()
+    await BackupService(tgt, tmp_dir / "m-tgt").restore_from_bytes(blob)
+    for table in (
+        "post_comments",
+        "calendar_event_rsvps",
+        "space_calendar_events",
+        "space_calendar_rsvps",
+        "space_calendar_rsvp_reminders",
+    ):
+        row = await tgt.fetchone(f"SELECT COUNT(*) AS n FROM {table}")
+        assert row["n"] == 1, table
+    pic = await tgt.fetchone("SELECT bytes_webp FROM user_profile_pictures")
+    assert bytes(pic["bytes_webp"]) == b"RIFF"
+    post = await tgt.fetchone("SELECT bot_id, content FROM space_posts")
+    assert post["content"] == "from a bot" and post["bot_id"] is None
+    assert await tgt.fetchone("SELECT 1 FROM space_bots") is None
+    await tgt.shutdown()
