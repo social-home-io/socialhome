@@ -42,6 +42,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from ..domain.content_row_id import content_row_id
 from ..domain.events import (
     PageConflictEmitted,
     PageCreated,
@@ -1327,7 +1328,7 @@ class PageConflictService(BusPublisherMixin):
         if "base_seq" not in payload or "sequenced" in payload:
             return
         proposal = proposal_from_wire(payload)
-        page_id = str(payload.get("id") or payload.get("page_id") or "")
+        page_id = content_row_id(event.event_type, payload)
         if proposal is None or not page_id:
             return
         await self.refuse(

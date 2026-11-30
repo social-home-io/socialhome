@@ -7,7 +7,7 @@ fallback. Each test calls the handler directly with a mock repo stack.
 
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -20,6 +20,7 @@ from socialhome.domain.events import (
     SpaceMemberProfileUpdated,
     UserStatusChanged,
 )
+from socialhome.domain.federation import FederationEventType
 from socialhome.domain.post import Comment, CommentType, Post, PostType
 from socialhome.domain.space import SpaceFeatures, SpaceMember
 from socialhome.services.federation_inbound_service import FederationInboundService
@@ -206,12 +207,16 @@ async def test_space_post_created_missing_author_noops(svc):
 
 
 async def test_space_post_updated_missing_id(svc):
-    await svc.svc._on_space_post_updated(_evt("SPACE_POST_UPDATED", {}))
+    await svc.svc._on_space_post_updated(
+        _evt(FederationEventType.SPACE_POST_UPDATED, {})
+    )
     svc.sp_post.edit.assert_not_awaited()
 
 
 async def test_space_post_deleted_missing_id(svc):
-    await svc.svc._on_space_post_deleted(_evt("SPACE_POST_DELETED", {}))
+    await svc.svc._on_space_post_deleted(
+        _evt(FederationEventType.SPACE_POST_DELETED, {})
+    )
     svc.sp_post.soft_delete.assert_not_awaited()
 
 
@@ -222,7 +227,7 @@ async def test_space_post_deleted_happy_path(svc):
     )
     await svc.svc._on_space_post_deleted(
         _evt(
-            "SPACE_POST_DELETED",
+            FederationEventType.SPACE_POST_DELETED,
             {"post_id": "p", "moderated_by": "admin"},
             space_id="sp",
         ),
@@ -230,8 +235,88 @@ async def test_space_post_deleted_happy_path(svc):
     svc.sp_post.soft_delete.assert_awaited_once()
 
 
+async def test_a_post_delete_naming_two_rows_deletes_neither(svc):
+    """``content_row_id``: the delete read ``post_id`` first and the edit
+    ``id`` first, so ``{id: A, post_id: B}`` edited A but deleted B."""
+    svc.sp_repo.get.return_value = SimpleNamespace(
+        owner_instance_id="host", features=SpaceFeatures()
+    )
+    for payload in ({"id": "p-A", "post_id": "p-B"}, {"post_id": 7}):
+        await svc.svc._on_space_post_deleted(
+            _evt(FederationEventType.SPACE_POST_DELETED, payload, space_id="sp"),
+        )
+        await svc.svc._on_space_post_updated(
+            _evt(
+                FederationEventType.SPACE_POST_UPDATED,
+                {**payload, "content": "x"},
+                space_id="sp",
+            ),
+        )
+    svc.sp_post.soft_delete.assert_not_awaited()
+    svc.sp_post.edit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("first", "alias"),
+    [("c-A", "c-B"), (7, "c")],
+)
+async def test_a_comment_naming_two_rows_writes_neither(svc, first, alias):
+    """Created read ``comment_id`` first, updated ``id`` first. The held
+    comment is there (an edit / delete of it would pass), so only the row
+    id decides — and the honest shape still goes through."""
+    held = Comment(
+        id="c",
+        post_id="p",
+        author="u",
+        type=CommentType.TEXT,
+        created_at=datetime.now(UTC),
+        content="hi",
+    )
+    svc.sp_repo.get.return_value = SimpleNamespace(
+        owner_instance_id="host", features=SpaceFeatures()
+    )
+    body = {"post_id": "p", "content": "x", "author": "u"}
+
+    async def _run(ids: dict) -> None:
+        svc.sp_post.get_comment.return_value = None
+        await svc.svc._on_space_comment_added(
+            _evt(
+                FederationEventType.SPACE_COMMENT_CREATED,
+                {**body, **ids},
+                space_id="sp",
+            )
+        )
+        svc.sp_post.get_comment.return_value = held
+        await svc.svc._on_space_comment_updated(
+            _evt(
+                FederationEventType.SPACE_COMMENT_UPDATED,
+                {**body, **ids},
+                space_id="sp",
+            )
+        )
+        await svc.svc._on_space_comment_deleted(
+            _evt(
+                FederationEventType.SPACE_COMMENT_DELETED,
+                {**body, **ids},
+                space_id="sp",
+            )
+        )
+
+    await _run({"id": first, "comment_id": alias})
+    svc.sp_post.add_comment.assert_not_awaited()
+    svc.sp_post.edit_comment.assert_not_awaited()
+    svc.sp_post.soft_delete_comment.assert_not_awaited()
+    # The honest shape: both keys name the one comment.
+    await _run({"id": "c", "comment_id": "c"})
+    svc.sp_post.add_comment.assert_awaited_once()
+    svc.sp_post.edit_comment.assert_awaited_once()
+    svc.sp_post.soft_delete_comment.assert_awaited_once()
+
+
 async def test_space_comment_added_missing_fields(svc):
-    await svc.svc._on_space_comment_added(_evt("SPACE_COMMENT_CREATED", {}))
+    await svc.svc._on_space_comment_added(
+        _evt(FederationEventType.SPACE_COMMENT_CREATED, {})
+    )
     svc.sp_post.add_comment.assert_not_awaited()
 
 
@@ -239,7 +324,7 @@ async def test_space_comment_added_bad_type_falls_back(svc):
     svc.sp_post.get_comment.return_value = None  # not held yet
     await svc.svc._on_space_comment_added(
         _evt(
-            "SPACE_COMMENT_CREATED",
+            FederationEventType.SPACE_COMMENT_CREATED,
             {
                 "post_id": "p",
                 "comment_id": "c",
@@ -254,7 +339,9 @@ async def test_space_comment_added_bad_type_falls_back(svc):
 
 
 async def test_space_comment_updated_missing_fields(svc):
-    await svc.svc._on_space_comment_updated(_evt("SPACE_COMMENT_UPDATED", {}))
+    await svc.svc._on_space_comment_updated(
+        _evt(FederationEventType.SPACE_COMMENT_UPDATED, {})
+    )
     svc.sp_post.edit_comment.assert_not_awaited()
 
 
@@ -272,7 +359,7 @@ async def test_space_comment_updated_happy_path(svc):
     svc.sp_post.get_comment.return_value = fake_comment
     await svc.svc._on_space_comment_updated(
         _evt(
-            "SPACE_COMMENT_UPDATED",
+            FederationEventType.SPACE_COMMENT_UPDATED,
             {"comment_id": "c", "content": "new"},
             space_id="sp",
         ),
@@ -287,7 +374,7 @@ async def test_space_comment_updated_missing_refreshed_noops(svc):
     svc.sp_post.get_comment.return_value = None
     await svc.svc._on_space_comment_updated(
         _evt(
-            "SPACE_COMMENT_UPDATED",
+            FederationEventType.SPACE_COMMENT_UPDATED,
             {"comment_id": "c", "content": "x"},
         ),
     )
@@ -295,14 +382,16 @@ async def test_space_comment_updated_missing_refreshed_noops(svc):
 
 
 async def test_space_comment_deleted_missing_fields(svc):
-    await svc.svc._on_space_comment_deleted(_evt("SPACE_COMMENT_DELETED", {}))
+    await svc.svc._on_space_comment_deleted(
+        _evt(FederationEventType.SPACE_COMMENT_DELETED, {})
+    )
     svc.sp_post.soft_delete_comment.assert_not_awaited()
 
 
 async def test_space_comment_deleted_happy_path(svc):
     await svc.svc._on_space_comment_deleted(
         _evt(
-            "SPACE_COMMENT_DELETED",
+            FederationEventType.SPACE_COMMENT_DELETED,
             {"post_id": "p", "comment_id": "c"},
             space_id="sp",
         ),

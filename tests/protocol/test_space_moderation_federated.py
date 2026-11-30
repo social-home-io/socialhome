@@ -59,6 +59,7 @@ from socialhome.app_keys import (
 )
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
+from socialhome.domain.content_row_id import ROW_ID_KEYS, content_row_id
 from socialhome.domain.federation import (
     DeliveryResult,
     FederationEvent,
@@ -2792,3 +2793,76 @@ async def test_an_items_files_go_only_where_the_item_goes(
     )
     wanted = [h.iid, c.iid] if gets_files else [h.iid]
     assert sorted(r["target_instance_id"] for r in rows) == sorted(wanted)
+
+
+# ── One row id: a release of item X never writes row Y ────────────────
+
+
+@pytest.mark.parametrize("feature", ["posts", "pages", "stickies", "calendar"])
+async def test_a_release_of_item_x_that_writes_row_y_lands_nowhere(mesh, feature):
+    """The host releases anna's item X, but its event names row Y under one
+    of the keys a handler reads the row from (a calendar handler wrote ``id``
+    while the release check read ``event_id``). The release check and every
+    handler read the row through ``content_row_id``: an event naming two
+    rows is no release and writes nothing — on anna's own household (which
+    holds the item) and on a plain member household (which trusts the host)
+    alike. The genuine release still lands."""
+    a, h, c, d = mesh["A"], mesh["H"], mesh["C"], mesh["D"]
+    start = datetime.now(UTC) + timedelta(days=2)
+    path, body, table = {
+        "posts": (
+            f"/api/spaces/{SID}/posts",
+            {"type": "text", "content": "Hello club"},
+            "space_posts",
+        ),
+        "pages": (
+            f"/api/spaces/{SID}/pages",
+            {"title": "Rules", "content": "Be kind"},
+            "space_pages",
+        ),
+        "stickies": (
+            f"/api/spaces/{SID}/stickies",
+            {"content": "Bring cake", "color": "#FFF9B1"},
+            "stickies",
+        ),
+        "calendar": (
+            f"/api/spaces/{SID}/calendar/events",
+            {
+                "summary": "Picnic",
+                "start": start.isoformat(),
+                "end": (start + timedelta(hours=1)).isoformat(),
+            },
+            "space_calendar_events",
+        ),
+    }[feature]
+    r = await a.tc.post(path, json=body, headers=a.headers)
+    assert r.status == 202, await r.text()
+    item_id = (await r.json())["item_id"]
+    await _pump(mesh)
+    await _approve(c, item_id)
+    await _pump(mesh, only={FET.SPACE_MODERATION_DECIDED}, once=True)
+    (released,) = [
+        (et, p)
+        for to, et, p in h.sent
+        if to == a.iid and et in ROW_ID_KEYS and "moderation" in p
+    ]
+    event_type, genuine = released
+    target = content_row_id(event_type, genuine)
+    assert target
+    keys = ROW_ID_KEYS[event_type]
+    assert len(keys) == 2, keys
+    for house in (a, d):
+        for key in keys:
+            # The other key keeps naming X (filled in when the sender left
+            # it out): the event names two rows.
+            other = next(k for k in keys if k != key)
+            forged = {**genuine, other: target, key: "row-Y"}
+            await _receive(house, _event(h, event_type, forged, house))
+            forged = {**genuine, other: target, key: 7}
+            await _receive(house, _event(h, event_type, forged, house))
+        rows = await house.db.fetchall(f"SELECT id FROM {table}", ())
+        assert rows == [], (feature, house.name, [x["id"] for x in rows])
+    await _pump(mesh)
+    for house in (a, h, c, d):
+        rows = await house.db.fetchall(f"SELECT id FROM {table}", ())
+        assert [x["id"] for x in rows] == [target], (feature, house.name)

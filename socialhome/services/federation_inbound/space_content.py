@@ -56,6 +56,7 @@ from ...domain.calendar import (
     coerce_capacity,
     material_changes,
 )
+from ...domain.content_row_id import content_row_id
 from ...domain.events import (
     BazaarBidPlaced,
     BazaarBidWithdrawn,
@@ -581,7 +582,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        task_id = str(p.get("id") or p.get("task_id") or "")
+        task_id = content_row_id(event.event_type, p)
         # Collaborative, like the local rule (``SpaceTaskService`` lets any
         # space member update, archive or delete any task): an edit needs a
         # writer household, and the upsert keeps the row's own
@@ -693,7 +694,7 @@ class SpaceContentInboundHandlers:
         space_id = resolve_space_id(event)
         if not space_id:
             return
-        task_id = str(event.payload.get("id") or event.payload.get("task_id") or "")
+        task_id = content_row_id(event.event_type, event.payload)
         if not task_id:
             return
         existing = await self._task_repo.get(task_id)
@@ -892,7 +893,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        list_id = str(p.get("id") or p.get("list_id") or "")
+        list_id = content_row_id(event.event_type, p)
         if not list_id:
             return
         held = await self._task_repo.get_list(list_id)
@@ -956,7 +957,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        page_id = str(p.get("id") or p.get("page_id") or "")
+        page_id = content_row_id(event.event_type, p)
         title = str(p.get("title") or "")
         if (
             not page_id
@@ -1424,7 +1425,7 @@ class SpaceContentInboundHandlers:
         space_id = resolve_space_id(event)
         if not space_id:
             return
-        page_id = str(event.payload.get("id") or event.payload.get("page_id") or "")
+        page_id = content_row_id(event.event_type, event.payload)
         if not page_id:
             return
         engine = self._page_conflicts
@@ -1525,7 +1526,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        sticky_id = str(p.get("id") or p.get("sticky_id") or "")
+        sticky_id = content_row_id(event.event_type, p)
         author = str(p.get("author") or p.get("created_by") or "")
         # Display fields go through the shared sticky rules: a peer's
         # ``color`` is rendered as CSS, so a non-hex value (``url(...)``
@@ -1613,7 +1614,7 @@ class SpaceContentInboundHandlers:
         space_id = resolve_space_id(event)
         if not space_id:
             return
-        sticky_id = str(event.payload.get("id") or event.payload.get("sticky_id") or "")
+        sticky_id = content_row_id(event.event_type, event.payload)
         if not sticky_id:
             return
         existing = await self._sticky_repo.get(sticky_id)
@@ -1651,7 +1652,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        event_id = str(p.get("id") or p.get("event_id") or "")
+        event_id = content_row_id(event.event_type, p)
         calendar_id = str(p.get("calendar_id") or "")
         summary = str(p.get("summary") or p.get("title") or "")
         created_by = str(p.get("created_by") or "")
@@ -1815,7 +1816,7 @@ class SpaceContentInboundHandlers:
         space_id = resolve_space_id(event)
         if not space_id:
             return
-        event_id = str(event.payload.get("id") or event.payload.get("event_id") or "")
+        event_id = content_row_id(event.event_type, event.payload)
         if not event_id:
             return
         existing = await self._calendar_repo.get_event(event_id)
@@ -2054,7 +2055,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        post_id = str(p.get("post_id") or "")
+        post_id = content_row_id(event.event_type, p)
         question = str(p.get("question") or "").strip()
         # Option ids are bound to the post: no other poll can hold them.
         options = poll_options_from_wire(p.get("options"), post_id=post_id)
@@ -2272,7 +2273,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        post_id = str(p.get("post_id") or "")
+        post_id = content_row_id(event.event_type, p)
         title = str(p.get("title") or "")
         slots_raw = p.get("slots") or []
         if not post_id or not title or not slots_raw:
@@ -2426,7 +2427,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        album_id = str(p.get("id") or "")
+        album_id = content_row_id(event.event_type, p)
         owner = str(p.get("owner_user_id") or "")
         name = str(p.get("name") or "").strip()
         if not album_id or not owner or not name or owner == SYSTEM_AUTHOR:
@@ -2576,7 +2577,7 @@ class SpaceContentInboundHandlers:
             return
         space_id = resolve_space_id(event)
         p = event.payload
-        album_id = str(p.get("id") or "")
+        album_id = content_row_id(event.event_type, p)
         if not space_id or not album_id:
             return
         if not await self._gallery_album_mutable(event, space_id, album_id):
@@ -2668,7 +2669,7 @@ class SpaceContentInboundHandlers:
         if self._gallery_repo is None:
             return
         space_id = resolve_space_id(event)
-        album_id = str(event.payload.get("id") or "")
+        album_id = content_row_id(event.event_type, event.payload)
         if not space_id or not album_id:
             return
         if await self._gallery_repo.get_album(
@@ -2719,7 +2720,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        item_id = str(p.get("id") or p.get("item_id") or "")
+        item_id = content_row_id(event.event_type, p)
         album_id = str(p.get("album_id") or "")
         uploaded_by = str(p.get("uploaded_by") or p.get("uploader") or "")
         item_type = str(p.get("item_type") or "photo")
@@ -2823,7 +2824,7 @@ class SpaceContentInboundHandlers:
             return
         space_id = resolve_space_id(event)
         p = event.payload
-        item_id = str(p.get("id") or "")
+        item_id = content_row_id(event.event_type, p)
         if not space_id or not item_id:
             return
         item = await self._gallery_repo.get_item(item_id)
@@ -2912,7 +2913,7 @@ class SpaceContentInboundHandlers:
         space_id = resolve_space_id(event)
         if not space_id:
             return
-        item_id = str(event.payload.get("id") or event.payload.get("item_id") or "")
+        item_id = content_row_id(event.event_type, event.payload)
         if not item_id:
             return
         item = await self._gallery_repo.get_item(item_id)
@@ -3381,7 +3382,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        post_id = str(p.get("post_id") or "")
+        post_id = content_row_id(event.event_type, p)
         seller_user_id = str(p.get("seller_user_id") or "")
         mode_raw = str(p.get("mode") or "")
         status_raw = str(p.get("status") or "active")
@@ -3500,7 +3501,7 @@ class SpaceContentInboundHandlers:
         if not space_id:
             return
         p = event.payload
-        post_id = str(p.get("post_id") or "")
+        post_id = content_row_id(event.event_type, p)
         status_raw = str(p.get("status") or "")
         if not post_id or not status_raw:
             log.debug("BAZAAR_LISTING_UPDATED missing required field: %s", p)

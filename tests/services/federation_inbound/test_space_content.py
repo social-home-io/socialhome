@@ -6188,27 +6188,41 @@ async def test_a_status_change_on_a_settled_listing_is_debug_not_warning(full, c
 
 
 @pytest.mark.parametrize(
-    ("handler", "payload"),
+    ("handler", "event_type", "payload"),
     [
-        ("_on_task_deleted", {"id": "gone"}),
-        ("_on_page_deleted", {"id": "gone"}),
-        ("_on_sticky_deleted", {"id": "gone"}),
-        ("_on_calendar_deleted", {"id": "gone"}),
-        ("_on_gallery_item_deleted", {"id": "gone"}),
-        ("_on_bazaar_listing_updated", {"post_id": "gone", "status": "expired"}),
-        ("_on_poll_closed", {"post_id": "gone"}),
+        ("_on_task_deleted", FederationEventType.SPACE_TASK_DELETED, {"id": "gone"}),
+        ("_on_page_deleted", FederationEventType.SPACE_PAGE_DELETED, {"id": "gone"}),
+        (
+            "_on_sticky_deleted",
+            FederationEventType.SPACE_STICKY_DELETED,
+            {"id": "gone"},
+        ),
+        (
+            "_on_calendar_deleted",
+            FederationEventType.SPACE_CALENDAR_EVENT_DELETED,
+            {"id": "gone"},
+        ),
+        (
+            "_on_gallery_item_deleted",
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gone"},
+        ),
+        (
+            "_on_bazaar_listing_updated",
+            FederationEventType.BAZAAR_LISTING_UPDATED,
+            {"post_id": "gone", "status": "expired"},
+        ),
+        ("_on_poll_closed", FederationEventType.SPACE_POLL_CLOSED, {"post_id": "gone"}),
     ],
 )
 async def test_a_replayed_delete_of_a_row_not_here_is_debug_only(
-    full, caplog, handler, payload
+    full, caplog, handler, event_type, payload
 ):
     h, repos = full
     repos["post"].missing.add("gone")
     repos["bazaar"].no_listing = True
     with caplog.at_level("DEBUG"):
-        await getattr(h, handler)(
-            _event(FederationEventType.SPACE_POST_DELETED, payload, space_id="sp-1")
-        )
+        await getattr(h, handler)(_event(event_type, payload, space_id="sp-1"))
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
     assert "gone not applied" in caplog.text
 
@@ -8001,3 +8015,152 @@ async def test_calendar_cover_hash_map_reaches_the_gfs_namer(repos, handlers):
         )
     )
     assert {n: fh.h for n, fh in sink.hashes.items()} == {"c.webp": "c" * 64}
+
+
+# ─── One row id: every handler reads it like the release check ──────────
+#
+# ``content_row_id``: the keys naming a row must all carry one string. An
+# event whose keys name two rows (a host releasing item X while writing row
+# Y), or a row named by a non-string the handler would coerce, writes
+# nothing — the release check judges the same id the handler writes.
+
+_FORGED_IDS = ("row-Y", 7, ["row-Y"])
+
+_TASK = {
+    "list_id": "list-1",
+    "title": "Fix the sink",
+    "status": "todo",
+    "created_by": "u-1",
+}
+_PAGE = {
+    "title": "Shopping tips",
+    "content": "Buy local",
+    "created_by": "u-1",
+    "created_at": "2026-04-18T00:00:00+00:00",
+    "updated_at": "2026-04-18T00:00:00+00:00",
+}
+_STICKY = {"author": "u-1", "content": "Water plants", "color": "#FFF9B1"}
+_EVENT = {
+    "calendar_id": "cal-1",
+    "summary": "Weekly sync",
+    "created_by": "u-1",
+    "start": "2026-04-18T10:00:00+00:00",
+    "end": "2026-04-18T11:00:00+00:00",
+}
+
+
+@pytest.mark.parametrize(
+    ("handler", "event_type", "repo", "body", "keys"),
+    [
+        (
+            "_on_task_saved",
+            FederationEventType.SPACE_TASK_CREATED,
+            "task",
+            _TASK,
+            ("id", "task_id"),
+        ),
+        (
+            "_on_page_saved",
+            FederationEventType.SPACE_PAGE_CREATED,
+            "page",
+            _PAGE,
+            ("id", "page_id"),
+        ),
+        (
+            "_on_sticky_saved",
+            FederationEventType.SPACE_STICKY_CREATED,
+            "sticky",
+            _STICKY,
+            ("id", "sticky_id"),
+        ),
+        (
+            "_on_calendar_saved",
+            FederationEventType.SPACE_CALENDAR_EVENT_CREATED,
+            "calendar",
+            _EVENT,
+            ("id", "event_id"),
+        ),
+    ],
+)
+async def test_an_event_naming_two_rows_writes_neither(
+    repos, handlers, handler, event_type, repo, body, keys
+):
+    """Calendar: the release check read ``event_id`` first and the handler
+    ``id``; tasks, pages and stickies coerced a non-string ``id`` with
+    ``str()`` while the check skipped it for the alias."""
+    first, alias = keys
+    for forged in _FORGED_IDS:
+        for payload in (
+            {**body, first: forged, alias: "row-X"},
+            {**body, first: "row-X", alias: forged},
+        ):
+            await getattr(handlers, handler)(
+                _event(event_type, payload, space_id="sp-1")
+            )
+    assert repos[repo].saved == []
+    # Both keys naming the one row is the honest shape.
+    await getattr(handlers, handler)(
+        _event(event_type, {**body, first: "row-X", alias: "row-X"}, space_id="sp-1")
+    )
+    assert len(repos[repo].saved) == 1
+
+
+async def test_a_gallery_item_naming_two_rows_writes_neither(gallery_handlers):
+    handlers, gallery = gallery_handlers
+    body = {
+        "album_id": "alb-1",
+        "uploaded_by": "alice",
+        "item_type": "photo",
+        "thumbnail_url": "/api/media/t.jpg",
+        "width": 800,
+        "height": 600,
+        "occurred_at": "2026-04-10T12:00:00+00:00",
+    }
+    for forged in _FORGED_IDS:
+        for payload in (
+            {**body, "id": forged, "item_id": "gi-X"},
+            {**body, "id": "gi-X", "item_id": forged},
+        ):
+            await handlers._on_gallery_item_saved(
+                _event(
+                    FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+                    payload,
+                    space_id="sp-1",
+                )
+            )
+    assert gallery.created == []
+    # The honest shape: both keys name the one item.
+    await handlers._on_gallery_item_saved(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+            {**body, "id": "gi-X", "item_id": "gi-X"},
+            space_id="sp-1",
+        )
+    )
+    assert [i.id for i in gallery.created] == ["gi-X"]
+
+
+async def test_a_bazaar_listing_named_by_a_non_string_is_dropped(bazaar_handlers):
+    handlers, bazaar = bazaar_handlers
+    for forged in (7, ["bzr-1"], "bzr-1"):
+        await handlers._on_bazaar_listing_created(
+            _event(
+                FederationEventType.BAZAAR_LISTING_CREATED,
+                {
+                    "post_id": forged,
+                    "space_id": "sp-1",
+                    "seller_user_id": "u-seller",
+                    "mode": "fixed",
+                    "title": "Vintage chair",
+                    "description": "Nice.",
+                    "image_urls": [],
+                    "end_time": "2026-06-01T00:00:00+00:00",
+                    "currency": "USD",
+                    "status": "active",
+                    "price": 4500,
+                    "created_at": "2026-05-23T10:00:00+00:00",
+                },
+            ),
+        )
+    # Only the honest string id (the last one) lands.
+    assert [x.post_id for x in bazaar.saved] == ["bzr-1"]

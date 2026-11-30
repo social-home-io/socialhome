@@ -223,6 +223,17 @@ rule in `access_admits` for edits / deletes:
   classified, a new wire field or an alias the receiver also reads,
   refuses the release until it is. Any household holding the item checks
   it the same way.
+- **One row id.** The release check, the release's file naming
+  (`released_files`) and every handler that writes the row read the row
+  id through ONE resolver, `domain/content_row_id.content_row_id`: per
+  event type, the keys that name the row (`id` plus its alias —
+  `event_id`, `page_id`, `task_id`, `list_id`, `sticky_id`, `item_id`,
+  `comment_id`, or the wrapper post's `post_id` alone for a poll,
+  schedule or bazaar listing). Every filled key must carry the same
+  non-empty string; keys naming two rows, or a non-string id, name no
+  row, and the event is dropped. So a release judged for item X can never
+  write row Y (a calendar handler used to write `id` while the check read
+  `event_id`; a handler `str()`-ed a numeric `id` the check skipped).
 - Accepted from the host, a release moves the held row to approved.
 
 #### Space pages (v_48, host-sequenced)
@@ -790,6 +801,8 @@ back).
   `with_release` used by every content outbound bridge.
 - `socialhome/federation/moderation_approval.py` — which events carry a
   release, and the item ↔ wire content digest.
+- `socialhome/domain/content_row_id.py` — which row a content event
+  writes, for the release check and the handlers alike.
 - `socialhome/federation/space_authorship.py` —
   `SpaceAuthorship.may_author_approved`, the approval path of
   `access_admits`.
