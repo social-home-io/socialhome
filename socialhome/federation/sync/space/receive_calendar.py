@@ -233,19 +233,34 @@ class CalendarMixin(ReceiverBase):
         approved (→ going / waitlist) or denied (gone), a waitlisted seat
         promoted to going while the occurrence has room."""
         keep = await self._local_people(space_id)
-        held = {
-            (h.user_id, h.occurrence_at): h
-            for h in await self._space_calendar_repo.list_rsvps(event.id)
-        }
-        # A one-off event has one occurrence, its start: its rows are held
-        # under the start as stored here (migration 0161), whatever start
-        # the host's row still names (a host from before it) or however the
-        # record spelt it — so the key comes from the stored row.
+        # A one-off event has one occurrence, its start: the repository
+        # holds (and resolves any named occurrence to) its stored start, so
+        # both sides here are keyed by the one start of the stored row,
+        # whatever start the host's row still names (a host from before
+        # migration 0161) or however the record spelt it.
         stored = await self._space_calendar_repo.get_event(event.id)
         one_off_key = (
             stored[1].start.isoformat()
             if stored is not None and not stored[1].rrule
             else None
+        )
+        held = {
+            (h.user_id, one_off_key or h.occurrence_at): h
+            for h in await self._space_calendar_repo.list_rsvps(event.id)
+        }
+        # The host's answer under the start is the one it shows; a row under
+        # another start stands in only for a person with none there (a host
+        # from before 0161 still holding a moved event's answers) — never
+        # for a per-date answer a series left behind when its rule went.
+        at_start = (
+            {
+                str(a.get("user_id") or "")
+                for a in r["rsvps"]
+                if isinstance(a, dict)
+                and str(a.get("occurrence_at") or "") == one_off_key
+            }
+            if one_off_key is not None
+            else set()
         )
         wanted: dict[tuple[str, str], CalendarRSVP] = {}
         stamps: dict[tuple[str, str], datetime | None] = {}
@@ -257,12 +272,14 @@ class CalendarMixin(ReceiverBase):
             status = str(a.get("status") or "")
             if not user_id or not occurrence_at or status not in RSVPStatus.ALL:
                 continue
-            if one_off_key is not None:
+            if one_off_key is not None and occurrence_at != one_off_key:
+                if user_id in at_start:
+                    continue
                 occurrence_at = one_off_key
             stamp = stored_stamp(a.get("updated_at"))
             key = (user_id, occurrence_at)
             if key in stamps and _older(stamp, stamps[key]):
-                continue  # the host held two rows for it: the newer counts
+                continue  # two stand-ins for one person: the newer counts
             stamps[key] = stamp
             wanted[key] = CalendarRSVP(
                 event_id=event.id,

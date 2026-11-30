@@ -978,9 +978,13 @@ is refused where it is made and changes no copy anywhere.
   creator-RSVP PR); a's and c's "going" are ``requested`` on b; b approves
   both → a ``going``, c ``waitlist`` on b, a and c; a declines → c promoted
   to ``going`` on all three; a clears its RSVP → gone on b and c; b moves
-  the event a day later → on b, a, c and d b and c are still ``going`` and
-  nothing is left under the old start (migration 0161); a asks again and b
-  approves → ``waitlist`` everywhere (still full); b's rename
+  the event a day later → on b, a, c and d every answer the household held
+  follows the start and nothing is left under the old one (migration 0161),
+  with b and c ``going`` on b, a and c; a asks again and b approves →
+  ``waitlist`` on b, a and c (still full). Follower d holds none of c's
+  answers (it refuses c's RSVPs as "not a member of the sending household"
+  — reported 2026-11-30, a separate fix); the step prints a NOTE for it.
+  b's rename
   reaches a, c, d; c renames it too (the calendar is ``open``: any member
   edits any event) and b, a, d follow with b still its creator; follower d's
   edit is refused; b's delete reaches a, c and d (``SPACE_RSVP_*``,

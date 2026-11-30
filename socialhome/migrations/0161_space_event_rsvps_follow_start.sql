@@ -46,9 +46,12 @@
 --       they are). Triggers already on these tables: 0085 (a tombstone drops
 --       the RSVPs — this trigger skips tombstones), 0086 / 0146 (sync stamps:
 --       a re-keyed RSVP marks its event changed, as any RSVP write does),
---       0100 (bound shape — untouched, the repair writes the same value
---       back). ``pending_federated_rsvps`` is not touched: its rows are
---       applied through ``upsert_rsvp``, which keys them.
+--       0100 (bound shape — the trigger and the repair never write a
+--       bound). ``pending_federated_rsvps`` is not touched: its rows are
+--       applied through ``upsert_rsvp``, which keys them. A row left under
+--       another date is no answer to a one-off event: ``list_rsvps`` reads
+--       only the one under its start, so no reader counts, exports, syncs
+--       or "drops" a stray (a drop would resolve to the start's row).
 --   (2) Non-migration alternatives considered and rejected: re-keying in
 --       ``SpaceCalendarService.update_event`` (the host only — every
 --       receiving household applies the move through the inbound handler or

@@ -1601,6 +1601,17 @@ async def test_an_answer_sent_before_a_move_lands_on_the_moved_start(
     ]
 
 
+async def test_a_stray_row_is_no_answer_to_a_one_off_event(two_space_calendars):
+    env = two_space_calendars
+    await env.db.enqueue(
+        "INSERT INTO space_calendar_rsvps(event_id, user_id, occurrence_at,"
+        " status) VALUES('cev-a', 'uid-carol', '2026-06-30T00:00:00+00:00', 'going')"
+    )
+    assert [r.user_id for r in await env.space_cal_repo.list_rsvps("cev-a")] == [
+        "uid-bob"
+    ]
+
+
 async def test_buffered_answers_under_two_starts_flush_newest_last(
     two_space_calendars,
 ):

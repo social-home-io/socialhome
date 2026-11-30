@@ -2584,7 +2584,9 @@ class SpaceCalendarService(
                 raise ValueError(
                     "non-recurring events: occurrence_at must equal event.start",
                 )
-            return occ_dt
+            # The same instant in the event's own spelling: the key its
+            # answers and reminders are stored and moved under (0161).
+            return event.start
         # Recurring — check the rrule actually emits this occurrence.
         window_end = max(
             occ_dt + timedelta(seconds=1),

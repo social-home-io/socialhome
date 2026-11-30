@@ -1097,9 +1097,23 @@ class SqliteSpaceCalendarRepo:
         occurrence_at: str | None = None,
     ) -> list[CalendarRSVP]:
         if occurrence_at is None:
+            # Every occurrence's answers — of a one-off event the one under
+            # its start: a row left under another date (an older move's
+            # stray, a dropped series rule's dates) is no answer to it, and
+            # no reader (counts, export, leave, sync) acts on one.
             rows = await self._db.fetchall(
-                "SELECT * FROM space_calendar_rsvps "
-                "WHERE event_id=? ORDER BY occurrence_at, updated_at",
+                """
+                SELECT r.* FROM space_calendar_rsvps r
+                  LEFT JOIN space_calendar_events e
+                    ON e.id = r.event_id AND e.deleted_at IS NULL
+                 WHERE r.event_id=?
+                   AND (
+                       e.id IS NULL
+                       OR COALESCE(e.rrule, '') <> ''
+                       OR r.occurrence_at = e.start_dt
+                   )
+                 ORDER BY r.occurrence_at, r.updated_at
+                """,
                 (event_id,),
             )
         else:
