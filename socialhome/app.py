@@ -5797,7 +5797,8 @@ def create_app(config: Config | None = None) -> web.Application:
         real_space_service.attach_space_mailboxes(space_mailboxes)
         # #1449 — spaces our people left before the release existed kept
         # their household rows and the seats those justified. Idempotent;
-        # fail-soft. After the mailboxes: a seat's end releases them.
+        # fail-soft. Before any transport starts, so no join races it;
+        # mailboxes a purged seat needed go at the mailbox sweep's tick.
         try:
             await real_space_service.sweep_unjoined_spaces()
         except Exception:

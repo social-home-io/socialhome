@@ -2006,20 +2006,23 @@ class SpaceService(
 
         Runs :meth:`release_unjoined_space` (the one rule,
         :func:`member_household_here`) for every space that has household
-        rows, then ends every confirmed seat no shared space justifies and
-        nothing is queued on — the host's seat a release keeps for a queued
-        leave, and the seats of spaces whose rows went with migration 0160.
-        A seat with an envelope still queued waits (the purge would drop
-        it). No notice is sent: each side ends its own. Returns how many
-        spaces were released."""
+        rows, then ends every confirmed seat nothing justifies any more (no
+        shared space, no live seat in a space we host) and nothing is queued
+        on (the purge would drop it). No notice: each side ends its own.
+        Each space and seat fails on its own. Mailboxes a purged seat
+        needed go at the mailbox sweep's next tick (they are not loaded
+        yet). See ``docs/protocol/spaces.md``. Returns how many spaces were
+        released."""
         released = 0
         for space_id in await self._spaces.list_spaces_with_instances():
-            if await self.release_unjoined_space(space_id):
-                released += 1
+            try:
+                if await self.release_unjoined_space(space_id):
+                    released += 1
+            except Exception:
+                log.exception("spaces: startup release of %s failed", space_id)
         if released:
             log.warning(
-                "spaces: released %d space(s) no person of ours is in any "
-                "more (left before #1449)",
+                "spaces: released %d space(s) no person of ours is in any more",
                 released,
             )
         if self._federation_repo is None or self._federation is None:
@@ -2028,10 +2031,28 @@ class SpaceService(
             source=InstanceSource.SPACE_SESSION.value,
             status=PairingStatus.CONFIRMED.value,
         )
+        own = self._own_instance_id or ""
+        # Every household a space of ours still names — one primary-key read
+        # per space, so a healthy household's seats cost no per-seat scan.
+        shared: set[str] = set()
+        for space_id in await self._spaces.list_spaces_with_instances():
+            shared.update(await self._spaces.list_member_instances(space_id))
         for seat in seats:
-            if await self._federation.has_queued_for(seat.id):
+            if seat.id in shared:
                 continue
-            await self.revoke_space_session_if_orphaned(seat.id, notify=False)
+            try:
+                if (
+                    self._remote_members is not None
+                    and await self._remote_members.holds_seat_in_hosted_space(
+                        seat.id, own
+                    )
+                ):
+                    continue
+                if await self._federation.has_queued_for(seat.id):
+                    continue
+                await self.revoke_space_session_if_orphaned(seat.id, notify=False)
+            except Exception:
+                log.exception("spaces: startup seat check of %s failed", seat.id)
         return released
 
     async def end_space_session_if_unused(self, instance_id: str) -> bool:

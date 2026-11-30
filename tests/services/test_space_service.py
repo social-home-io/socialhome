@@ -12391,6 +12391,42 @@ async def test_the_startup_sweep_keeps_spaces_we_host_or_still_sit_in(stack):
     purger.purge.assert_not_awaited()
 
 
+async def test_the_startup_sweep_keeps_a_seat_our_hosted_roster_holds(stack):
+    """A household seated in a space we host whose ``space_instances`` row a
+    crash cut (the redeem's ACK left first) keeps its seat — the roster
+    still justifies it, and the next sync heals the row."""
+    _space, _people, fed, purger = await _joined_stub(stack)
+    await stack.provision_user("hosty")
+    ours = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    await _seat(stack.space_svc._remote_members, ours.id, "peer-x", "u-x")
+    _seat_list(stack, fed, purger, ["peer-x"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    purger.purge.assert_not_awaited()
+
+
+async def test_the_startup_sweep_keeps_a_plainly_archived_space(stack):
+    """A plain (reversible) archive has not ended: our people still sit in
+    it, so its rows and seats stay."""
+    space, _people, fed, purger = await _joined_stub(stack)
+    await stack.space_repo.set_archived(space.id, True)
+    _seat_list(stack, fed, purger, ["host-h", "peer-c"])
+    assert await stack.space_svc.sweep_unjoined_spaces() == 0
+    assert len(await stack.space_repo.list_member_instances(space.id)) == 2
+    purger.purge.assert_not_awaited()
+
+
+async def test_one_failing_seat_does_not_stop_the_sweep(stack):
+    _space, _people, fed, purger = await _joined_stub(stack)
+    _seat_list(stack, fed, purger, ["gone-1", "gone-2"])
+    fed.has_queued_for = AsyncMock(
+        side_effect=lambda iid: (
+            (_ for _ in ()).throw(RuntimeError("db")) if iid == "gone-1" else False
+        )
+    )
+    await stack.space_svc.sweep_unjoined_spaces()
+    assert [c.args[0] for c in purger.purge.await_args_list] == ["gone-2"]
+
+
 async def test_the_startup_sweep_ends_seats_of_spaces_gone_before_0160(stack):
     """A dissolved space's rows went with migration 0160, but the seats they
     justified stayed: the sweep ends them too."""

@@ -3932,9 +3932,12 @@ rows (still fan-out targets, still justifying their households' seats —
 the owner's `SPACE_SESSION_CLEANUP` was refused then, since the stale rows
 said the space was still shared): at every start
 `SpaceService.sweep_unjoined_spaces` runs the same release for each space
-that has rows, then ends every confirmed §D2b seat no shared space
-justifies and nothing is queued on (a queued leave keeps its seat until it
-is out) — also the seats of spaces whose rows migration 0160 dropped. No
+that has rows, then ends every confirmed §D2b seat no shared space and no
+live seat in a space we host justifies, and nothing is queued on (a queued
+leave keeps its seat until it is out) — also the seats of spaces whose rows
+migration 0160 dropped. Each space and seat fails on its own; one read per
+space finds the households still shared, so a healthy start costs no
+per-seat scan. No
 notice is sent; each side ends its own. A runtime pass, not a migration:
 the seats hold live keys, connections and outboxes only
 `PeerUnpairService.purge` can end, and a SQL copy of

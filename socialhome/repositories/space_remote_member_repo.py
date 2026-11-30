@@ -159,6 +159,10 @@ class AbstractSpaceRemoteMemberRepo(Protocol):
 
     async def list_spaces_owing_rotation(self) -> list[tuple[str, str]]: ...
 
+    async def holds_seat_in_hosted_space(
+        self, instance_id: str, own_instance_id: str
+    ) -> bool: ...
+
 
 class SqliteSpaceRemoteMemberRepo:
     """SQLite-backed :class:`AbstractSpaceRemoteMemberRepo`."""
@@ -634,6 +638,21 @@ class SqliteSpaceRemoteMemberRepo:
             _OWED_ROTATION_SQL + " GROUP BY m.space_id ORDER BY m.space_id", ()
         )
         return [(str(r["space_id"]), str(r["since"])) for r in rows]
+
+    async def holds_seat_in_hosted_space(
+        self, instance_id: str, own_instance_id: str
+    ) -> bool:
+        """Whether *instance_id* holds a live seat in a space hosted HERE —
+        a seat our own roster still justifies, even before its
+        ``space_instances`` row exists (a redeem whose row a crash cut)."""
+        row = await self._db.fetchone(
+            "SELECT 1 FROM space_remote_members m"
+            " JOIN spaces s ON s.id = m.space_id"
+            " WHERE m.instance_id=? AND m.tombstoned=0"
+            " AND s.owner_instance_id=? LIMIT 1",
+            (instance_id, own_instance_id),
+        )
+        return row is not None
 
 
 #: The owed-rotation question in one statement. ``removed_at`` is SQLite's

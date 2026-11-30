@@ -532,7 +532,7 @@ class InMemoryOutboxRepo:
         return 0
 
     async def count_pending_for(self, instance_id: str) -> int:
-        return 0
+        return sum(1 for e in self.enqueued if e["instance_id"] == instance_id)
 
     async def count_failed_for(self, instance_id: str) -> int:
         return 0
