@@ -237,6 +237,16 @@ class CalendarMixin(ReceiverBase):
             (h.user_id, h.occurrence_at): h
             for h in await self._space_calendar_repo.list_rsvps(event.id)
         }
+        # A one-off event has one occurrence, its start: its rows are held
+        # under the start as stored here (migration 0161), whatever start
+        # the host's row still names (a host from before it) or however the
+        # record spelt it — so the key comes from the stored row.
+        stored = await self._space_calendar_repo.get_event(event.id)
+        one_off_key = (
+            stored[1].start.isoformat()
+            if stored is not None and not stored[1].rrule
+            else None
+        )
         wanted: dict[tuple[str, str], CalendarRSVP] = {}
         stamps: dict[tuple[str, str], datetime | None] = {}
         for a in r["rsvps"]:
@@ -247,11 +257,8 @@ class CalendarMixin(ReceiverBase):
             status = str(a.get("status") or "")
             if not user_id or not occurrence_at or status not in RSVPStatus.ALL:
                 continue
-            if not event.rrule:
-                # A one-off event has one occurrence, its start — the key
-                # its rows are held under (migration 0161), whatever start
-                # the host's row still names (a host from before it).
-                occurrence_at = event.start.isoformat()
+            if one_off_key is not None:
+                occurrence_at = one_off_key
             stamp = stored_stamp(a.get("updated_at"))
             key = (user_id, occurrence_at)
             if key in stamps and _older(stamp, stamps[key]):

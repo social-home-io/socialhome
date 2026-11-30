@@ -1601,6 +1601,45 @@ async def test_an_answer_sent_before_a_move_lands_on_the_moved_start(
     ]
 
 
+async def test_buffered_answers_under_two_starts_flush_newest_last(
+    two_space_calendars,
+):
+    """Two buffered answers of one person, named under two starts of a
+    one-off event, resolve to its one occurrence: the newer one wins."""
+    env = two_space_calendars
+    start = datetime(2026, 9, 2, tzinfo=UTC)
+    # The key order (the table's) is the opposite of the answer order.
+    for occ, status, at in (
+        (start.isoformat(), "going", "2026-08-01T00:00:00"),
+        (
+            datetime(2026, 9, 1, tzinfo=UTC).isoformat(),
+            "removed",
+            "2026-08-02T00:00:00",
+        ),
+    ):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="cev-buf",
+            user_id="uid-carol",
+            occurrence_at=occ,
+            status=status,
+            updated_at=at,
+            space_id="cs-a",
+        )
+    assert await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="cev-buf",
+            calendar_id="cs-a",
+            summary="buffered",
+            start=start,
+            end=start,
+            created_by="uid-alice",
+        ),
+        space_id="cs-a",
+    )
+    await env.space_cal_repo.flush_pending_rsvps("cev-buf", space_id="cs-a")
+    assert await env.space_cal_repo.list_rsvps("cev-buf") == []
+
+
 async def test_a_series_answer_keeps_its_own_occurrence(env):
     await _seed_space(env, "cs-s")
     start = datetime(2026, 7, 1, 18, tzinfo=UTC)

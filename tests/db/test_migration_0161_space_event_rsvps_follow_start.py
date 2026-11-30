@@ -102,7 +102,10 @@ def test_rsvps_an_earlier_move_orphaned_are_rekeyed_to_the_start(tmp_path):
     assert _rsvps(c, "ev-moved") == [
         ("u-b", NEW, "going"),
         ("u-c", NEW, "waitlist"),
+        # Nothing is deleted: a stray row stays as unseen as it was.
+        ("u-d", OLD, "going"),
         ("u-d", NEW, "maybe"),
+        ("u-e", OLDER, "going"),
         ("u-e", NEW, "declined"),
     ]
     assert _reminders(c, "ev-moved") == [
@@ -158,6 +161,53 @@ def test_a_series_move_leaves_its_per_occurrence_answers(tmp_path):
     _rsvp(c, "ev", "u-b", OLD, "going", "2099-01-01 10:00:00")
     c.execute("UPDATE space_calendar_events SET start_dt=?, end_dt=?", (NEW, NEW))
     assert _rsvps(c, "ev") == [("u-b", OLD, "going")]
+
+
+def test_dropping_and_restoring_a_series_rule_loses_no_answer(tmp_path):
+    """Any writer may edit an event: an edit that drops a series' rule (and
+    one that puts it back) must not fold or delete its per-date answers."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION)
+    _event(c, "ev", OLD, "FREQ=WEEKLY")
+    _rsvp(c, "ev", "u-b", OLD, "going", "2099-01-01 10:00:00")
+    _rsvp(c, "ev", "u-b", NEW, "declined", "2099-01-02 10:00:00")
+    _rsvp(c, "ev", "u-c", NEW, "maybe", "2099-01-01 10:00:00")
+    before = _rsvps(c, "ev")
+    c.execute("UPDATE space_calendar_events SET rrule=NULL")
+    c.execute("UPDATE space_calendar_events SET start_dt=start_dt")
+    c.execute("UPDATE space_calendar_events SET rrule='FREQ=WEEKLY'")
+    assert _rsvps(c, "ev") == before
+
+
+def test_a_move_re_keys_only_what_was_under_the_old_start(tmp_path):
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION)
+    _event(c, "ev", OLD)
+    _rsvp(c, "ev", "u-b", OLD, "going", "2099-01-01 10:00:00")
+    _rsvp(c, "ev", "u-c", OLDER, "maybe", "2099-01-01 10:00:00")  # a stray
+    # An answer that already reached the new start (sent after the move).
+    _rsvp(c, "ev", "u-d", OLD, "going", "2099-01-01 10:00:00")
+    _rsvp(c, "ev", "u-d", NEW, "declined", "2099-01-01 09:00:00")
+    c.execute("UPDATE space_calendar_events SET start_dt=?, end_dt=?", (NEW, NEW))
+    assert _rsvps(c, "ev") == [
+        ("u-b", NEW, "going"),
+        ("u-c", OLDER, "maybe"),
+        ("u-d", NEW, "declined"),
+    ]
+
+
+def test_a_move_out_of_sqlites_date_range_still_saves(tmp_path):
+    """A start Python and the 0100 bound check accept but SQLite's date
+    functions cannot read must not fail the event's save."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION)
+    _event(c, "ev", OLD)
+    _reminder(c, "ev", "u-b", OLD, 30)
+    far = "9999-12-31T23:00:00-12:00"
+    c.execute("UPDATE space_calendar_events SET start_dt=?, end_dt=?", (far, far))
+    (row,) = _reminders(c, "ev")
+    assert row[:4] == ("u-b", far, 30, OLD)  # its time kept …
+    assert row[4] is not None  # … and closed: it never fires
 
 
 def test_an_edit_that_keeps_the_start_touches_no_rsvp(tmp_path):

@@ -88,7 +88,8 @@ RSVPs and reminders are keyed per occurrence; a one-off event has one,
 its start. When a one-off event's start moves, its RSVPs (going, maybe,
 declined, requested, waitlist) and its people's reminders move with it —
 the database does it in the same statement that stores the new start
-(trigger `space_calendar_events_rsvps_follow_start`, migration 0161). The
+(trigger `space_calendar_events_rsvps_follow_start`, migration 0161, which
+also re-keys the answers earlier moves stranded). The
 host and every member household run it on the
 `SPACE_CALENDAR_EVENT_UPDATED` (or §25.6 sync record) they already
 receive, so nothing new rides the wire and the going list, the seat count
@@ -104,7 +105,11 @@ seats from zero.
 
 A recurring series is not re-keyed: its answers name dates of their own,
 and moving the series is a new set of dates; an answer for a date the
-series no longer has stays unseen (as before).
+series no longer has stays unseen (as before). Only the rows under the
+old start of an event that is one-off before and after the edit move, and
+nothing is deleted beyond a person's older duplicate: any writer may edit
+an event, so an edit that drops a series' rule (or puts it back) must not
+fold or lose its per-date answers.
 
 ### Personal-calendar RSVPs answer one invite
 

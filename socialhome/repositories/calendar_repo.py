@@ -1198,7 +1198,10 @@ class SqliteSpaceCalendarRepo:
         the ``space_id`` column existed carry NULL and likewise age out.
         """
         rows = await self._db.fetchall(
-            "SELECT * FROM pending_federated_rsvps WHERE event_id=? AND space_id=?",
+            # Oldest first: two buffered answers of one person resolve to the
+            # same occurrence of a one-off event, and the newer must win.
+            "SELECT * FROM pending_federated_rsvps WHERE event_id=? AND space_id=?"
+            " ORDER BY updated_at, received_at",
             (event_id, space_id),
         )
         applied: list[CalendarRSVP] = []

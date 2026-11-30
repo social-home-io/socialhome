@@ -568,6 +568,26 @@ async def test_an_older_hosts_answers_under_the_old_start_follow_the_move(homes)
     ]
 
 
+async def test_a_record_spelling_the_start_without_an_offset_keeps_the_answers(
+    homes,
+):
+    """The member stores a naive start as UTC (``+00:00``); the host's
+    answers must be keyed like the stored row, or the stream's own delete
+    pass removes the answers it just wrote (security review I-2)."""
+    host, member = homes
+    await _event_with_rsvps(host)
+    await _stream(host, member)
+    records = await collect_batches(record_batches(host.exporters["calendar"], SPACE))
+    for record in records:
+        for field in ("start", "end"):
+            record[field] = record[field].removesuffix("+00:00")
+    await member.receiver._apply("calendar", SPACE, records, provider=HOST)
+    assert await _view_rsvps(member) == [
+        (ANNA, _OCC, "maybe"),
+        (CARL, _OCC, "going"),
+    ]
+
+
 async def test_a_live_answer_newer_than_the_hosts_snapshot_survives(homes):
     host, member = homes
     await _schedule(host)
