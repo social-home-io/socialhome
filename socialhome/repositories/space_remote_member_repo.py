@@ -159,8 +159,6 @@ class AbstractSpaceRemoteMemberRepo(Protocol):
 
     async def list_spaces_owing_rotation(self) -> list[tuple[str, str]]: ...
 
-    async def list_spaces_seating(self, instance_id: str) -> list[str]: ...
-
 
 class SqliteSpaceRemoteMemberRepo:
     """SQLite-backed :class:`AbstractSpaceRemoteMemberRepo`."""
@@ -636,15 +634,6 @@ class SqliteSpaceRemoteMemberRepo:
             _OWED_ROTATION_SQL + " GROUP BY m.space_id ORDER BY m.space_id", ()
         )
         return [(str(r["space_id"]), str(r["since"])) for r in rows]
-
-    async def list_spaces_seating(self, instance_id: str) -> list[str]:
-        """Every space in which *instance_id* holds a live seat."""
-        rows = await self._db.fetchall(
-            "SELECT DISTINCT space_id FROM space_remote_members"
-            " WHERE instance_id=? AND tombstoned=0 ORDER BY space_id",
-            (instance_id,),
-        )
-        return [r["space_id"] for r in rows]
 
 
 #: The owed-rotation question in one statement. ``removed_at`` is SQLite's

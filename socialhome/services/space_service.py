@@ -81,7 +81,6 @@ from ..federation.host_equivalence import (
     acting_hosts,
     acts_as_host,
     member_household_here,
-    serves_as_host,
     touches_owner_household,
 )
 from ..federation.host_hop import HOST_HOP_UNAVAILABLE
@@ -2034,18 +2033,16 @@ class SpaceService(
         seats = await self._federation_repo.list_instances(
             status=PairingStatus.CONFIRMED.value,
         )
-        own = self._own_instance_id or ""
-        # Every household a space of ours still names — one primary-key read
-        # per space, so a healthy household's seats cost no per-seat scan.
-        shared: set[str] = set()
-        for space_id in await self._spaces.list_spaces_with_instances():
-            shared.update(await self._spaces.list_member_instances(space_id))
+        if not await self._users.list_active():
+            # No person here yet — the boot between a Recovery Kit restore
+            # (seats come back) and the data backup's import (the spaces
+            # and rosters that justify them come back): nothing to judge by.
+            return released
+        justified = await self._households_our_spaces_need()
         for seat in seats:
-            if seat.id in shared:
+            if seat.id in justified:
                 continue
             try:
-                if await self._seated_where_we_host(seat.id, own):
-                    continue
                 if await self._federation.has_queued_for(seat.id):
                     continue
                 await self.revoke_space_session_if_orphaned(seat.id, notify=False)
@@ -2053,20 +2050,32 @@ class SpaceService(
                 log.exception("spaces: startup seat check of %s failed", seat.id)
         return released
 
-    async def _seated_where_we_host(self, instance_id: str, own: str) -> bool:
-        """Whether *instance_id* holds a live seat in a space THIS household
-        serves as host of (owner, or delegated admin —
-        :func:`serves_as_host`): our own roster justifies its seat even
-        before its ``space_instances`` row exists (a redeem whose row a
-        crash cut)."""
-        if self._remote_members is None:
-            return False
-        for space_id in await self._remote_members.list_spaces_seating(instance_id):
-            if await serves_as_host(
-                self._spaces, await self._spaces.get(space_id), own_instance_id=own
+    async def _households_our_spaces_need(self) -> set[str]:
+        """Every household a space this household is a member household of
+        (:func:`member_household_here`) still needs: its acting hosts, the
+        households its ``space_instances`` rows name and those its roster
+        seats. Judged by membership, not by ``space_instances`` alone — a
+        restore brings seats and rosters back before those rows, and a
+        redeem's row can be cut by a crash."""
+        own = self._own_instance_id or ""
+        needed: set[str] = set()
+        for space in await self._spaces.list_all():
+            if not await member_household_here(
+                self._spaces, space, own_instance_id=own
             ):
-                return True
-        return False
+                continue
+            needed.update(
+                await acting_hosts(
+                    self._spaces, self._remote_members, space, own_instance_id=own
+                )
+            )
+            needed.update(await self._spaces.list_member_instances(space.id))
+            if self._remote_members is not None:
+                needed.update(
+                    m.instance_id
+                    for m in await self._remote_members.list_for_space(space.id)
+                )
+        return needed
 
     async def end_space_session_if_unused(self, instance_id: str) -> bool:
         """v_89 — a household left a space's member directory: end its

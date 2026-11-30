@@ -706,13 +706,3 @@ async def test_any_new_key_pays_the_debt(repo):
     assert await repo.owed_rotation_since("sp1") is not None
     await _key(repo, 1, "2026-11-20T10:30:01.000001+00:00")
     assert await repo.owed_rotation_since("sp1") is None
-
-
-async def test_list_spaces_seating_names_live_seats_only(repo):
-    await repo.add(
-        space_id="sp1", instance_id="i-a", user_id="u1", user_pk=None, display_name=None
-    )
-    assert await repo.list_spaces_seating("i-a") == ["sp1"]
-    assert await repo.list_spaces_seating("i-b") == []
-    await repo.remove("sp1", "i-a", "u1")
-    assert await repo.list_spaces_seating("i-a") == []

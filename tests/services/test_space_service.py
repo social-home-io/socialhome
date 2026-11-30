@@ -12459,6 +12459,30 @@ async def test_the_startup_sweep_keeps_a_seat_a_delegated_admins_roster_holds(st
     purger.purge.assert_not_awaited()
 
 
+async def test_the_startup_sweep_keeps_seats_whose_rows_a_restore_lacks(stack):
+    """After a Recovery Kit + backup restore the seats and rosters are back
+    but ``space_instances`` is not (the backup skips it): a space our
+    people still sit in keeps its host's and its households' seats — the
+    seats are judged by membership, never by the rows alone."""
+    space, _people, fed, purger = await _joined_stub(stack)
+    for household in ("host-h", "peer-c"):
+        await stack.space_repo.remove_space_instance(space.id, household)
+    await _seat(stack.space_svc._remote_members, space.id, "peer-c", "u-c")
+    _seat_list(stack, fed, purger, ["host-h", "peer-c"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    purger.purge.assert_not_awaited()
+
+
+async def test_the_startup_sweep_ends_no_seat_before_any_person_is_back(stack):
+    """The boot between a Recovery Kit restore (seats back) and the data
+    backup's import (spaces and people back) judges no seat."""
+    _space, _people, fed, purger = await _joined_stub(stack)
+    stack.space_svc._users = SimpleNamespace(list_active=AsyncMock(return_value=[]))
+    _seat_list(stack, fed, purger, ["gone-e"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    purger.purge.assert_not_awaited()
+
+
 async def test_the_startup_sweep_keeps_a_plainly_archived_space(stack):
     """A plain (reversible) archive has not ended: our people still sit in
     it, so its rows and seats stay."""

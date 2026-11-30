@@ -3932,13 +3932,15 @@ rows (still fan-out targets, still justifying their households' seats —
 the owner's `SPACE_SESSION_CLEANUP` was refused then, since the stale rows
 said the space was still shared): at every start
 `SpaceService.sweep_unjoined_spaces` runs the same release for each space
-that has rows, then ends every confirmed §D2b seat no shared space and no
-live seat in a space we host justifies, and nothing is queued on (a queued
-leave keeps its seat until it is out) — also the seats of spaces whose rows
-migration 0160 dropped. Each space and seat fails on its own; one read per
-space finds the households still shared, so a healthy start costs no
-per-seat scan. No
-notice is sent; each side ends its own. A runtime pass, not a migration:
+that has rows, then ends every confirmed §D2b seat no space we are a
+member household of still needs — judged by membership (its acting hosts,
+its `space_instances` rows and its roster seats), never by the rows alone,
+since a backup restore brings seats and rosters back without them — and
+nothing is queued on (a queued leave keeps its seat until it is out; the
+start-up capabilities announce does not count). That also ends the seats of
+spaces whose rows migration 0160 dropped. With no person here yet (the boot
+between a Recovery Kit restore and the backup's import) it judges no seat.
+Each space and seat fails on its own. No notice is sent; each side ends its own. A runtime pass, not a migration:
 the seats hold live keys, connections and outboxes only
 `PeerUnpairService.purge` can end, and a SQL copy of
 `member_household_here` beside it would be a second rule to keep in step.

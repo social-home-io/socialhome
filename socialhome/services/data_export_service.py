@@ -84,7 +84,7 @@ _TABLE_SCRUB_FIELDS: dict[str, frozenset[str]] = {
 
 #: Tables only the subject's own export carries. Someone else's export (a
 #: household admin's of a member) leaves out the subject's drafts, live
-#: location, private nicknames, app storage, reading marks and highlights
+#: location, private nicknames, reading marks and highlights
 #: (their audience is chosen per person) — like the private albums (D7).
 _SELF_ONLY_TABLES: frozenset[str] = frozenset(
     {

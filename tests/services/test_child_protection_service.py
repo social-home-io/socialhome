@@ -1404,3 +1404,36 @@ async def test_a_kick_of_a_minor_without_a_seat_records_nothing(env):
     spaces.leave_for.assert_not_awaited()
     log = await svc.list_audit_log("lila-id")
     assert "kick_from_space" not in [e["action"] for e in log]
+
+
+async def test_a_stale_guardians_block_ends_no_adults_seat(env):
+    """Protection lifted, the guardian row stays: a block then ends none of
+    the (now adult) person's seats."""
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await db.enqueue(
+        "INSERT INTO space_members(space_id, user_id, role)"
+        " VALUES('sp-adult', 'bad-id', 'member')"
+    )
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    await svc.block_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="bad-id", guardian_user_id="mom-id"
+    )
+    spaces.leave_for.assert_not_awaited()
+
+
+async def test_a_refused_kick_is_not_audited(env):
+    """The minor owns the space: nothing ended, nothing audited."""
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    svc.attach_space_service(
+        SimpleNamespace(leave_for=AsyncMock(side_effect=SpacePermissionError("owner")))
+    )
+    with pytest.raises(SpacePermissionError):
+        await svc.kick_from_space(
+            minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+        )
+    log = await svc.list_audit_log("lila-id")
+    assert "kick_from_space" not in [e["action"] for e in log]

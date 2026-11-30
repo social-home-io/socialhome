@@ -366,7 +366,9 @@ class ChildProtectionService:
         # in — each through the one leave path (the host and every member
         # household learn of it). A failure is logged and never blocks the
         # block itself, nor the other spaces.
-        if self._space_service is None:
+        # Only of a protected minor: a guardian row outlives
+        # ``disable_protection`` and gives no right over an adult's seats.
+        if self._space_service is None or not await self._repo.is_minor(minor_user_id):
             return
         for space_id in await self._repo.list_spaces_shared_with(
             minor_user_id=minor_user_id, blocked_user_id=blocked_user_id
@@ -375,6 +377,9 @@ class ChildProtectionService:
                 await self._space_service.leave_for(
                     space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
                 )
+            except SpacePermissionError:
+                # The minor owns that space: ownership is transferred first.
+                log.info("CP.F2: %s owns space %s; not left", minor_user_id, space_id)
             except Exception:
                 log.exception(
                     "CP.F2: %s could not leave space %s", minor_user_id, space_id
@@ -575,16 +580,26 @@ class ChildProtectionService:
         if await self._space_repo.get_member(space_id, minor_user_id) is None:
             return False
         try:
-            return await self._space_service.leave_for(
+            ended = await self._space_service.leave_for(
                 space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
             )
-        finally:
-            await self.record_action(
-                minor_id=minor_user_id,
-                guardian_id=guardian_user_id,
-                action="kick_from_space",
-                detail={"space_id": space_id},
-            )
+        except SpacePermissionError, NotFoundError:
+            raise  # refused before anything ended (an owner seat, no space)
+        except Exception:
+            await self._audit_kick(minor_user_id, guardian_user_id, space_id)
+            raise
+        await self._audit_kick(minor_user_id, guardian_user_id, space_id)
+        return ended
+
+    async def _audit_kick(
+        self, minor_user_id: str, guardian_user_id: str, space_id: str
+    ) -> None:
+        await self.record_action(
+            minor_id=minor_user_id,
+            guardian_id=guardian_user_id,
+            action="kick_from_space",
+            detail={"space_id": space_id},
+        )
 
     # ─── Guardian audit log (§CP, §25.8 business logic) ──────────────────
 
