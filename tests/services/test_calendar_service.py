@@ -3935,3 +3935,25 @@ async def test_an_edited_cover_named_elsewhere_gets_a_copy_of_its_own(env):
     )
     assert updated.cover_url == "api/media/own-shared.webp"
     assert guard.asked[-1] == ("cal-ao", ["api/media/shared.webp"])
+
+
+async def test_an_ended_invite_takes_no_answer_change(federated_cal_env):
+    """As on a space event (``RSVP_PAST``): once a one-off invite has
+    ended, its answer is history — neither given nor withdrawn, and
+    nothing goes to the organiser."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="accepted")
+    past = datetime.now(UTC) - timedelta(days=2)
+    await e.cal_repo.save_event(
+        replace(invite, start=past, end=past + timedelta(hours=2))
+    )
+    e.sent.clear()
+    with pytest.raises(RsvpPastError):
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-anna", status="declined"
+        )
+    with pytest.raises(RsvpPastError):
+        await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["accepted"]
+    assert e.sent == []

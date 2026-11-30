@@ -1099,6 +1099,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 "no organiser to reply to",
             )
         await self._require_invitee(existing, user_id)
+        _refuse_if_ended(existing)
         now_iso = datetime.now(UTC).isoformat()
         await self._repo.upsert_rsvp(
             CalendarRSVP(
@@ -1125,6 +1126,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 "RSVPs only apply to inbound invites",
             )
         await self._require_invitee(existing, user_id)
+        _refuse_if_ended(existing)
         await self._repo.remove_rsvp(
             event_id,
             user_id,
@@ -1267,6 +1269,14 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 evt_type,
                 event.remote_instance_id,
             )
+
+
+def _refuse_if_ended(invite: CalendarEvent) -> None:
+    """An answer to an ended one-off invite is history: refused like a
+    space event's (``RSVP_PAST``). A series takes one answer for the whole
+    series, so it stays open."""
+    if not invite.rrule and invite.end < datetime.now(UTC):
+        raise RsvpPastError()
 
 
 def _personal_event_payload(event: CalendarEvent, calendar: Calendar) -> dict:
