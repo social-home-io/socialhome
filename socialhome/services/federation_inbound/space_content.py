@@ -1943,9 +1943,9 @@ class SpaceContentInboundHandlers:
                 )
                 return
             # Held here, but no date of the series (yet): the rule edit that
-            # adds it may still be on its way, so it waits in the buffer and
-            # is checked again on the next flush (every update of the event
-            # flushes), ageing out if that date never comes.
+            # adds it may still be on its way, so it waits in the buffer
+            # (bounded per person) and is checked again on the next flush —
+            # every live or synced update of the event flushes — for a day.
             try:
                 await self._calendar_repo.buffer_pending_rsvp(
                     event_id=event_id,
@@ -1998,9 +1998,25 @@ class SpaceContentInboundHandlers:
             occurrence_at=occurrence_at,
             space_id=space_id,
         ):
-            log_cross_space_refusal(
-                event, space_id=space_id, what="RSVP for event", row_id=event_id
-            )
+            if result[0] != space_id:
+                log_cross_space_refusal(
+                    event, space_id=space_id, what="RSVP for event", row_id=event_id
+                )
+                return
+            # Nothing held to withdraw: the answer may be waiting in the
+            # buffer for the rule edit that adds its date. The withdrawal
+            # takes its key there, so that answer never lands.
+            try:
+                await self._calendar_repo.buffer_pending_rsvp(
+                    event_id=event_id,
+                    user_id=user_id,
+                    occurrence_at=occurrence_at,
+                    status="removed",
+                    updated_at=updated_at,
+                    space_id=space_id,
+                )
+            except AttributeError:
+                log.debug("calendar_repo lacks buffer_pending_rsvp")
 
     # ─── Polls ──────────────────────────────────────────────────────────
 

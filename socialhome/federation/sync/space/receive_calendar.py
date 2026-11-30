@@ -116,6 +116,11 @@ class CalendarMixin(ReceiverBase):
                 await self._persist_rsvps(event, r, space_id)
             if held_here is not None:
                 await self._announce_update(held_here, space_id)
+            # As after a live update: answers that waited for this event, or
+            # for a date its rule now has, land.
+            await self._space_calendar_repo.flush_pending_rsvps(
+                event.id, space_id=space_id
+            )
 
     async def _announce_update(self, before: CalendarEvent, space_id: str) -> None:
         """Tell this household an event it held changed by sync, as a live

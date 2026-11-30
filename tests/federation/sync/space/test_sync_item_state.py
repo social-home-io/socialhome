@@ -1103,3 +1103,37 @@ async def test_a_hosts_series_answers_keep_to_the_series_dates(homes):
     rows = await member.repos.space_cal.list_rsvps("ev-w")
     assert [(r.user_id, r.occurrence_at) for r in rows] == [(CARL, week2.isoformat())]
     assert await member.repos.space_cal.get_event("ev-1") is not None
+
+
+async def test_a_rule_edit_learned_by_sync_lands_the_answers_that_waited(homes):
+    """An answer buffered for a date the series does not have yet lands
+    when the rule edit adding it arrives by §25.6 sync, as after a live
+    update."""
+    host, member = homes
+    seed = T0 + timedelta(days=3)
+    weekly = CalendarEvent(
+        id="ev-w",
+        calendar_id=SPACE,
+        summary="Weekly",
+        start=seed,
+        end=seed + timedelta(hours=1),
+        created_by=ANNA,
+        rrule="FREQ=WEEKLY;COUNT=2",
+    )
+    await host.repos.space_cal.save_event(weekly, space_id=SPACE)
+    await _stream(host, member)
+    week3 = (seed + timedelta(weeks=3)).isoformat()
+    await member.repos.space_cal.buffer_pending_rsvp(
+        event_id="ev-w",
+        user_id=CARL,
+        occurrence_at=week3,
+        status="going",
+        updated_at="2026-11-02T10:00:00+00:00",
+        space_id=SPACE,
+    )
+    await host.repos.space_cal.save_event(
+        replace(weekly, rrule="FREQ=WEEKLY;COUNT=4"), space_id=SPACE
+    )
+    await _stream(host, member)
+    rows = await member.repos.space_cal.list_rsvps("ev-w")
+    assert [(r.user_id, r.occurrence_at) for r in rows] == [(CARL, week3)]

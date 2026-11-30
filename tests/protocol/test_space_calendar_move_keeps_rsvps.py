@@ -205,3 +205,41 @@ async def test_a_series_answer_waits_for_the_rule_edit_that_adds_its_date(env):
         sender=AUTHOR,
     )
     assert await _series_answers(db) == [("u-o", WEEK3)]
+
+
+async def test_a_withdrawal_overtaking_the_rule_edit_keeps_the_answer_out(env):
+    """u-o answers a newly added date, then withdraws, and both overtake the
+    rule edit: the withdrawal takes the buffered answer's place, so the
+    edit lands no answer u-o took back."""
+    app, db = env
+    await db.enqueue(
+        "INSERT INTO space_calendar_events(id, space_id, summary, start_dt, end_dt,"
+        " rrule, created_by) VALUES(?, ?, 'Choir', ?, ?, 'FREQ=WEEKLY;COUNT=2', ?)",
+        (SERIES, SP, _OCC, _CAL["end"], ACTOR),
+    )
+    await _deliver(app, FET.SPACE_RSVP_UPDATED, _series_rsvp(WEEK3), sender=OTHER)
+    await _deliver(
+        app,
+        FET.SPACE_RSVP_DELETED,
+        {
+            "event_id": SERIES,
+            "user_id": "u-o",
+            "occurrence_at": WEEK3,
+            "updated_at": "2026-06-01T11:00:00+00:00",
+        },
+        sender=OTHER,
+    )
+    await _deliver(
+        app,
+        FET.SPACE_CALENDAR_EVENT_UPDATED,
+        {
+            "id": SERIES,
+            "summary": "Choir",
+            "created_by": ACTOR,
+            "actor_user_id": ACTOR,
+            **_CAL,
+            "rrule": "FREQ=WEEKLY;COUNT=4",
+        },
+        sender=AUTHOR,
+    )
+    assert await _series_answers(db) == []

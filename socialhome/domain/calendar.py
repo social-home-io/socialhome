@@ -428,25 +428,33 @@ def series_answer_key(event: CalendarEvent, occurrence_at: str) -> str | None:
     The series' own start is always one (RFC 5545: DTSTART is the first
     instance), even when the rule itself would not emit it. Total: a rule
     or date a peer chose never raises here. Cached, so a sync stream that
-    re-sends the same answers costs one expansion per answer once.
+    re-sends the same answers costs one expansion per answer once — keyed
+    on the spelt bounds, since two spellings of one instant are equal
+    datetimes but spell the start differently.
     """
     return _series_answer_key(
-        event.start, event.end, event.rrule or "", event.tz, occurrence_at
+        event.start.isoformat(),
+        event.end.isoformat(),
+        event.rrule or "",
+        event.tz,
+        occurrence_at,
     )
 
 
 @lru_cache(maxsize=4096)
 def _series_answer_key(
-    start: datetime, end: datetime, rrule: str, tz: str, occurrence_at: str
+    start_iso: str, end_iso: str, rrule: str, tz: str, occurrence_at: str
 ) -> str | None:
     if len(occurrence_at) > 64 or "T" not in occurrence_at:
         return None
     try:
+        start = datetime.fromisoformat(start_iso)
+        end = datetime.fromisoformat(end_iso)
         occ = datetime.fromisoformat(occurrence_at)
-        if occ.tzinfo is None:
+        if occ.tzinfo is None or occ < start:
             return None
         if occ == start:
-            return start.isoformat()
+            return start_iso
         for s, _e in expand_rrule(
             start,
             end,

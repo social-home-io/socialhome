@@ -15,6 +15,7 @@ from socialhome.domain.calendar import (
     RSVPStatus,
 )
 from socialhome.repositories.calendar_repo import (
+    _MAX_BUFFERED_PER_PERSON,
     SqliteCalendarRepo,
     SqliteSpaceCalendarRepo,
     _chunks,
@@ -1881,3 +1882,75 @@ async def test_a_buffered_answer_is_checked_when_its_series_arrives(env):
     assert [(r.user_id, r.occurrence_at) for r in rows] == [
         ("uid-bob", (start + timedelta(weeks=2)).isoformat())
     ]
+
+
+async def test_the_buffer_holds_a_bounded_number_per_person(env):
+    """At most a handful of buffered answers per person and event: a
+    household cannot grow the buffer, or each flush's work, without bound.
+    A key already held still takes a newer answer."""
+    base = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    for i in range(_MAX_BUFFERED_PER_PERSON + 10):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="cap-ev",
+            user_id="uid-bob",
+            occurrence_at=(base + timedelta(weeks=i)).isoformat(),
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            space_id="cap-s",
+        )
+    await env.space_cal_repo.buffer_pending_rsvp(
+        event_id="cap-ev",
+        user_id="uid-bob",
+        occurrence_at=base.isoformat(),
+        status="removed",
+        updated_at="2099-06-02T00:00:00+00:00",
+        space_id="cap-s",
+    )
+    rows = await env.db.fetchall(
+        "SELECT occurrence_at, status FROM pending_federated_rsvps"
+        " WHERE event_id='cap-ev' ORDER BY occurrence_at",
+        (),
+    )
+    assert len(rows) == _MAX_BUFFERED_PER_PERSON
+    assert (rows[0]["occurrence_at"], rows[0]["status"]) == (
+        base.isoformat(),
+        "removed",
+    )
+
+
+async def test_a_refused_buffered_answer_waits_a_day_at_most(env):
+    """An answer the series still refuses stays for the next flush — for a
+    day after it arrived, then it is dropped."""
+    await _seed_space(env, "age-s")
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="age-ev",
+            calendar_id="age-s",
+            summary="weekly",
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            rrule="FREQ=WEEKLY;COUNT=2",
+        ),
+        space_id="age-s",
+    )
+    for user_id in ("uid-bob", "uid-carl"):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="age-ev",
+            user_id=user_id,
+            occurrence_at=(start + timedelta(weeks=3)).isoformat(),
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            space_id="age-s",
+        )
+    await env.db.enqueue(
+        "UPDATE pending_federated_rsvps SET received_at='2000-01-01 00:00:00'"
+        " WHERE user_id='uid-carl'",
+        (),
+    )
+    await env.space_cal_repo.flush_pending_rsvps("age-ev", space_id="age-s")
+    rows = await env.db.fetchall(
+        "SELECT user_id FROM pending_federated_rsvps WHERE event_id='age-ev'", ()
+    )
+    assert [r["user_id"] for r in rows] == ["uid-bob"]

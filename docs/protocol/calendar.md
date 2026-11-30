@@ -123,24 +123,32 @@ on it — and comes back only if the event becomes a series again.
 series' own dates — its start, or a date its rule emits within the
 expansion cap — spelt as the range read spells it (`domain/calendar.py`
 `series_answer_key`, which never raises on a rule or date a peer chose).
-`SqliteSpaceCalendarRepo.upsert_rsvp` refuses anything else, with a
-WARNING, so every writer is held to it: a local answer (the service
+`SqliteSpaceCalendarRepo.upsert_rsvp` refuses anything else, so every
+writer is held to it: a local answer (the service
 resolves it first and answers 422), a live `SPACE_RSVP_UPDATED`, a
-buffered one, and a §25.6 sync record. Withdrawals, reads and the sync's
-clean-up keep using the stored key as it is. Out of order: an answer for
-a date a rule edit adds can overtake that edit; the receiving household
-then buffers it (`pending_federated_rsvps`) instead of dropping it, every
-later update of the event flushes the buffer again, and it lands once the
-date exists — or ages out. An answer for a date a later edit removed is
-not stored when it arrives late: it names no date the series still has.
+buffered one, and a §25.6 sync record — and a refusal is no error on any
+of them. Withdrawals, reads and the sync's clean-up keep using the stored
+key as it is.
+
+Out of order: an answer for a date a rule edit adds can overtake that
+edit. The receiving household then buffers it (`pending_federated_rsvps`)
+instead of dropping it; every later live or synced update of the event
+flushes the buffer, so it lands once the date exists. A withdrawal that
+also overtakes the edit takes the buffered answer's place, so the edit
+never lands an answer that was taken back. The buffer holds at most 16
+answers per person and event, and an answer the event still refuses is
+kept for a day after it arrived, then dropped — no household can grow it,
+or each flush's work, without bound. An answer for a date a later edit
+removed is not stored when it arrives late: it names no date the series
+still has.
 
 **A personal invite** takes one answer per person, a series included:
-`SqliteCalendarRepo.upsert_rsvp` keys a series invite's answer to its
-start and drops whatever else that person held for it (an answer under a
-start the series has since moved from, or a date a peer named), and a
-withdrawal clears the person's answer whatever date it names. So no
-household can pile rows under its invitee, and a moved series keeps one
-answer.
+`SqliteCalendarRepo.upsert_rsvp` keys every answer to an invite to its
+start (series or not) and then drops whatever else that person held for
+it (an answer under a start the event has since moved from, or a date a
+peer named), and a withdrawal clears the person's answer whatever date it
+names. So no household can pile rows under its invitee, and a moved
+series keeps one answer.
 
 ### Personal-calendar RSVPs answer one invite
 

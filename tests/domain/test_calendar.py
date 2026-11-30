@@ -471,3 +471,22 @@ def test_an_unknown_zone_is_no_date():
         )
         is None
     )
+
+
+def test_two_spellings_of_one_start_each_keep_their_own_key():
+    """The cache must not hand one event's spelling of its start to another
+    event whose start is the same instant spelt in another offset (round-2
+    review: a twin event in any space could make the first date refused)."""
+    utc = _series("FREQ=WEEKLY")
+    plus2 = CalendarEvent(
+        id="ev-twin",
+        calendar_id="cal",
+        summary="Twin",
+        start=utc.start.astimezone(timezone(timedelta(hours=2))),
+        end=utc.end.astimezone(timezone(timedelta(hours=2))),
+        created_by="u-b",
+        rrule="FREQ=WEEKLY",
+        tz=utc.tz,
+    )
+    assert series_answer_key(plus2, utc.start.isoformat()) == plus2.start.isoformat()
+    assert series_answer_key(utc, utc.start.isoformat()) == utc.start.isoformat()
