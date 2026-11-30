@@ -154,14 +154,17 @@ what their next sweep did before, now and once, never more: a household
 told this process is skipped, a later seat of a known household, a paired
 one, or one already in another space with us nudges nothing, and a forged roster
 entry (only a seed holder can sign one) costs what the 30-minute sweep
-already spends on it. *Residual:* a household that left a space hosted
-elsewhere keeps its stale member rows (and the versions on them); if it
-rejoins with a co-member while both keep running, the rejoiner gains no
-new row (no nudge), and the co-member — which dropped the rejoiner's rows
-and so its version — is nudged but already told the rejoiner this
-process, and the rejoiner (holding the co-member's version) does not
-answer a claim that raises nothing. The co-member learns the version
-again when the rejoiner restarts (its startup sweep). (Earlier only the member
+already spends on it. **Leave and rejoin in one run:** a household whose
+last person leaves a space hosted elsewhere drops the space's member rows
+(and the versions on them, `SpaceService.release_unjoined_space`), just as
+its co-members drop its rows on the LEFT gossip. When it rejoins, each side
+gains a first row for the other again and nudges the pass **for that
+household** (`nudge_mesh_announce(household)`), which forgets that it told
+it earlier in the run — that telling went with the rows — so both claim
+anew and the later one is answered on the rise: the version is re-learned
+without a restart. A forgotten household is told at most once per first
+row, and a first row needs an authority-signed seat, so this adds no traffic a
+household could drive on its own. (Earlier only the member
 announced, and only to the host: the host's version stayed unknown to a
 mesh-only member, whose gated broadcasts — a `SPACE_POST_REACTION`, a
 bazaar listing — therefore skipped the host.) Cost: one ~0.3 KiB routed

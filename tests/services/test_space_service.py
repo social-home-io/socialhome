@@ -12122,6 +12122,212 @@ async def test_a_leave_for_a_space_we_do_not_host_is_not_ours(stack):
     assert not await stack.space_svc.on_remote_member_left(space.id, "peer-a", "u")
 
 
+# ─── Our last person leaves: the space's household rows go ────────────────
+
+
+async def _joined_stub(
+    stack, *, people=("leaver",), households=("host-h", "peer-c"), role="member"
+):
+    """A space hosted on ``host-h`` in which only *people* of ours sit, with
+    a ``space_instances`` row (and a sync watermark) for each of
+    *households* — what a member household holds while it is in the space.
+    Every household is a §D2b space-session seat here."""
+    owner = await stack.provision_user("stubowner")
+    space = await stack.space_svc.create_space(owner_username="stubowner", name="S")
+    await stack.space_repo.delete_member(space.id, owner.user_id)
+    seated = []
+    for name in people:
+        user = await stack.provision_user(name)
+        await stack.space_repo.save_member(
+            SpaceMember(
+                space_id=space.id, user_id=user.user_id, role=role, joined_at="t"
+            )
+        )
+        seated.append(user)
+    await stack.db.enqueue(
+        "UPDATE spaces SET owner_instance_id='host-h', identity_private_key=NULL"
+        " WHERE id=?",
+        (space.id,),
+    )
+    await stack.space_repo.remove_space_instance(space.id, stack.iid)
+    for household in households:
+        await stack.space_repo.add_space_instance(space.id, household)
+        await stack.db.enqueue(
+            "UPDATE space_instances SET applied_seq=7, proto_version=98"
+            " WHERE space_id=? AND instance_id=?",
+            (space.id, household),
+        )
+    fed, _ = _invite_fed()
+    fed.send_event = AsyncMock()
+    fed_repo = MagicMock()
+    fed_repo.get_instance = AsyncMock(
+        return_value=SimpleNamespace(source=InstanceSource.SPACE_SESSION)
+    )
+    stack.space_svc.attach_federation(
+        federation_service=fed,
+        federation_repo=fed_repo,
+        remote_member_repo=await _wire_remote_members(stack),
+    )
+    purger = SimpleNamespace(purge=AsyncMock())
+    stack.space_svc.attach_instance_purger(purger)
+    return space, seated, fed, purger
+
+
+async def test_our_last_person_leaving_drops_the_spaces_household_rows(stack):
+    """The household is no member household of the space any more: its rows
+    for the space's households go — the sync sweep stops asking them, no
+    fan-out reaches them, and a rejoin starts from fresh rows (no stale
+    watermark, no stale version). The host is still told first."""
+    space, (leaver,), fed, purger = await _joined_stub(stack)
+    await stack.space_svc.remove_member(
+        space.id, actor_username="leaver", user_id=leaver.user_id
+    )
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    assert [c["to_instance_id"] for c in _leaves(fed)] == ["host-h"]
+    # A co-member's seat has nothing left to justify it; the host's ends
+    # with the host's own cleanup once our leave reached it (the LEFT may
+    # still be queued on that seat).
+    purger.purge.assert_awaited_once_with("peer-c")
+    # A rejoin's row starts fresh: no old watermark makes the join's own
+    # sync look done (``_on_invite_answered`` skips on ``applied_seq``).
+    await stack.space_repo.add_space_instance(space.id, "host-h")
+    rows = await stack.db.fetchall(
+        "SELECT applied_seq, proto_version FROM space_instances"
+        " WHERE space_id=? AND instance_id='host-h'",
+        (space.id,),
+    )
+    assert [(r["applied_seq"], r["proto_version"]) for r in rows] == [(None, None)]
+    # The space and its content stay as they were (nothing user-visible
+    # is deleted by a leave).
+    assert await stack.space_repo.get(space.id) is not None
+
+
+async def test_a_member_households_own_leave_mints_no_key(stack, monkeypatch):
+    """A plain member household holds no seed: the host rotates on our
+    ``SPACE_INSTANCE_LEFT``. Rotating our own copy minted an epoch the host
+    never had — newer-looking than the host's, so on a rejoin the host's
+    real key for it was refused and the join's sync could not be read."""
+    space, (leaver,), _fed, _purger = await _joined_stub(stack)
+    rekeys = await _rekeys(stack, monkeypatch)
+    await stack.space_svc.remove_member(
+        space.id, actor_username="leaver", user_id=leaver.user_id
+    )
+    assert rekeys == []
+
+
+async def test_our_last_follower_unfollowing_drops_the_spaces_household_rows(stack):
+    """An unfollow is the same self-leave (a follower is a member with the
+    read-only role): the last one takes the household out of the space."""
+    space, (leaver,), fed, _purger = await _joined_stub(stack, role="subscriber")
+    await stack.space_svc.unfollow_space(leaver.user_id, space.id)
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    assert [c["to_instance_id"] for c in _leaves(fed)] == ["host-h"]
+
+
+async def test_the_hosts_seat_kept_on_a_leave_ends_once_the_space_ended(stack):
+    """The owner's seat outlives our leave only while our LEFT may still be
+    on it; when the space then ends here (the owner's removal), it goes —
+    though the rows went with the leave already."""
+    space, (leaver,), _fed, purger = await _joined_stub(stack)
+    await stack.space_svc.remove_member(
+        space.id, actor_username="leaver", user_id=leaver.user_id
+    )
+    purger.purge.assert_awaited_once_with("peer-c")
+    await stack.space_repo.mark_dissolved(space.id)
+    assert await stack.space_svc.release_unjoined_space(space.id) is False
+    assert [c.args[0] for c in purger.purge.await_args_list] == ["peer-c", "host-h"]
+
+
+async def test_a_host_below_v49_keeps_no_seat_on_a_leave(stack):
+    """No LEFT goes to an owner below v_49, so nothing is queued on its seat
+    and nothing will end it: it goes with the leave."""
+    space, (leaver,), fed, purger = await _joined_stub(stack)
+    fed.peer_supports = AsyncMock(return_value=False)
+    await stack.space_svc.remove_member(
+        space.id, actor_username="leaver", user_id=leaver.user_id
+    )
+    assert sorted(c.args[0] for c in purger.purge.await_args_list) == [
+        "host-h",
+        "peer-c",
+    ]
+
+
+async def test_a_leave_with_another_person_of_ours_still_in_keeps_the_rows(stack):
+    space, (leaver, _stayer), _fed, purger = await _joined_stub(
+        stack, people=("leaver", "stayer")
+    )
+    await stack.space_svc.remove_member(
+        space.id, actor_username="leaver", user_id=leaver.user_id
+    )
+    assert sorted(await stack.space_repo.list_member_instances(space.id)) == [
+        "host-h",
+        "peer-c",
+    ]
+    purger.purge.assert_not_awaited()
+
+
+async def test_a_space_that_ended_on_its_host_drops_its_rows_seats_and_all(stack):
+    """Dissolved on its host or ended for us (an archive with a reason):
+    our people keep the read-only copy, but no household is a member
+    household of it any more — the host's seat goes too (nothing of ours
+    is still on its way to it)."""
+    space, _people, _fed, purger = await _joined_stub(stack)
+    await stack.space_repo.set_archived(space.id, True, reason="dissolved")
+    assert await stack.space_svc.release_unjoined_space(space.id) is True
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    assert sorted(c.args[0] for c in purger.purge.await_args_list) == [
+        "host-h",
+        "peer-c",
+    ]
+    assert await stack.space_repo.list_local_member_user_ids(space.id)
+
+
+async def test_a_space_we_host_or_still_sit_in_is_never_released(stack):
+    space, _people, _fed, _purger = await _joined_stub(stack)
+    assert await stack.space_svc.release_unjoined_space(space.id) is False
+    assert len(await stack.space_repo.list_member_instances(space.id)) == 2
+    await stack.provision_user("hosty")
+    ours = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    await stack.space_repo.add_space_instance(ours.id, "peer-c")
+    await stack.db.enqueue(
+        "DELETE FROM space_members WHERE space_id=?",
+        (ours.id,),
+    )
+    assert await stack.space_svc.release_unjoined_space(ours.id) is False
+    assert "peer-c" in await stack.space_repo.list_member_instances(ours.id)
+    assert await stack.space_svc.release_unjoined_space("no-such-space") is False
+
+
+async def test_dissolving_our_space_drops_its_household_rows_and_seats(stack):
+    """The owner's dissolve purges the space; its ``space_instances`` rows
+    (no foreign key) used to stay behind, so a link-joined household's seat
+    never looked orphaned and was never revoked."""
+    await stack.provision_user("hosty")
+    space = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    await stack.space_repo.add_space_instance(space.id, "peer-c")
+    fed, _ = _invite_fed()
+    fed.send_event = AsyncMock()
+    fed_repo = MagicMock()
+    fed_repo.get_instance = AsyncMock(
+        side_effect=lambda iid: (
+            SimpleNamespace(source=InstanceSource.SPACE_SESSION)
+            if iid == "peer-c"
+            else None
+        )
+    )
+    stack.space_svc.attach_federation(
+        federation_service=fed,
+        federation_repo=fed_repo,
+        remote_member_repo=await _wire_remote_members(stack),
+    )
+    purger = SimpleNamespace(purge=AsyncMock())
+    stack.space_svc.attach_instance_purger(purger)
+    await stack.space_svc.dissolve_space(space.id, actor_username="hosty")
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    assert not await stack.space_repo.instance_in_any_space("peer-c")
+    purger.purge.assert_awaited_once_with("peer-c")
+
+
 async def test_admin_demotion_with_v44_rotation_skips_the_scope_rotation(
     stack, monkeypatch
 ):

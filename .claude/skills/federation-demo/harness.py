@@ -10277,7 +10277,16 @@ def cmd_mesh_direct_fallback() -> None:
 def _mesh_direct_space(state: dict, step: str) -> str:
     """a's private space with c and d — two members that hold no row for
     each other (c ↔ d unpaired; c↔b↔d is their mesh). Made once."""
-    space_id = state.get("mesh_direct_space_id")
+    return _a_space_with_c_and_d(
+        state, step, key="mesh_direct_space_id", name="Alice's mesh garden"
+    )
+
+
+def _a_space_with_c_and_d(state: dict, step: str, *, key: str, name: str) -> str:
+    """a's private space ``name`` with c and d seated, made once (its id kept
+    under ``state[key]``); returns once c and d each hold the other's
+    member row."""
+    space_id = state.get(key)
     if space_id:
         return space_id
     a = state["instances"]["a"]
@@ -10286,7 +10295,7 @@ def _mesh_direct_space(state: dict, step: str) -> str:
         token=a["token"],
         method="POST",
         body={
-            "name": "Alice's mesh garden",
+            "name": name,
             "space_type": "private",
             "join_mode": "invite_only",
             "emoji": "🌱",
@@ -10294,68 +10303,191 @@ def _mesh_direct_space(state: dict, step: str) -> str:
     )
     space_id = _must(f"{step}: a creates a space", s, space, ok=(201,))["id"]
     for label in ("c", "d"):
-        guest = state["instances"][label]
-        s, inv = _request(
-            f"http://127.0.0.1:{a['port']}/api/spaces/{space_id}/remote-invites",
-            token=a["token"],
-            method="POST",
-            body={
-                "invitee_instance_id": guest["instance_id"],
-                "invitee_user_id": guest["user_id"],
-            },
-        )
-        _must(f"{step}: a invites {label}", s, inv, ok=(201,))
-        token = None
-        deadline = time.monotonic() + 60.0
-        while token is None and time.monotonic() < deadline:
-            s, invites = _request(
-                f"http://127.0.0.1:{guest['port']}/api/remote_invites",
-                token=guest["token"],
-            )
-            items = (
-                invites
-                if isinstance(invites, list)
-                else (invites or {}).get("items") or (invites or {}).get("invites") or []
-            )
-            token = next(
-                (
-                    i.get("invite_token") or i.get("token")
-                    for i in items
-                    if i.get("space_id") == space_id
-                ),
-                None,
-            )
-            if token is None:
-                time.sleep(2.0)
-        if token is None:
-            raise SystemExit(f"{step}: {label} never got a's invite")
-        s, r = _request(
-            f"http://127.0.0.1:{guest['port']}/api/remote_invites/{token}/accept",
-            token=guest["token"],
-            method="POST",
-        )
-        _must(f"{step}: {label} accepts", s, r, ok=(200, 204))
+        _a_invites(state, step, space_id, label)
     # Each of c and d must see the other as a member (the roster reached
     # both) before anything is asked of the other.
     deadline = time.monotonic() + 120.0
     while time.monotonic() < deadline:
-        seen = []
-        for label, other in (("c", "d"), ("d", "c")):
-            rows = _rows(
-                label,
-                "SELECT 1 FROM space_instances WHERE space_id = ? AND instance_id = ?",
-                (space_id, state["instances"][other]["instance_id"]),
-            )
-            seen.append(bool(rows))
-        if all(seen):
+        if all(
+            _member_row(state, label, space_id, other)
+            for label, other in (("c", "d"), ("d", "c"))
+        ):
             break
         time.sleep(2.0)
     else:
         raise SystemExit(f"{step}: c and d never saw each other in a's space")
-    state["mesh_direct_space_id"] = space_id
+    state[key] = space_id
     _save(state)
     print(f"  a's space {space_id} holds c and d (unpaired, mesh-only to each other)")
     return space_id
+
+
+def _member_row(state: dict, label: str, space_id: str, other: str) -> bool:
+    """Whether ``label`` holds a ``space_instances`` row for ``other`` in
+    ``space_id``."""
+    return bool(
+        _rows(
+            label,
+            "SELECT 1 FROM space_instances WHERE space_id = ? AND instance_id = ?",
+            (space_id, state["instances"][other]["instance_id"]),
+        )
+    )
+
+
+def _a_invites(state: dict, step: str, space_id: str, label: str) -> None:
+    """a invites ``label``'s user into ``space_id`` and ``label`` accepts."""
+    a = state["instances"]["a"]
+    guest = state["instances"][label]
+    s, inv = _request(
+        f"http://127.0.0.1:{a['port']}/api/spaces/{space_id}/remote-invites",
+        token=a["token"],
+        method="POST",
+        body={
+            "invitee_instance_id": guest["instance_id"],
+            "invitee_user_id": guest["user_id"],
+        },
+    )
+    _must(f"{step}: a invites {label}", s, inv, ok=(201,))
+    token = None
+    deadline = time.monotonic() + 60.0
+    while token is None and time.monotonic() < deadline:
+        s, invites = _request(
+            f"http://127.0.0.1:{guest['port']}/api/remote_invites",
+            token=guest["token"],
+        )
+        items = (
+            invites
+            if isinstance(invites, list)
+            else (invites or {}).get("items") or (invites or {}).get("invites") or []
+        )
+        token = next(
+            (
+                i.get("invite_token") or i.get("token")
+                for i in items
+                if i.get("space_id") == space_id
+            ),
+            None,
+        )
+        if token is None:
+            time.sleep(2.0)
+    if token is None:
+        raise SystemExit(f"{step}: {label} never got a's invite")
+    s, r = _request(
+        f"http://127.0.0.1:{guest['port']}/api/remote_invites/{token}/accept",
+        token=guest["token"],
+        method="POST",
+    )
+    _must(f"{step}: {label} accepts", s, r, ok=(200, 204))
+
+
+def cmd_space_rejoin() -> None:
+    """Leaving a space takes the household out of it, and a rejoin in the
+    same run starts clean (no restart).
+
+    a's private space with c and d (unpaired, mesh-only to each other). c's
+    only person leaves: c drops EVERY ``space_instances`` row of the space
+    (nothing left for its sync sweep or a fan-out to target), a and d drop
+    c's. a posts while c is away. a invites c again and c accepts: c holds
+    fresh rows for a and d, and gets a's post from the join's own sync
+    within 90 s (stale rows used to skip it for an old ``applied_seq``,
+    leaving it to the 30-minute tick). When c and d share no other space
+    (the step run on its own after ``pair`` + ``relay-pair``), each must
+    also take the other's v_98 claim anew within 90 s of the rejoin — the
+    first-row nudge fires again and tells a household told before.
+    Prereqs: ``pair``, ``relay-pair``."""
+    step = "space-rejoin"
+    state = _load()
+    if not state:
+        raise SystemExit("run 'up' first")
+    c, d = (state["instances"][x] for x in ("c", "d"))
+    space_id = _a_space_with_c_and_d(
+        state, step, key="space_rejoin_space_id", name="Alice's rejoin garden"
+    )
+
+    def _shared_elsewhere() -> bool:
+        return any(
+            _rows(
+                label,
+                "SELECT 1 FROM space_instances WHERE instance_id = ?"
+                " AND space_id != ? LIMIT 1",
+                (other["instance_id"], space_id),
+            )
+            for label, other in (("c", d), ("d", c))
+        )
+
+    # 1. c's only person leaves.
+    s, r = _as(state, "c", "DELETE", f"/api/spaces/{space_id}/members/me")
+    _must(f"{step}: c leaves", s, r, ok=(200,))
+    if _rows("c", "SELECT 1 FROM space_instances WHERE space_id = ?", (space_id,)):
+        raise SystemExit(f"{step}: c kept the left space's household rows")
+    deadline = time.monotonic() + 90.0
+    while time.monotonic() < deadline:
+        if not _member_row(state, "a", space_id, "c") and not _member_row(
+            state, "d", space_id, "c"
+        ):
+            break
+        time.sleep(2.0)
+    else:
+        raise SystemExit(f"{step}: a or d still holds c's row after c left")
+    print(
+        "  c left: c dropped every row of the space; a and d dropped c's —"
+        " no sync, no fan-out for it ✓"
+    )
+
+    # 2. a posts while c is away; c rejoins.
+    content = f"while c was away {int(time.time())}"
+    s, post = _as(
+        state,
+        "a",
+        "POST",
+        f"/api/spaces/{space_id}/posts",
+        {"type": "text", "content": content},
+    )
+    post_id = _must(f"{step}: a posts", s, post, ok=(201,))["id"]
+    alone = not _shared_elsewhere()
+    c_off, d_off = _log_size("c"), _log_size("d")
+    _a_invites(state, step, space_id, "c")
+    deadline = time.monotonic() + 90.0
+    while time.monotonic() < deadline:
+        if all(
+            _member_row(state, label, space_id, other)
+            for label, other in (("c", "a"), ("c", "d"), ("d", "c"))
+        ):
+            break
+        time.sleep(2.0)
+    else:
+        raise SystemExit(f"{step}: c and d never held each other's row again")
+    feed_deadline = time.monotonic() + 90.0
+    while True:
+        s, body = _space_feed_all(c["port"], c["token"], space_id)
+        feed = body if s == 200 and isinstance(body, list) else []
+        if any(p.get("id") == post_id for p in feed):
+            break
+        if time.monotonic() > feed_deadline:
+            raise SystemExit(
+                f"{step}: c's rejoin never synced a's post within 90 s"
+                " (the join's own sync skipped?)"
+            )
+        time.sleep(3.0)
+    print("  c rejoined: fresh rows, and the join's sync brought a's post ✓")
+
+    # 3. The version, without a restart.
+    if alone:
+        for label, other, off in (("c", d, c_off), ("d", c, d_off)):
+            if not _await_log_lines(
+                label,
+                f"mesh member {other['instance_id']}: proto_version 0 -> ",
+                offset=off,
+                timeout=90.0,
+            ):
+                raise SystemExit(
+                    f"{step}: {label} never re-learned"
+                    f" {other['instance_id']}'s version after the rejoin"
+                )
+        print("  c and d re-learned each other's version on the rejoin ✓")
+    else:
+        print("  (c and d share another space: their versions never left)")
+    print(f"{step}: ok")
 
 
 #: ``FederationCapability.MIN_FOR_MESH_DIRECT`` (asserted in ``verify``).
@@ -29106,6 +29238,10 @@ def main() -> None:
         # and exchange a file under a per-request reply key (a down); with
         # WebRTC off the mesh route delivers.
         cmd_mesh_direct()
+        # ``space-rejoin``: c's last person leaves a's space (every row of
+        # it goes) and rejoins in the same run — fresh rows, the join's
+        # own sync, no restart.
+        cmd_space_rejoin()
         # ``sync-https-fallback`` proves the Part C wiring: dave
         # restarts with ``SH_FORCE_SYNC_HTTPS=1`` so the scheduler
         # asks for ``prefer_direct=False`` syncs. c streams chunks

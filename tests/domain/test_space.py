@@ -44,6 +44,7 @@ from socialhome.domain.space import (
     parse_have_seq,
     restricted_access_changes,
     role_change_allowed,
+    space_ended,
     takes_follows,
     validate_space_link_url,
     validate_zone_color,
@@ -1035,3 +1036,20 @@ def test_a_space_that_takes_no_follows(change):
 def test_no_space_or_no_own_id_takes_no_follows():
     assert takes_follows(None, "home") is False
     assert takes_follows(_followable(owner_instance_id=""), "") is False
+
+
+# ── space_ended ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("change", "ended"),
+    [
+        ({}, False),
+        ({"archived": True}, False),  # a plain (reversible) archive
+        ({"archived": True, "archived_reason": "dissolved"}, True),
+        ({"archived": True, "archived_reason": "removed"}, True),
+        ({"dissolved": True}, True),
+    ],
+)
+def test_a_space_ended_for_us_only_when_dissolved_or_ended_on_its_host(change, ended):
+    assert space_ended(_followable(**change)) is ended

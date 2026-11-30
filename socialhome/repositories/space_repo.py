@@ -1658,6 +1658,8 @@ class SqliteSpaceRepo:
         parent row cascades the full graph — posts, comments, members,
         gallery albums/items, calendar, pages, tasks, stickies, content
         keys, the media-outbox rows, location pins — in one statement.
+        ``space_instances`` has no foreign key; a trigger drops its rows
+        with the space (migration 0160).
         Callers must collect any on-disk media filenames *before* calling
         this (the rows that point at them are gone afterwards).
         """

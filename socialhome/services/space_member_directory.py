@@ -78,7 +78,11 @@ from ..domain.federation_capabilities import OURS, FederationCapability
 from ..domain.member_card import InvalidMemberCard, MemberCard, parse_card
 from ..domain.space import WRITER_ROLES, SpaceRole
 from ..federation.gfs_relay_transport import MailboxTarget
-from ..federation.host_equivalence import acting_hosts, serves_as_host
+from ..federation.host_equivalence import (
+    acting_hosts,
+    member_household_here,
+    serves_as_host,
+)
 from ..federation.member_card import build_card, verify_card
 from ..repositories.federation_repo import AbstractFederationRepo
 from ..repositories.space_remote_member_repo import AbstractSpaceRemoteMemberRepo
@@ -535,11 +539,9 @@ class SpaceMemberDirectory:
         """A person of ours sits in *space_id* and it still exists (not
         dissolved, not remote-terminated)."""
         space = await self._spaces.get(space_id)
-        if space is None or space.dissolved:
-            return False
-        if space.archived and space.archived_reason in ("dissolved", "removed"):
-            return False
-        return bool(await self._spaces.list_local_member_user_ids(space_id))
+        return space is not None and await member_household_here(
+            self._spaces, space, own_instance_id=self._instance_id
+        )
 
     # ── Who is "the host" ────────────────────────────────────────────────
     #
