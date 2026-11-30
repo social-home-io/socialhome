@@ -973,15 +973,18 @@ is refused where it is made and changes no copy anywhere.
   comment, its edit and its delete reach a, b and d, a's edit of it is
   refused; a's post delete reaches everyone and c's permalink answers 404
   (``SPACE_POST_UPDATED`` / ``_DELETED``, ``SPACE_COMMENT_*``).
-* ``calendar-changes`` — b's event capped at 2 seats (b auto-going): its
-  rename + one-hour move reaches a, c and d; c renames it (the calendar is
-  ``open``: any member edits any event) and b, a, d follow with b still its
-  creator; follower d's edit is refused; a's and c's
-  "going" are ``requested`` on b; b approves both → a ``going``, c
-  ``waitlist`` on b, a and c; a declines → c promoted to ``going`` on all
-  three; a clears its RSVP → gone on b and c; b's delete reaches a, c and d
-  (``SPACE_CALENDAR_EVENT_UPDATED`` / ``_DELETED``, ``SPACE_RSVP_*``). Its own
-  event, so ``verify``'s checks on ``calendar``'s event are untouched.
+* ``calendar-changes`` — b's event capped at 2 seats: a, c and d hold it
+  with b ``going`` (the creator's own seat federates — fixed by the
+  creator-RSVP PR); a's and c's "going" are ``requested`` on b; b approves
+  both → a ``going``, c ``waitlist`` on b, a and c; a declines → c promoted
+  to ``going`` on all three; a clears its RSVP → gone on b and c; b's rename
+  reaches a, c, d; c renames it too (the calendar is ``open``: any member
+  edits any event) and b, a, d follow with b still its creator; follower d's
+  edit is refused; b's delete reaches a, c and d (``SPACE_RSVP_*``,
+  ``SPACE_CALENDAR_EVENT_UPDATED`` / ``_DELETED``). Its own event, so
+  ``verify``'s checks on ``calendar``'s event are untouched. It never moves
+  the event before the RSVP checks: a moved one-off event keeps its RSVPs
+  under the old start (reported 2026-11-30, needs a design decision).
 * ``space-task-delete`` — b's list with two tasks; d's delete is refused; c
   deletes one (gone on a, b, d; the other kept); b deletes the list (the list
   and its last task gone everywhere) (``SPACE_TASK_DELETED`` /
