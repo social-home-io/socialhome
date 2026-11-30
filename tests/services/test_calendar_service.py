@@ -1393,6 +1393,81 @@ async def test_capacity_raise_promotes_waitlist(space_cal_env):
     assert bob.status == RSVPStatus.GOING
 
 
+async def test_moving_a_capped_event_keeps_its_going_list_and_waitlist(
+    space_cal_env,
+):
+    """Moving a one-off event used to leave every answer under the old
+    start: the going list emptied, the next "going" got a seat already
+    taken and a freed seat promoted nobody (federation demo
+    ``calendar-changes``). The answers, the count and the reminders now
+    follow the start (migration 0161)."""
+    env = space_cal_env
+    for u in ("bob", "carol", "dave"):
+        await env.db.enqueue(
+            "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+            (u, f"uid-{u}", u.title()),
+        )
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Workshop",
+        start=_SEED.isoformat(),
+        end=(_SEED + timedelta(hours=2)).isoformat(),
+        created_by="uid-alice",
+        capacity=2,
+    )
+    for uid in ("uid-bob", "uid-carol"):
+        await env.space_cal_svc.rsvp(
+            event_id=event.id, user_id=uid, status=RSVPStatus.GOING
+        )
+        await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id=uid)
+    await env.space_cal_svc.add_reminder(
+        event_id=event.id, user_id="uid-bob", minutes_before=30
+    )
+
+    moved = await env.space_cal_svc.update_event(
+        event.id,
+        actor_user_id="uid-alice",
+        space_id="sp-cal",
+        start=(_SEED + timedelta(days=1)).isoformat(),
+        end=(_SEED + timedelta(days=1, hours=2)).isoformat(),
+    )
+
+    async def answers() -> dict[str, str]:
+        rows = await env.space_cal_svc.list_rsvps(event.id, occurrence_at=moved.start)
+        return {r.user_id: r.status for r in rows}
+
+    assert await answers() == {
+        "uid-alice": RSVPStatus.GOING,
+        "uid-bob": RSVPStatus.GOING,
+        "uid-carol": RSVPStatus.WAITLIST,
+    }
+    # Still full: a new request is waitlisted on approval …
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-dave", status=RSVPStatus.GOING
+    )
+    assert (
+        await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id="uid-dave")
+        == RSVPStatus.WAITLIST
+    )
+    # … and a freed seat promotes the first in line.
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-bob", status=RSVPStatus.DECLINED
+    )
+    assert await answers() == {
+        "uid-alice": RSVPStatus.GOING,
+        "uid-bob": RSVPStatus.DECLINED,
+        "uid-carol": RSVPStatus.GOING,
+        "uid-dave": RSVPStatus.WAITLIST,
+    }
+    (reminder,) = await env.space_cal_svc.list_reminders(
+        event_id=event.id, user_id="uid-bob"
+    )
+    assert reminder.occurrence_at == moved.start.isoformat()
+    assert datetime.fromisoformat(reminder.fire_at) == moved.start - timedelta(
+        minutes=30
+    )
+
+
 async def test_uncapped_event_keeps_old_behaviour(space_cal_env):
     """No capacity → "going" is direct, no approval flow."""
     env = space_cal_env

@@ -247,8 +247,15 @@ class CalendarMixin(ReceiverBase):
             status = str(a.get("status") or "")
             if not user_id or not occurrence_at or status not in RSVPStatus.ALL:
                 continue
+            if not event.rrule:
+                # A one-off event has one occurrence, its start — the key
+                # its rows are held under (migration 0161), whatever start
+                # the host's row still names (a host from before it).
+                occurrence_at = event.start.isoformat()
             stamp = stored_stamp(a.get("updated_at"))
             key = (user_id, occurrence_at)
+            if key in stamps and _older(stamp, stamps[key]):
+                continue  # the host held two rows for it: the newer counts
             stamps[key] = stamp
             wanted[key] = CalendarRSVP(
                 event_id=event.id,
@@ -461,3 +468,9 @@ def _calendar_from_record(r: dict[str, Any], *, provider: str) -> CalendarEvent 
         # live event's default.
         announce_in_feed=bool(r.get("announce_in_feed", True)),
     )
+
+
+def _older(stamp: datetime | None, than: datetime | None) -> bool:
+    """Is an answer stamped ``stamp`` older than one stamped ``than``? An
+    unstamped answer is older than any stamped one."""
+    return than is not None and (stamp is None or stamp < than)

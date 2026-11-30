@@ -29346,14 +29346,13 @@ def cmd_calendar_changes() -> None:
        (``going``, now full) and c (``waitlist``); a and c hold the same.
     3. a declines — b promotes c to ``going``; a and c hold the same.
     4. a clears its RSVP — its row is gone on b and c.
-    5. b renames it; every copy follows. c renames it (the calendar is
+    5. b moves the event a day later: on b, a, c (and d) the answers follow
+       the start (b and c going, nothing left under the old start). a asks
+       again and b approves: still full, so a is waitlisted everywhere.
+    6. b renames it; every copy follows. c renames it (the calendar is
        ``open``: any member edits any event) — b, a and d follow and b stays
        its creator; follower d's edit is refused.
-    6. b deletes the event — gone (or tombstoned) on every copy.
-
-    Not asserted (reported 2026-11-30): moving a one-off event leaves its
-    RSVPs under the old start (``occurrence_at``), so the step never moves
-    the event before the RSVP checks.
+    7. b deletes the event — gone (or tombstoned) on every copy.
     """
     state = _load()
     step = "calendar-changes"
@@ -29442,6 +29441,65 @@ def cmd_calendar_changes() -> None:
     _must(f"{step}: a clears its RSVP", st, body)
     _until_all(step, "a's cleared RSVP", ["b", "c"], lambda lb: rsvp(lb, a_uid) is None)
     print("  a's cleared RSVP is gone on b and c ✓")
+
+    # A one-off event's answers are keyed to its start: moving it carries
+    # them (migration 0161), on the host and on every member household.
+    moved = start + timedelta(days=1, hours=1)
+
+    def answers(label: str):
+        """``{user: status}`` under the event's start, or ``None`` while the
+        move has not landed or an answer sits under another start."""
+        held = ev_row(label)
+        if held is None or datetime.fromisoformat(held[1]) != moved:
+            return None
+        rows = _rows(
+            label,
+            "SELECT user_id, status, occurrence_at FROM space_calendar_rsvps"
+            " WHERE event_id=?",
+            (event_id,),
+        )
+        if any(occ != held[1] for _u, _s, occ in rows):
+            return None
+        return {u: s for u, s, _occ in rows}
+
+    st, body = _as(
+        state,
+        "b",
+        "PATCH",
+        f"{events}/{event_id}",
+        {"start": moved.isoformat(), "end": (moved + timedelta(hours=2)).isoformat()},
+    )
+    _must(f"{step}: b moves its event", st, body, ok=(200,))
+    everyone = ["b", *readers]
+    want = {b_uid: "going", c_uid: "going"}
+    _until_all(
+        step,
+        "the moved event with its going list",
+        everyone,
+        lambda lb: answers(lb) == want,
+    )
+    print(f"  b moved the event: b and c still going on {', '.join(everyone)} ✓")
+    st, body = _as(state, "a", "POST", rsvp_url, {"status": "going"})
+    _must(f"{step}: a asks for a seat after the move", st, body)
+    _until_all(
+        step,
+        "a's request after the move",
+        ["b"],
+        lambda lb: (answers(lb) or {}).get(a_uid) == "requested",
+    )
+    st, body = _as(state, "b", "POST", approve, {"user_id": a_uid, "action": "approve"})
+    _must(f"{step}: b approves a after the move", st, body)
+    want = {b_uid: "going", c_uid: "going", a_uid: "waitlist"}
+    _until_all(
+        step,
+        "a waitlisted on the moved (full) event",
+        everyone,
+        lambda lb: answers(lb) == want,
+    )
+    print(
+        "  a asked again: still full (2 going), a on the waitlist — on "
+        f"{', '.join(everyone)} ✓"
+    )
 
     st, body = _as(
         state, "b", "PATCH", f"{events}/{event_id}", {"summary": "Capped workshop II"}

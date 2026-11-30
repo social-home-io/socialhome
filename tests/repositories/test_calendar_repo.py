@@ -1530,3 +1530,106 @@ async def test_list_events_since_compares_naive_and_iso_as_times(two_space_calen
         await env.space_cal_repo.list_events_since("cs-a", "2026-11-08T10:01:00+00:00")
         == []
     )
+
+
+# ─── A one-off event's answers follow its start (migration 0161) ─────────
+
+
+async def _move(env, event_id: str, space_id: str, start: datetime) -> None:
+    got = await env.space_cal_repo.get_event(event_id)
+    assert got is not None
+    ev = got[1]
+    assert await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id=ev.id,
+            calendar_id=ev.calendar_id,
+            summary=ev.summary,
+            start=start,
+            end=start,
+            created_by=ev.created_by,
+            rrule=ev.rrule,
+        ),
+        space_id=space_id,
+    )
+
+
+async def test_moving_a_one_off_event_carries_its_rsvps(two_space_calendars):
+    env = two_space_calendars
+    moved = datetime(2026, 7, 2, 18, tzinfo=UTC)
+    await _move(env, "cev-a", "cs-a", moved)
+    rows = await env.space_cal_repo.list_rsvps("cev-a", occurrence_at=moved.isoformat())
+    assert [(r.user_id, r.status) for r in rows] == [("uid-bob", RSVPStatus.GOING)]
+    # Space B's event did not move and keeps its own key.
+    (b,) = await env.space_cal_repo.list_rsvps("cev-b")
+    assert b.occurrence_at == datetime(2026, 7, 1, tzinfo=UTC).isoformat()
+
+
+async def test_an_answer_sent_before_a_move_lands_on_the_moved_start(
+    two_space_calendars,
+):
+    """An RSVP delivered after the move but naming the old start (sent
+    before it, a slow route, a buffered arrival) is the answer to the one
+    occurrence there is: upsert, remove and a keyed read all resolve it."""
+    env = two_space_calendars
+    old = datetime(2026, 7, 1, tzinfo=UTC).isoformat()
+    moved = datetime(2026, 7, 2, 18, tzinfo=UTC)
+    await _move(env, "cev-a", "cs-a", moved)
+    assert await env.space_cal_repo.upsert_rsvp(
+        CalendarRSVP(
+            event_id="cev-a",
+            user_id="uid-carol",
+            status=RSVPStatus.WAITLIST,
+            updated_at="2026-06-02T00:00:00",
+            occurrence_at=old,
+        ),
+        space_id="cs-a",
+    )
+    assert {
+        (r.user_id, r.occurrence_at, r.status)
+        for r in await env.space_cal_repo.list_rsvps("cev-a")
+    } == {
+        ("uid-bob", moved.isoformat(), RSVPStatus.GOING),
+        ("uid-carol", moved.isoformat(), RSVPStatus.WAITLIST),
+    }
+    stale = await env.space_cal_repo.list_rsvps("cev-a", occurrence_at=old)
+    assert {r.user_id for r in stale} == {"uid-bob", "uid-carol"}
+    assert await env.space_cal_repo.remove_rsvp(
+        "cev-a", "uid-bob", occurrence_at=old, space_id="cs-a"
+    )
+    assert [r.user_id for r in await env.space_cal_repo.list_rsvps("cev-a")] == [
+        "uid-carol"
+    ]
+
+
+async def test_a_series_answer_keeps_its_own_occurrence(env):
+    await _seed_space(env, "cs-s")
+    start = datetime(2026, 7, 1, 18, tzinfo=UTC)
+    second = datetime(2026, 7, 8, 18, tzinfo=UTC).isoformat()
+    assert await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="cev-s",
+            calendar_id="cs-s",
+            summary="weekly",
+            start=start,
+            end=start,
+            created_by="uid-alice",
+            rrule="FREQ=WEEKLY",
+        ),
+        space_id="cs-s",
+    )
+    assert await env.space_cal_repo.upsert_rsvp(
+        CalendarRSVP(
+            event_id="cev-s",
+            user_id="uid-bob",
+            status=RSVPStatus.GOING,
+            updated_at="2026-06-02T00:00:00",
+            occurrence_at=second,
+        ),
+        space_id="cs-s",
+    )
+    (row,) = await env.space_cal_repo.list_rsvps("cev-s", occurrence_at=second)
+    assert row.occurrence_at == second
+    assert (
+        await env.space_cal_repo.list_rsvps("cev-s", occurrence_at=start.isoformat())
+        == []
+    )

@@ -9,6 +9,7 @@ these tests reuse its two real households (``homes``) and seed helpers.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -532,6 +533,41 @@ async def test_a_live_rsvp_newer_than_the_hosts_snapshot_survives(homes):
     ]
 
 
+async def test_an_older_hosts_answers_under_the_old_start_follow_the_move(homes):
+    """A host from before migration 0161 still streams a moved one-off
+    event's answers under its old start. The member re-keys its own rows
+    when it stores the moved event; the host's list must read as the same
+    answers (one occurrence), not as absent ones to drop."""
+    host, member = homes
+    await _event_with_rsvps(host)
+    await _stream(host, member)
+    moved = T0 + timedelta(days=4, hours=1)
+    got = await host.repos.space_cal.get_event("ev-1")
+    assert got is not None
+    await host.repos.space_cal.save_event(
+        replace(got[1], start=moved, end=moved + timedelta(hours=2)),
+        space_id=SPACE,
+    )
+    records = await collect_batches(record_batches(host.exporters["calendar"], SPACE))
+    for record in records:
+        for answer in record["rsvps"]:
+            answer["occurrence_at"] = _OCC  # what an older host still holds
+        # … and an older second row for Carl: the newer answer counts.
+        record["rsvps"].append(
+            {
+                "user_id": CARL,
+                "occurrence_at": moved.isoformat(),
+                "status": "declined",
+                "updated_at": "2026-10-01T10:00:00+00:00",
+            }
+        )
+    await member.receiver._apply("calendar", SPACE, records, provider=HOST)
+    assert await _view_rsvps(member) == [
+        (ANNA, moved.isoformat(), "maybe"),
+        (CARL, moved.isoformat(), "going"),
+    ]
+
+
 async def test_a_live_answer_newer_than_the_hosts_snapshot_survives(homes):
     host, member = homes
     await _schedule(host)
@@ -567,6 +603,8 @@ async def test_the_hosts_organiser_settles_our_peoples_requests(homes):
             created_by=ANNA,
             rsvp_enabled=True,
             capacity=5,
+            # Weekly: an answer per date (a one-off event has one).
+            rrule="FREQ=WEEKLY",
         ),
         space_id=SPACE,
     )
