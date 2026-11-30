@@ -245,8 +245,10 @@ SUBSCRIBE_NOT_YET_RETRY_S: int = 5
 
 
 class ChannelEpochTooSoon(Exception):
-    """The notice's epoch is ahead by more than the time-bounded allowance;
-    ``retry_after_s`` says when it lands — ``429``."""
+    """Not yet — ``429``, ``retry_after_s`` says when to try again: the
+    notice's epoch is ahead by more than the time-bounded allowance, or a
+    pass / writer key names an epoch ahead of the channel whose notice has
+    not landed (nothing is pinned for it yet)."""
 
     def __init__(self, retry_after_s: int) -> None:
         super().__init__(retry_after_s)
@@ -421,13 +423,22 @@ class GfsChannelService:
         except InvalidChannelSignature as exc:
             raise PermissionError("pinned channel key unusable") from exc
 
-    @staticmethod
-    def _writer_pk(ch: GfsChannel, epoch: int) -> bytes:
-        """The channel writer key pinned for *epoch*, else
-        :class:`PermissionError` (an unusable pin raises
-        :class:`InvalidChannelSignature`)."""
+    def _writer_pk(self, ch: GfsChannel, epoch: int) -> bytes:
+        """The channel writer key pinned for *epoch* (an unusable pin raises
+        :class:`InvalidChannelSignature`). None pinned for an epoch AHEAD of
+        the channel's (a rotation whose notice still waits out the
+        one-epoch-a-minute step, or the channel's first notice): not yet —
+        :class:`ChannelEpochTooSoon` with when that notice may land, the
+        "not yet" a pass ahead gets, so the writer's queue retries the item
+        instead of telling its author it is unsent (F6). One the channel
+        passed: :class:`PermissionError`."""
         pinned = ch.writer_pk_for(epoch)
         if pinned is None:
+            if ch.epoch is None or epoch > ch.epoch:
+                wait = (
+                    0 if ch.epoch is None else ch.step_allowance(epoch, now=self._now())
+                )
+                raise ChannelEpochTooSoon(max(SUBSCRIBE_NOT_YET_RETRY_S, wait))
             raise PermissionError("no writer key pinned for this epoch")
         return channel_pk_bytes(pinned)
 
@@ -743,7 +754,10 @@ class GfsChannelService:
     async def publish_anon(
         self, req: ChannelPublishAnonRequest, *, client_ip: str
     ) -> None:
-        """Anonymous publish (the only channel publish)."""
+        """Anonymous publish (the only channel publish). Raises
+        :class:`PermissionError`, :class:`ChannelEpochTooSoon` (an epoch
+        not keyed here yet), :class:`ChannelRateLimited` or
+        :class:`ChannelBusy`."""
         self._addressed(req.gfs_instance_id, req.gfs_key)
         self._fresh(req.ts)
         ch = await self._channel(req.channel_id)

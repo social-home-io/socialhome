@@ -129,3 +129,11 @@ async def test_an_item_naming_nobody_is_shown_to_the_household_admins(client, pe
     assert (await r.json()) == {"retried": 0}
     r = await client.delete(url, headers=people["anna"])
     assert (await r.json()) == {"discarded": 1}
+
+
+async def test_the_channel_service_releases_held_items_into_the_queue(client):
+    """F6 wiring: the channel service that sends the queue's items is told
+    to make them due when a space's hold on a GFS ends."""
+    outbox = client.server.app[space_item_outbox_key]
+    channels = outbox._sender.__self__
+    assert channels._item_queue is outbox

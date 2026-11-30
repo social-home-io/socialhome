@@ -747,15 +747,60 @@ async def test_anonymous_publish_refusals(gfs) -> None:
             json=_anon_body(gfs.ch, 3, writer_seed=os.urandom(32)),
         )
     )
-    # No pin for that epoch.
+    # No pin for an epoch the channel already passed (never "not yet").
     await _refused(
-        await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4))
+        await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 2))
     )
     # Identity fields are malformed, not ignored.
     body = _anon_body(gfs.ch, 3)
     body["instance_id"] = gfs.member.instance_id
     resp = await gfs.post("/gfs/channels/publish-anon", json=body)
     assert resp.status == 400
+
+
+async def test_a_publish_at_an_epoch_not_keyed_yet_is_a_429_not_a_refusal(gfs) -> None:
+    """F6: the owner rotated while its notice for the new epoch waits out
+    the one-epoch-a-minute bound (429), and members already publish at the
+    new epoch. No writer key is pinned for it YET: "not yet" — 429 with
+    ``Retry-After`` (as a pass ahead of the open epochs), so the household's
+    queue retries it, never a 403 its author is told is unsent. Once the
+    notice lands, the same item is taken. An epoch the channel passed
+    stays a refusal."""
+    resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register())
+    assert resp.status == 201
+    # No notice yet: nothing is keyed, not yet.
+    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
+    assert resp.status == 429
+    assert int(resp.headers["Retry-After"]) == SUBSCRIBE_NOT_YET_RETRY_S
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(3))
+    assert resp.status == 200
+    await _seat(gfs, gfs.other)
+    # The next epoch's notice is too soon (the step bound) ...
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4))
+    assert resp.status == 429
+    # ... so an item at 4 is not yet: retry when that notice may land.
+    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4))
+    assert resp.status == 429
+    assert 50 <= int(resp.headers["Retry-After"]) <= 60
+    # Two ahead: two steps.
+    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 5))
+    assert resp.status == 429
+    assert 110 <= int(resp.headers["Retry-After"]) <= 120
+    # "Not yet" took nothing.
+    assert await _queued(gfs, gfs.other) == []
+    # An epoch the channel passed: refused, as before.
+    await _refused(
+        await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 2))
+    )
+    # The notice lands a minute on: the retried item is taken.
+    _advance(gfs, 61)
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
+    assert resp.status == 200
+    resp = await gfs.post(
+        "/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4, ts=_now(61))
+    )
+    assert resp.status == 200, await resp.text()
+    assert len(await _queued(gfs, gfs.other)) == 1
 
 
 # ── F5: a follower holding the writer key cannot flood a channel ─────────

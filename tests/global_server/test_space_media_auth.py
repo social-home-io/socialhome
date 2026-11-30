@@ -29,7 +29,11 @@ from socialhome.domain.gfs_space_media import (
     media_delete_payload,
 )
 from socialhome.gfs_channel import channel_pk_of, signing_bytes
-from socialhome.global_server.channels import GfsChannelService
+from socialhome.global_server.channels import (
+    SUBSCRIBE_NOT_YET_RETRY_S,
+    ChannelEpochTooSoon,
+    GfsChannelService,
+)
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.fan_out_workers import GfsFanOutWorkers
 from socialhome.global_server.federation import GfsFederationService
@@ -252,13 +256,30 @@ async def test_channel_writer_key_refusals(env, case):
     if case == "wrong_key":
         a = _writer_key(_ch_claim(), os.urandom(32))
     elif case == "wrong_epoch":
-        a = _writer_key(_ch_claim(), writer_seed, epoch=4)
+        # An epoch the channel passed (one ahead is "not yet", below).
+        a = _writer_key(_ch_claim(), writer_seed, epoch=2)
     elif case == "suite":
         a = _writer_key(_ch_claim(), writer_seed, suite="ed25519+mldsa65")
     else:
         a = _writer_key(_ch_claim(), writer_seed)
     with pytest.raises(PermissionError):
         await _upload(auth, a)
+
+
+async def test_a_writer_key_upload_at_an_epoch_not_keyed_yet_is_not_yet(env):
+    """F6: a member uploads at the new epoch while the owner's notice for it
+    waits out the step bound — no writer key is pinned for it YET: "not
+    yet" (``ChannelEpochTooSoon`` → 429), retried, never a refusal its
+    author is told about. Its Retry-After says when the notice may land."""
+    auth, _, channel_repo = env
+    writer_seed = os.urandom(32)
+    with pytest.raises(ChannelEpochTooSoon) as caught:
+        await _upload(auth, _writer_key(_ch_claim(), writer_seed, epoch=4))
+    assert SUBSCRIBE_NOT_YET_RETRY_S <= caught.value.retry_after_s <= 60
+    # Pinned once the notice lands: the same upload is authorized.
+    await channel_repo.set_epoch(CHANNEL, 4, expected=3, now=NOW + 61)
+    await channel_repo.pin_writer_key(CHANNEL, 4, channel_pk_of(writer_seed))
+    await _upload(auth, _writer_key(_ch_claim(), writer_seed, epoch=4))
 
 
 # ── Delete (the scope's seed holder only) ────────────────────────────────
@@ -401,7 +422,7 @@ async def _case(env, kind: str, case: str) -> SpaceMediaUploadAuth:
         "ok": lambda: _writer_key(_ch_claim(), seed),
         "no_pin": lambda: _writer_key(_ch_claim(), seed),
         "wrong_key": lambda: _writer_key(_ch_claim(), os.urandom(32)),
-        "wrong_epoch": lambda: _writer_key(_ch_claim(), seed, epoch=4),
+        "wrong_epoch": lambda: _writer_key(_ch_claim(), seed, epoch=2),
         "suite": lambda: _writer_key(_ch_claim(), seed, suite="pq"),
         "unknown": lambda: _writer_key(_claim(other, scope=SCOPE_CHANNEL), seed),
     }[case]()

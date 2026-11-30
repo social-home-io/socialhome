@@ -33,7 +33,11 @@ proxy nor a CDN cache key ever sees a space or channel id next to a blob
 
 Every authorization failure (an unknown or unused channel, the retired
 ``space`` scope, wrong key, stale ts, bad cert, a replayed delete…) is ONE ``403``
-body — no oracle — with the reason at DEBUG.
+body — no oracle — with the reason at DEBUG. One answer is not a refusal: a
+channel writer key upload at an epoch AHEAD of the channel, whose writer key
+is not pinned yet (the notice still waits out the one-epoch-a-minute step),
+is ``429 not_yet`` + ``Retry-After`` — the uploader retries (F6), as a pass
+or an anonymous publish ahead of the channel does.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ from ...domain.gfs_space_media import (
 )
 from .. import app_keys as K
 from ..blob_store import MediaRefused
+from ..channels import ChannelEpochTooSoon
 from .base import GfsBaseView
 
 log = logging.getLogger(__name__)
@@ -142,6 +147,12 @@ class GfsMediaView(GfsBaseView):
             await self.svc(K.gfs_space_media_auth_key).authorize_upload(
                 auth, scope_kind=claim.scope, scope_id=claim.scope_id, blob_id=blob_id
             )
+        except ChannelEpochTooSoon as exc:
+            # Not yet (F6): the epoch's writer key is not pinned here yet —
+            # the uploader's queue retries when its notice may land.
+            resp = web.json_response({"error": "not_yet"}, status=429)
+            resp.headers["Retry-After"] = str(max(1, int(exc.retry_after_s)))
+            return resp
         except PermissionError as exc:
             log.debug("space media upload refused: %s", exc)
             return _refused()

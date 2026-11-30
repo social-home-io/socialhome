@@ -163,6 +163,9 @@ class _ConnQueue:
 #: connection service), which re-checks the connection and the publication
 #: before every attempt.
 PublishSender = Callable[[str, GfsPublish], Awaitable[PublishOutcome]]
+#: ``on_drained(conn_id, space_id)`` — that pair's queue just emptied: the
+#: hold :meth:`GfsPublishRetryQueue.pending` reports is over.
+DrainedHook = Callable[[str, str], Awaitable[None]]
 
 
 class GfsPublishRetryQueue:
@@ -172,6 +175,7 @@ class GfsPublishRetryQueue:
     __slots__ = (
         "_conn_full_logged",
         "_full_logged",
+        "_on_drained",
         "_queues",
         "_send",
         "_solo",
@@ -181,13 +185,21 @@ class GfsPublishRetryQueue:
     )
 
     def __init__(
-        self, send: PublishSender, *, solo_kinds: frozenset[str] = frozenset()
+        self,
+        send: PublishSender,
+        *,
+        solo_kinds: frozenset[str] = frozenset(),
+        on_drained: DrainedHook | None = None,
     ) -> None:
         """*solo_kinds*: kinds (``event_type``) that give up ALONE — the
         items queued behind such a head keep their own attempts (a seat
-        request that never lands must not take content down with it)."""
+        request that never lands must not take content down with it).
+        *on_drained*: told when a (connection, space) queue empties —
+        delivered, refused or given up — so work held behind it elsewhere
+        goes at once (F6: the durable space item queue)."""
         self._send = send
         self._solo = solo_kinds
+        self._on_drained = on_drained
         self._queues: dict[tuple[str, str], _ConnQueue] = {}
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
@@ -398,4 +410,18 @@ class GfsPublishRetryQueue:
             self._conn_full_logged.discard(conn_id)
             if not self._queues:
                 self._full_logged = False
+            await self._drained(conn_id, key[1])
         return False
+
+    async def _drained(self, conn_id: str, space_id: str) -> None:
+        if self._on_drained is None:
+            return
+        try:
+            await self._on_drained(conn_id, space_id)
+        except Exception:
+            log.warning(
+                "GFS publish retry: the drained hook failed for %s@%s",
+                space_id,
+                conn_id,
+                exc_info=True,
+            )
