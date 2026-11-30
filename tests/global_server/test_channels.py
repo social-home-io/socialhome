@@ -536,6 +536,28 @@ async def test_the_next_epochs_writer_key_is_pinned_while_its_notice_waits(gfs) 
     ).writer_key_cert.writer_pk
 
 
+async def test_an_early_pin_drops_the_pin_two_epochs_back(gfs) -> None:
+    """The accepted trade-off of the early pin (two slots, no migration):
+    pinning the next epoch moves the current pin to ``prev`` and drops the
+    one before — up to a minute sooner than when the notice lands. An item
+    still sealed two epochs back is refused (fail closed; its author keeps
+    Retry), only after two rotations within the 600 s grace."""
+    await _ready(gfs, epoch=3)
+    _advance(gfs, 61)
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
+    assert resp.status == 200
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(5, ts=_now(61)))
+    assert resp.status == 429  # pinned early
+    row = await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)
+    assert row.writer_pk_for(5) is not None and row.writer_pk_for(4) is not None
+    assert row.writer_pk_for(3) is None
+    await _refused(
+        await gfs.post(
+            "/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3, ts=_now(61))
+        )
+    )
+
+
 async def test_a_notice_without_a_writer_key_pins_nothing_early(gfs) -> None:
     await _ready(gfs, epoch=3)
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, pin=False))

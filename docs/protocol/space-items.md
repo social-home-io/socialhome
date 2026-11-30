@@ -394,7 +394,11 @@ planned for accepted it (`space_item_outbox`, household migration 0158;
   go the moment it drains. Anything else the GFS refuses stays final.
   Trade-off: an item still sealed at the epoch BEFORE the current one (two
   rotations within ten minutes) loses its pin when the next one is pinned
-  early, up to a minute sooner than before.
+  early, up to a minute sooner than before. Two corners stay a refusal
+  (fail closed, the author keeps Retry): a member's item at an epoch two
+  ahead (two rotations within a minute — pinned once the first notice
+  lands), and an item that beats the seed holder's very first notice
+  attempt to the GFS (its link blinked while the rekey still went out).
 - **Permanent errors reach the author.** A GFS refusing for good (a 4xx:
   not seated, unknown channel), a too-large item, a full queue, or a
   sealing failure (a bug, logged at WARNING — no legacy fallback either) is
