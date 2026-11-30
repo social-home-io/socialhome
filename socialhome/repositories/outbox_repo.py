@@ -205,7 +205,12 @@ class AbstractOutboxRepo(Protocol):
     async def purge_terminal(
         self, cutoff_iso: str, *, limit: int = PURGE_BATCH
     ) -> int: ...
-    async def count_pending_for(self, instance_id: str) -> int: ...
+    async def count_pending_for(
+        self,
+        instance_id: str,
+        *,
+        except_types: frozenset[str] = frozenset(),
+    ) -> int: ...
     async def count_pending_for_space(self, space_id: str) -> int: ...
     async def pending_targets_for_space(
         self,
@@ -642,12 +647,21 @@ class SqliteOutboxRepo:
             )
         return to_delete
 
-    async def count_pending_for(self, instance_id: str) -> int:
+    async def count_pending_for(
+        self,
+        instance_id: str,
+        *,
+        except_types: frozenset[str] = frozenset(),
+    ) -> int:
+        """Pending rows for *instance_id*, leaving out *except_types*."""
+        skip = sorted(except_types)
+        marks = ",".join("?" for _ in skip)
+        extra = f" AND event_type NOT IN ({marks})" if skip else ""
         return int(
             await self._db.fetchval(
                 "SELECT COUNT(*) FROM federation_outbox "
-                "WHERE instance_id=? AND status='pending'",
-                (instance_id,),
+                "WHERE instance_id=? AND status='pending'" + extra,
+                (instance_id, *skip),
                 default=0,
             )
         )

@@ -46,7 +46,6 @@ from ..domain.events import (
     CpProtectionDisabled,
     CpProtectionEnabled,
     CpSpaceAgeGateChanged,
-    SpaceMemberLeft,
 )
 from ..domain.space import AgeRestrictedError, SpacePermissionError
 from ..infrastructure.event_bus import EventBus
@@ -58,6 +57,7 @@ from .space_member_guard import NOT_A_SPACE_MEMBER, require_seat
 if TYPE_CHECKING:
     from .preferences_service import PreferencesService
     from .protection_gate import ProtectionGateMixin
+    from .space_service import SpaceService
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +115,7 @@ class ChildProtectionService:
         "_household",
         "_repo",
         "_space_repo",
+        "_space_service",
         "_users",
     )
 
@@ -128,6 +129,7 @@ class ChildProtectionService:
         self._users = user_repo
         self._bus = bus
         self._space_repo = None
+        self._space_service: SpaceService | None = None
         self._conv_repo = None
         #: The services that enforce §CP (one per class — a service rebuilt
         #: at startup replaces its create-time twin). They hear about a new
@@ -142,10 +144,14 @@ class ChildProtectionService:
         self._gates[type(gate)] = gate
 
     def attach_space_repo(self, space_repo) -> None:
-        """Wire :class:`AbstractSpaceRepo` so ``kick_from_space`` can
-        remove a minor directly (bypassing the usual admin-or-self check
-        while still emitting ``SpaceMemberLeft`` via the bus)."""
+        """Wire :class:`AbstractSpaceRepo` for the guardian's space views
+        (``list_spaces_for_minor``) and the age-gate seat check."""
         self._space_repo = space_repo
+
+    def attach_space_service(self, svc: SpaceService) -> None:
+        """Wire :class:`SpaceService` so ``kick_from_space`` ends the
+        minor's seat through the one leave path."""
+        self._space_service = svc
 
     def attach_household_features(self, svc: PreferencesService) -> None:
         """Wire :class:`PreferencesService` so age-from-birthday checks
@@ -356,16 +362,28 @@ class ChildProtectionService:
             "guardian_block",
             lambda gate: gate.on_guardian_block(minor_user_id, blocked_user_id),
         )
-        # §CP.F2: drop the minor from any space that also has the
-        # blocked user as a member. Failure here is logged but never
-        # blocks the block itself.
-        try:
-            await self._repo.remove_minor_from_blocked_user_spaces(
-                minor_user_id=minor_user_id,
-                blocked_user_id=blocked_user_id,
-            )
-        except Exception as exc:  # defensive — schema may vary
-            log.debug("CP.F2 space auto-removal skipped: %s", exc, exc_info=True)
+        # §CP.F2: the minor leaves every space the blocked person also sits
+        # in — each through the one leave path (the host and every member
+        # household learn of it). A failure is logged and never blocks the
+        # block itself, nor the other spaces.
+        # Only of a protected minor: a guardian row outlives
+        # ``disable_protection`` and gives no right over an adult's seats.
+        if self._space_service is None or not await self._repo.is_minor(minor_user_id):
+            return
+        for space_id in await self._repo.list_spaces_shared_with(
+            minor_user_id=minor_user_id, blocked_user_id=blocked_user_id
+        ):
+            try:
+                await self._space_service.leave_for(
+                    space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
+                )
+            except SpacePermissionError:
+                # The minor owns that space: ownership is transferred first.
+                log.info("CP.F2: %s owns space %s; not left", minor_user_id, space_id)
+            except Exception:
+                log.exception(
+                    "CP.F2: %s could not leave space %s", minor_user_id, space_id
+                )
 
     async def list_blocks_for_minor(
         self,
@@ -540,32 +558,48 @@ class ChildProtectionService:
     ) -> bool:
         """Remove a minor from a specific space as the guardian.
 
-        Returns ``True`` when a row was removed, ``False`` when the
-        minor wasn't a member. Raises :class:`GuardianRequiredError`
-        if the caller isn't a guardian. Emits a :class:`SpaceMemberLeft`
-        event so realtime / notification services fan out the change.
+        Only a guardian of THIS minor may (:class:`GuardianRequiredError`
+        otherwise). The seat ends as the minor's own leave
+        (:meth:`SpaceService.leave_for`): the host and every member
+        household learn of it, and the household leaves the space when the
+        minor was its last person there. Returns ``True`` when a seat
+        ended, ``False`` when the minor held none.
+
+        Only while the person IS a protected minor: a guardian row left
+        from before protection was lifted (or set on an adult) gives no
+        right to end an adult's seat. The guardian's action is audited even
+        when a later step of the leave fails.
         """
         await self._require_guardian(guardian_user_id, minor_user_id)
-        if self._space_repo is None:
-            raise RuntimeError("space_repo not attached")
-        member = await self._space_repo.get_member(space_id, minor_user_id)
-        if member is None:
+        if not await self._repo.is_minor(minor_user_id):
+            raise GuardianRequiredError(
+                f"User {minor_user_id!r} is not a protected minor"
+            )
+        if self._space_service is None or self._space_repo is None:
+            raise RuntimeError("space_service not attached")
+        if await self._space_repo.get_member(space_id, minor_user_id) is None:
             return False
-        await self._space_repo.delete_member(space_id, minor_user_id)
+        try:
+            ended = await self._space_service.leave_for(
+                space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
+            )
+        except SpacePermissionError, NotFoundError:
+            raise  # refused before anything ended (an owner seat, no space)
+        except Exception:
+            await self._audit_kick(minor_user_id, guardian_user_id, space_id)
+            raise
+        await self._audit_kick(minor_user_id, guardian_user_id, space_id)
+        return ended
+
+    async def _audit_kick(
+        self, minor_user_id: str, guardian_user_id: str, space_id: str
+    ) -> None:
         await self.record_action(
             minor_id=minor_user_id,
             guardian_id=guardian_user_id,
             action="kick_from_space",
             detail={"space_id": space_id},
         )
-        await self._bus.publish(
-            SpaceMemberLeft(
-                space_id=space_id,
-                user_id=minor_user_id,
-                role=member.role,
-            )
-        )
-        return True
 
     # ─── Guardian audit log (§CP, §25.8 business logic) ──────────────────
 

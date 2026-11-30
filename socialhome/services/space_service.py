@@ -1996,6 +1996,87 @@ class SpaceService(
             await self.revoke_space_session_if_orphaned(instance_id, notify=False)
         return bool(households)
 
+    async def sweep_unjoined_spaces(self) -> int:
+        """Startup (idempotent): the release for spaces our people left
+        before :meth:`release_unjoined_space` existed (#1449). Such a space
+        kept every household row, so its households stayed fan-out targets
+        and their §D2b seats never looked orphaned — the host's
+        ``SPACE_SESSION_CLEANUP`` was refused back then, since our stale
+        rows still said we shared the space.
+
+        Runs :meth:`release_unjoined_space` (the one rule,
+        :func:`member_household_here`) for every space that has household
+        rows, then ends every confirmed seat nothing justifies any more (no
+        shared space, no live seat in a space we host) and nothing is queued
+        on (the purge would drop it). No notice: each side ends its own.
+        Each space and seat fails on its own. Mailboxes a purged seat
+        needed go at the mailbox sweep's next tick (they are not loaded
+        yet). Startup only, before any transport or join runs: it takes no
+        seating or redeem lock. See ``docs/protocol/spaces.md``. Returns how
+        many spaces were released."""
+        released = 0
+        for space_id in await self._spaces.list_spaces_with_instances():
+            try:
+                if await self.release_unjoined_space(space_id):
+                    released += 1
+            except Exception:
+                log.exception("spaces: startup release of %s failed", space_id)
+        if released:
+            log.warning(
+                "spaces: released %d space(s) no person of ours is in any more",
+                released,
+            )
+        if self._federation_repo is None or self._federation is None:
+            return released
+        # Every confirmed peer; only a space-session seat can end here
+        # (``revoke_space_session_if_orphaned`` leaves any other alone).
+        seats = await self._federation_repo.list_instances(
+            status=PairingStatus.CONFIRMED.value,
+        )
+        if not await self._users.list_active():
+            # No person here yet — the boot between a Recovery Kit restore
+            # (seats come back) and the data backup's import (the spaces
+            # and rosters that justify them come back): nothing to judge by.
+            return released
+        justified = await self._households_our_spaces_need()
+        for seat in seats:
+            if seat.id in justified:
+                continue
+            try:
+                if await self._federation.has_queued_for(seat.id):
+                    continue
+                await self.revoke_space_session_if_orphaned(seat.id, notify=False)
+            except Exception:
+                log.exception("spaces: startup seat check of %s failed", seat.id)
+        return released
+
+    async def _households_our_spaces_need(self) -> set[str]:
+        """Every household a space this household is a member household of
+        (:func:`member_household_here`) still needs: its acting hosts, the
+        households its ``space_instances`` rows name and those its roster
+        seats. Judged by membership, not by ``space_instances`` alone — a
+        restore brings seats and rosters back before those rows, and a
+        redeem's row can be cut by a crash."""
+        own = self._own_instance_id or ""
+        needed: set[str] = set()
+        for space in await self._spaces.list_all():
+            if not await member_household_here(
+                self._spaces, space, own_instance_id=own
+            ):
+                continue
+            needed.update(
+                await acting_hosts(
+                    self._spaces, self._remote_members, space, own_instance_id=own
+                )
+            )
+            needed.update(await self._spaces.list_member_instances(space.id))
+            if self._remote_members is not None:
+                needed.update(
+                    m.instance_id
+                    for m in await self._remote_members.list_for_space(space.id)
+                )
+        return needed
+
     async def end_space_session_if_unused(self, instance_id: str) -> bool:
         """v_89 — a household left a space's member directory: end its
         ``space_session`` seat once no shared space justifies it. No
@@ -4943,12 +5024,57 @@ class SpaceService(
         target = await self._spaces.get_member(space_id, user_id)
         if target is None:
             return
+        await self._leave_local_seat(
+            space,
+            target,
+            actor_user_id=actor.user_id,
+            is_self=is_self,
+            delegated_local=delegated_local,
+        )
+
+    async def leave_for(
+        self, space_id: str, *, user_id: str, actor_user_id: str
+    ) -> bool:
+        """End a local person's seat as THEIR OWN leave, decided by someone
+        the caller has authorised to decide it for them — a guardian for
+        their minor (§CP, ``ChildProtectionService.kick_from_space``). The
+        same path as a self-leave: the row, the roster tombstone, the host's
+        ``SPACE_INSTANCE_LEFT`` (paired, mesh or GFS relay), the rotation
+        where this household mints keys, and the release once nobody of
+        ours is left. ``actor_user_id`` is who the audit names. Returns
+        ``False`` when the person holds no seat."""
+        space = await self._require_space(space_id)
+        target = await self._spaces.get_member(space_id, user_id)
+        if target is None:
+            return False
+        await self._leave_local_seat(
+            space,
+            target,
+            actor_user_id=actor_user_id,
+            is_self=True,
+            delegated_local=await self._executes_locally_as_delegated_admin(space),
+        )
+        return True
+
+    async def _leave_local_seat(
+        self,
+        space: Space,
+        target: SpaceMember,
+        *,
+        actor_user_id: str,
+        is_self: bool,
+        delegated_local: bool,
+    ) -> None:
+        """The one way a local seat ends on a leave or a local removal: the
+        seat (:meth:`_end_local_seat`), the rotation where we mint, then the
+        release."""
+        space_id = space.id
         if target.role == SpaceRole.OWNER:
             raise SpacePermissionError(
                 "owner cannot be removed (transfer ownership first)"
             )
         await self._end_local_seat(
-            space, target, actor_user_id=actor.user_id, is_self=is_self
+            space, target, actor_user_id=actor_user_id, is_self=is_self
         )
         # A follower's leave (unfollow) or removal (not a ban) does not
         # rotate at once: the rotation is owed and batched (v_96,
@@ -10982,8 +11108,13 @@ class SpaceService(
         space = await self._spaces.get(space_id)
         if space is None:
             return
-        await self._end_local_seat(space, existing, actor_user_id=user_id, is_self=True)
-        await self.release_unjoined_space(space_id)
+        await self._leave_local_seat(
+            space,
+            existing,
+            actor_user_id=user_id,
+            is_self=True,
+            delegated_local=False,  # a follower's seat never rotates at once
+        )
 
     async def list_subscriptions(self, user_id: str) -> list[dict]:
         return await self._spaces.list_subscriptions_for_user(user_id)
