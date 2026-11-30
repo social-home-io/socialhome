@@ -16,8 +16,8 @@ import pytest
 from socialhome.domain.events import (
     PairingConfirmed,
     SpaceAuthorityEchoDue,
-    SpaceInviteAnswered,
     SpaceInviterReproofDue,
+    SpaceMemberJoined,
     SpaceSyncComplete,
     SpaceSyncDeferred,
 )
@@ -2129,12 +2129,13 @@ def _join_sched(bus, queue, sync_manager, fed, *, owner="host", applied=None):
     )
 
 
-async def _answered(bus, queue, *, accepted=True, space_id="sp"):
+async def _answered(bus, queue, *, space_id="sp"):
+    """A local person took a seat in ``space_id`` — by an accepted invite, a
+    redeemed invite link or an approved join request: every path publishes
+    the one :class:`SpaceMemberJoined`."""
     await queue.start()
     try:
-        await bus.publish(
-            SpaceInviteAnswered(space_id=space_id, user_id="oma", accepted=accepted)
-        )
+        await bus.publish(SpaceMemberJoined(space_id=space_id, user_id="oma"))
         await _settle()
     finally:
         await queue.stop()
@@ -2153,6 +2154,22 @@ async def test_joining_a_paired_hosts_space_asks_for_it_now(bus, queue, sync_man
     assert fed.mesh_catchups == []
 
 
+async def test_several_people_joining_at_once_ask_once(bus, queue, sync_manager):
+    """A burst of seats in one space (a family redeeming one link) before any
+    stream applied: one BEGIN to the host, not one per person."""
+    fed = _FakeFederation(confirmed={"host"})
+    sched = _join_sched(bus, queue, sync_manager, fed, applied=_Applied({}))
+    sched.wire()
+    await queue.start()
+    try:
+        for user in ("oma", "opa", "kind"):
+            await bus.publish(SpaceMemberJoined(space_id="sp", user_id=user))
+        await _settle()
+    finally:
+        await queue.stop()
+    assert len(_begins(fed)) == 1
+
+
 async def test_joining_asks_nothing_once_a_stream_applied_cleanly(
     bus, queue, sync_manager
 ):
@@ -2168,21 +2185,20 @@ async def test_joining_asks_nothing_once_a_stream_applied_cleanly(
 
 
 @pytest.mark.parametrize(
-    ("owner", "confirmed", "accepted", "space_id"),
+    ("owner", "confirmed", "space_id"),
     [
-        ("host", {"host"}, False, "sp"),  # declined
-        ("self", {"host"}, True, "sp"),  # our own space
-        ("host", set(), True, "sp"),  # mesh-only host: the accept's own catch-up
-        ("host", {"host"}, True, "unknown"),  # no such space here
+        ("self", {"host"}, "sp"),  # our own space
+        ("host", set(), "sp"),  # mesh-only host: the accept's own catch-up
+        ("host", {"host"}, "unknown"),  # no such space here
     ],
 )
 async def test_joining_asks_nothing_when_there_is_no_paired_host(
-    bus, queue, sync_manager, owner, confirmed, accepted, space_id
+    bus, queue, sync_manager, owner, confirmed, space_id
 ):
     fed = _FakeFederation(confirmed=confirmed)
     sched = _join_sched(bus, queue, sync_manager, fed, owner=owner)
     sched.wire()
-    await _answered(bus, queue, accepted=accepted, space_id=space_id)
+    await _answered(bus, queue, space_id=space_id)
     assert _begins(fed) == []
     assert fed.mesh_catchups == []
 

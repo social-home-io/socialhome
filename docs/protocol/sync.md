@@ -1745,7 +1745,12 @@ accept (`accept_remote_invite`) kicks the catch-up itself only for a host
 reachable over the mesh (`begin_mesh_catchup_sync`, a no-op for a paired
 host). A household joining a space its paired host runs had to wait for its
 own next periodic tick — up to 30 minutes of an empty space. Now
-`SpaceSyncScheduler` reacts to `SpaceInviteAnswered {accepted}`: for the
+`SpaceSyncScheduler` reacts to `SpaceMemberJoined`, the one event every way
+in ends with on the joiner's household — an accepted invitation, a redeemed
+invite link (`_seat_local_after_ack`) and an approved join request, which
+redeems the host's token the same way. (Until 2026-11-30 only the accepted
+invitation asked, so a link or an approved request left the space empty
+until the periodic tick.) For the
 space's owner (and an inviting admin household that acts as host), when it
 is a confirmed peer and no stream from it has applied cleanly here yet
 (`applied_seq` is `NULL`, migration 0087), it sends an `"initial"` BEGIN —

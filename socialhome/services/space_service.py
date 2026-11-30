@@ -8720,7 +8720,7 @@ class SpaceService(
         # mesh (not a confirmed direct peer), the SpaceSyncScheduler never
         # triggers — so initiate it explicitly here. No-op + fail-soft for a
         # confirmed host (the sync scheduler asks it on the
-        # SpaceInviteAnswered ``accept_remote_invite`` publishes) or an
+        # SpaceMemberJoined ``accept_remote_invite`` publishes) or an
         # unwired sync stack. The BEGIN carries our roster digest, like
         # every member BEGIN to the host: the host repairs our mirror (a
         # roster snapshot) only when it differs — there is no periodic
