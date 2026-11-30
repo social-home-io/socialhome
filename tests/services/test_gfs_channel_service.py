@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ from socialhome.global_server import domain as gfs_domain
 from socialhome.global_server.app_keys import (
     gfs_channel_repo_key,
     gfs_channel_ring_repo_key,
+    gfs_channel_service_key,
     gfs_envelope_queue_repo_key,
     gfs_fan_out_key,
     gfs_fed_repo_key,
@@ -2793,6 +2795,107 @@ async def test_the_durable_queue_waits_while_the_capability_is_unknown(env):
     assert (await env.other.svc.deliver_item(_queued_row(conn.id))).kind == "transient"
     env.other.gfs.unknown = set()
     assert (await env.other.svc.deliver_item(_queued_row(conn.id))).kind == "gone"
+
+
+# ── F6: an item at an epoch the GFS has not keyed yet waits, never fails ──
+
+
+class _Outbox:
+    """The item queue's side of the hold: which GFSs were made due."""
+
+    def __init__(self) -> None:
+        self.expedited: list[tuple[str, str | None]] = []
+
+    async def expedite(self, gfs_id: str, *, space_id: str | None = None) -> None:
+        self.expedited.append((gfs_id, space_id))
+
+
+def _gfs_clock(env, seconds: int) -> None:
+    """Move the GFS's clock *seconds* ahead (its one-epoch-a-minute step)."""
+    base = time.time()
+    env.app[gfs_channel_service_key]._clock = lambda: base + seconds
+
+
+async def _rotate_while_the_notice_waits(env, epoch: int = 4) -> GfsConnection:
+    """The owner rotates to *epoch* a moment after the channel's notice for
+    the previous one: the GFS answers the new notice 429 (one epoch a
+    minute), so it waits in the owner's retry queue while every member
+    already holds its grant for the new epoch."""
+    await _channel_ready(env)
+    for node in (env.owner, env.other):
+        node.keys.epoch = epoch
+    assert await env.owner.svc.announce_epoch(SPACE_ID) == 0
+    conn = (await env.owner.svc._capable())[0]
+    assert env.owner.svc._retry.pending(conn.id, SPACE_ID)
+    await _hand_grants(env, env.other)
+    return conn
+
+
+async def test_f6_a_members_item_right_after_a_rotation_is_taken(env):
+    """F6 (the GFS demo, 2 of 2 runs): right after a rotation, items at the
+    new epoch reached the GFS while the owner's notice for it waited out
+    the one-epoch-a-minute step (429); nothing was pinned for that epoch,
+    the GFS refused them for good and 25 items were "unsent". The 429'd
+    notice is verified, so the GFS now pins the next epoch's writer key at
+    once: the member's item is taken, and the notice itself still lands
+    from the retry queue."""
+    conn = await _rotate_while_the_notice_waits(env)
+    outcome = await env.other.svc.deliver_item(_queued_row("conn-1", epoch=4))
+    assert outcome.kind == "delivered"
+    # The notice's retry lands a minute later (the GFS step bound).
+    _gfs_clock(env, 61)
+    env.owner.svc._retry.expedite(SPACE_ID)
+    await env.owner.svc._retry._run_due()
+    assert not env.owner.svc._retry.pending(conn.id, SPACE_ID)
+    channel_id = env.owner.spaces.channels[SPACE_ID][0]
+    row = await env.app[gfs_channel_repo_key].get(channel_id)
+    assert row.epoch == _wire(env, channel_id, 4)
+
+
+async def test_f6_the_queue_holds_a_spaces_items_while_its_notice_waits(env):
+    """The seed holder's own items wait behind its space's pending notice on
+    that GFS — the hold every other publish respects — without a POST; when
+    that space's retries drain, the item queue is told to go at once."""
+    conn = await _rotate_while_the_notice_waits(env)
+    svc = env.owner.svc
+    outbox = _Outbox()
+    svc.attach_item_outbox(outbox)
+    posts: list[str] = []
+    real = GfsChannelService._post
+
+    async def spy(self, client, url, body, conn, **kw):
+        posts.append(url)
+        return await real(self, client, url, body, conn, **kw)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(GfsChannelService, "_post", spy)
+        outcome = await svc.deliver_item(_queued_row(conn.id, epoch=4))
+    assert outcome.kind == "transient"
+    assert posts == []
+    _gfs_clock(env, 61)
+    svc._retry.expedite(SPACE_ID)
+    await svc._retry._run_due()
+    # Only that space's rows on that GFS: another space keeps its wait.
+    assert outbox.expedited == [(conn.id, SPACE_ID)]
+    assert (await svc.deliver_item(_queued_row(conn.id, epoch=4))).kind == "delivered"
+
+
+@pytest.mark.security
+async def test_f6_a_refusal_at_an_epoch_the_channel_passed_stays_final(env):
+    """Only "not yet" waits: an item at an epoch the channel moved past
+    (its writer key no longer pinned) is refused for good — its author is
+    told, never retried in a loop."""
+    channel_id = await _channel_ready(env)
+    await _hand_grants(env, env.other)
+    repo = env.app[gfs_channel_repo_key]
+    for step, epoch in ((61, 4), (122, 5)):
+        _gfs_clock(env, step)
+        env.owner.keys.epoch = epoch
+        assert await env.owner.svc.announce_epoch(SPACE_ID) == 1
+    row = await repo.get(channel_id)
+    assert row.epoch == _wire(env, channel_id, 5)
+    outcome = await env.other.svc.deliver_item(_queued_row("conn-1", epoch=3))
+    assert outcome.kind == "permanent"
 
 
 class _FragmentedAnswer:

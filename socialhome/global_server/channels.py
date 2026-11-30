@@ -587,6 +587,22 @@ class GfsChannelService:
             raise PermissionError("epoch is implausibly far ahead")
         wait = ch.step_allowance(notice.epoch, now=now)
         if wait > 0:
+            if (
+                writer_pk is not None
+                and notice.writer_key_cert is not None
+                and ch.epoch is not None
+                and notice.epoch == ch.epoch + 1
+            ):
+                # F6: the epoch waits out the step, but this verified
+                # notice's writer key for the NEXT epoch — which every
+                # cert, pass and publish is already admitted at — is
+                # pinned now, so members publishing right after their
+                # rekey are taken, not refused. Only the next epoch: the
+                # current one's pin stays (as ``prev``) for the items
+                # still sealed at it. First pin wins, as always.
+                await self._channels.pin_writer_key(
+                    notice.channel_id, notice.epoch, notice.writer_key_cert.writer_pk
+                )
             raise ChannelEpochTooSoon(wait)
         if wait == 0:
             # Compare-and-set against what the allowance was computed on; a

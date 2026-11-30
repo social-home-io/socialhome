@@ -400,3 +400,40 @@ async def test_a_solo_kind_gives_up_alone_and_what_waited_behind_it_goes_on(
     assert sent.count("channel_subscribe") == budget
     assert sent[-1] == "space_post_public"  # it went on
     assert "giving up on channel_subscribe@sp-1" in caplog.text
+
+
+async def test_a_drained_space_is_reported_when_its_queue_empties(fast):
+    """F6 — the hold on a (connection, space) ends when its queue drains
+    (delivered, refused or given up): the owner hears it once, so what
+    waited on that hold elsewhere (the durable item queue) goes at once."""
+    send = _ScriptedSend([TRANSIENT, DELIVERED, DELIVERED])
+    drained: list[tuple[str, str]] = []
+
+    async def on_drained(conn_id: str, space_id: str) -> None:
+        drained.append((conn_id, space_id))
+
+    queue = GfsPublishRetryQueue(send, on_drained=on_drained)
+    queue.enqueue("g1", _item(1))
+    queue.enqueue("g1", _item(2))
+    await queue.start()
+    try:
+        await _idle(queue)
+    finally:
+        await queue.stop()
+    assert drained == [("g1", "sp-1")]
+
+
+async def test_a_failing_drained_hook_never_breaks_the_queue(fast, caplog):
+    async def on_drained(conn_id: str, space_id: str) -> None:
+        raise RuntimeError("boom")
+
+    queue = GfsPublishRetryQueue(_ScriptedSend([]), on_drained=on_drained)
+    queue.enqueue("g1", _item(1))
+    queue.enqueue("g2", _item(2))
+    with caplog.at_level(logging.WARNING, logger="socialhome"):
+        await queue.start()
+        try:
+            await _idle(queue)
+        finally:
+            await queue.stop()
+    assert "drained hook failed" in caplog.text

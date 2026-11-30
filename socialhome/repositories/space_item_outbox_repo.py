@@ -136,7 +136,9 @@ class AbstractSpaceItemOutboxRepo(Protocol):
         self, gfs_id: str, space_id: str, *, until: str, media: bool = False
     ) -> None: ...
 
-    async def expedite(self, gfs_id: str, *, now: str) -> None: ...
+    async def expedite(
+        self, gfs_id: str, *, now: str, space_id: str | None = None
+    ) -> None: ...
 
     async def expand(
         self, row: QueuedSpaceItem, gfs_ids: list[str], *, now: str
@@ -316,16 +318,28 @@ class SqliteSpaceItemOutboxRepo:
             (until, gfs_id, space_id, until, MEDIA_UPLOAD_ROW, int(media)),
         )
 
-    async def expedite(self, gfs_id: str, *, now: str) -> None:
+    async def expedite(
+        self, gfs_id: str, *, now: str, space_id: str | None = None
+    ) -> None:
         """*gfs_id* is back: what was backing off for it is due now (and
         what waits for a plan — the reconnect may have brought the grant).
         A row never tried yet keeps its time: that is its sender-budget
-        slot, which a reconnect must not release."""
+        slot, which a reconnect must not release. *space_id*: only that
+        space's rows (its hold on the GFS ended, F6) — another space keeps
+        the wait it was given."""
+        if space_id is None:
+            await self._db.enqueue(
+                "UPDATE space_item_outbox SET next_attempt_at=?"
+                " WHERE gfs_id IN (?, ?) AND status='pending' AND attempts>0"
+                " AND next_attempt_at>?",
+                (now, gfs_id, UNPLANNED_GFS, now),
+            )
+            return
         await self._db.enqueue(
             "UPDATE space_item_outbox SET next_attempt_at=?"
-            " WHERE gfs_id IN (?, ?) AND status='pending' AND attempts>0"
+            " WHERE gfs_id=? AND space_id=? AND status='pending' AND attempts>0"
             " AND next_attempt_at>?",
-            (now, gfs_id, UNPLANNED_GFS, now),
+            (now, gfs_id, space_id, now),
         )
 
     async def expand(

@@ -190,6 +190,13 @@ class _SyncScheduler(Protocol):
     ) -> None: ...
 
 
+class _ItemQueue(Protocol):
+    """The durable space item queue (:mod:`.space_item_outbox`), as far as
+    the hold needs it."""
+
+    async def expedite(self, gfs_id: str, *, space_id: str | None = None) -> None: ...
+
+
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
 #: The most of a GFS answer read for its JSON (a subscribe answer's ring head).
 _ANSWER_MAX_BYTES: int = 4096
@@ -292,6 +299,7 @@ class GfsChannelService:
         "_gfs",
         "_healing",
         "_inbound",
+        "_item_queue",
         "_kek",
         "_keys",
         "_own_instance_id",
@@ -345,8 +353,13 @@ class GfsChannelService:
         self._inbound: SpacePublicInbound | None = None
         self._sync: _SyncScheduler | None = None
         self._retry = GfsPublishRetryQueue(
-            self._retry_send, solo_kinds=frozenset({_KIND_SUBSCRIBE})
+            self._retry_send,
+            solo_kinds=frozenset({_KIND_SUBSCRIBE}),
+            on_drained=self._hold_released,
         )
+        #: v_97 — the durable item queue, told when a space's hold on a
+        #: server ends (F6).
+        self._item_queue: _ItemQueue | None = None
         #: channel id → ``gfs_instance_id``s that confirmed our registration
         #: in this process (the owner's grants name only these).
         self._registered: dict[str, set[str]] = {}
@@ -403,6 +416,18 @@ class GfsChannelService:
         """Where a decrypted-later channel item goes (the same checks as a
         public ``space_item``)."""
         self._inbound = inbound
+
+    def attach_item_outbox(self, queue: _ItemQueue) -> None:
+        """v_97 — the durable item queue (:meth:`deliver_item` is its
+        sender): made due on a server when a space's hold there ends."""
+        self._item_queue = queue
+
+    async def _hold_released(self, conn_id: str, space_id: str) -> None:
+        """Nothing of *space_id* waits for *conn_id* in the retry queue any
+        more (its epoch notice landed, or was given up): the items the hold
+        kept back (:meth:`deliver_item`) go now, not at their backoff."""
+        if self._item_queue is not None:
+            await self._item_queue.expedite(conn_id, space_id=space_id)
 
     def attach_sync_scheduler(self, scheduler: _SyncScheduler) -> None:
         """The §25.6 scheduler a publish-only member asks for a catch-up
@@ -2283,7 +2308,12 @@ class GfsChannelService:
         space has no channel here any more; ``stale`` when we can't
         publish at the item's epoch any more (our grant for it is gone);
         ``permanent`` when the server refused it for good; ``transient`` while the server is
-        down, busy (429, honoured) or of unknown capability."""
+        down, busy (429, honoured — "not yet" too: the item's epoch is not
+        keyed there yet), of unknown capability, or while the space holds
+        that server (F6: something of the space — its epoch notice, which
+        pins the epoch's writer key — waits in the retry queue there; the
+        same hold every other publish of the space respects, released by
+        :meth:`_hold_released`)."""
         space = await self._spaces.get(row.space_id)
         if space is None or not channel_on(space) or row.payload is None:
             return PublishOutcome.gone()
@@ -2311,7 +2341,7 @@ class GfsChannelService:
                 if self._gfs.capability_unknown(conn):
                     return PublishOutcome.transient()
                 return PublishOutcome.gone()
-            return await self._send(conn, item)
+            return await self._send_unless_held(conn, item)
         stored = await self._conn_repo.get(row.gfs_id)
         if stored is None:
             return PublishOutcome.gone()
@@ -2327,7 +2357,25 @@ class GfsChannelService:
             t.id for t in await self._anon_targets(row.space_id, grant)
         }:
             return PublishOutcome.gone()
-        return await self._send(stored, item)
+        return await self._send_unless_held(stored, item)
+
+    async def _send_unless_held(
+        self, conn: GfsConnection, item: GfsPublish
+    ) -> PublishOutcome:
+        """:meth:`_send`, unless the space holds *conn* (:meth:`holds`): then
+        wait, nothing sent. A hold that drains between this check and the
+        queue's backoff write only costs that row its backoff step."""
+        if self.holds(conn.id, item.space_id):
+            return PublishOutcome.transient()
+        return await self._send(conn, item)
+
+    def holds(self, gfs_id: str, space_id: str) -> bool:
+        """Whether *space_id* holds GFS *gfs_id*: something of the space —
+        its epoch notice, which pins the new epoch's writer key — waits in
+        the retry queue there, and the space's later sends wait behind it
+        (the hold of :meth:`_first_attempt`; the durable queue's items and
+        file uploads respect it too, F6)."""
+        return self._retry.pending(gfs_id, space_id)
 
     async def _post_item(
         self, conn: GfsConnection, space_id: str, data: dict

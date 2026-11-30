@@ -5258,6 +5258,9 @@ def create_app(config: Config | None = None) -> web.Application:
         space_item_outbox.attach(
             sender=gfs_channels.deliver_item, planner=gfs_channels.planned_gfs_ids
         )
+        # F6 — a space's held items go the moment its hold on a GFS ends
+        # (its epoch notice landed), not at their backoff.
+        gfs_channels.attach_item_outbox(space_item_outbox)
 
         async def _tell_unsent(space_id: str, author_user_id: str) -> None:
             # An item naming nobody is the household admins' to see.

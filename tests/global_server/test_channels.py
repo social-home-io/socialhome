@@ -489,6 +489,84 @@ async def test_writer_key_is_pinned_only_at_the_current_epoch(gfs) -> None:
     assert (await repo.get(gfs.ch.id)).writer_pk_for(3) == now.writer_pk
 
 
+async def test_the_next_epochs_writer_key_is_pinned_while_its_notice_waits(gfs) -> None:
+    """F6: the owner rotated within a minute of the last raise, so its
+    notice for the next epoch is 429 (the one-epoch-a-minute step) — but
+    the notice IS verified, so its writer key for that next epoch (the one
+    every cert, pass and publish is already admitted at) is pinned at once.
+    Members publishing at the new epoch right after their rekey are taken,
+    under that verified key — never a 403 their authors are told about.
+    The epoch itself still waits for the step; only the next epoch is
+    pinned early, and a forged key still gets the uniform refusal."""
+    await _ready(gfs, epoch=3)
+    await _seat(gfs, gfs.other)
+    repo = gfs.app_[gfs_channel_repo_key]
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4))
+    assert resp.status == 429
+    row = await repo.get(gfs.ch.id)
+    assert row.epoch == 3  # the step bound still holds
+    assert row.writer_pk_for(4) == gfs.ch.writer(4).writer_key_cert.writer_pk
+    assert row.writer_pk_for(3) == gfs.ch.writer(3).writer_key_cert.writer_pk
+    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4))
+    assert resp.status == 200, await resp.text()
+    assert len(await _queued(gfs, gfs.other)) == 1
+    # Still the current epoch's key too.
+    resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
+    assert resp.status == 200, await resp.text()
+    # A forged key for the next epoch: the uniform refusal.
+    await _refused(
+        await gfs.post(
+            "/gfs/channels/publish-anon",
+            json=_anon_body(gfs.ch, 4, writer_seed=os.urandom(32)),
+        )
+    )
+    # Two ahead is never pinned early.
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(5))
+    assert resp.status == 429
+    assert (await repo.get(gfs.ch.id)).writer_pk_for(5) is None
+    await _refused(
+        await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 5))
+    )
+    # The notice lands after the step: the same key, nothing changes.
+    _advance(gfs, 61)
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
+    assert resp.status == 200
+    assert (await resp.json())["writer_pk"] == gfs.ch.writer(
+        4
+    ).writer_key_cert.writer_pk
+
+
+async def test_an_early_pin_drops_the_pin_two_epochs_back(gfs) -> None:
+    """The accepted trade-off of the early pin (two slots, no migration):
+    pinning the next epoch moves the current pin to ``prev`` and drops the
+    one before — up to a minute sooner than when the notice lands. An item
+    still sealed two epochs back is refused (fail closed; its author keeps
+    Retry), only after two rotations within the 600 s grace."""
+    await _ready(gfs, epoch=3)
+    _advance(gfs, 61)
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
+    assert resp.status == 200
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(5, ts=_now(61)))
+    assert resp.status == 429  # pinned early
+    row = await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)
+    assert row.writer_pk_for(5) is not None and row.writer_pk_for(4) is not None
+    assert row.writer_pk_for(3) is None
+    await _refused(
+        await gfs.post(
+            "/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3, ts=_now(61))
+        )
+    )
+
+
+async def test_a_notice_without_a_writer_key_pins_nothing_early(gfs) -> None:
+    await _ready(gfs, epoch=3)
+    resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, pin=False))
+    assert resp.status == 429
+    assert (await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)).writer_pk_for(
+        4
+    ) is None
+
+
 # ── Seats ────────────────────────────────────────────────────────────────
 
 
