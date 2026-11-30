@@ -10174,6 +10174,16 @@ def _mesh_picture(
         body={"name": f"{what} album", "description": "direct exchange"},
     )
     album_id = _must(f"{what}: {host} creates an album", s, album, ok=(201,))["id"]
+    # The album first: a reader that just restarted may get the album's
+    # create from an outbox retry AFTER the item's, and refuses an item of
+    # an album it does not hold (federation demo run 3, 2026-11-30).
+    _poll(
+        f"{what}: {reader} to hold {host}'s album",
+        lambda: bool(
+            _rows(reader, "SELECT 1 FROM gallery_albums WHERE id=?", (album_id,))
+        ),
+        timeout=120.0,
+    )
     buf = BytesIO()
     Image.new("RGB", (40, 40), color=(200, 120, 30)).save(buf, format="PNG")
     boundary = "----sh-demo-mesh-direct"
@@ -10200,11 +10210,28 @@ def _mesh_picture(
     filename = str(item["url"]).rsplit("/", 1)[-1].split("?", 1)[0]
     name = _received_name(space_id, info, filename)
     path = _instance_dir(reader) / "media" / name
+
+    # The file AND the item that shows it: a reader asks for a lost file
+    # only when a live item of the space shows it. An item that overtook its
+    # album (the album's create still in an outbox — a reader that just
+    # restarted) is refused and comes back with the next sync, so wait for
+    # the row, not the bytes alone.
+    def held() -> bool:
+        return path.is_file() and bool(
+            _rows(
+                reader,
+                "SELECT 1 FROM gallery_items WHERE id=? AND deleted_at IS NULL",
+                (item["id"],),
+            )
+        )
+
     deadline = time.monotonic() + 120.0
-    while time.monotonic() < deadline and not path.is_file():
+    while time.monotonic() < deadline and not held():
         time.sleep(1.0)
-    if not path.is_file():
-        raise SystemExit(f"{what}: {reader} never got {host}'s picture {name}")
+    if not held():
+        raise SystemExit(
+            f"{what}: {reader} never got {host}'s picture {name} and its item"
+        )
     return name, path.read_bytes()
 
 
