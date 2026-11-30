@@ -3,8 +3,10 @@
 A receiver takes a file only from a household it accepts it from
 (``docs/protocol/media.md``, "Who fills a file"):
 
-* the space's **host** or a delegated admin (the roster authority) — every
-  file of every row it streams, hashed or not (#1311);
+* the space's **host** — the roster authority (``serves_as_host``: the
+  owner, or a delegated admin with a live admin seat and the pinned key's
+  seed; never a held seed alone) — every file of every row it streams,
+  hashed or not (#1311);
 * the row's **author** household — the files of its own people's rows;
 * a **trusted** household (a live ``admin`` or ``moderator`` seat) — the
   HASHED files of other people's rows. The bytes are checked against the

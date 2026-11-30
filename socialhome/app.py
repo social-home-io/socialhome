@@ -74,7 +74,7 @@ from .federation.auto_pair_coordinator import AutoPairCoordinator
 from .federation.federation_service import MULTI_MAX_TRANSIENT, FederationService
 from .federation.gfs_join_request import GfsJoinRequestCoordinator
 from .federation.gfs_relay_transport import GfsRelayTransport
-from .federation.host_equivalence import acting_hosts
+from .federation.host_equivalence import acting_hosts, serves_as_host
 from .federation.host_hop import HostHop
 from .federation.inbox_reply import inbox_holds_envelope
 from .federation.invite_link_forward import InviteLinkForwardCoordinator
@@ -2163,14 +2163,16 @@ def _wire_federation_stack(
     space_sync_service.attach_federation(federation_service)
 
     async def _roster_authority(space_id: str) -> bool:
-        # Receivers take the roster only from the host or a host-equivalent
-        # (a seed-holding delegated admin, see ``host_equivalence``).
-        space = await space_repo.get(space_id)
-        if space is None:
-            return False
-        if space.owner_instance_id == federation_service.own_instance_id:
-            return True
-        return await space_repo.get_space_seed(space_id) is not None
+        # Receivers take the roster, and other people's rows and files,
+        # only from a household acting as their host (``acts_as_host``):
+        # its other side is ``serves_as_host`` — the owner, or a delegated
+        # admin with a live admin seat and the pinned key's seed. A held
+        # seed alone (a demoted admin's, a retired key's) is no host.
+        return await serves_as_host(
+            space_repo,
+            await space_repo.get(space_id),
+            own_instance_id=federation_service.own_instance_id,
+        )
 
     async def _own_members(space_id: str) -> set[str]:
         return set(await space_repo.list_local_member_user_ids(space_id))

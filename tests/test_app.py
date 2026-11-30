@@ -7,6 +7,7 @@ import json
 import logging
 import socket
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -38,6 +39,7 @@ from socialhome.app import (
 from socialhome.app_keys import gfs_connection_service_key, http_session_key
 from socialhome.auth import SIGNED_URL_PRINCIPAL, USER_KEY
 from socialhome.config import Config
+from socialhome.crypto import ed25519_public_key
 from socialhome.dashboard.advertiser import DisplayAdvertiser, display_short_id
 from socialhome.db.database import AsyncDatabase
 from socialhome.domain.federation import (
@@ -54,6 +56,7 @@ from socialhome.domain.space import (
     Space,
     SpaceFeatures,
     SpaceMember,
+    SpaceRole,
     SpaceType,
 )
 from socialhome.federation.event_dispatch_registry import EventDispatchRegistry
@@ -128,6 +131,74 @@ async def test_create_app_pins_client_max_size_to_the_json_cap(cfg):
     ``read_body_capped`` / ``read_part_capped`` instead."""
     app = create_app(cfg)
     assert app._client_max_size == DEFAULT_JSON_MAX_BYTES == 1 * 1024 * 1024
+
+
+async def test_a_held_seed_alone_is_no_roster_authority(tmp_dir):
+    """The roster authority every §25.6 provider, file gate and sync
+    scheduler asks is ``serves_as_host``: the owner, or a delegated admin
+    household (delegation on, a live local admin seat, the seed of the
+    pinned key). A held seed alone — a demoted admin's, a retired key's,
+    one the owner's delegation-off has not cleared yet — is host to no
+    receiver (``acts_as_host``), so it streams like any member household:
+    its own people's rows and files only (the provider, the file gate and
+    the scheduler's helper fallback all read this one predicate)."""
+    cfg = Config(
+        data_dir=str(tmp_dir),
+        db_path=str(tmp_dir / "test.db"),
+        media_path=str(tmp_dir / "media"),
+        mode="standalone",
+        log_level="WARNING",
+    )
+    app = create_app(cfg)
+    seed = b"\x51" * 32
+    async with TestClient(TestServer(app)):
+        spaces = app[K.space_repo_key]
+        await app[K.db_key].enqueue(
+            "INSERT INTO users(username, user_id, display_name)"
+            " VALUES('ada', 'u-ada', 'Ada')"
+        )
+        space = Space(
+            id="sp-seed",
+            name="S",
+            owner_instance_id="owner-hh",
+            owner_username="owner",
+            identity_public_key=ed25519_public_key(seed).hex(),
+            config_sequence=1,
+            features=SpaceFeatures(delegated_admin_authority=True),
+            space_type=SpaceType.PRIVATE,
+            join_mode=JoinMode.INVITE_ONLY,
+        )
+        await spaces.save(space)
+        await spaces.save_member(
+            SpaceMember(
+                space_id="sp-seed",
+                user_id="u-ada",
+                role=SpaceRole.ADMIN.value,
+                joined_at="2026-11-29T00:00:00+00:00",
+            )
+        )
+        await spaces.set_space_seed("sp-seed", seed)
+        authority = app[K.space_sync_service_key]._roster_authority
+        assert await authority("sp-seed") is True
+        gate = await app[K.space_sync_service_key]._file_gates.for_space("sp-seed")
+        assert gate.ship("u-other", ["api/media/a.webp"]) == ["api/media/a.webp"]
+        # Demoted: the seed stays until the owner rotates the key.
+        await spaces.set_role("sp-seed", "u-ada", SpaceRole.MEMBER.value)
+        assert await authority("sp-seed") is False
+        gate = await app[K.space_sync_service_key]._file_gates.for_space(
+            "sp-seed", fills=True
+        )
+        assert gate.ship("u-other", ["api/media/a.webp"]) == []
+        assert gate.ship("u-ada", ["api/media/a.webp"]) == ["api/media/a.webp"]
+        # An admin again, but the seed is a retired key's.
+        await spaces.set_role("sp-seed", "u-ada", SpaceRole.ADMIN.value)
+        await spaces.set_space_seed("sp-seed", b"\x09" * 32)
+        assert await authority("sp-seed") is False
+        # The pinned key's seed, but the owner turned delegation off.
+        await spaces.set_space_seed("sp-seed", seed)
+        await spaces.save(replace(space, features=SpaceFeatures()))
+        assert await authority("sp-seed") is False
+        assert await authority("sp-unknown") is False
 
 
 async def test_startup_hook_runs_without_error(tmp_dir):
