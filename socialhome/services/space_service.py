@@ -8469,10 +8469,16 @@ class SpaceService(
         invite = await self._spaces.get_invitation_by_token(token)
         if invite is None:
             raise InviteExpiredError()
-        async with self.seating_lock(str(invite["space_id"])):
-            joined = await self._accept_remote_invite_locked(
-                token=token, user_id=user_id, share_location=share_location
-            )
+        try:
+            async with self.seating_lock(str(invite["space_id"])):
+                joined = await self._accept_remote_invite_locked(
+                    token=token, user_id=user_id, share_location=share_location
+                )
+        except Exception:
+            # A failed accept took its seat back: rows a roster entry made
+            # meanwhile go too, when none of our people is left there.
+            await self.release_unjoined_space(str(invite["space_id"]))
+            raise
         await self._bus.publish(
             SpaceInviteAnswered(
                 space_id=str(invite["space_id"]), user_id=user_id, accepted=True
@@ -8612,6 +8618,8 @@ class SpaceService(
         ):
             accept_payload.update(mesh_member_claim(self._federation.own_identity_pk))
         fresh_seat = opened is not None and await self._spaces.get(space_id) is None
+        # What a failed accept puts back: the person's seat before it.
+        prior = await self._spaces.get_member(space_id, user_id)
         joined: SpaceMember | None = None
         try:
             if opened is not None and join is not None:
@@ -8673,8 +8681,12 @@ class SpaceService(
                     space_id,
                 )
                 await self._purge_unjoined_stub(space_id)
+            elif prior is not None:
+                # The stub predates this accept: the person's seat is put
+                # back as it was (a follower stays a follower) ...
+                await self._spaces.save_member(prior)
             elif joined is not None:
-                # The stub predates this accept: only our new seat goes.
+                # ... or the seat this accept made goes.
                 await self._spaces.delete_member(space_id, user_id)
             raise
         await self._spaces.update_invitation_status(

@@ -410,6 +410,29 @@ async def test_an_accept_the_host_never_gets_unseats_our_person(stack):
     assert await stack.space_repo.get_member("sp-other", bob.user_id) is None
 
 
+async def test_a_failed_accept_puts_a_followers_seat_back_as_it_was(stack):
+    """The person is seated before the send; when the host can never get
+    the accept, a seat they held before (a follower's) comes back unchanged
+    — role and ``joined_at`` — not as a member the host never seated."""
+    bob = await _user(stack, "bobfollow")
+    await _stub_and_invite(stack, bob.user_id)
+    before = SpaceMember(
+        space_id="sp-other",
+        user_id=bob.user_id,
+        role=SpaceRole.SUBSCRIBER.value,
+        joined_at="2026-01-01T00:00:00+00:00",
+    )
+    await stack.space_repo.save_member(before)
+    stack.fed_svc.send_with_mesh_fallback = AsyncMock(
+        return_value=DeliveryResult(instance_id="peer", ok=False, error="no_route")
+    )
+    with pytest.raises(SpacePermissionError):
+        await stack.svc.accept_remote_invite(token="tok-seat", user_id=bob.user_id)
+    after = await stack.space_repo.get_member("sp-other", bob.user_id)
+    assert after is not None
+    assert (after.role, after.joined_at) == (before.role, before.joined_at)
+
+
 async def test_decline_remote_invite_unknown_token(stack):
     with pytest.raises(KeyError):
         await stack.svc.decline_remote_invite(
