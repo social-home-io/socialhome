@@ -1025,7 +1025,7 @@ class SpaceSyncScheduler:
             # the same way, over the mesh, with the same back-off — but only
             # while it still serves a space we still hold a seat in.
             space = await self._space_repo.get(space_id)
-            if space is None or space.owner_instance_id == self._own_instance_id:
+            if space is None:
                 return
             if space_id not in {
                 s.id for s in await self._list_joined_remote_spaces()

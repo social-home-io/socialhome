@@ -103,7 +103,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("federation/sync/space/scheduler.py", "_mesh_announce_pass"): (
         "are WE the owner: then every member household is announced to"
     ),
-    ("federation/sync/space/scheduler.py", "_tick_mesh_catchup"): (
+    ("federation/sync/space/scheduler.py", "_begin_mesh_catchup"): (
         "the authority-epoch echo is the owner's business alone"
     ),
     ("federation/sync/space/scheduler.py", "_mesh_incremental"): (
