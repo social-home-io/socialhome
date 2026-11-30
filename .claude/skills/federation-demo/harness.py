@@ -28460,8 +28460,11 @@ def _admin_seed_refuses_to_forget(
     e's rename is then executed on e and signed with the RETIRED key; none
     of ``members`` may take it, and each must have refused e's frame (at
     the mailbox gate — e's member card is gone with its seat — as a
-    household it no longer knows, or at the signature). e's database is put
-    back afterwards."""
+    household it no longer knows, or at the signature). The seat comes back
+    with e's member household rows (``space_instances``, whom e's space
+    events go to): e released those with its last seat (#1449), and without
+    them e's rename would reach nobody. e's database is put back
+    afterwards."""
     e = state["instances"]["e"]
     names = {label: _space_col(label, space_id, "name") for label in ("e", *members)}
     db = _instance_dir("e") / "socialhome.db"
@@ -28482,6 +28485,14 @@ def _admin_seed_refuses_to_forget(
                 f"INSERT OR REPLACE INTO space_members({', '.join(seat)})"
                 f" VALUES({', '.join('?' for _ in seat)})",
                 tuple(seat.values()),
+            ),
+            *(
+                (
+                    f"INSERT OR REPLACE INTO space_instances({', '.join(row)})"
+                    f" VALUES({', '.join('?' for _ in row)})",
+                    tuple(row.values()),
+                )
+                for row in kept["households"]
             ),
             (
                 "UPDATE spaces SET dissolved=0, identity_private_key=? WHERE id=?",
@@ -28565,6 +28576,7 @@ def _admin_seed_refuses_to_forget(
                     "DELETE FROM space_members WHERE space_id=? AND user_id=?",
                     (space_id, e["user_id"]),
                 ),
+                ("DELETE FROM space_instances WHERE space_id=?", (space_id,)),
                 (
                     "UPDATE spaces SET dissolved=1, name=? WHERE id=?",
                     (names["e"], space_id),
@@ -28983,9 +28995,24 @@ def cmd_gfs_admin_seed() -> None:
             "wrapped_seed": conn.execute(
                 "SELECT identity_private_key FROM spaces WHERE id=?", (space_id,)
             ).fetchone()[0],
+            # e's member household rows: whom a space event of e's goes to.
+            # A household none of whose people sits in a space any more
+            # releases them (``SpaceService.release_unjoined_space``), so
+            # the removed admin that refuses to forget keeps them too.
+            "households": [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM space_instances WHERE space_id=?", (space_id,)
+                ).fetchall()
+            ],
         }
     finally:
         conn.close()
+    if d["instance_id"] not in {r["instance_id"] for r in kept["households"]}:
+        raise SystemExit(
+            f"{step}: e holds no member household row of d for the space — "
+            "its rename below could not reach d"
+        )
     s, body = _inst_request(state, "a", "DELETE", e_url)
     _must(f"{step}: a removes e", s, body, ok=(200,))
     k2, epoch2 = _admin_seed_await_rotation(
