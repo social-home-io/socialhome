@@ -346,8 +346,10 @@ async def test_cleanup_ends_sync_work_before_the_database_closes(tmp_dir, monkey
     app_ref.append(app)
     async with TestClient(TestServer(app)) as tc:
         await tc.get("/healthz")
-    # Pages close after the transport: its inbound handlers feed them too.
-    assert order == [("federation", 1), ("transport", 1), ("pages", 1)]
+    # Pages close while the federation stack they send over is up (closed,
+    # they start nothing more); then the federation service and the
+    # transport — all while the database answers.
+    assert order == [("pages", 1), ("federation", 1), ("transport", 1)]
 
 
 async def test_sync_pages_wire_the_verified_member_fetch(tmp_dir):

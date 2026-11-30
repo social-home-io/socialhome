@@ -309,7 +309,7 @@ class GalleryMixin(ReceiverBase):
         *,
         from_host: bool,
         held_back: HeldBack,
-        provider: str = "",
+        provider: str,
     ) -> bool:
         """Create a streamed album — or, held here already in this space for
         the same owner, take the **host's** edits of it (name, description,
@@ -415,7 +415,7 @@ class GalleryMixin(ReceiverBase):
                 album_id=album.id,
                 space_id=space_id,
                 owner_id=album.owner_user_id or "",
-                origin_instance_id=provider or space_id,
+                origin_instance_id=provider,
             )
         )
         return True

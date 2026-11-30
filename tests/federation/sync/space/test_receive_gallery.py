@@ -31,6 +31,7 @@ async def test_persist_album_failure_is_logged_not_swallowed(receiver, caplog):
             "sp-1",
             from_host=True,
             held_back=held_back,
+            provider="peer-a",
         )
 
     assert "gallery album al-1" in caplog.text

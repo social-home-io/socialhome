@@ -7043,6 +7043,12 @@ def create_app(config: Config | None = None) -> web.Application:
         sync_sched = app.get(K.space_sync_scheduler_key)
         if sync_sched is not None:
             await sync_sched.stop()
+        # Background sync-page seals, root checks and member fetches (they
+        # read the DB and send over the federation stack): ended while both
+        # are up, before the federation service stops. Closed, the service
+        # starts nothing more — a stream end or an inbound event after this
+        # is a no-op there.
+        await app[K.sync_page_service_key].close()
         # v_46 echo-triggered rotations / re-sends: drained (bounded) while
         # the database is still up.
         if space_authority_rotation is not None:
@@ -7071,10 +7077,6 @@ def create_app(config: Config | None = None) -> web.Application:
             await fed_svc._transport.close_all()
         await reconnect_queue.stop()
         await public_space_discovery.stop()
-        # Background sync-page seals and root checks (they read the DB):
-        # after the federation stack — streams and inbound events start
-        # them — and right before the database closes.
-        await app[K.sync_page_service_key].close()
         await db.shutdown()
         # Close the shared HTTP session last — every other shutdown step
         # above may still want to issue a final HTTP call.

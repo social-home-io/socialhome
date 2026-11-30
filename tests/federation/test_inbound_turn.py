@@ -422,6 +422,7 @@ def _sync_fed(mesh_send, *, sync_manager, own: str = "d-self") -> SimpleNamespac
     fed = SimpleNamespace(
         _sync_manager=sync_manager,
         _own_instance_id=own,
+        _stopping=False,
         _ice_servers=[],
         _holds_row=_no,
         is_space_session_peer=_no,
