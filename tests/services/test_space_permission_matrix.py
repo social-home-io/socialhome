@@ -210,6 +210,10 @@ UNGATED_METHODS: frozenset[str] = frozenset(
         "revoke_space_session_if_orphaned",
         "apply_space_session_cleanup",
         "end_space_session_if_unused",
+        # The household leaving a space it no longer sits in: no actor —
+        # it re-derives "none of our people is in it, or it ended" from our
+        # own rows, so a caller can only release a space we already left.
+        "release_unjoined_space",
         # Federation inbound hook — the actor's role is validated inside
         # the method itself by looking up ``space_remote_members.role``;
         # there is no actor-username to thread through ``_require_admin``.

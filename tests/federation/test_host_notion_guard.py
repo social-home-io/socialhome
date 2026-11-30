@@ -96,10 +96,6 @@ ALLOWED: dict[tuple[str, str], str] = {
         "are WE the owner: no host to ask, so its paired members are asked; "
         "otherwise the targets come from acting_hosts()"
     ),
-    ("federation/sync/space/scheduler.py", "_list_local_spaces"): (
-        "are WE the owner: a space we own is always synced; any other only "
-        "while one of our people sits in it"
-    ),
     ("federation/sync/space/scheduler.py", "_list_joined_remote_spaces"): (
         "are WE the owner: every other space we sit in has a host to ask, "
         "whose targets come from acting_hosts()"

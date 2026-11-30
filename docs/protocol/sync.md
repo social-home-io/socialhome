@@ -639,8 +639,8 @@ late).
 **Periodic re-syncs ship no media.** The scheduler re-syncs every
 (confirmed peer × shared space) every 30 minutes — household, public,
 private and **global** spaces alike (a global space only where one of our
-own people holds a non-follower seat: a household that only follows it
-never contacts its host; before v_92's helpers it was left out entirely,
+own people holds a seat, a follower's included (v_96: a follower syncs
+like a member); a bare directory mirror never contacts its host; before v_92's helpers it was left out entirely,
 so a global space's members never caught up and never fell back to a
 helper). "Shared" means a space we host, or one hosted elsewhere that one
 of our people sits in and that has not ended for us (dissolved, or

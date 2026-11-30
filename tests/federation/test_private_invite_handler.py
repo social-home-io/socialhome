@@ -662,6 +662,8 @@ async def test_joined_gossip_registers_broadcast_target(handler):
         "member_version": 3,
     }
     ev = _event("SPACE_MEMBER_JOINED", payload, from_instance="inst-new")
+    handler.space_repo.get = AsyncMock(return_value=_stub_space())
+    handler.space_repo.list_local_member_user_ids = AsyncMock(return_value=["u-me"])
     # Isolate the Fix-B behaviour: bypass the signature/space-key verify leg.
     with patch.object(
         PrivateSpaceInviteHandler,
@@ -674,6 +676,52 @@ async def test_joined_gossip_registers_broadcast_target(handler):
     handler.space_repo.add_space_instance.assert_awaited_once_with(
         "sp-gossip", "inst-new"
     )
+
+
+def _stub_space(**change):
+    """A space hosted on ``host-1`` (our copy of it)."""
+    fields = {
+        "id": "sp-gossip",
+        "owner_instance_id": "host-1",
+        "authority_key_epoch": 0,
+        "dissolved": False,
+        "archived": False,
+        "archived_reason": None,
+    }
+    return SimpleNamespace(**(fields | change))
+
+
+@pytest.mark.parametrize(
+    ("ours", "change"),
+    [
+        ([], {}),  # our last person left
+        (["u-me"], {"archived": True, "archived_reason": "removed"}),  # ended
+        (["u-me"], {"dissolved": True}),
+    ],
+)
+async def test_joined_gossip_makes_no_row_for_a_space_we_are_not_in(
+    handler, ours, change
+):
+    """A space we left (or that ended for us) keeps its roster mirror, but a
+    late or replayed JOINED must not make its rows again: they would pin the
+    households' seats and suppress a rejoin's first-row nudge."""
+    payload = {
+        "space_id": "sp-gossip",
+        "user_id": "u-new",
+        "instance_id": "inst-new",
+        "member_version": 3,
+    }
+    handler.space_repo.get = AsyncMock(return_value=_stub_space(**change))
+    handler.space_repo.list_local_member_user_ids = AsyncMock(return_value=ours)
+    with patch.object(
+        PrivateSpaceInviteHandler,
+        "_verify_roster_gossip",
+        AsyncMock(return_value=("sp-gossip", payload, 0)),
+    ):
+        await handler.h._on_space_member_joined(
+            _event("SPACE_MEMBER_JOINED", payload, from_instance="inst-new")
+        )
+    handler.space_repo.add_space_instance.assert_not_awaited()
 
 
 @pytest.mark.parametrize("banned", ["person", "household"])

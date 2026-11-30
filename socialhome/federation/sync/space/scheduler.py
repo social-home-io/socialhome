@@ -120,10 +120,10 @@ from ....domain.federation import (
     RemoteInstance,
 )
 from ....domain.federation_capabilities import FederationCapability
-from ....domain.space import Space, SpaceType, space_ended
+from ....domain.space import Space, SpaceType
 from ....infrastructure.event_bus import EventBus
 from ....infrastructure.reconnect_queue import P1_SECURITY, P4_DM, P6_PRODUCTIVITY
-from ...host_equivalence import acting_hosts
+from ...host_equivalence import acting_hosts, member_household_here
 from ...sync_manager import MAX_ACTIVE_SESSIONS_PER_INSTANCE
 from .resume import RESUME_MAX_AGE_S
 from .trusted_helpers import helper_offset, trusted_helpers
@@ -1844,8 +1844,8 @@ class SpaceSyncScheduler:
         for space in spaces:
             if space.dissolved:
                 continue
-            if space.owner_instance_id == self._own_instance_id or (
-                not space_ended(space) and await self._holds_seat(space)
+            if await member_household_here(
+                self._space_repo, space, own_instance_id=self._own_instance_id
             ):
                 out.append(space)
         return out

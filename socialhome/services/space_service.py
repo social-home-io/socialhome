@@ -80,6 +80,7 @@ from ..federation.gfs_join_request import APPROVAL_TOKEN_TTL, unverified_names
 from ..federation.host_equivalence import (
     acting_hosts,
     acts_as_host,
+    member_household_here,
     touches_owner_household,
 )
 from ..federation.host_hop import HOST_HOP_UNAVAILABLE
@@ -1933,56 +1934,60 @@ class SpaceService(
     async def release_unjoined_space(self, space_id: str) -> bool:
         """The one place a household stops being a member household of a
         space hosted elsewhere: called by every path that ends our people's
-        seats there (a leave, the host's removal or ban, the space ending on
-        its host). Once none of our people sits in it — or it ended for us
-        (:func:`space_ended`: our people keep a read-only copy, but nobody
-        is a member any more) — its ``space_instances`` rows go, and with
-        them all that rides them: the fan-out targets, the sync sweep's
-        BEGINs and watermarks, the households' mesh claims and mailboxes.
-        A rejoin then starts from fresh rows, like a first join. The space
-        and its content stay as they are (a leave deletes nothing user
-        visible).
+        seats there (a leave or unfollow, the host's removal or ban, the
+        space ending on its host). Once :func:`member_household_here` says
+        no — none of our people sits in it, or it ended for us
+        (:func:`space_ended`: our people keep a read-only copy, but nobody is
+        a member any more) — its ``space_instances`` rows go, and with them
+        all that rides them: the fan-out targets, the sync sweep's BEGINs and
+        watermarks, the households' mesh claims and member cards. A rejoin
+        then starts from fresh rows, like a first join. The space and its
+        content stay as they are (a leave deletes nothing user visible).
+        Under :meth:`seating_lock`, so a join seating the space at the same
+        time never loses the rows it just made.
 
-        A §D2b seat no shared space justifies any more ends too, without a
-        notice (each side ends its own: the host on our leave, a co-member
-        on the host's LEFT gossip). The seat of a household acting as host
-        stays while the space has not ended: our ``SPACE_INSTANCE_LEFT`` may
-        still be queued on it, and the host's ``SPACE_SESSION_CLEANUP``
-        ends it once the leave arrived. Returns whether rows were dropped.
-        """
-        space = await self._spaces.get(space_id)
-        if space is None or not self._hosted_elsewhere(space):
-            return False
-        ended = space_ended(space)
-        if not ended and await self._spaces.list_local_member_user_ids(space_id):
-            return False
-        households = await self._spaces.list_member_instances(space_id)
-        if not households:
-            return False
-        keep = (
-            set()
-            if ended
-            else set(
-                await acting_hosts(
-                    self._spaces,
-                    self._remote_members,
-                    space,
-                    own_instance_id=self._own_instance_id or "",
-                )
+        Then every §D2b seat of the space's households and acting hosts that
+        no shared space justifies any more ends, without a notice (each side
+        ends its own: the host on our leave, a co-member on the host's LEFT
+        gossip) — also when the rows already went with an earlier release.
+        One exception while the space has not ended: the owner's seat, when
+        the owner takes our ``SPACE_INSTANCE_LEFT`` (v_49) — the leave may
+        still be queued on it, and the owner's ``SPACE_SESSION_CLEANUP``
+        (or its removal, which ends the space here) ends it. Returns whether
+        rows were dropped."""
+        own = self._own_instance_id or ""
+        async with self.seating_lock(space_id):
+            space = await self._spaces.get(space_id)
+            if space is None or await member_household_here(
+                self._spaces, space, own_instance_id=own
+            ):
+                return False
+            households = await self._spaces.list_member_instances(space_id)
+            for instance_id in households:
+                await self._spaces.remove_space_instance(space_id, instance_id)
+        if households:
+            log.info(
+                "space %s: none of our people is in it any more — dropped its "
+                "%d member household row(s)",
+                space_id,
+                len(households),
+            )
+        owner = space.owner_instance_id
+        keep_owner = (
+            not space_ended(space)
+            and self._federation is not None
+            and await self._federation.peer_supports(
+                owner, min_version=FederationCapability.MIN_FOR_MEMBER_GFS_PUBLISH
             )
         )
-        for instance_id in households:
-            await self._spaces.remove_space_instance(space_id, instance_id)
-        log.info(
-            "space %s: none of our people is in it any more — dropped its %d "
-            "member household row(s)",
-            space_id,
-            len(households),
+        hosts = await acting_hosts(
+            self._spaces, self._remote_members, space, own_instance_id=own
         )
-        for instance_id in households:
-            if instance_id not in keep:
-                await self.revoke_space_session_if_orphaned(instance_id, notify=False)
-        return True
+        for instance_id in dict.fromkeys([*households, *hosts]):
+            if instance_id == own or (keep_owner and instance_id == owner):
+                continue
+            await self.revoke_space_session_if_orphaned(instance_id, notify=False)
+        return bool(households)
 
     async def end_space_session_if_unused(self, instance_id: str) -> bool:
         """v_89 — a household left a space's member directory: end its
@@ -10930,6 +10935,7 @@ class SpaceService(
         if space is None:
             return
         await self._end_local_seat(space, existing, actor_user_id=user_id, is_self=True)
+        await self.release_unjoined_space(space_id)
 
     async def list_subscriptions(self, user_id: str) -> list[dict]:
         return await self._spaces.list_subscriptions_for_user(user_id)

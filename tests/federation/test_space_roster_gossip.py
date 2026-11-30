@@ -53,6 +53,8 @@ RELAY = "some-relay-instance"
 SPACE_ID = "sp-roster"
 MEMBER_INSTANCE = "peer-x"
 MEMBER_USER = "ru1"
+#: Our own person seated in the space (a ``users`` row here).
+LOCAL_USER = "u-local"
 
 
 def _event(event_type, payload: dict, *, from_instance: str = OWNER):
@@ -117,6 +119,15 @@ async def _make_handler(tmp_dir):
             space_type=SpaceType.PRIVATE,
             join_mode=JoinMode.INVITE_ONLY,
         )
+    )
+    # One person of ours sits in the space: we are a member household of it.
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?, ?, ?)",
+        ("me", LOCAL_USER, "Me"),
+    )
+    await db.enqueue(
+        "INSERT INTO space_members(space_id, user_id, role) VALUES(?, ?, 'member')",
+        (SPACE_ID, LOCAL_USER),
     )
     remote_members = SqliteSpaceRemoteMemberRepo(db)
     h = PrivateSpaceInviteHandler(
@@ -2051,19 +2062,31 @@ async def test_no_nudge_for_a_paired_household(tmp_dir):
     await db.shutdown()
 
 
-async def test_a_household_back_after_we_left_the_space_nudges_again(tmp_dir):
-    """We left the space (its rows went, the household's version with them)
-    and joined it again within the same run: the host's snapshot makes the
-    household's row anew, so it is new to every space here again and the
-    pass is nudged for it — it re-learns our version without a restart."""
+async def test_a_space_we_left_makes_no_rows_until_we_rejoin_it(tmp_dir):
+    """While none of our people sits in the space (we left it,
+    ``SpaceService.release_unjoined_space`` dropped its rows), a late or
+    replayed roster entry makes no row and nudges nothing — the row would
+    pin the household's seat and hide the rejoin's first row. Back in the
+    space, the host's snapshot makes the row anew and nudges for it (the
+    scheduler then tells it again, ``test_scheduler``): the version is
+    re-learned without a restart."""
     h, spaces, _remote, db, seed = await _make_handler(tmp_dir)
     calls = _nudges(h)
     j = FederationEventType.SPACE_MEMBER_JOINED
     entry = _entry(j, _signed_payload(j, seed=seed, member_version=1))
     await h._on_space_roster_snapshot(_snapshot([entry]))
     assert calls == [MEMBER_INSTANCE]
-    # Our last person left: ``SpaceService.release_unjoined_space``.
+    # Our last person leaves; the release drops the space's rows.
+    await spaces.delete_member(SPACE_ID, LOCAL_USER)
     await spaces.remove_space_instance(SPACE_ID, MEMBER_INSTANCE)
+    await h._on_space_roster_snapshot(_snapshot([entry]))
+    assert calls == [MEMBER_INSTANCE]
+    assert await spaces.list_member_instances(SPACE_ID) == []
+    # We rejoin.
+    await db.enqueue(
+        "INSERT INTO space_members(space_id, user_id, role) VALUES(?, ?, 'member')",
+        (SPACE_ID, LOCAL_USER),
+    )
     await h._on_space_roster_snapshot(_snapshot([entry]))
     assert calls == [MEMBER_INSTANCE, MEMBER_INSTANCE]
     assert MEMBER_INSTANCE in await spaces.list_member_instances(SPACE_ID)

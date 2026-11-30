@@ -12125,7 +12125,9 @@ async def test_a_leave_for_a_space_we_do_not_host_is_not_ours(stack):
 # ─── Our last person leaves: the space's household rows go ────────────────
 
 
-async def _joined_stub(stack, *, people=("leaver",), households=("host-h", "peer-c")):
+async def _joined_stub(
+    stack, *, people=("leaver",), households=("host-h", "peer-c"), role="member"
+):
     """A space hosted on ``host-h`` in which only *people* of ours sit, with
     a ``space_instances`` row (and a sync watermark) for each of
     *households* — what a member household holds while it is in the space.
@@ -12138,7 +12140,7 @@ async def _joined_stub(stack, *, people=("leaver",), households=("host-h", "peer
         user = await stack.provision_user(name)
         await stack.space_repo.save_member(
             SpaceMember(
-                space_id=space.id, user_id=user.user_id, role="member", joined_at="t"
+                space_id=space.id, user_id=user.user_id, role=role, joined_at="t"
             )
         )
         seated.append(user)
@@ -12186,9 +12188,55 @@ async def test_our_last_person_leaving_drops_the_spaces_household_rows(stack):
     # with the host's own cleanup once our leave reached it (the LEFT may
     # still be queued on that seat).
     purger.purge.assert_awaited_once_with("peer-c")
+    # A rejoin's row starts fresh: no old watermark makes the join's own
+    # sync look done (``_on_invite_answered`` skips on ``applied_seq``).
+    await stack.space_repo.add_space_instance(space.id, "host-h")
+    rows = await stack.db.fetchall(
+        "SELECT applied_seq, proto_version FROM space_instances"
+        " WHERE space_id=? AND instance_id='host-h'",
+        (space.id,),
+    )
+    assert [(r["applied_seq"], r["proto_version"]) for r in rows] == [(None, None)]
     # The space and its content stay as they were (nothing user-visible
     # is deleted by a leave).
     assert await stack.space_repo.get(space.id) is not None
+
+
+async def test_our_last_follower_unfollowing_drops_the_spaces_household_rows(stack):
+    """An unfollow is the same self-leave (a follower is a member with the
+    read-only role): the last one takes the household out of the space."""
+    space, (leaver,), fed, _purger = await _joined_stub(stack, role="subscriber")
+    await stack.space_svc.unfollow_space(leaver.user_id, space.id)
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    assert [c["to_instance_id"] for c in _leaves(fed)] == ["host-h"]
+
+
+async def test_the_hosts_seat_kept_on_a_leave_ends_once_the_space_ended(stack):
+    """The owner's seat outlives our leave only while our LEFT may still be
+    on it; when the space then ends here (the owner's removal), it goes —
+    though the rows went with the leave already."""
+    space, (leaver,), _fed, purger = await _joined_stub(stack)
+    await stack.space_svc.remove_member(
+        space.id, actor_username="leaver", user_id=leaver.user_id
+    )
+    purger.purge.assert_awaited_once_with("peer-c")
+    await stack.space_repo.mark_dissolved(space.id)
+    assert await stack.space_svc.release_unjoined_space(space.id) is False
+    assert [c.args[0] for c in purger.purge.await_args_list] == ["peer-c", "host-h"]
+
+
+async def test_a_host_below_v49_keeps_no_seat_on_a_leave(stack):
+    """No LEFT goes to an owner below v_49, so nothing is queued on its seat
+    and nothing will end it: it goes with the leave."""
+    space, (leaver,), fed, purger = await _joined_stub(stack)
+    fed.peer_supports = AsyncMock(return_value=False)
+    await stack.space_svc.remove_member(
+        space.id, actor_username="leaver", user_id=leaver.user_id
+    )
+    assert sorted(c.args[0] for c in purger.purge.await_args_list) == [
+        "host-h",
+        "peer-c",
+    ]
 
 
 async def test_a_leave_with_another_person_of_ours_still_in_keeps_the_rows(stack):

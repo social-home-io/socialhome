@@ -163,7 +163,7 @@ household** (`nudge_mesh_announce(household)`), which forgets that it told
 it earlier in the run — that telling went with the rows — so both claim
 anew and the later one is answered on the rise: the version is re-learned
 without a restart. A forgotten household is told at most once per first
-row, and a first row needs a host-signed seat, so this adds no traffic a
+row, and a first row needs an authority-signed seat, so this adds no traffic a
 household could drive on its own. (Earlier only the member
 announced, and only to the host: the host's version stayed unknown to a
 mesh-only member, whose gated broadcasts — a `SPACE_POST_REACTION`, a

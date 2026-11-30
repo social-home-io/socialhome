@@ -3893,7 +3893,7 @@ row while other users of that household may still be seated, ending no
 seat — so an older host is sent nothing, as before.
 
 **The member household leaves the space too.** Once none of its people
-sits in a space hosted elsewhere — the last one left, the host removed or
+sits in a space hosted elsewhere — the last one left or unfollowed, the host removed or
 banned them (`SPACE_REMOTE_MEMBER_REMOVED`, `SPACE_MEMBER_BANNED`), or the
 space ended for it (`SPACE_DISSOLVED`, `SPACE_SYNC_REJECTED`: the people
 keep the read-only archive) — the household drops **every**
@@ -3911,13 +3911,20 @@ household again even if it was told earlier in the run
 them: the sync watermarks and outcome, the mesh claims, the member cards
 (mailboxes no space needs are released by the mailbox sweep). A §D2b seat
 no shared space justifies any more ends without a notice (each side ends
-its own) — except the seat of a household acting as host, while the space
-has not ended: the leave may still be queued on it, and the host's
-`SPACE_SESSION_CLEANUP` ends it. Kept: the space row and its content (a
-leave deletes nothing a person can see), the roster mirror (a rejoin's
-snapshot merges over it by version), the content keys and the sync pages.
-Also, independently, the sync scheduler only ever asks for a space we host
-or one our people sit in that has not ended — so rows a household kept
+its own) — the acting hosts' seats included, also when an earlier release
+already took the rows. One exception while the space has not ended: the
+owner's seat when the owner takes our `SPACE_INSTANCE_LEFT` (v_49) — the
+leave may still be queued on it, and the owner's `SPACE_SESSION_CLEANUP`
+(or its removal, which ends the space here) ends it. The release runs under
+the space's seating lock, so a join seating it at the same moment keeps its
+rows. Kept: the space row and its content (a leave deletes nothing a person
+can see), the roster mirror (a rejoin's snapshot merges over it by
+version), the content keys and the sync pages. One rule
+(`host_equivalence.member_household_here`: a space we own, or one our
+people sit in that has not ended) decides it all: the release, whether a
+roster entry makes a row (a late or replayed entry for a space we left makes
+none, so the rejoin's first row is a real one), and which spaces the sync
+scheduler asks for — so rows a household kept
 from before this change cost nothing.
 
 ```mermaid

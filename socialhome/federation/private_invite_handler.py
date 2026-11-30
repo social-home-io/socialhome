@@ -86,7 +86,11 @@ from ..services.space_service import (
     signed_roster_event,
 )
 from ..services.space_writer_households import holds_seat
-from .host_equivalence import acts_as_host, holds_local_admin_seat
+from .host_equivalence import (
+    acts_as_host,
+    holds_local_admin_seat,
+    member_household_here,
+)
 from .invite_link_forward import FORWARDED_INVITE_LINK_ACTIONS
 from .mesh_member_claim import sender_identity_pk
 from .sync.space.scheduler import PERIODIC_INTERVAL_SECONDS
@@ -2177,8 +2181,19 @@ class PrivateSpaceInviteHandler:
         # JOINED the version guard refused (one at or below a removal we
         # hold) must not make a removed household a broadcast target again;
         # an equal-version repeat still restores a missing row.
-        if not tombstoned and await self._remote_members.list_for_instance(
-            space_id, instance_id, include_tombstoned=False
+        # Only while we are a member household of the space ourselves: a
+        # space we left (or that ended for us) keeps its mirror, but a late
+        # or replayed entry must not make its rows again — they would pin
+        # the households' seats and suppress a rejoin's first-row nudge.
+        if (
+            not tombstoned
+            and space is not None
+            and await member_household_here(
+                self._space_repo, space, own_instance_id=self._own_instance_id
+            )
+            and await self._remote_members.list_for_instance(
+                space_id, instance_id, include_tombstoned=False
+            )
         ):
             # A household new to every space here (a co-member we may reach
             # only over the mesh) can take our version claim only once this
