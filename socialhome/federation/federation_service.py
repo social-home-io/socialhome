@@ -7000,6 +7000,16 @@ class FederationService:
             # The stream ended; the channel closing after this is its normal
             # end, not a cut (``_on_sync_stream_cut``).
             session.sentinel_landed = True
+        if not await self._holds_row(event.from_instance):
+            # A relay-mode stream from a household reached only over the
+            # mesh: its sentinel is handled on a neighbour's DataChannel,
+            # and the route this may have to rediscover answers on that
+            # channel. What is left here is this send and the deferred
+            # close of our own session; the subscribers after this one
+            # only book the finished stream (the scheduler's slot, the
+            # status row) — nothing a later frame reads in order. So the
+            # turn is handed back (:mod:`.inbound_turn`).
+            yield_inbound_turn()
         try:
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
@@ -7105,6 +7115,13 @@ class FederationService:
             # every rejection (``not_a_member``, ``rate_limited``,
             # ``too_many_sessions``, ``node_capacity``) through the mesh
             # fallback so it lands either way.
+            if not await self._holds_row(event.from_instance):
+                # The admission is decided (no session was made); this
+                # refusal is all that is left of the handler, so the
+                # DataChannel turn is handed back before the send may
+                # rediscover a route answered on that channel
+                # (:mod:`.inbound_turn`).
+                yield_inbound_turn()
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
                 event_type=decision.next_event,
@@ -7674,6 +7691,12 @@ class FederationService:
             # needs most: a mesh-only requester has no row for its provider,
             # so a plain ``send_event`` here is an un-queued drop. The
             # fallback short-circuits to ``send_event`` for a CONFIRMED peer.
+            if not await self._holds_row(event.from_instance):
+                # ``trigger_relay_sync`` moved the session to relay mode
+                # already; the BEGIN is all that is left, so the DataChannel
+                # turn is handed back before the send may rediscover a
+                # route answered on that channel (:mod:`.inbound_turn`).
+                yield_inbound_turn()
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
                 event_type=decision.next_event,
