@@ -4186,6 +4186,18 @@ to forward back through itself, and gates forwards on
 mesh. ROUTE_FOUND responses ride back along the cached caller chain
 (``request_id → caller_instance_id``, TTL 60 s).
 
+A household handles a peer's DataChannel frames one at a time, in order —
+over a DataChannel that is the only ordering a sender gets. A ROUTE_FOUND
+often comes back on the same channel as the frame whose handler asked for
+the route, so a handler that waits for it would wait behind itself. The one
+handler that does this today — the RTC ANSWER (or other link signal) to a
+member reached only over the mesh (v_98, `send_link_signal`) — hands the
+channel's turn back before that send (`federation/inbound_turn.py`): the
+receive loop reads on while the send finishes as its own task. Every other
+handler keeps its turn to the end. At most four handlers per channel run on
+like this; past that the next one keeps its turn (and its discovery may
+time out, as before). Nothing changes on the wire.
+
 #### Cache lifetimes are ordered, not equal
 
 The target's cached ephemeral **private** half and the origin's cached
