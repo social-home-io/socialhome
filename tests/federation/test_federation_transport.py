@@ -1091,7 +1091,6 @@ async def test_a_superseded_handshakes_lost_signal_leaves_its_replacement():
     while a second OFFER replaces its PeerConnection; when OFFER 1's ANSWER
     then fails, there is nothing of its own left to close — closing would
     tear down the replacement."""
-    from socialhome.federation.transport import _RtcPeer
 
     async def _fail(et, payload) -> bool:
         return False

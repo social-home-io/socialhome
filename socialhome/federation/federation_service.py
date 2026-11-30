@@ -2569,9 +2569,12 @@ class FederationService:
             # Sent from inside the handler of the signal before it (an
             # ANSWER to an OFFER) that reached us over a neighbour's
             # DataChannel — and the route this may have to discover is
-            # answered on that same channel. What is left of the handler
-            # is this send, so it hands the channel's turn back
-            # (:mod:`.inbound_turn`).
+            # answered on that same channel. What is left of that handler
+            # is this send and its handshake's own bookkeeping, so it hands
+            # the channel's turn back (:mod:`.inbound_turn`). Any link signal
+            # sent from a handler's own task yields (an OFFER of a handshake
+            # restart too): keep ``open_direct_link`` out of inbound
+            # handlers' own tasks.
             yield_inbound_turn()
             return await self.send_with_mesh_fallback(
                 to_instance_id=to_instance_id,

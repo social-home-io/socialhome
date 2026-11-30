@@ -721,21 +721,20 @@ class _RtcPeer:
         best effort, never queued: one that arrived later than its trickled
         candidates (dropped meanwhile) would build a link with none. The
         peer is evicted like a FAILED one (the rebuild backoff applies), so
-        the next send dials again."""
+        the next send dials again — unless a newer handshake replaced *pc*
+        meanwhile: there is nothing of ours to close then, and closing
+        would tear the replacement down."""
         delivered = await self._signaling(event_type, payload)
         if delivered is not False:
             return True
+        if self._superseded(pc, f"own {event_type.value}"):
+            return False
         log.info(
             "fed RTC peer %s: our %s did not go through — handshake aborted, "
             "the next send dials again",
             self.instance_id,
             event_type.value,
         )
-        if self._pc is not pc:
-            # A newer OFFER replaced this handshake meanwhile (its handler
-            # may run on past its turn, :mod:`.inbound_turn`): nothing of
-            # ours to close — closing would tear the replacement down.
-            return False
         if self._on_failed is not None:
             await self._on_failed(self.instance_id, self)
         else:
@@ -2111,9 +2110,10 @@ class FederationTransport:
         #: floor as :attr:`_last_retire_at`, but NOT pruned on open: the
         #: loop it caps (open → remote closes → re-OFFER) opens every time.
         self._last_spent_rebuild_at: dict[str, float] = {}
-        #: Inbound DataChannel handlers in flight. Shielded from their
-        #: receive task (see :meth:`_inbound_factory`), so this set is what
-        #: holds them and lets :meth:`close_all` cancel and await them.
+        #: Inbound DataChannel handlers in flight. They run as their own
+        #: tasks and the receive loop waits for their turn, not for them
+        #: (:meth:`_inbound_factory`, :mod:`.inbound_turn`), so this set is
+        #: what holds them and lets :meth:`close_all` cancel and await them.
         #: Also the candidates :meth:`on_rtc_ice` parked off its caller.
         self._inbound_tasks: set[asyncio.Task] = set()
         #: Set once by :meth:`close_all`. Checked by
@@ -3058,8 +3058,7 @@ class FederationTransport:
             except asyncio.CancelledError:
                 # The receive loop is going away; the handler runs on and
                 # nobody awaits it any more — its error is logged.
-                if not task.done():
-                    task.add_done_callback(_log_unread)
+                task.add_done_callback(_log_unread)
                 raise
             # ``_handle`` sets the turn as the last step of its ``finally``,
             # with no await after it: a handler that ended is already done
@@ -3072,7 +3071,11 @@ class FederationTransport:
             if len(yielded) >= inbound_turn.MAX_YIELDED_INBOUND:
                 # Enough of this channel's handlers already wait on the
                 # mesh: this one keeps the channel to its end.
-                await asyncio.shield(task)
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    task.add_done_callback(_log_unread)
+                    raise
                 return
             yielded.add(task)
             task.add_done_callback(yielded.discard)

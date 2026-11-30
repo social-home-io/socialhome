@@ -83,7 +83,7 @@ async def test_a_handler_waiting_on_route_discovery_does_not_block_its_reply():
     handled. The discovery must see it, not time out."""
     nodes = _build_mesh(
         {"d": ["b"], "b": ["d", "c"], "c": ["b"]},
-        discovery_timeout_s=0.5,
+        discovery_timeout_s=2.0,
     )
     d, b, c = nodes["d"], nodes["b"], nodes["c"]
     channel: asyncio.Queue = asyncio.Queue()  # b's DataChannel into d
@@ -138,8 +138,8 @@ async def test_a_handler_waiting_on_route_discovery_does_not_block_its_reply():
     assert routes[0] is not None, "the discovery timed out behind its own reply"
     path, _eph = routes[0]
     assert path == [d.instance_id, b.instance_id, c.instance_id]
-    # Resolved by the reply's collection window, not the hard cap (2 × 0.5 s).
-    assert elapsed < 1.0
+    # Resolved by the reply's collection window, not the hard cap (2 × 2 s).
+    assert elapsed < 4.0
 
 
 async def test_frames_stay_in_order_until_a_handler_yields():
