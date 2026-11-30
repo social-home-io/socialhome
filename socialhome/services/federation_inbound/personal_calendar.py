@@ -336,6 +336,8 @@ class PersonalCalendarInboundHandlers:
 
         * the event exists here and is organised here (not an inbound
           ``remote_invite`` mirror — replies flow organiser-ward only);
+        * it asks for answers (``rsvp_enabled``) — the invitee's copy is
+          theirs to edit, so the organiser's own event decides;
         * ``user_id`` is on the event's ``attendees`` — the same list the
           outbound fan-out (``CalendarService._publish_federation_event``)
           routed the invite from;
@@ -354,6 +356,8 @@ class PersonalCalendarInboundHandlers:
         reason: str | None = None
         if existing.origin == "remote_invite":
             reason = "event is not organised here"
+        elif not existing.rsvp_enabled:
+            reason = "event asks for no answers"
         elif user_id not in existing.attendees:
             reason = "user was not invited"
         elif await self._user_repo.get_instance_for_user(user_id) != (

@@ -290,11 +290,12 @@ _DEFAULT_CALENDAR_PALETTE: tuple[str, ...] = (
 )
 
 
-class CalendarService(_CoverGuard, BusPublisherMixin):
+class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
     """Personal calendar operations."""
 
     __slots__ = (
         "_bus",
+        "_child_protection",
         "_fed_repo",
         "_federation",
         "_household",
@@ -314,6 +315,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         self._federation = None
         self._fed_repo: AbstractFederationRepo | None = None
         self._user_repo: AbstractUserRepo | None = None
+        self._child_protection = None
 
     def attach_household_features(self, svc) -> None:
         """Wire :class:`PreferencesService` for toggle enforcement (§18)."""
@@ -1086,6 +1088,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         organising instance via PERSONAL_CALENDAR_RSVP_UPDATED so the
         organiser's UI reflects the response.
         """
+        await self._require_calendar_enabled()
         if status not in ("accepted", "declined", "tentative"):
             raise ValueError(
                 "RSVP status must be one of accepted/declined/tentative",
@@ -1118,6 +1121,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         )
 
     async def clear_rsvp(self, *, event_id: str, user_id: str) -> None:
+        await self._require_calendar_enabled()
         existing = await self._repo.get_event(event_id)
         if existing is None:
             return
@@ -1142,6 +1146,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
     async def list_rsvps(self, event_id: str) -> list[CalendarRSVP]:
         """The answers held for a personal event: on the organiser's
         household every invitee's, on an invitee's copy their own."""
+        await self._require_calendar_enabled()
         return await self._repo.list_rsvps(event_id)
 
     async def _require_invitee(self, invite: CalendarEvent, user_id: str) -> None:
@@ -1152,9 +1157,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         is their own copy (each invitee's copy sits on their own calendar,
         :mod:`~socialhome.services.federation_inbound.personal_calendar`).
         Household trust — any member may read or write another's calendar
-        (§23.60) — stops here. Fails closed without a user directory.
+        (§23.60) — stops here. Fails closed without a user directory. An
+        answer is a message to the organiser, so a guardian block between
+        the two refuses it as it refuses a DM (§CP.F2).
         """
-        refused = not invite.rsvp_enabled or user_id not in invite.attendees
+        refused = (
+            not invite.rsvp_enabled
+            or user_id not in invite.attendees
+            or await self._guardian_blocked(user_id, invite.created_by)
+        )
         if not refused:
             user = (
                 await self._user_repo.get_by_user_id(user_id)

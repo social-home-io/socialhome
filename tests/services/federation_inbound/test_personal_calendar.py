@@ -269,6 +269,7 @@ async def test_inbound_rsvp_writes_to_local_event(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -325,6 +326,7 @@ async def test_inbound_rsvp_rejects_bad_status(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -357,6 +359,7 @@ async def test_inbound_rsvp_deleted_clears_row(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp_upd(
         _envelope(
@@ -564,6 +567,7 @@ async def test_inbound_rsvp_updated_defaults_occurrence_to_event_start(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -730,6 +734,7 @@ def _organiser_event(cal_repo, *, attendees=("u-bob",), origin="local"):
         created_by="u-anna",
         attendees=attendees,
         origin=origin,
+        rsvp_enabled=True,
     )
     return now
 

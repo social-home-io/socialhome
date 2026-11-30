@@ -20,6 +20,7 @@ import { api } from '@/api'
 import { Button } from '@/components/Button'
 import { showToast } from '@/components/Toast'
 import { t } from '@/i18n/i18n'
+import { currentUser } from '@/store/auth'
 import { findInvitee, loadCalendarInvitees } from '@/store/calendarInvitees'
 import type { CalendarEvent } from '@/types'
 import { storedEventId } from '@/utils/calendar'
@@ -86,12 +87,14 @@ export function InviteAnswers({ event, mode, ended }: Props) {
     )
   }
 
-  const mine = answers ? (Object.values(answers)[0] ?? null) : null
+  // The viewer's own answer — keyed by their id, never "the row there".
+  const me = currentUser.value?.user_id ?? ''
+  const mine = answers?.[me] ?? null
   const answer = async (status: Answer) => {
     setBusy(status)
     try {
       await api.post(`/api/calendars/events/${encodeURIComponent(id)}/rsvp`, { status })
-      setAnswers({ me: status })
+      setAnswers({ ...answers, [me]: status })
       showToast(t(`event.rsvp.${status}_toast`), 'success')
     } catch (err) {
       showToast((err as Error)?.message ?? t('event.rsvp.failed'), 'error')
@@ -103,7 +106,9 @@ export function InviteAnswers({ event, mode, ended }: Props) {
     setBusy('withdraw')
     try {
       await api.delete(`/api/calendars/events/${encodeURIComponent(id)}/rsvp`)
-      setAnswers({})
+      const rest = { ...answers }
+      delete rest[me]
+      setAnswers(rest)
       showToast(t('event.rsvp.withdrawn_toast'), 'success')
     } catch (err) {
       showToast((err as Error)?.message ?? t('event.rsvp.failed'), 'error')

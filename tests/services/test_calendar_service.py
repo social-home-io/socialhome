@@ -3957,3 +3957,27 @@ async def test_an_ended_invite_takes_no_answer_change(federated_cal_env):
         await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
     assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["accepted"]
     assert e.sent == []
+
+
+async def test_a_guardian_block_keeps_an_invitee_from_answering(federated_cal_env):
+    """§CP.F2: a guardian block separates Anna from the organiser, so her
+    answer — a message to him — is refused like a DM would be; nothing is
+    stored or sent."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+
+    class _Guardian:
+        def register_gate(self, _gate) -> None:
+            pass
+
+        async def is_guardian_blocked(self, a: str, b: str) -> bool:
+            return {a, b} == {"uid-anna", "u-bob-remote"}
+
+    e.cal_svc.attach_child_protection(_Guardian())
+    e.sent.clear()
+    with pytest.raises(InviteAnswerRefusedError):
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-anna", status="accepted"
+        )
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+    assert e.sent == []

@@ -4480,6 +4480,7 @@ def create_app(config: Config | None = None) -> web.Application:
         space_service,
         space_approval_service,
         space_cal_service,
+        calendar_service,
         bazaar_service,
         bazaar_thread_service,
         bazaar_faq_service,

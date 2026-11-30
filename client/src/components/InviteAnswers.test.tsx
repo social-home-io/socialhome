@@ -10,6 +10,7 @@ vi.mock('@/api', () => ({
 }))
 const toast = vi.hoisted(() => vi.fn())
 vi.mock('@/components/Toast', () => ({ showToast: toast }))
+vi.mock('@/store/auth', () => ({ currentUser: { value: { user_id: 'u1' } } }))
 
 import { api } from '@/api'
 import { InviteAnswers } from './InviteAnswers'
@@ -64,5 +65,17 @@ describe('InviteAnswers', () => {
     await waitFor(() => {
       expect((u.getByRole('button', { name: /Going/ }) as HTMLButtonElement).disabled).toBe(false)
     })
+  })
+})
+
+describe('InviteAnswers — whose answer', () => {
+  it("never shows another person's row as the viewer's answer", async () => {
+    vi.mocked(api.get).mockResolvedValue({ rsvps: [{ user_id: 'u-other', status: 'going' }] })
+    const u = render(<InviteAnswers event={event} mode="answer" ended={false} />)
+    await waitFor(() => {
+      expect((u.getByRole('button', { name: /Going/ }) as HTMLButtonElement).disabled).toBe(false)
+    })
+    expect(u.getByRole('button', { name: /Going/ }).getAttribute('aria-pressed')).toBe('false')
+    expect(u.queryByRole('button', { name: 'Withdraw answer' })).toBeNull()
   })
 })
