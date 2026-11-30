@@ -3119,6 +3119,12 @@ async def test_a_released_event_sends_its_cap_only_to_v56(space_cal_env):
     assert payload["capacity"] == 10 and "moderation" in payload
     assert "capacity" not in legacy and legacy["moderation"] == payload["moderation"]
     assert below == 56
+    # Released on the creator's own household: their "going" goes out too.
+    assert any(
+        c[1] is FederationEventType.SPACE_RSVP_UPDATED
+        and c[2]["user_id"] == "uid-alice"
+        for c in fed.calls
+    )
     # Outside a release: one payload for everybody, cap included.
     await env.space_cal_svc.create_event(
         space_id="sp-cal",
