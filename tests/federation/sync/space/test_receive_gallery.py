@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from unittest.mock import AsyncMock
 
+from socialhome.domain.events import GalleryAlbumCreated
 from socialhome.federation.sync.space.stream_health import HeldBack
 from tests.federation.sync.space.receiver_fakes import _here, _send
 
@@ -208,3 +209,25 @@ async def test_synced_item_media_references_are_normalised(setup):
     )
     item = c.gallery_items[0]
     assert (item.url, item.thumbnail_url) == ("", _here("t.webp"))
+
+
+async def test_an_album_the_stream_creates_releases_what_waited_for_it(setup, bus):
+    """F7: a gallery item that reached us live before its album waits in
+    the parent-wait buffer; an album this stream creates announces itself
+    (never echoed: it names its provider), so the item replays. An album
+    held here already announces nothing."""
+    r, _c, kp = setup
+    seen: list[GalleryAlbumCreated] = []
+
+    async def _keep(event: GalleryAlbumCreated) -> None:
+        seen.append(event)
+
+    bus.subscribe(GalleryAlbumCreated, _keep)
+    album = {"kind": "album", "id": "a-1", "owner_user_id": "u-1", "name": "Trip"}
+    await _send(r, kp, "gallery", [album])
+    assert [(e.album_id, e.space_id, e.owner_id) for e in seen] == [
+        ("a-1", "sp-1", "u-1")
+    ]
+    assert seen[0].origin_instance_id is not None
+    await _send(r, kp, "gallery", [album])
+    assert len(seen) == 1

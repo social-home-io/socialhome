@@ -316,7 +316,7 @@ A member household applies them like this (`SpaceContentInboundHandlers`):
   (`PendingParentBuffer`, kinds `post` / `poll` (and `album` for a gallery
   item, see [`spaces.md`](./spaces.md)) — in memory, bounded,
   10 min), then replayed through the §24.11 gates and the handler again.
-  A poll the host's stream creates releases them the same way. What a
+  A poll (or an album) the host's stream creates releases them the same way. What a
   household misses anyway (offline past the outbox) heals from the host's
   stream, below.
 - **Vote order.** A vote is the voter's whole selection — state, not

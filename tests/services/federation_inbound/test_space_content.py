@@ -3349,6 +3349,44 @@ async def test_a_gallery_item_ahead_of_its_album_waits_for_it(bus, repos):
     assert [i.id for i in gallery.created] == ["gi-late"] and len(buffer) == 0
 
 
+async def test_a_delete_of_a_held_item_waits_with_it(bus, repos):
+    """Fable F7 I1: the uploader deletes the photo while its create waits
+    for the album. The delete (which names the album) waits too and
+    replays after the create, so the photo does not come back."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+    real = h._on_gallery_item_saved
+
+    async def _replay(event, *, reason):
+        replayed.append(reason)
+        if event.event_type is FederationEventType.SPACE_GALLERY_ITEM_DELETED:
+            await h._on_gallery_item_deleted(event)
+        else:
+            await real(event)
+
+    h._federation.replay_held = _replay
+    item = {"id": "gi-late", "album_id": "alb-late", "uploaded_by": "u-remote"}
+    await h._on_gallery_item_saved(
+        _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
+    )
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-late"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 2
+    await h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id="alb-late"),
+            space_id="sp-1",
+        )
+    )
+    assert len(replayed) == 2 and len(buffer) == 0
+    assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+
+
 async def test_an_album_of_another_space_releases_nothing(bus, repos):
     """The hold is keyed on the gated space: the same album id landing in
     another space replays nothing."""
@@ -3367,11 +3405,18 @@ async def test_an_album_of_another_space_releases_nothing(bus, repos):
     assert replayed == [] and gallery.created == [] and len(buffer) == 1
 
 
-async def test_an_item_for_a_deleted_or_foreign_album_is_never_held(bus, repos, caplog):
+async def test_an_item_for_a_deleted_or_foreign_album_is_never_held(
+    bus, repos, caplog, monkeypatch
+):
     """Only an absent album is waited for: one deleted here (a tombstone or
     a remembered legacy delete), or held in another space, is a refusal as
-    before — and nothing is kept."""
+    before — and nothing is kept, nor any of its files looked at."""
     h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+
+    async def _no_files(self, *_a, **_kw):
+        raise AssertionError("files looked at for a refused item")
+
+    monkeypatch.setattr(SpaceContentInboundHandlers, "_localize_media", _no_files)
     gallery.tombstoned_albums["alb-new"] = ("sp-1", "u-owner")
     gallery.album_space["alb-b"] = "sp-b"
     h._legacy_album_deletes.record("sp-1", "alb-late")

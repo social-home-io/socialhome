@@ -185,7 +185,8 @@ sender's outbox for a household that was offline) is **held**, not
 dropped: in the same parent-wait buffer as comments and polls
 (`PendingParentBuffer`, kind `album` — in memory, bounded per sender and
 overall, 10 min; nothing is stored or fetched while it waits), then
-replayed through the §24.11 gates and the handler once the album lands. An
+replayed through the §24.11 gates and the handler once the album lands
+(live, or created by a §25.6 stream). An
 album held here for another space, or deleted here, is a refusal, never a
 wait. Until v_33 albums reached another household only in the §25.6
 initial sync: an album created after the other households joined existed
