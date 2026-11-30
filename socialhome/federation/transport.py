@@ -58,7 +58,7 @@ from ..exception_text import describe_exception
 from ..peer_http import post_to_peer
 from ..services.gfs_http import read_body_capped
 from ..webrtc_ice import rtc_configuration
-from . import app_framing, media_framing
+from . import app_framing, inbound_turn, media_framing
 
 # Runtime import of two ints only — the relay transport class itself stays
 # behind TYPE_CHECKING, and this module is not imported by that one, so
@@ -1323,9 +1323,10 @@ class _RtcPeer:
                         exc,
                     )
                     continue
-                # The transport's callback shields the handler from this
-                # task's cancellation and tracks it — see
-                # :meth:`FederationTransport._inbound_factory`.
+                # The transport's callback runs the handler as its own
+                # tracked task and waits for its turn, not for the task — see
+                # :meth:`FederationTransport._inbound_factory` and
+                # :mod:`.inbound_turn`.
                 await self._inbound(data)
         except asyncio.CancelledError:
             raise
@@ -3025,21 +3026,71 @@ class FederationTransport:
         return _signal
 
     def _inbound_factory(self, instance_id: str) -> _InboundCallback:
+        #: This channel's handlers running on past their turn
+        #: (:mod:`.inbound_turn`), at most ``MAX_YIELDED_INBOUND``.
+        yielded: set[asyncio.Task] = set()
+
         async def _on_inbound(envelope: dict) -> None:
-            # Shielded: closing the PeerConnection cancels the channel's
-            # receive task awaiting this, and the frame that closes it is
-            # typically the peer's UNPAIR — whose handler ends the pairing
+            # The handler runs as its own task, and the receive loop waits
+            # for its TURN, not for the task: the turn ends when the
+            # handler does, or earlier when it hands the turn back to wait
+            # on the mesh (:func:`.inbound_turn.yield_inbound_turn`) — so a
+            # reply on this channel is not stuck behind the handler waiting
+            # for it. Closing the PeerConnection cancels the receive loop,
+            # never the handler: the frame that closes it is typically the
+            # peer's UNPAIR, whose handler ends the pairing
             # (:meth:`close_peer`) and must still run to the end. Tracked,
-            # so the handler never outlives :meth:`close_all` (on_cleanup,
-            # before the database closes). Frames not yet read are dropped.
+            # so no handler outlives :meth:`close_all` (on_cleanup, before
+            # the database closes). Frames not yet read are dropped.
+            turn = asyncio.Event()
             task = asyncio.create_task(
-                _handle(envelope), name=f"fed-rtc-inbound[{instance_id}]"
+                _handle(envelope, turn), name=f"fed-rtc-inbound[{instance_id}]"
             )
             self._inbound_tasks.add(task)
             task.add_done_callback(self._inbound_tasks.discard)
-            await asyncio.shield(task)
+            try:
+                await turn.wait()
+            except asyncio.CancelledError:
+                # The receive loop is going away; the handler runs on and
+                # nobody awaits it any more — its error is logged.
+                if not task.done():
+                    task.add_done_callback(_log_unread)
+                raise
+            # ``_handle`` sets the turn as the last step of its ``finally``,
+            # with no await after it: a handler that ended is already done
+            # here, so ``done()`` tells "ended" from "yielded".
+            if task.done():
+                # Ended within its turn: errors reach the receive loop as
+                # before.
+                task.result()
+                return
+            if len(yielded) >= inbound_turn.MAX_YIELDED_INBOUND:
+                # Enough of this channel's handlers already wait on the
+                # mesh: this one keeps the channel to its end.
+                await asyncio.shield(task)
+                return
+            yielded.add(task)
+            task.add_done_callback(yielded.discard)
+            task.add_done_callback(_log_unread)
 
-        async def _handle(envelope: dict) -> None:
+        def _log_unread(task: asyncio.Task) -> None:
+            if not task.cancelled() and task.exception() is not None:
+                log.warning(
+                    "fed RTC inbound from %s failed after its turn: %r",
+                    instance_id,
+                    task.exception(),
+                    exc_info=task.exception(),
+                )
+
+        async def _handle(envelope: dict, turn: asyncio.Event) -> None:
+            token = inbound_turn.hold_turn(turn)
+            try:
+                await _dispatch(envelope)
+            finally:
+                inbound_turn.release_turn(token)
+                turn.set()
+
+        async def _dispatch(envelope: dict) -> None:
             log.debug(
                 "fed RTC frame received from %s (msg_id=%s, type=%s)",
                 instance_id,

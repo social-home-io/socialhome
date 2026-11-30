@@ -145,6 +145,7 @@ from .gfs_relay_transport import (
 )
 from .host_equivalence import acting_hosts, serves_as_host
 from .inbound_retry import InboundRetry
+from .inbound_turn import yield_inbound_turn
 from .inbound_validator import (
     RESERVED_REPLAY_PREFIXES,
     ROUTED_REPLAY_PREFIX,
@@ -2565,6 +2566,13 @@ class FederationService:
         sealed to it and origin-signed, which is what authenticates the
         SDP's DTLS fingerprints end to end."""
         if not await self._holds_row(to_instance_id):
+            # Sent from inside the handler of the signal before it (an
+            # ANSWER to an OFFER) that reached us over a neighbour's
+            # DataChannel — and the route this may have to discover is
+            # answered on that same channel. What is left of the handler
+            # is this send, so it hands the channel's turn back
+            # (:mod:`.inbound_turn`).
+            yield_inbound_turn()
             return await self.send_with_mesh_fallback(
                 to_instance_id=to_instance_id,
                 event_type=event_type,
