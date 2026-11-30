@@ -127,6 +127,14 @@ def _parse(value: str | None) -> datetime | None:
 #: values a caller adds around the ``IN`` list.
 _MAX_SQL_PARAMS = 500
 
+#: The ``occurrence_at`` an RSVP to space event ``e`` is stored under, for
+#: the occurrence the caller named (one ``?``): a recurring series keeps
+#: the named date; a one-off event has one occurrence, its start — so an
+#: answer sent before a move and delivered after it lands on the moved
+#: start. Migration 0161's trigger re-keys the held rows the same way when
+#: the start moves.
+_OCCURRENCE_KEY = "CASE WHEN COALESCE(e.rrule, '') = '' THEN e.start_dt ELSE ? END"
+
 
 def _chunks(items: Sequence[str], size: int = _MAX_SQL_PARAMS) -> Iterator[list[str]]:
     """Yield ``items`` in slices of at most ``size`` elements.
@@ -1036,21 +1044,18 @@ class SqliteSpaceCalendarRepo:
         if not rsvp.occurrence_at:
             raise ValueError("CalendarRSVP.occurrence_at must be set")
         n = await self._db.enqueue_rowcount(
-            """
+            f"""
             INSERT INTO space_calendar_rsvps(
                 event_id, user_id, occurrence_at, status, updated_at
             )
-            SELECT ?, ?, ?, ?, COALESCE(?, datetime('now'))
-             WHERE EXISTS (
-                 SELECT 1 FROM space_calendar_events
-                  WHERE id=? AND space_id=? AND deleted_at IS NULL
-             )
+            SELECT e.id, ?, {_OCCURRENCE_KEY}, ?, COALESCE(?, datetime('now'))
+              FROM space_calendar_events e
+             WHERE e.id=? AND e.space_id=? AND e.deleted_at IS NULL
             ON CONFLICT(event_id, user_id, occurrence_at) DO UPDATE SET
                 status=excluded.status,
                 updated_at=excluded.updated_at
             """,
             (
-                rsvp.event_id,
                 rsvp.user_id,
                 rsvp.occurrence_at,
                 rsvp.status,
@@ -1069,13 +1074,16 @@ class SqliteSpaceCalendarRepo:
         occurrence_at: str,
         space_id: str,
     ) -> bool:
-        """Delete an RSVP, scoped through its parent event (§24.11)."""
+        """Delete an RSVP, scoped through its parent event (§24.11).
+
+        The occurrence is resolved like :meth:`upsert_rsvp`'s."""
         n = await self._db.enqueue_rowcount(
-            """
+            f"""
             DELETE FROM space_calendar_rsvps
-             WHERE event_id=? AND user_id=? AND occurrence_at=?
-               AND EXISTS (
-                   SELECT 1 FROM space_calendar_events WHERE id=? AND space_id=?
+             WHERE event_id=? AND user_id=?
+               AND occurrence_at = (
+                   SELECT {_OCCURRENCE_KEY} FROM space_calendar_events e
+                    WHERE e.id=? AND e.space_id=?
                )
             """,
             (event_id, user_id, occurrence_at, event_id, space_id),
@@ -1089,16 +1097,40 @@ class SqliteSpaceCalendarRepo:
         occurrence_at: str | None = None,
     ) -> list[CalendarRSVP]:
         if occurrence_at is None:
+            # Every occurrence's answers — of a one-off event the one under
+            # its start: a row left under another date (an older move's
+            # stray, a dropped series rule's dates) is no answer to it, and
+            # no reader (counts, export, leave, sync) acts on one.
             rows = await self._db.fetchall(
-                "SELECT * FROM space_calendar_rsvps "
-                "WHERE event_id=? ORDER BY occurrence_at, updated_at",
+                """
+                SELECT r.* FROM space_calendar_rsvps r
+                  LEFT JOIN space_calendar_events e
+                    ON e.id = r.event_id AND e.deleted_at IS NULL
+                 WHERE r.event_id=?
+                   AND (
+                       e.id IS NULL
+                       OR COALESCE(e.rrule, '') <> ''
+                       OR r.occurrence_at = e.start_dt
+                   )
+                 ORDER BY r.occurrence_at, r.updated_at
+                """,
                 (event_id,),
             )
         else:
+            # A one-off event's key is its start, whichever start the
+            # caller names (one read before a move, the answer after it).
             rows = await self._db.fetchall(
-                "SELECT * FROM space_calendar_rsvps "
-                "WHERE event_id=? AND occurrence_at=? ORDER BY updated_at",
-                (event_id, occurrence_at),
+                f"""
+                SELECT * FROM space_calendar_rsvps
+                 WHERE event_id=?
+                   AND occurrence_at = COALESCE(
+                       (SELECT {_OCCURRENCE_KEY} FROM space_calendar_events e
+                         WHERE e.id=? AND e.deleted_at IS NULL),
+                       ?
+                   )
+                 ORDER BY updated_at
+                """,
+                (event_id, occurrence_at, event_id, occurrence_at),
             )
         return [
             CalendarRSVP(
@@ -1180,7 +1212,10 @@ class SqliteSpaceCalendarRepo:
         the ``space_id`` column existed carry NULL and likewise age out.
         """
         rows = await self._db.fetchall(
-            "SELECT * FROM pending_federated_rsvps WHERE event_id=? AND space_id=?",
+            # Oldest first: two buffered answers of one person resolve to the
+            # same occurrence of a one-off event, and the newer must win.
+            "SELECT * FROM pending_federated_rsvps WHERE event_id=? AND space_id=?"
+            " ORDER BY updated_at, received_at",
             (event_id, space_id),
         )
         applied: list[CalendarRSVP] = []

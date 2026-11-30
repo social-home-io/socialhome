@@ -82,6 +82,38 @@ honoured at flush time rather than resurrected.
 The buffer is bounded by a periodic GC sweep that drops rows older
 than 24 h whose event still hasn't arrived (e.g. cancelled upstream).
 
+### A moved event keeps its answers
+
+RSVPs and reminders are keyed per occurrence; a one-off event has one,
+its start. When a one-off event's start moves, its RSVPs (going, maybe,
+declined, requested, waitlist) and its people's reminders move with it —
+the database does it in the same statement that stores the new start
+(trigger `space_calendar_events_rsvps_follow_start`, migration 0161, which
+also re-keys the answers earlier moves stranded). The
+host and every member household run it on the
+`SPACE_CALENDAR_EVENT_UPDATED` (or §25.6 sync record) they already
+receive, so nothing new rides the wire and the going list, the seat count
+and the waitlist read the same everywhere. An RSVP sent before the move
+but delivered after it (a slow route, the buffer above, an older host's
+sync record) lands on the moved start: for a one-off event the repository
+resolves any named occurrence to the start (`upsert_rsvp`, `remove_rsvp`,
+`list_rsvps`), and the live authorship rule judges it against the moved
+row. A reminder's `fire_at` follows the new start and it is armed again
+when that time is ahead. Until 2026-11-30 a move left every answer under
+the old start: the going list read empty and a capped event counted its
+seats from zero.
+
+A recurring series is not re-keyed: its answers name dates of their own,
+and moving the series is a new set of dates; an answer for a date the
+series no longer has stays unseen (as before). Only the rows under the
+old start of an event that is one-off before and after the edit move (a
+stray row of the same person under the new date gives way to the live
+answer), and nothing else is deleted: any writer may edit an
+event, so an edit that drops a series' rule (or puts it back) must not
+fold or lose its per-date answers. A row of a one-off event under any
+other date is no answer to it — no read counts, exports, syncs or acts
+on it — and comes back only if the event becomes a series again.
+
 ### Personal-calendar RSVPs answer one invite
 
 `PERSONAL_CALENDAR_RSVP_UPDATED` / `_DELETED` flow from an invitee's

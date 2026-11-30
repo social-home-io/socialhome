@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 import pytest
 
 from socialhome.crypto import generate_identity_keypair
 from socialhome.federation.encoder import FederationEncoder
-from socialhome.federation.sync.space.receive_calendar import _calendar_from_record
+from socialhome.federation.sync.space.receive_calendar import (
+    _calendar_from_record,
+    _older,
+)
 from socialhome.federation.sync.space.receiver import SpaceSyncReceiver
 from tests.federation.sync.space.receiver_fakes import (
     _CalendarRepoStub,
@@ -286,3 +290,14 @@ async def test_a_held_event_still_takes_the_hosts_rsvps_when_its_record_is_skipp
     )
     assert c.calendar == []
     assert taken == [("e-old", rsvps)]
+
+
+def test_older_orders_answers_by_their_stamp():
+    early = datetime(2026, 11, 1, tzinfo=UTC)
+    late = datetime(2026, 11, 2, tzinfo=UTC)
+    assert _older(early, late)
+    assert not _older(late, early)
+    assert not _older(late, late)
+    assert _older(None, late)  # an unstamped answer loses to a stamped one
+    assert not _older(late, None)
+    assert not _older(None, None)

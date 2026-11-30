@@ -9,6 +9,7 @@ these tests reuse its two real households (``homes``) and seed helpers.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -532,6 +533,112 @@ async def test_a_live_rsvp_newer_than_the_hosts_snapshot_survives(homes):
     ]
 
 
+async def test_an_older_hosts_answers_under_the_old_start_follow_the_move(homes):
+    """A host from before migration 0161 still streams a moved one-off
+    event's answers under its old start. The member re-keys its own rows
+    when it stores the moved event; the host's list must read as the same
+    answers (one occurrence), not as absent ones to drop."""
+    host, member = homes
+    await _event_with_rsvps(host)
+    await _stream(host, member)
+    moved = T0 + timedelta(days=4, hours=1)
+    got = await host.repos.space_cal.get_event("ev-1")
+    assert got is not None
+    await host.repos.space_cal.save_event(
+        replace(got[1], start=moved, end=moved + timedelta(hours=2)),
+        space_id=SPACE,
+    )
+    records = await collect_batches(record_batches(host.exporters["calendar"], SPACE))
+    for record in records:
+        for answer in record["rsvps"]:
+            answer["occurrence_at"] = _OCC  # what an older host still holds
+        # … and an older stray from an earlier move for Carl: the newer counts.
+        record["rsvps"].append(
+            {
+                "user_id": CARL,
+                "occurrence_at": (T0 + timedelta(days=2)).isoformat(),
+                "status": "declined",
+                "updated_at": "2026-10-01T10:00:00+00:00",
+            }
+        )
+    await member.receiver._apply("calendar", SPACE, records, provider=HOST)
+    assert await _view_rsvps(member) == [
+        (ANNA, moved.isoformat(), "maybe"),
+        (CARL, moved.isoformat(), "going"),
+    ]
+
+
+async def test_a_stray_row_never_costs_a_person_their_answer(homes):
+    """A row under another start (an older move's stray, which 0161's
+    repair leaves in place) is no answer to the one-off event: a sync must
+    neither count it nor, by "dropping" it, delete the answer under the
+    start (quality review C1)."""
+    host, member = homes
+    await _event_with_rsvps(host)
+    await _stream(host, member)
+    await member.db.enqueue(
+        "INSERT INTO space_calendar_rsvps(event_id, user_id, occurrence_at,"
+        " status, updated_at) VALUES('ev-1', ?, ?, 'declined', ?)",
+        (CARL, (T0 + timedelta(days=1)).isoformat(), "2026-10-01T10:00:00+00:00"),
+    )
+    for _ in range(2):
+        await _stream(host, member)
+        assert await _view_rsvps(member) == [
+            (ANNA, _OCC, "maybe"),
+            (CARL, _OCC, "going"),
+        ]
+
+
+async def test_a_series_made_one_off_shows_the_hosts_answer_for_its_start(homes):
+    """A series whose rule is dropped keeps its per-date rows on the host,
+    which shows the answer under the start; the member must show the same
+    one, not a newer answer to another date (security re-review F-1)."""
+    host, member = homes
+    await host.repos.space_cal.save_event(
+        CalendarEvent(
+            id="ev-1",
+            calendar_id=SPACE,
+            summary="Picnic",
+            start=T0 + timedelta(days=3),
+            end=T0 + timedelta(days=3, hours=2),
+            created_by=ANNA,
+            rsvp_enabled=True,
+            rrule="FREQ=WEEKLY",
+        ),
+        space_id=SPACE,
+    )
+    later = (T0 + timedelta(days=10)).isoformat()
+    await _rsvp(host, "u-dave", "going", "2026-10-01T10:00:00+00:00")
+    await _rsvp(host, "u-dave", "declined", "2026-10-02T10:00:00+00:00", later)
+    got = await host.repos.space_cal.get_event("ev-1")
+    assert got is not None
+    await host.repos.space_cal.save_event(replace(got[1], rrule=None), space_id=SPACE)
+    await _stream(host, member)
+    shown = await host.repos.space_cal.list_rsvps("ev-1", occurrence_at=_OCC)
+    assert [(r.user_id, r.status) for r in shown] == [("u-dave", "going")]
+    assert await _view_rsvps(member) == [("u-dave", _OCC, "going")]
+
+
+async def test_a_record_spelling_the_start_without_an_offset_keeps_the_answers(
+    homes,
+):
+    """The member stores a naive start as UTC (``+00:00``); the host's
+    answers must be keyed like the stored row, or the stream's own delete
+    pass removes the answers it just wrote (security review I-2)."""
+    host, member = homes
+    await _event_with_rsvps(host)
+    await _stream(host, member)
+    records = await collect_batches(record_batches(host.exporters["calendar"], SPACE))
+    for record in records:
+        for field in ("start", "end"):
+            record[field] = record[field].removesuffix("+00:00")
+    await member.receiver._apply("calendar", SPACE, records, provider=HOST)
+    assert await _view_rsvps(member) == [
+        (ANNA, _OCC, "maybe"),
+        (CARL, _OCC, "going"),
+    ]
+
+
 async def test_a_live_answer_newer_than_the_hosts_snapshot_survives(homes):
     host, member = homes
     await _schedule(host)
@@ -567,6 +674,8 @@ async def test_the_hosts_organiser_settles_our_peoples_requests(homes):
             created_by=ANNA,
             rsvp_enabled=True,
             capacity=5,
+            # Weekly: an answer per date (a one-off event has one).
+            rrule="FREQ=WEEKLY",
         ),
         space_id=SPACE,
     )
