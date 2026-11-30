@@ -20,6 +20,7 @@ Implements the security audit fixes from §25.6.2:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import secrets
@@ -343,6 +344,19 @@ class SyncSessionManager:
             sess.rtc_watcher = None
         if sess.rtc is not None:
             sess.rtc.close()
+
+    def close_all(self) -> list[asyncio.Task]:
+        """Close every session (shutdown). Returns the requester-side
+        watcher / chunk-drain tasks it cancelled, for the caller to await
+        before the database they write to closes."""
+        watchers = [
+            s.rtc_watcher
+            for s in self._sessions.values()
+            if s.rtc_watcher is not None and not s.rtc_watcher.done()
+        ]
+        for sync_id in list(self._sessions):
+            self.close_session(sync_id)
+        return watchers
 
     def touch_session(self, sync_id: str, *, now: float | None = None) -> None:
         """Mark progress on ``sync_id`` (a chunk moved); unknown ids are

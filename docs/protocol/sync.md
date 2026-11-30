@@ -1701,13 +1701,18 @@ That refusal spends **none** of the requester's 5 / h budget for the space:
 the provider checks capacity before it charges the hourly bucket. No
 session was made, so nothing is relayed. The requester forgets the
 request and publishes `SpaceSyncDeferred` carrying the refused request's
-`sync_mode` and `sync_id`. `SpaceSyncScheduler` then asks again after
+`sync_mode` and `sync_id`. A requester reached only over the mesh holds a
+receive session it opened before its BEGIN went out: that session is
+closed too, and the refusal is never turned into a relay re-BEGIN (which
+the full host would refuse again at once, with no back-off). `SpaceSyncScheduler` then asks again after
 20 s, 40 s, 60 s and so on, up to 6 times, until that (space, provider)
 sync completes — **in the same mode**: a refused periodic sync is asked
 again as `"incremental"`. (It used to come back as `"initial"`: a full
 stream plus every media blob of the space, every 30 minutes for each
-space past the third shared with one host.) A `rate_limited` refusal is
-not retried; the periodic tick covers it.
+space past the third shared with one host.) A host reached only over the
+mesh is asked again the same way, over the mesh catch-up, and a refused
+catch-up BEGIN does not count against its attempt cap. A `rate_limited`
+refusal is not retried; the periodic tick covers it.
 
 **A stream cut before its sentinel.** The provider restarts (or crashes,
 or abandons the stream after `MAX_CONSECUTIVE_CHUNK_FAILURES`) while its

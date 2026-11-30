@@ -125,6 +125,8 @@ def svc():
     s._bus = MagicMock()
     s._bus.publish = AsyncMock()
     s._transport = None
+    s._stopping = False
+    s._sync_stream_tasks = set()
     s._sync_manager = MagicMock()
     s._sync_begin_admitted = None
     s._space_sync_service = MagicMock()

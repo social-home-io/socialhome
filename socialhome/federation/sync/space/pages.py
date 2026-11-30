@@ -48,7 +48,7 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
@@ -873,6 +873,7 @@ class SyncPageService:
         "_asked",
         "_checks",
         "_clock_ms",
+        "_closed",
         "_compared_at",
         "_comparing",
         "_conflicts",
@@ -960,6 +961,9 @@ class SyncPageService:
         #: answer of the seal's quiet probe (final review minor 9).
         self._probes: OrderedDict[str, tuple[int, int, bool]] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
+        #: Set by :meth:`close`: no background seal or check starts
+        #: after it (the database it reads closes next).
+        self._closed = asyncio.Event()
         #: space → the last compare of our copy with its page.
         self._checks: OrderedDict[str, _Compare] = OrderedDict()
         #: space → the page root a completed stream already had re-judged
@@ -1205,6 +1209,8 @@ class SyncPageService:
     def seal_soon(self, space_id: str) -> None:
         """Start a background seal of *space_id* when one is due (never
         waits; one at a time per space)."""
+        if self._closed.is_set():
+            return
         lock = self._locks.setdefault(space_id, asyncio.Lock())
         if lock.locked():
             return
@@ -1871,7 +1877,7 @@ class SyncPageService:
         when the last compare of the space is younger than the seal cadence
         (:data:`PAGE_MIN_INTERVAL_S`), once that much has passed, against
         whatever page is newest then. One pending compare per space."""
-        if space_id in self._comparing:
+        if space_id in self._comparing or self._closed.is_set():
             return
         self._comparing.add(space_id)
         task = asyncio.create_task(
@@ -2317,6 +2323,10 @@ class SyncPageService:
         return self._host_silent(space_id)
 
     def _spawn(self, coro: Awaitable[None], name: str) -> None:
+        if self._closed.is_set():
+            if isinstance(coro, Coroutine):
+                coro.close()  # never started: nothing to await
+            return
         task = asyncio.ensure_future(coro)
         task.set_name(name)
         self._tasks.add(task)
@@ -2844,7 +2854,11 @@ class SyncPageService:
             await asyncio.gather(*pending, return_exceptions=True)
 
     async def close(self) -> None:
-        """Cancel the background seals and checks (shutdown)."""
+        """Cancel the background seals and checks and start no more
+        (shutdown: app cleanup calls it once nothing that starts them —
+        a stream, an inbound event — is left, right before the database
+        closes)."""
+        self._closed.set()
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
