@@ -12298,6 +12298,80 @@ async def test_a_space_we_host_or_still_sit_in_is_never_released(stack):
     assert await stack.space_svc.release_unjoined_space("no-such-space") is False
 
 
+# ─── Startup: spaces left before the release existed (#1449) ──────────────
+
+
+def _seat_list(stack, fed, purger, seats):
+    """Our confirmed §D2b seats are *seats*; the federation repo hands them
+    to the sweep and answers ``get_instance`` for them. ``fed.has_queued_for``
+    says nothing is queued unless a test says otherwise."""
+    by_id = {
+        iid: SimpleNamespace(id=iid, source=InstanceSource.SPACE_SESSION)
+        for iid in seats
+    }
+    fed_repo = stack.space_svc._federation_repo
+    fed_repo.list_instances = AsyncMock(side_effect=lambda **_: list(by_id.values()))
+    fed_repo.get_instance = AsyncMock(side_effect=by_id.get)
+    fed.has_queued_for = AsyncMock(return_value=False)
+    purger.purge.side_effect = lambda iid: by_id.pop(iid, None)
+
+
+async def test_the_startup_sweep_releases_a_space_left_before_the_release(stack):
+    """A space whose last person of ours left before #1449 kept every
+    household row: the sweep drops them through the one release path, and
+    ends every seat no shared space needs any more — the host's too, whose
+    ``SPACE_SESSION_CLEANUP`` we refused back then (our stale rows said we
+    still shared the space)."""
+    space, (leaver,), fed, purger = await _joined_stub(stack)
+    await stack.space_repo.delete_member(space.id, leaver.user_id)
+    _seat_list(stack, fed, purger, ["host-h", "peer-c"])
+    assert await stack.space_svc.sweep_unjoined_spaces() == 1
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    assert sorted(c.args[0] for c in purger.purge.await_args_list) == [
+        "host-h",
+        "peer-c",
+    ]
+    fed.send_event.assert_not_awaited()
+
+
+async def test_the_startup_sweep_keeps_a_seat_with_something_queued_on_it(stack):
+    """A leave still queued on the host's seat (a restart right after it)
+    is never dropped with the seat: the seat waits for the next boot or the
+    host's own cleanup."""
+    space, (leaver,), fed, purger = await _joined_stub(stack)
+    await stack.space_repo.delete_member(space.id, leaver.user_id)
+    _seat_list(stack, fed, purger, ["host-h", "peer-c"])
+    fed.has_queued_for = AsyncMock(side_effect=lambda iid: iid == "host-h")
+    await stack.space_svc.sweep_unjoined_spaces()
+    assert [c.args[0] for c in purger.purge.await_args_list] == ["peer-c"]
+
+
+async def test_the_startup_sweep_keeps_spaces_we_host_or_still_sit_in(stack):
+    """Our own space (even with nobody of ours in it) and a space where one
+    of our people — a follower counts — still sits keep every row and seat."""
+    space, _people, fed, purger = await _joined_stub(stack, role="subscriber")
+    await stack.provision_user("hosty")
+    ours = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    await stack.space_repo.add_space_instance(ours.id, "peer-d")
+    await stack.db.enqueue("DELETE FROM space_members WHERE space_id=?", (ours.id,))
+    _seat_list(stack, fed, purger, ["host-h", "peer-c", "peer-d"])
+    assert await stack.space_svc.sweep_unjoined_spaces() == 0
+    assert len(await stack.space_repo.list_member_instances(space.id)) == 2
+    assert "peer-d" in await stack.space_repo.list_member_instances(ours.id)
+    purger.purge.assert_not_awaited()
+
+
+async def test_the_startup_sweep_ends_seats_of_spaces_gone_before_0160(stack):
+    """A dissolved space's rows went with migration 0160, but the seats they
+    justified stayed: the sweep ends them too."""
+    _space, _people, fed, purger = await _joined_stub(stack)
+    _seat_list(stack, fed, purger, ["host-h", "peer-c", "gone-e"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    assert [c.args[0] for c in purger.purge.await_args_list] == ["gone-e"]
+    kwargs = stack.space_svc._federation_repo.list_instances.await_args.kwargs
+    assert kwargs == {"source": "space_session", "status": "confirmed"}
+
+
 async def test_dissolving_our_space_drops_its_household_rows_and_seats(stack):
     """The owner's dissolve purges the space; its ``space_instances`` rows
     (no foreign key) used to stay behind, so a link-joined household's seat

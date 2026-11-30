@@ -5793,6 +5793,13 @@ def create_app(config: Config | None = None) -> web.Application:
         )
         invite_redeem_coordinator.attach_mailboxes(space_mailboxes, member_directory)
         real_space_service.attach_space_mailboxes(space_mailboxes)
+        # #1449 — spaces our people left before the release existed kept
+        # their household rows and the seats those justified. Idempotent;
+        # fail-soft. After the mailboxes: a seat's end releases them.
+        try:
+            await real_space_service.sweep_unjoined_spaces()
+        except Exception:
+            log.exception("spaces: unjoined space sweep failed at startup")
         member_directory.attach_seat_ender(
             real_space_service.end_space_session_if_unused
         )

@@ -1996,6 +1996,44 @@ class SpaceService(
             await self.revoke_space_session_if_orphaned(instance_id, notify=False)
         return bool(households)
 
+    async def sweep_unjoined_spaces(self) -> int:
+        """Startup (idempotent): the release for spaces our people left
+        before :meth:`release_unjoined_space` existed (#1449). Such a space
+        kept every household row, so its households stayed fan-out targets
+        and their §D2b seats never looked orphaned — the host's
+        ``SPACE_SESSION_CLEANUP`` was refused back then, since our stale
+        rows still said we shared the space.
+
+        Runs :meth:`release_unjoined_space` (the one rule,
+        :func:`member_household_here`) for every space that has household
+        rows, then ends every confirmed seat no shared space justifies and
+        nothing is queued on — the host's seat a release keeps for a queued
+        leave, and the seats of spaces whose rows went with migration 0160.
+        A seat with an envelope still queued waits (the purge would drop
+        it). No notice is sent: each side ends its own. Returns how many
+        spaces were released."""
+        released = 0
+        for space_id in await self._spaces.list_spaces_with_instances():
+            if await self.release_unjoined_space(space_id):
+                released += 1
+        if released:
+            log.warning(
+                "spaces: released %d space(s) no person of ours is in any "
+                "more (left before #1449)",
+                released,
+            )
+        if self._federation_repo is None or self._federation is None:
+            return released
+        seats = await self._federation_repo.list_instances(
+            source=InstanceSource.SPACE_SESSION.value,
+            status=PairingStatus.CONFIRMED.value,
+        )
+        for seat in seats:
+            if await self._federation.has_queued_for(seat.id):
+                continue
+            await self.revoke_space_session_if_orphaned(seat.id, notify=False)
+        return released
+
     async def end_space_session_if_unused(self, instance_id: str) -> bool:
         """v_89 — a household left a space's member directory: end its
         ``space_session`` seat once no shared space justifies it. No

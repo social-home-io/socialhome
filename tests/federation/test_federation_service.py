@@ -7108,6 +7108,19 @@ async def test_drop_queued_drops_only_that_households_envelopes_of_those_types()
     ]
 
 
+async def test_has_queued_for_answers_per_household():
+    """A seat with an envelope still queued must not be purged with it."""
+    outbox = InMemoryOutboxRepo()
+    svc, _ = _make_service(outbox_repo=outbox)
+    await outbox.enqueue(
+        instance_id="peer-b",
+        event_type=FederationEventType.SPACE_INSTANCE_LEFT,
+        payload_json="{}",
+    )
+    assert await svc.has_queued_for("peer-b") is True
+    assert await svc.has_queued_for("peer-c") is False
+
+
 async def test_drop_queued_with_key_prefix_drops_only_that_households_keyed_rows():
     """A highlight's removal drops what is still queued for the highlight
     to that household (outbox key prefix) — nothing else."""
