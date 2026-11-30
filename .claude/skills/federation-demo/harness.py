@@ -10020,6 +10020,71 @@ def _no_link_since_start(step: str, *labels: str) -> None:
             raise SystemExit(f"{step}: {label} opened a WebRTC link with WebRTC off")
 
 
+def _webrtc_back_on(
+    state: dict,
+    labels: tuple[str, ...],
+    *,
+    plain: bool,
+    http_only: bool = False,
+    failing: bool = False,
+) -> None:
+    """Switch WebRTC back on for every one of *labels* — a step that turned
+    it off calls this on every exit, so the next step never inherits it off.
+    Every config is switched first and every household restarted, even when
+    one restart fails. *failing*: the step already failed — a restore that
+    fails too is printed, never raised, so the step's own error is the one
+    reported (the failed run's log is then the previous ``log.<n>.txt``)."""
+    for label in labels:
+        _set_webrtc(label, True)
+    errors: list[str] = []
+    for label in labels:
+        try:
+            _restart_with_webrtc(state, label, True, plain=plain, http_only=http_only)
+        except (SystemExit, Exception) as exc:
+            errors.append(f"{label}: {exc}")
+            print(f"  {label}: switching WebRTC back on failed: {exc}")
+    if failing:
+        back = [lb for lb in labels if not any(e.startswith(f"{lb}:") for e in errors)]
+        print(
+            f"  WebRTC back on for {', '.join(back) or 'none'}; the failed run's"
+            " log of each is the previous log.<n>.txt"
+        )
+    elif errors:
+        raise SystemExit("WebRTC could not be switched back on: " + "; ".join(errors))
+
+
+def _relay_saw_nothing(
+    step: str,
+    relay: str,
+    *,
+    offset: int,
+    space_id: str,
+    name: str,
+    endpoints: tuple[str, ...],
+) -> None:
+    """The mesh relay *relay* (no member of *space_id*) learnt nothing of the
+    exchange of file *name* between *endpoints* (instance ids) since byte
+    *offset* of its log: no line names an inner media event together with
+    the space (any spelling: the dispatch, a refusal, a store) or together
+    with an endpoint household but none of the relay's own spaces (a failed
+    handler, a malformed drop — lines that carry no space), no line names
+    the file, and the file is not in its media."""
+    inner = ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED")
+    own = [r[0] for r in _rows(relay, "SELECT id FROM spaces", ())]
+    for line in _log_lines_matching(relay, "", offset=offset):
+        if not any(t in line.upper() for t in inner):
+            continue
+        if space_id in line or (
+            any(i in line for i in endpoints) and not any(s in line for s in own)
+        ):
+            raise SystemExit(f"{step}: relay {relay} saw an inner event: {line}")
+    seen = _log_lines_matching(relay, name, offset=offset)
+    if seen:
+        raise SystemExit(f"{step}: relay {relay}'s log names the file: {seen[0]}")
+    if (_instance_dir(relay) / "media" / name).is_file():
+        raise SystemExit(f"{step}: relay {relay} holds the file {name}")
+
+
 @_offline_step
 def cmd_gfs_direct_fallback() -> None:
     """Owner 2026-11-28 (decisions B + D) — the direct exchange's order
@@ -10090,6 +10155,20 @@ def cmd_gfs_direct_fallback() -> None:
     if not relay_peer or relay_peer[0][0]:
         raise SystemExit(f"{step}: b is a relay peer of a ({relay_peer!r})")
     time.sleep(5.0)  # the live fetch settles
+    try:
+        _gfs_direct_fallback_off(state, step, pics, pic_held)
+        _gfs_direct_fallback_pieces(state, step, pieces, name, data)
+    except BaseException:
+        _webrtc_back_on(state, ("a", "b", "e"), plain=False, failing=True)
+        raise
+    _webrtc_back_on(state, ("a", "b", "e"), plain=False)
+    print(f"{step}: ok (WebRTC off → web address, then → the GFS relay)")
+
+
+def _gfs_direct_fallback_off(
+    state: dict, step: str, pics: dict, pic_held: list
+) -> None:
+    """``gfs-direct-fallback`` part 1, with WebRTC off on a, b and e."""
     for label in ("a", "b", "e"):
         _restart_with_webrtc(state, label, False, plain=False)
     a, b, e = (state["instances"][x] for x in ("a", "b", "e"))
@@ -10118,7 +10197,12 @@ def cmd_gfs_direct_fallback() -> None:
         " byte-identical, no on-demand ask, no new GFS blob ✓"
     )
 
-    # 2. A household met through the GFS: the video's pieces over the relay.
+
+def _gfs_direct_fallback_pieces(
+    state: dict, step: str, pieces: list, name: str, data: bytes
+) -> None:
+    """``gfs-direct-fallback`` part 2: the video's pieces over the relay."""
+    a, e = state["instances"]["a"], state["instances"]["e"]
     for blob in pieces:
         _gfs_write("DELETE FROM gfs_space_media WHERE blob_id = ?", (blob,))
         (GFS_DIR / "space_media" / blob).unlink(missing_ok=True)
@@ -10152,9 +10236,6 @@ def cmd_gfs_direct_fallback() -> None:
         " from a over the GFS relay — byte-identical, no on-demand ask, no new"
         " GFS blob ✓"
     )
-    for label in ("a", "b", "e"):
-        _restart_with_webrtc(state, label, True, plain=False)
-    print(f"{step}: ok (WebRTC off → web address, then → the GFS relay)")
 
 
 def _mesh_picture(
@@ -10253,7 +10334,8 @@ def cmd_mesh_direct_fallback() -> None:
        c adds a picture; d lost it and opens it: request and answer travel
        as ``SPACE_ROUTED`` through b, which never sees the inner event.
 
-    WebRTC is switched back on afterwards. Prereqs: ``traffic``,
+    WebRTC is switched back on afterwards, also when the step fails (the
+    next step must not inherit it off). Prereqs: ``traffic``,
     ``remote-invite-routed``."""
     step = "mesh-direct-fallback"
     state = _load()
@@ -10263,41 +10345,54 @@ def cmd_mesh_direct_fallback() -> None:
         raise SystemExit(f"{step}: run 'traffic' and 'remote-invite-routed' first")
     b, c = state["instances"]["b"], state["instances"]["c"]
 
-    # 1. Paired members, WebRTC off → the web address.
+    # 1. Paired members, WebRTC off → the web address. WebRTC comes back on
+    # in ``finally``: a household left with it off after a failure would
+    # make the next step (``mesh-direct``) fail for the wrong reason.
     name, data = _mesh_picture(state, "b", "c", space_id, what=step)
-    for label in ("b", "c"):
-        _restart_with_webrtc(state, label, False, plain=True)
-    (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
-    c_off = _log_size("c")
-    _view_until_held("c", {name: data}, timeout=180.0)
-    if not _log_lines_matching(
-        "c", f"of space {space_id} to {b['instance_id']}: sent", offset=c_off
-    ):
-        raise SystemExit(f"{step}: c never asked b for the file it lost")
-    _no_link_since_start(step, "b", "c")
+    try:
+        for label in ("b", "c"):
+            _restart_with_webrtc(state, label, False, plain=True)
+        (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
+        c_off = _log_size("c")
+        _view_until_held("c", {name: data}, timeout=180.0)
+        if not _log_lines_matching(
+            "c", f"of space {space_id} to {b['instance_id']}: sent", offset=c_off
+        ):
+            raise SystemExit(f"{step}: c never asked b for the file it lost")
+        _no_link_since_start(step, "b", "c")
+    except BaseException:
+        _webrtc_back_on(state, ("b", "c"), plain=True, failing=True)
+        raise
+    _webrtc_back_on(state, ("b", "c"), plain=True)
     print(
         "  1. WebRTC off: c lost b's picture and asked b; b's answer came over"
         " c's web address (binary HTTPS) — byte-identical ✓"
     )
-    for label in ("b", "c"):
-        _restart_with_webrtc(state, label, True, plain=True)
 
     # 2. A mesh-only member, WebRTC off → the mesh route.
-    _restart_with_webrtc(state, "d", False, plain=True, http_only=True)
-    name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
-    (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
-    b_off, d_off = _log_size("b"), _log_size("d")
-    _view_until_held("d", {name: data}, timeout=240.0)
-    if not _log_lines_matching(
-        "d", f"of space {routed_id} to {c['instance_id']}: sent", offset=d_off
-    ):
-        raise SystemExit(f"{step}: d never asked c for the file it lost")
-    b_after = (_instance_dir("b") / "log.txt").read_text(errors="replace")[b_off:]
-    for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
-        if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
-            raise SystemExit(f"{step}: relay b saw the inner {inner}")
-    _no_link_since_start(step, "d")
-    _restart_with_webrtc(state, "d", True, plain=True, http_only=True)
+    try:
+        _restart_with_webrtc(state, "d", False, plain=True, http_only=True)
+        name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
+        (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
+        b_off, d_off = _log_size("b"), _log_size("d")
+        _view_until_held("d", {name: data}, timeout=240.0)
+        if not _log_lines_matching(
+            "d", f"of space {routed_id} to {c['instance_id']}: sent", offset=d_off
+        ):
+            raise SystemExit(f"{step}: d never asked c for the file it lost")
+        _relay_saw_nothing(
+            step,
+            "b",
+            offset=b_off,
+            space_id=routed_id,
+            name=name,
+            endpoints=(c["instance_id"], state["instances"]["d"]["instance_id"]),
+        )
+        _no_link_since_start(step, "d")
+    except BaseException:
+        _webrtc_back_on(state, ("d",), plain=True, http_only=True, failing=True)
+        raise
+    _webrtc_back_on(state, ("d",), plain=True, http_only=True)
     print(
         "  2. d (mesh-only, WebRTC off: no link, no web address) lost c's"
         " picture: request and answer went over the mesh route through b,"
@@ -10684,10 +10779,14 @@ def cmd_mesh_direct() -> None:
         b_off = _log_size("b")
         _view_until_held("c", {name: data}, timeout=240.0)
         _no_link_since_start(step, "c")
-        b_after = (_instance_dir("b") / "log.txt").read_text(errors="replace")[b_off:]
-        for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
-            if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
-                raise SystemExit(f"{step}: relay b saw the inner {inner}")
+        _relay_saw_nothing(
+            step,
+            "b",
+            offset=b_off,
+            space_id=space_id,
+            name=name,
+            endpoints=(c["instance_id"], d["instance_id"]),
+        )
         print(
             "  2. WebRTC off on c: no link; the mesh route delivered the picture"
             " through b, sealed end to end ✓"
