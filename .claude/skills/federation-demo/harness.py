@@ -10253,7 +10253,8 @@ def cmd_mesh_direct_fallback() -> None:
        c adds a picture; d lost it and opens it: request and answer travel
        as ``SPACE_ROUTED`` through b, which never sees the inner event.
 
-    WebRTC is switched back on afterwards. Prereqs: ``traffic``,
+    WebRTC is switched back on afterwards, also when the step fails (the
+    next step must not inherit it off). Prereqs: ``traffic``,
     ``remote-invite-routed``."""
     step = "mesh-direct-fallback"
     state = _load()
@@ -10263,41 +10264,48 @@ def cmd_mesh_direct_fallback() -> None:
         raise SystemExit(f"{step}: run 'traffic' and 'remote-invite-routed' first")
     b, c = state["instances"]["b"], state["instances"]["c"]
 
-    # 1. Paired members, WebRTC off → the web address.
+    # 1. Paired members, WebRTC off → the web address. WebRTC comes back on
+    # in ``finally``: a household left with it off after a failure would
+    # make the next step (``mesh-direct``) fail for the wrong reason.
     name, data = _mesh_picture(state, "b", "c", space_id, what=step)
-    for label in ("b", "c"):
-        _restart_with_webrtc(state, label, False, plain=True)
-    (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
-    c_off = _log_size("c")
-    _view_until_held("c", {name: data}, timeout=180.0)
-    if not _log_lines_matching(
-        "c", f"of space {space_id} to {b['instance_id']}: sent", offset=c_off
-    ):
-        raise SystemExit(f"{step}: c never asked b for the file it lost")
-    _no_link_since_start(step, "b", "c")
+    try:
+        for label in ("b", "c"):
+            _restart_with_webrtc(state, label, False, plain=True)
+        (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
+        c_off = _log_size("c")
+        _view_until_held("c", {name: data}, timeout=180.0)
+        if not _log_lines_matching(
+            "c", f"of space {space_id} to {b['instance_id']}: sent", offset=c_off
+        ):
+            raise SystemExit(f"{step}: c never asked b for the file it lost")
+        _no_link_since_start(step, "b", "c")
+    finally:
+        for label in ("b", "c"):
+            _restart_with_webrtc(state, label, True, plain=True)
     print(
         "  1. WebRTC off: c lost b's picture and asked b; b's answer came over"
         " c's web address (binary HTTPS) — byte-identical ✓"
     )
-    for label in ("b", "c"):
-        _restart_with_webrtc(state, label, True, plain=True)
 
     # 2. A mesh-only member, WebRTC off → the mesh route.
-    _restart_with_webrtc(state, "d", False, plain=True, http_only=True)
-    name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
-    (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
-    b_off, d_off = _log_size("b"), _log_size("d")
-    _view_until_held("d", {name: data}, timeout=240.0)
-    if not _log_lines_matching(
-        "d", f"of space {routed_id} to {c['instance_id']}: sent", offset=d_off
-    ):
-        raise SystemExit(f"{step}: d never asked c for the file it lost")
-    b_after = (_instance_dir("b") / "log.txt").read_text(errors="replace")[b_off:]
-    for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
-        if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
-            raise SystemExit(f"{step}: relay b saw the inner {inner}")
-    _no_link_since_start(step, "d")
-    _restart_with_webrtc(state, "d", True, plain=True, http_only=True)
+    try:
+        _restart_with_webrtc(state, "d", False, plain=True, http_only=True)
+        name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
+        (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
+        b_off, d_off = _log_size("b"), _log_size("d")
+        _view_until_held("d", {name: data}, timeout=240.0)
+        if not _log_lines_matching(
+            "d", f"of space {routed_id} to {c['instance_id']}: sent", offset=d_off
+        ):
+            raise SystemExit(f"{step}: d never asked c for the file it lost")
+        b_log = (_instance_dir("b") / "log.txt").read_text(errors="replace")
+        b_after = b_log[b_off:]
+        for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
+            if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
+                raise SystemExit(f"{step}: relay b saw the inner {inner}")
+        _no_link_since_start(step, "d")
+    finally:
+        _restart_with_webrtc(state, "d", True, plain=True, http_only=True)
     print(
         "  2. d (mesh-only, WebRTC off: no link, no web address) lost c's"
         " picture: request and answer went over the mesh route through b,"
