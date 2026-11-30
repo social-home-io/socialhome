@@ -608,11 +608,11 @@ class SpaceSyncScheduler:
         households — the only source of what it lacks. The providers' own
         budget still applies."""
         space = await self._space_repo.get(space_id)
-        if space is None or space.dissolved:
+        if space is None or not await member_household_here(
+            self._space_repo, space, own_instance_id=self._own_instance_id
+        ):
             return []
         hosted_here = space.owner_instance_id == self._own_instance_id
-        if not hosted_here and not await self._holds_seat(space):
-            return []
         asked: list[str] = []
         if not hosted_here:
             for host in await self._mesh_targets(space):
@@ -1733,13 +1733,8 @@ class SpaceSyncScheduler:
         try:
             targets: set[str] = set()
             for space in await self._list_local_spaces():
-                hosted_here = space.owner_instance_id == self._own_instance_id
-                if not hosted_here and not (
-                    space.owner_instance_id and await self._holds_seat(space)
-                ):
-                    # A bare mirror: no seat of ours, nobody to tell.
-                    continue
-                if not hosted_here:
+                # Every space listed is ours (no bare mirror).
+                if space.owner_instance_id != self._own_instance_id:
                     targets.update(await self._mesh_targets(space))
                 targets.update(await self._space_repo.list_member_instances(space.id))
             targets -= {"", self._own_instance_id}
@@ -1815,16 +1810,6 @@ class SpaceSyncScheduler:
             if space.owner_instance_id
             and space.owner_instance_id != self._own_instance_id
         ]
-
-    async def _holds_seat(self, space: Space) -> bool:
-        """Whether one of our own people holds a seat (any role) in *space*."""
-        # Our own people only: ``space_members`` also mirrors the host's
-        # (the ``members`` resource), whose seats are no membership of ours.
-        ours = set(await self._space_repo.list_local_member_user_ids(space.id))
-        if not ours:
-            return False
-        members = await self._space_repo.list_members(space.id)
-        return any(m.user_id in ours for m in members)
 
     async def _list_local_spaces(self) -> list[Space]:
         """The spaces we sync: every space we host, and every space hosted

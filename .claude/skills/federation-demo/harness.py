@@ -10459,9 +10459,9 @@ def cmd_space_rejoin() -> None:
         raise SystemExit(f"{step}: c and d never held each other's row again")
     feed_deadline = time.monotonic() + 90.0
     while True:
-        s, body = _as(state, "c", "GET", f"/api/spaces/{space_id}/feed")
-        feed = body if isinstance(body, list) else ((body or {}).get("posts") or [])
-        if s == 200 and any(p.get("id") == post_id for p in feed):
+        s, body = _space_feed_all(c["port"], c["token"], space_id)
+        feed = body if s == 200 and isinstance(body, list) else []
+        if any(p.get("id") == post_id for p in feed):
             break
         if time.monotonic() > feed_deadline:
             raise SystemExit(

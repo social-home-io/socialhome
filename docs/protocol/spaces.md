@@ -1636,8 +1636,9 @@ clearly-labelled archive they choose when to remove.
    posts, comments, members, gallery albums/items, calendar, pages,
    tasks, stickies, content keys, the media-outbox rows, location pins —
    drops in one statement; the `space_instances` rows (no foreign key) go
-   with it through a trigger (migration 0160), so each link-joined
-   household's §D2b seat is then revoked when no other space is shared. Media **files** (no FK) are collected before
+   with it through a trigger (migration 0160), and `dissolve_space` then
+   revokes each link-joined household's §D2b seat when no other space is
+   shared. Media **files** (no FK) are collected before
    the delete and unlinked after, except any a row outside the space still
    references (`services/space_purge.py`).
 3. **Member** (inbound `SPACE_DISSOLVED` → `_on_dissolved`): verifies the

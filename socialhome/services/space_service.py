@@ -1956,6 +1956,13 @@ class SpaceService(
         (or its removal, which ends the space here) ends it. Returns whether
         rows were dropped."""
         own = self._own_instance_id or ""
+        space = await self._spaces.get(space_id)
+        if space is None or await member_household_here(
+            self._spaces, space, own_instance_id=own
+        ):
+            # The common case (another of our people stays), without waiting
+            # on a join that holds the lock across its send.
+            return False
         async with self.seating_lock(space_id):
             space = await self._spaces.get(space_id)
             if space is None or await member_household_here(
@@ -1967,8 +1974,8 @@ class SpaceService(
                 await self._spaces.remove_space_instance(space_id, instance_id)
         if households:
             log.info(
-                "space %s: none of our people is in it any more — dropped its "
-                "%d member household row(s)",
+                "space %s: we are no member household of it any more — "
+                "dropped its %d member household row(s)",
                 space_id,
                 len(households),
             )
@@ -4949,7 +4956,8 @@ class SpaceService(
         # and keeps the key anyway.
         if target.role != SpaceRole.SUBSCRIBER:
             await self._rotate_and_distribute_space_key(space_id)
-        # Last, once every send of the leave went out: our last person in a
+        # Last, once every send of the leave is made (or queued — co-members
+        # also learn of it from the host's LEFT gossip): our last person in a
         # space hosted elsewhere takes the household out of it.
         await self.release_unjoined_space(space_id)
 
