@@ -1,0 +1,141 @@
+/**
+ * Answers to a personal-calendar invite (§23.60), in an opened event on
+ * the household calendar.
+ *
+ * Two sides of one invite, one route (``/api/calendars/events/{id}/rsvp``
+ * and ``…/rsvps``, the same as a space event's):
+ *
+ * * **The invitee** — on their own copy of another household's invite
+ *   (``origin: 'remote_invite'``) — answers Going / Maybe / Can't make it
+ *   and can withdraw the answer. The answer goes to the organiser's
+ *   household only.
+ * * **The organiser's household** — on its own event that asked for
+ *   answers — sees who answered what, and who hasn't yet.
+ *
+ * Names of invitees come from the paired-household people list
+ * (``/api/calendars/invitees``), the same one the invite was picked from.
+ */
+import { useEffect, useState } from 'preact/hooks'
+import { api } from '@/api'
+import { Button } from '@/components/Button'
+import { showToast } from '@/components/Toast'
+import { t } from '@/i18n/i18n'
+import { findInvitee, loadCalendarInvitees } from '@/store/calendarInvitees'
+import type { CalendarEvent } from '@/types'
+import { storedEventId } from '@/utils/calendar'
+
+type Answer = 'going' | 'maybe' | 'declined'
+
+const ANSWERS: Array<{ status: Answer; emoji: string }> = [
+  { status: 'going', emoji: '✅' },
+  { status: 'maybe', emoji: '🤔' },
+  { status: 'declined', emoji: '❌' },
+]
+
+interface Props {
+  event: CalendarEvent
+  /** ``answer``: the viewer is the invitee on their own copy.
+   *  ``review``: the viewer's household organised it. */
+  mode: 'answer' | 'review'
+  /** The event has ended: answers can no longer change. */
+  ended: boolean
+}
+
+export function InviteAnswers({ event, mode, ended }: Props) {
+  const id = storedEventId(event)
+  // user_id → answer; ``undefined`` while loading.
+  const [answers, setAnswers] = useState<Record<string, Answer> | undefined>(undefined)
+  const [busy, setBusy] = useState<Answer | 'withdraw' | null>(null)
+
+  useEffect(() => {
+    let live = true
+    if (mode === 'review') void loadCalendarInvitees()
+    api.get(`/api/calendars/events/${encodeURIComponent(id)}/rsvps`)
+      .then((body) => {
+        if (!live) return
+        const rows = (body as { rsvps?: Array<{ user_id: string; status: Answer }> })?.rsvps ?? []
+        setAnswers(Object.fromEntries(rows.map(r => [r.user_id, r.status])))
+      })
+      .catch(() => { if (live) setAnswers({}) })
+    return () => { live = false }
+  }, [id, mode])
+
+  if (mode === 'review') {
+    const people = event.attendees ?? []
+    return (
+      <section class="sh-invite-answers" aria-label={t('event.answers.heading')}>
+        <h4 class="sh-invite-answers__heading">{t('event.answers.heading')}</h4>
+        <ul class="sh-invite-answers__list">
+          {people.map((uid) => {
+            const status = answers?.[uid]
+            return (
+              <li key={uid} class="sh-invite-answers__row">
+                <span class="sh-invite-answers__name">
+                  {findInvitee(uid)?.display_name || t('event.answers.guest')}
+                </span>
+                <span
+                  class={`sh-event-status-pill${status ? ` sh-event-status-pill--${status}` : ''}`}
+                >
+                  {status ? t(`event.answers.${status}`) : t('event.answers.no_answer')}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      </section>
+    )
+  }
+
+  const mine = answers ? (Object.values(answers)[0] ?? null) : null
+  const answer = async (status: Answer) => {
+    setBusy(status)
+    try {
+      await api.post(`/api/calendars/events/${encodeURIComponent(id)}/rsvp`, { status })
+      setAnswers({ me: status })
+      showToast(t(`event.rsvp.${status}_toast`), 'success')
+    } catch (err) {
+      showToast((err as Error)?.message ?? t('event.rsvp.failed'), 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+  const withdraw = async () => {
+    setBusy('withdraw')
+    try {
+      await api.delete(`/api/calendars/events/${encodeURIComponent(id)}/rsvp`)
+      setAnswers({})
+      showToast(t('event.rsvp.withdrawn_toast'), 'success')
+    } catch (err) {
+      showToast((err as Error)?.message ?? t('event.rsvp.failed'), 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div class="sh-event-rsvp" role="group" aria-label={t('event.rsvp.aria')}>
+      {ANSWERS.map(({ status, emoji }) => (
+        <Button
+          key={status}
+          variant={mine === status ? 'primary' : 'secondary'}
+          aria-pressed={mine === status}
+          loading={busy === status}
+          disabled={ended || answers === undefined || busy !== null}
+          title={ended ? t('event.has_ended_tooltip') : undefined}
+          onClick={() => void answer(status)}
+        >
+          <span aria-hidden="true">{emoji}</span> {t(`event.rsvp.${status}`)}
+        </Button>
+      ))}
+      {mine && !ended && (
+        <Button
+          variant="ghost"
+          loading={busy === 'withdraw'}
+          disabled={busy !== null}
+          onClick={() => void withdraw()}
+        >
+          {t('event.rsvp.withdraw')}
+        </Button>
+      )}
+    </div>
+  )
+}

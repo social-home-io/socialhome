@@ -703,3 +703,126 @@ describe('CalendarPage — Calendar ⇄ Timetable links', () => {
     expect(link(utils, 'Calendar')).toBeNull()
   })
 })
+
+describe('CalendarPage — answers to a personal-calendar invite', () => {
+  const now = new Date()
+  const iso = (day: number, hour: number) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hour, 0, 0).toISOString()
+  const ev = (over: Record<string, unknown>) => ({
+    id: 'ev', calendar_id: 'cal-1', summary: 'Garden party', description: null,
+    start: iso(3, 18), end: iso(3, 20),
+    all_day: false, rrule: null, capacity: null,
+    created_by: 'u-bob', attendees: ['u1'], origin: 'local',
+    rsvp_enabled: true, location: null, cover_url: null, copies: [],
+    ...over,
+  })
+
+  beforeEach(async () => {
+    localStorage.clear()
+    // The Timetable block above leaves its toggles and URL behind.
+    const { toggles } = await import('@/components/HouseholdToggles')
+    toggles.value = null
+    window.history.replaceState(null, '', '/calendar')
+  })
+
+  async function openRow(
+    event: Record<string, unknown>,
+    { owner = 'admin', rsvps = [] as Array<{ user_id: string; status: string }> } = {},
+  ) {
+    const { api } = await import('@/api')
+    vi.mocked(api.post).mockClear()
+    vi.mocked(api.delete).mockClear()
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      if (url === '/api/calendars') {
+        return [{ id: 'cal-1', name: 'Family', owner_username: owner, color: null }]
+      }
+      if (url.startsWith('/api/calendars/cal-1/events')) return [event]
+      if (url.endsWith('/rsvps')) return { rsvps }
+      if (url === '/api/calendars/invitees') {
+        return {
+          instances: [{
+            instance_id: 'peer', instance_name: 'Smiths',
+            members: [
+              { user_id: 'u-bob', instance_id: 'peer', remote_username: 'bob', display_name: 'Bob Smith', picture_hash: null, picture_url: null },
+              { user_id: 'u-cat', instance_id: 'peer', remote_username: 'cat', display_name: 'Cat Smith', picture_hash: null, picture_url: null },
+            ],
+          }],
+        }
+      }
+      return []
+    })
+    const { render, waitFor, fireEvent } = await import('@testing-library/preact')
+    const mod = await import('./CalendarPage')
+    const utils = render(<mod.default />)
+    await waitFor(() => {
+      expect(utils.container.querySelectorAll('.sh-cal-row__head').length).toBe(1)
+    }, { timeout: 2000 })
+    fireEvent.click(utils.container.querySelector('.sh-cal-row__head') as HTMLElement)
+    return { ...utils, api, waitFor, fireEvent }
+  }
+
+  it('the invitee answers their own invite, sees the answer, and withdraws it', async () => {
+    // A lone invitee: before, the buttons needed a second invitee and the
+    // POST went to a space-only route.
+    const u = await openRow(ev({ id: 'ri-1', origin: 'remote_invite' }))
+    const going = await u.findByRole('button', { name: /Going/ })
+    await u.waitFor(() => expect((going as HTMLButtonElement).disabled).toBe(false))
+    expect(going.getAttribute('aria-pressed')).toBe('false')
+    expect(u.queryByRole('button', { name: 'Withdraw answer' })).toBeNull()
+
+    u.fireEvent.click(going)
+    await u.waitFor(() => {
+      expect(u.api.post).toHaveBeenCalledWith('/api/calendars/events/ri-1/rsvp', { status: 'going' })
+      expect(u.getByRole('button', { name: /Going/ }).getAttribute('aria-pressed')).toBe('true')
+    })
+    u.fireEvent.click(u.getByRole('button', { name: 'Withdraw answer' }))
+    await u.waitFor(() => {
+      expect(u.api.delete).toHaveBeenCalledWith('/api/calendars/events/ri-1/rsvp')
+      expect(u.queryByRole('button', { name: 'Withdraw answer' })).toBeNull()
+    })
+  })
+
+  it('shows the answer the invitee gave earlier', async () => {
+    const u = await openRow(ev({ id: 'ri-1', origin: 'remote_invite' }), {
+      rsvps: [{ user_id: 'u1', status: 'maybe' }],
+    })
+    await u.waitFor(() => {
+      expect(u.getByRole('button', { name: /Maybe/ }).getAttribute('aria-pressed')).toBe('true')
+    })
+    expect(u.getByRole('button', { name: 'Withdraw answer' })).toBeTruthy()
+  })
+
+  it('answers a recurring invite by its stored id, not an occurrence id', async () => {
+    const start = iso(3, 18)
+    const u = await openRow(ev({
+      id: `ri-s@${start}`, start, origin: 'remote_invite', rrule: 'FREQ=WEEKLY',
+    }))
+    const going = await u.findByRole('button', { name: /Going/ })
+    await u.waitFor(() => expect((going as HTMLButtonElement).disabled).toBe(false))
+    u.fireEvent.click(going)
+    await u.waitFor(() => {
+      expect(u.api.post).toHaveBeenCalledWith('/api/calendars/events/ri-s/rsvp', { status: 'going' })
+    })
+  })
+
+  it("offers no answer on another member's copy of an invite", async () => {
+    const u = await openRow(ev({ id: 'ri-1', origin: 'remote_invite' }), { owner: 'lina' })
+    await u.findByRole('button', { name: 'Edit' })
+    expect(u.queryByRole('button', { name: /Going/ })).toBeNull()
+  })
+
+  it('the organiser sees who answered what, and who has not yet', async () => {
+    const u = await openRow(
+      ev({ id: 'ev-own', created_by: 'u1', attendees: ['u-bob', 'u-cat'] }),
+      { rsvps: [{ user_id: 'u-bob', status: 'going' }] },
+    )
+    const list = await u.findByRole('region', { name: 'Answers' })
+    await u.waitFor(() => {
+      expect([...list.querySelectorAll('li')].map(li => li.textContent)).toEqual([
+        'Bob SmithGoing',
+        'Cat SmithNo answer yet',
+      ])
+    })
+    expect(u.queryByRole('button', { name: /Going/ })).toBeNull()
+  })
+})

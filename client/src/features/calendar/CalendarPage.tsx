@@ -13,7 +13,6 @@ import {
 } from '@/components/CalendarEventDialog'
 import { CalendarFilterStrip } from '@/components/CalendarFilterStrip'
 import { CalendarImport, openCalendarImport } from '@/components/CalendarImport'
-import { CapacityStrip } from '@/components/CapacityStrip'
 import { CalendarGrid } from '@/components/CalendarGrid'
 import { CalendarUpcoming } from '@/components/CalendarUpcoming'
 import type { RowDecor } from '@/components/CalendarEventRow'
@@ -21,11 +20,12 @@ import { EventOverflowMenu } from '@/components/EventOverflowMenu'
 import { LocationLink } from '@/components/LocationLink'
 import { SegmentedSwitch } from '@/components/SegmentedSwitch'
 import { HostApprovalQueue } from '@/components/HostApprovalQueue'
+import { InviteAnswers } from '@/components/InviteAnswers'
 import { ReminderPicker } from '@/components/ReminderPicker'
 import { showToast } from '@/components/Toast'
 import { currentUser } from '@/store/auth'
 import { householdUsers, loadHouseholdUsers } from '@/store/householdUsers'
-import { events, rsvpCounts, myRsvpStatus, activeCalendarScope } from '@/store/calendar'
+import { events, activeCalendarScope } from '@/store/calendar'
 import {
   advanceDate, calendarHue, formatEventBounds, formatRangeHeading, groupSharedEvents,
   resolveCalendarColor,
@@ -92,7 +92,6 @@ const writeCalendarId = signal<string>('')
 const visibleCalendarIds = signal<Set<string>>(new Set())
 const calendars = signal<CalendarSummary[]>([])
 const currentDate = signal(new Date())
-const rsvpPending = signal<string | null>(null)
 
 /** Is the screen wide enough for Week right now (outside a render)? */
 function wideNow(): boolean {
@@ -328,32 +327,6 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
     }
   }
 
-  const handleRsvp = async (
-    event: CalendarEvent,
-    status: 'going' | 'maybe' | 'declined',
-  ) => {
-    const key = `${event.id}:${status}`
-    rsvpPending.value = key
-    try {
-      // Phase A — RSVP lives at the event-level path (no calendar
-      // segment); the server reads occurrence_at from the body for
-      // recurring events.
-      const body: Record<string, unknown> = { status }
-      if (event.rrule) body.occurrence_at = event.start
-      await api.post(`/api/calendars/events/${event.id}/rsvp`, body)
-      // Optimistic local update — corrected by next WS frame.
-      const isCapped = event.capacity != null
-      const landing = isCapped && status === 'going' ? 'requested' : status
-      myRsvpStatus.value = { ...myRsvpStatus.value, [event.id]: landing }
-      showToast(t(`event.rsvp.${landing}_toast`), 'success')
-    } catch (err) {
-      const msg = (err as Error)?.message ?? t('event.rsvp.failed')
-      showToast(msg, 'error')
-    } finally {
-      if (rsvpPending.value === key) rsvpPending.value = null
-    }
-  }
-
   const isEventEnded = (event: CalendarEvent): boolean => {
     const end = new Date(event.end).getTime()
     return end < Date.now()
@@ -539,14 +512,18 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
   /** What an opened row shows: where, the note, the times, RSVP,
    *  reminders, the host's approval queue, and Edit / Delete / ⋯. */
   const detail = (e: CalendarEvent) => {
-    // RSVP only when explicitly enabled (``rsvp_enabled``) OR capped (the
-    // legacy signal that an event needs confirmation) — and never for the
-    // creator alone on their own one-attendee event.
-    const others = (e.attendees ?? []).filter(uid => uid !== myUid)
-    const isCapped = e.capacity != null
-    const showRsvp = (e.rsvp_enabled || isCapped)
-      && others.length > 0
-      && (e.attendees ?? []).includes(myUid ?? '__none__')
+    // Answers belong to an invite that asked for them (§23.60): the
+    // invitee answers on their own copy of another household's invite
+    // (their calendar, them among its attendees); the household that
+    // sent it reads who answered what. A member viewing another member's
+    // copy sees neither — answering is the invitee's own.
+    const invited = (e.attendees ?? []).length > 0 && !!e.rsvp_enabled
+    const answerMode: 'answer' | 'review' | null = !invited
+      ? null
+      : e.origin === 'remote_invite'
+        ? (calendarOf(e.calendar_id)?.owner_username === me
+            && (e.attendees ?? []).includes(myUid ?? '') ? 'answer' : null)
+        : 'review'
     const bounds = formatEventBounds(e)
     return (
       <>
@@ -563,37 +540,8 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
           <span>{t('event.starts')} {bounds.starts}</span>
           <span>{t('event.ends')} {bounds.ends}</span>
         </div>
-        {showRsvp && (
-          <CapacityStrip
-            counts={rsvpCounts.value[e.id]}
-            capacity={e.capacity}
-            myStatus={
-              (myRsvpStatus.value[e.id] ?? null) as
-                | 'going' | 'maybe' | 'declined' | 'requested' | 'waitlist' | null
-            }
-          />
-        )}
-        {showRsvp && (
-          <div class="sh-event-rsvp" role="group" aria-label={t('event.rsvp.aria')}>
-            {(['going', 'maybe', 'declined'] as const).map((status) => {
-              const ended = isEventEnded(e)
-              const labelKey = isCapped && status === 'going'
-                ? 'event.rsvp.request_to_join'
-                : `event.rsvp.${status}`
-              return (
-                <Button
-                  key={status}
-                  variant={status === 'going' ? 'primary' : 'secondary'}
-                  loading={rsvpPending.value === `${e.id}:${status}`}
-                  disabled={ended}
-                  title={ended ? t('event.has_ended_tooltip') : undefined}
-                  onClick={() => handleRsvp(e, status)}
-                >
-                  {t(labelKey)}
-                </Button>
-              )
-            })}
-          </div>
+        {answerMode && (
+          <InviteAnswers event={e} mode={answerMode} ended={isEventEnded(e)} />
         )}
         <ReminderPicker eventId={e.id} occurrenceAt={e.rrule ? e.start : null} />
         {e.capacity != null && (

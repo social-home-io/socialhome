@@ -10,6 +10,7 @@ import {
   lastInclusiveMoment,
   monthRange,
   formatDayKey,
+  storedEventId,
 } from './calendar'
 import type { CalendarEvent } from '@/types'
 
@@ -520,5 +521,17 @@ describe('calendar headings in the UI language', () => {
     } finally {
       await setLocale('en')
     }
+  })
+})
+
+describe('storedEventId', () => {
+  const start = '2099-06-10T18:00:00+00:00'
+  it('cuts the occurrence suffix a range read adds to a series', () => {
+    expect(storedEventId({ id: `ev-1@${start}`, start })).toBe('ev-1')
+  })
+  it('keeps a stored id, and one that merely contains @', () => {
+    expect(storedEventId({ id: 'ev-1', start })).toBe('ev-1')
+    expect(storedEventId({ id: 'uid@host', start })).toBe('uid@host')
+    expect(storedEventId({ id: `@${start}`, start })).toBe(`@${start}`)
   })
 })
