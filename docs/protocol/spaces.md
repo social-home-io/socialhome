@@ -4196,11 +4196,16 @@ mesh. ROUTE_FOUND responses ride back along the cached caller chain
 A household handles a peer's DataChannel frames one at a time, in order —
 over a DataChannel that is the only ordering a sender gets. A ROUTE_FOUND
 often comes back on the same channel as the frame whose handler asked for
-the route, so a handler that waits for it would wait behind itself. The one
-handler that does this today — the RTC ANSWER (or other link signal) to a
-member reached only over the mesh (v_98, `send_link_signal`) — hands the
-channel's turn back before that send (`federation/inbound_turn.py`): the
-receive loop reads on while the send finishes as its own task. Every other
+the route, so a handler that waits for it would wait behind itself. The
+handlers that do this — each audited so that nothing after the send depends
+on the frames behind it — hand the channel's turn back before that send
+(`federation/inbound_turn.py`), only toward a household reached over the
+mesh (no row): the RTC ANSWER (or other link signal) to a member reached
+only over the mesh (v_98, `send_link_signal`), and the §25.6 sync replies
+to such a household — the `SPACE_SYNC_COMPLETE` after a stream's sentinel,
+the `SPACE_SYNC_DIRECT_FAILED` / `SPACE_SYNC_REJECTED` refusing a BEGIN,
+and the relay BEGIN after `SPACE_SYNC_DIRECT_FAILED`. The receive loop
+reads on while the send finishes as its own task. Every other
 handler keeps its turn to the end. At most four handlers per channel run on
 like this; past that the next one keeps its turn (and its discovery may
 time out, as before). Nothing changes on the wire.
