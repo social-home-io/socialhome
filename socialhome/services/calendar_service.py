@@ -1648,15 +1648,28 @@ class SpaceCalendarService(
         # without them having to RSVP again.
         if not speaks_for_creator:
             return saved
+        auto_at = datetime.now(UTC).isoformat()
         await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=saved.id,
                 user_id=created_by,
                 status=RSVPStatus.GOING,
-                updated_at=datetime.now(UTC).isoformat(),
+                updated_at=auto_at,
                 occurrence_at=start_dt.isoformat(),
             ),
             space_id=space_id,
+        )
+        # Like any RSVP, the member households hear it — after the event
+        # itself, above. Kept here only, the creator was missing from every
+        # other household's "going" (and a capped event's free seats were
+        # counted wrong there) until a §25.6 sync.
+        await self._publish_federation_rsvp(
+            space_id=space_id,
+            event_id=saved.id,
+            user_id=created_by,
+            occurrence_at=start_dt.isoformat(),
+            status=RSVPStatus.GOING,
+            updated_at=auto_at,
         )
         await self._publish_rsvp_changed(
             space_id=space_id,

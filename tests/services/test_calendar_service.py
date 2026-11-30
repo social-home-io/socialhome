@@ -23,6 +23,7 @@ from socialhome.domain.events import (
     CalendarEventDeleted,
     CalendarEventUpdated,
 )
+from socialhome.domain.federation import FederationEventType
 from socialhome.domain.space import (
     ContentAction,
     ContentQueuedForReview,
@@ -1132,6 +1133,43 @@ async def test_create_event_auto_rsvps_creator_as_going(space_cal_env):
     assert rsvps[0].status == RSVPStatus.GOING
 
 
+async def test_create_event_auto_rsvp_reaches_member_households(space_cal_env):
+    """The creator's implicit "going" federates like any RSVP. It used to
+    stay on the creating household, so every other member household showed
+    one fewer going — and counted a capped event's free seats wrong — until
+    a §25.6 sync (federation demo ``calendar-changes``)."""
+    env = space_cal_env
+    calls: list[tuple] = []
+
+    class _FakeFed:
+        async def broadcast_to_space_members(self, space_id, event_type, payload):
+            calls.append((space_id, event_type, payload))
+
+    env.space_cal_svc.attach_federation(_FakeFed())
+    start = datetime.now(UTC) + timedelta(days=1)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Capped party",
+        start=start.isoformat(),
+        end=start.isoformat(),
+        created_by="uid-alice",
+        capacity=2,
+    )
+    kinds = [c[1] for c in calls]
+    created = kinds.index(FederationEventType.SPACE_CALENDAR_EVENT_CREATED)
+    rsvp = kinds.index(FederationEventType.SPACE_RSVP_UPDATED)
+    assert created < rsvp  # the event first, so receivers rarely buffer it
+    payload = calls[rsvp][2]
+    assert calls[rsvp][0] == "sp-cal"
+    assert payload["space_id"] == "sp-cal"
+    assert payload["event_id"] == event.id
+    assert payload["user_id"] == "uid-alice"
+    assert payload["status"] == RSVPStatus.GOING
+    assert payload["occurrence_at"] == start.isoformat()
+    (held,) = await env.space_cal_svc.list_rsvps(event.id)
+    assert payload["updated_at"] == held.updated_at
+
+
 async def test_capped_event_member_rsvp_becomes_requested(space_cal_env):
     env = space_cal_env
     await env.db.enqueue(
@@ -1511,13 +1549,16 @@ async def test_rsvp_publishes_federation_event(space_cal_env):
         user_id="uid-alice",
     )
     rsvp_calls = [c for c in fed.calls if c[1].value.startswith("space_rsvp")]
-    assert len(rsvp_calls) == 2
+    # The creator's auto "going" at create, the explicit RSVP, the removal.
+    assert len(rsvp_calls) == 3
     assert rsvp_calls[0][0] == "sp-cal"
-    assert rsvp_calls[0][1].value == "space_rsvp_updated"
-    assert rsvp_calls[0][2]["status"] == RSVPStatus.GOING
-    assert rsvp_calls[0][2]["occurrence_at"] == now.isoformat()
-    assert rsvp_calls[1][1].value == "space_rsvp_deleted"
-    assert "status" not in rsvp_calls[1][2]
+    for call in rsvp_calls[:2]:
+        assert call[1].value == "space_rsvp_updated"
+        assert call[2]["status"] == RSVPStatus.GOING
+        assert call[2]["occurrence_at"] == now.isoformat()
+        assert call[2]["user_id"] == "uid-alice"
+    assert rsvp_calls[2][1].value == "space_rsvp_deleted"
+    assert "status" not in rsvp_calls[2][2]
     # The space rides the PAYLOAD too. A mesh-relayed envelope carries no
     # plaintext routing ``space_id`` (a relay must not learn which space
     # is being served), and an RSVP names only its parent event — so
@@ -3087,7 +3128,13 @@ async def test_a_released_event_sends_its_cap_only_to_v56(space_cal_env):
         created_by="uid-alice",
         capacity=3,
     )
-    assert fed.calls[-1][2]["capacity"] == 3 and fed.legacy[-1] == (None, None)
+    # (The creator's "going" follows the event as its own SPACE_RSVP_UPDATED.)
+    last = max(
+        i
+        for i, c in enumerate(fed.calls)
+        if c[1] is FederationEventType.SPACE_CALENDAR_EVENT_CREATED
+    )
+    assert fed.calls[last][2]["capacity"] == 3 and fed.legacy[last] == (None, None)
 
 
 async def test_a_released_event_carries_the_approval_block(space_cal_env):

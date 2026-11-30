@@ -200,7 +200,11 @@ the caller is peered with.
 
 The event creator is auto-RSVP'd as `going` for the first occurrence at
 create time, even on a capped event — they're implicitly attending and
-shouldn't have to approve themselves.
+shouldn't have to approve themselves. That RSVP goes to the member
+households as a `SPACE_RSVP_UPDATED` right after
+`SPACE_CALENDAR_EVENT_CREATED`, like any other (until 2026-11-30 it stayed
+on the creating household, so the others counted one going fewer — and a
+capped event's free seats wrong — until a §25.6 sync).
 
 The approver gate is **event creator OR space admin/owner**, enforced
 in the route layer (`POST /api/calendars/events/{id}/approve`). The
