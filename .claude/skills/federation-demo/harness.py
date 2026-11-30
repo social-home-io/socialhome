@@ -10044,24 +10044,39 @@ def _webrtc_back_on(
             errors.append(f"{label}: {exc}")
             print(f"  {label}: switching WebRTC back on failed: {exc}")
     if failing:
+        back = [lb for lb in labels if not any(e.startswith(f"{lb}:") for e in errors)]
         print(
-            f"  WebRTC back on for {', '.join(labels)}; their failed runs' logs"
-            " are the previous log.<n>.txt"
+            f"  WebRTC back on for {', '.join(back) or 'none'}; the failed run's"
+            " log of each is the previous log.<n>.txt"
         )
     elif errors:
         raise SystemExit("WebRTC could not be switched back on: " + "; ".join(errors))
 
 
 def _relay_saw_nothing(
-    step: str, relay: str, *, offset: int, space_id: str, name: str
+    step: str,
+    relay: str,
+    *,
+    offset: int,
+    space_id: str,
+    name: str,
+    endpoints: tuple[str, ...],
 ) -> None:
     """The mesh relay *relay* (no member of *space_id*) learnt nothing of the
-    exchange of file *name* since byte *offset* of its log: no line names the
-    space with an inner media event (any spelling: the dispatch, a refusal,
-    a store), none names the file, and the file is not in its media."""
+    exchange of file *name* between *endpoints* (instance ids) since byte
+    *offset* of its log: no line names an inner media event together with
+    the space (any spelling: the dispatch, a refusal, a store) or together
+    with an endpoint household but none of the relay's own spaces (a failed
+    handler, a malformed drop — lines that carry no space), no line names
+    the file, and the file is not in its media."""
     inner = ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED")
-    for line in _log_lines_matching(relay, space_id, offset=offset):
-        if any(t in line.upper() for t in inner):
+    own = [r[0] for r in _rows(relay, "SELECT id FROM spaces", ())]
+    for line in _log_lines_matching(relay, "", offset=offset):
+        if not any(t in line.upper() for t in inner):
+            continue
+        if space_id in line or (
+            any(i in line for i in endpoints) and not any(s in line for s in own)
+        ):
             raise SystemExit(f"{step}: relay {relay} saw an inner event: {line}")
     seen = _log_lines_matching(relay, name, offset=offset)
     if seen:
@@ -10365,7 +10380,14 @@ def cmd_mesh_direct_fallback() -> None:
             "d", f"of space {routed_id} to {c['instance_id']}: sent", offset=d_off
         ):
             raise SystemExit(f"{step}: d never asked c for the file it lost")
-        _relay_saw_nothing(step, "b", offset=b_off, space_id=routed_id, name=name)
+        _relay_saw_nothing(
+            step,
+            "b",
+            offset=b_off,
+            space_id=routed_id,
+            name=name,
+            endpoints=(c["instance_id"], state["instances"]["d"]["instance_id"]),
+        )
         _no_link_since_start(step, "d")
     except BaseException:
         _webrtc_back_on(state, ("d",), plain=True, http_only=True, failing=True)
@@ -10757,7 +10779,14 @@ def cmd_mesh_direct() -> None:
         b_off = _log_size("b")
         _view_until_held("c", {name: data}, timeout=240.0)
         _no_link_since_start(step, "c")
-        _relay_saw_nothing(step, "b", offset=b_off, space_id=space_id, name=name)
+        _relay_saw_nothing(
+            step,
+            "b",
+            offset=b_off,
+            space_id=space_id,
+            name=name,
+            endpoints=(c["instance_id"], d["instance_id"]),
+        )
         print(
             "  2. WebRTC off on c: no link; the mesh route delivered the picture"
             " through b, sealed end to end ✓"
