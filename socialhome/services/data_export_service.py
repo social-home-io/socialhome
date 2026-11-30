@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 import orjson
 
 from ..db import AsyncDatabase
+from ..domain.errors import NotFoundError
 from ..repositories.gallery_repo import ALBUM_VISIBLE_TO_SQL
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ _SCRUB_FIELDS: frozenset[str] = frozenset(
         "auth_secret",
         "p256dh",
         "token_hash",
+        # A push endpoint is a SENSITIVE_FIELDS capability URL.
+        "endpoint",
     }
 )
 
@@ -56,12 +59,54 @@ _TABLE_SCRUB_FIELDS: dict[str, frozenset[str]] = {
     "space_moderation_queue": frozenset({"current_snapshot", "reviewed_by"}),
     # Who handled the subject's report is the moderator's business.
     "content_reports": frozenset({"resolved_by", "sole_reviewer_user_id"}),
+    # Who last edited, locked, asked to delete or deleted a page the subject
+    # created, and who moderated their post, are other people's actions.
+    "pages": frozenset(
+        {
+            "last_editor_user_id",
+            "locked_by",
+            "delete_requested_by",
+            "delete_approved_by",
+        }
+    ),
+    "space_pages": frozenset(
+        {
+            "last_editor_user_id",
+            "locked_by",
+            "delete_requested_by",
+            "delete_approved_by",
+            "deleted_by",
+        }
+    ),
+    "space_posts": frozenset({"moderated_by"}),
+    "peer_user_visibility": frozenset({"set_by"}),
 }
+
+#: Tables only the subject's own export carries. Someone else's export (a
+#: household admin's of a member) leaves out the subject's drafts, live
+#: location, private nicknames, app storage, reading marks and highlights
+#: (their audience is chosen per person) — like the private albums (D7).
+_SELF_ONLY_TABLES: frozenset[str] = frozenset(
+    {
+        "post_drafts",
+        "presence",
+        "user_aliases",
+        "highlights",
+        "highlight_frames",
+        "highlight_frame_reactions",
+        "highlight_frame_views",
+        "feed_read_positions",
+    }
+)
 
 
 def _scrub(row: dict, table: str = "") -> dict:
+    """Drop the scrubbed fields — and every KEK-wrapped ``*private_key``
+    column (``users.user_identity_private_key``, …) whatever its name."""
     drop = _SCRUB_FIELDS | _TABLE_SCRUB_FIELDS.get(table, frozenset())
-    return {k: v for k, v in row.items() if k not in drop}
+    return {
+        k: v for k, v in row.items() if k not in drop and not k.endswith("private_key")
+    }
 
 
 #: Notification types that can be about a household album.
@@ -78,6 +123,8 @@ def _about_hidden(table: str, row: dict, hidden: frozenset[str]) -> bool:
         return row.get("id") in hidden
     if table == "gallery_items":
         return row.get("album_id") in hidden
+    if table == "gallery_favourites":
+        return row.get("item_id") in hidden
     if table == "notifications" and row.get("type") in _GALLERY_NOTIF_TYPES:
         text = " ".join(str(v) for v in row.values() if isinstance(v, str))
         return any(album_id in text for album_id in hidden)
@@ -86,6 +133,7 @@ def _about_hidden(table: str, row: dict, hidden: frozenset[str]) -> bool:
 
 #: The subject's own name, for the tables that link a person by username.
 _OWN_USERNAME = "(SELECT username FROM users WHERE user_id = ?)"
+_OWN_FEED_POSTS = "(SELECT id FROM feed_posts WHERE author = ?)"
 
 #: Every table holding the subject's own rows, and the clause that picks
 #: exactly those rows (each ``?`` is bound to the subject's ``user_id``).
@@ -100,11 +148,13 @@ EXPORTABLE_QUERIES: tuple[tuple[str, str], ...] = (
     ("user_aliases", "WHERE viewer_user_id = ?"),
     ("peer_user_visibility", "WHERE user_id = ?"),
     ("presence", f"WHERE username = {_OWN_USERNAME}"),
-    ("app_kv", "WHERE user_id = ?"),
     # Feed.
     ("feed_posts", "WHERE author = ?"),
     ("post_comments", "WHERE author = ?"),
-    ("polls", "WHERE post_id IN (SELECT id FROM feed_posts WHERE author = ?)"),
+    ("polls", f"WHERE post_id IN {_OWN_FEED_POSTS}"),
+    ("poll_options", f"WHERE post_id IN {_OWN_FEED_POSTS}"),
+    ("schedule_poll_meta", f"WHERE post_id IN {_OWN_FEED_POSTS}"),
+    ("schedule_slots", f"WHERE post_id IN {_OWN_FEED_POSTS}"),
     ("poll_votes", "WHERE voter_user_id = ?"),
     ("schedule_responses", "WHERE user_id = ?"),
     ("saved_posts", "WHERE user_id = ?"),
@@ -143,7 +193,7 @@ EXPORTABLE_QUERIES: tuple[tuple[str, str], ...] = (
     ("space_task_lists", "WHERE created_by = ? AND deleted_at IS NULL"),
     ("space_tasks", "WHERE created_by = ? AND deleted_at IS NULL"),
     ("space_pages", "WHERE created_by = ? AND deleted_at IS NULL"),
-    ("space_timetables", "WHERE created_by = ?"),
+    ("space_timetables", "WHERE created_by = ? AND deleted_at IS NULL"),
     ("space_zones", "WHERE created_by = ? AND deleted_at IS NULL"),
     # A tombstone (migration 0085) is a deleted row, not the subject's content.
     ("stickies", "WHERE author = ? AND deleted_at IS NULL"),
@@ -162,7 +212,15 @@ EXPORTABLE_QUERIES: tuple[tuple[str, str], ...] = (
     ("saved_bazaar_listings", "WHERE user_id = ?"),
     ("content_reports", "WHERE reporter_user_id = ?"),
     # Conversations.
-    ("conversations", "WHERE created_by = ?"),
+    # ``conversations.created_by`` is never written: the subject's are the
+    # ones they are (or were) a member of.
+    (
+        "conversations",
+        (
+            "WHERE id IN (SELECT conversation_id FROM conversation_members"
+            f" WHERE username = {_OWN_USERNAME})"
+        ),
+    ),
     ("conversation_members", f"WHERE username = {_OWN_USERNAME}"),
     ("conversation_messages", "WHERE sender_user_id = ?"),
     ("message_reactions", "WHERE user_id = ?"),
@@ -206,6 +264,7 @@ NOT_IN_USER_EXPORT: dict[str, str] = {
     "app_group_sessions": "a live game session, gone when it ends",
     "app_pending_sessions": "a live game session, gone when it ends",
     "installed_apps": "a household install, not personal data",
+    "app_kv": "an app's own storage, opaque to people",
     "media_transcode_jobs": "a media conversion queue",
     "call_quality_samples": "call telemetry",
     "conversation_delivery_state": "delivery bookkeeping",
@@ -282,11 +341,21 @@ class DataExportService:
         notification rows about them (an admin can't open a private album,
         so its export can't either).
         """
+        if (
+            await self._db.fetchone("SELECT 1 FROM users WHERE user_id = ?", (user_id,))
+            is None
+        ):
+            # Only a person of this household has an export: another
+            # household's person's id would hand out what they sent us.
+            raise NotFoundError(f"no local user {user_id}")
         hidden: frozenset[str] = frozenset()
-        if viewer_user_id is not None and viewer_user_id != user_id:
+        someone_else = viewer_user_id is not None and viewer_user_id != user_id
+        if viewer_user_id is not None and someone_else:
             hidden = await self._albums_hidden_from(viewer_user_id)
         tables: dict[str, list[dict]] = {}
         for table, where_clause in EXPORTABLE_QUERIES:
+            if someone_else and table in _SELF_ONLY_TABLES:
+                continue
             # No try/except: a query the schema can't run fails the export
             # instead of quietly leaving a table out (a schema-guard test
             # runs every query).
@@ -314,7 +383,16 @@ class DataExportService:
             " AND a.audience = 'chosen' AND NOT " + ALBUM_VISIBLE_TO_SQL,
             (viewer_user_id, viewer_user_id),
         )
-        return frozenset(r[0] for r in rows)
+        albums = [r[0] for r in rows]
+        if not albums:
+            return frozenset()
+        # And the photos in them — a favourite names a photo, not its album.
+        marks = ",".join("?" for _ in albums)
+        items = await self._db.fetchall(
+            f"SELECT id FROM gallery_items WHERE album_id IN ({marks})",
+            tuple(albums),
+        )
+        return frozenset(albums) | frozenset(r[0] for r in items)
 
     async def export_to_bytes(
         self, user_id: str, *, viewer_user_id: str | None = None

@@ -4,8 +4,9 @@ The export is a tar.gz containing:
 
 * ``manifest.json``         — schema version, instance id, export timestamp.
 * ``tables/{name}.json``    — every row of every user-data table as JSON.
-  Identity / KEK material is **excluded** so the backup can be shared
-  without leaking private keys.
+  Identity / KEK material is **excluded**, but the archive holds every
+  member's household data — DMs, private albums, child-protection records:
+  it is confidential, like the data directory itself.
 * ``media/...``             — every file under ``config.media_path`` is
   added with its relative path preserved.
 
@@ -20,6 +21,7 @@ import asyncio
 import base64
 import io
 import logging
+import sqlite3
 import tarfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -45,6 +47,16 @@ _CALENDAR_BOUND_TABLES: frozenset[str] = frozenset(
 _PICTURE_HASH_TABLES: frozenset[str] = frozenset(
     {"users", "remote_users", "space_members"}
 )
+
+#: Coordinate columns a restore rounds to 4 dp.
+_COORD_COLUMNS: dict[str, tuple[str, ...]] = {
+    "household_zones": ("latitude", "longitude"),
+    "space_zones": ("latitude", "longitude"),
+    "spaces": ("lat", "lon"),
+}
+
+#: Reminders a restore marks sent when their time already passed.
+_REMINDER_TABLE = "space_calendar_rsvp_reminders"
 
 
 # ─── What's safe to export ────────────────────────────────────────────────
@@ -76,8 +88,6 @@ EXPORTABLE_TABLES: tuple[str, ...] = (
     "household_instance_bans",
     "blocked_discover_instances",
     "content_reports",
-    "installed_apps",
-    "app_kv",
     # Highlights before feed posts (``feed_posts.linked_highlight_id``).
     "highlights",
     "highlight_frames",
@@ -109,6 +119,9 @@ EXPORTABLE_TABLES: tuple[str, ...] = (
     "space_covers",
     "space_icons",
     "space_member_profile_pictures",
+    # Where a space file not fetched yet lives (0142) — a picture first
+    # viewed after the restore is found through it.
+    "space_media_refs",
     "space_author_profiles",
     "space_themes",
     "space_links",
@@ -205,7 +218,6 @@ SKIPPED_TABLES: frozenset[str] = frozenset(
         "dm_media_outbox",
         "space_media_outbox",
         "space_item_outbox",
-        "space_media_refs",
         "space_instances",
         "space_sync_pages",
         "conversation_relay_paths",
@@ -240,6 +252,10 @@ SKIPPED_TABLES: frozenset[str] = frozenset(
         "app_group_sessions",
         "app_pending_sessions",
         "media_transcode_jobs",
+        # App installs: their bundles live outside the media dir, so the
+        # archive can't bring them back — reinstall from the catalog.
+        "installed_apps",
+        "app_kv",
         "task_deadline_notifications",
         # Logs and telemetry.
         "auth_audit_log",
@@ -456,9 +472,19 @@ class BackupService:
         # Async phase: replay each table's rows through the DB writer
         # queue so they get the normal aiosqlite WAL coalescing.
         # Parents first, whatever order the archive lists its members in.
+        # Every table is read and checked before the first row goes in: a
+        # malformed archive is refused whole, never half-restored.
         order = {t: i for i, t in enumerate(EXPORTABLE_TABLES)}
+        tables: list[tuple[str, list[dict]]] = []
         for table, payload in sorted(table_payloads, key=lambda tp: order[tp[0]]):
-            rows = [_decode_bytes(r) for r in orjson.loads(payload)]
+            try:
+                rows = orjson.loads(payload)
+            except orjson.JSONDecodeError as exc:
+                raise BackupError(f"tables/{table}.json is not JSON") from exc
+            if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+                raise BackupError(f"tables/{table}.json is not a list of rows")
+            tables.append((table, rows))
+        for table, rows in tables:
             await self._import_table(table, rows)
 
         # Sync, I/O-bound phase: write the media files onto disk.
@@ -528,8 +554,15 @@ class BackupService:
         self,
         media_files: list[tuple[str, bytes]],
     ) -> None:
+        root = self._media_path.resolve()
         for rel_name, payload in media_files:
-            target = self._media_path / rel_name
+            target = (root / rel_name).resolve()
+            if target == root or not target.is_relative_to(root):
+                # ``media/../x`` or an absolute name: never outside the dir.
+                log.warning(
+                    "backup: skipping media outside the media dir: %r", rel_name
+                )
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(payload)
 
@@ -544,46 +577,40 @@ class BackupService:
     async def _import_table(self, table: str, rows: list[dict]) -> None:
         if not rows:
             return
-        cols = list(rows[0].keys())
+        info = await self._db.fetchall(f"PRAGMA table_info({table})")
+        types = {r["name"]: (r["type"] or "").upper() for r in info}
+        # Column names come from the archive: only the table's own columns
+        # go into the statement (a crafted key is never SQL).
+        cols = [c for c in rows[0] if c in types]
+        unknown = sorted(set(rows[0]) - set(types))
+        if unknown:
+            log.warning("backup: %s — ignoring unknown columns %s", table, unknown)
+        if not cols:
+            return
+        blob_cols = frozenset(c for c in cols if types[c] == "BLOB")
         # A ``SET NULL`` reference to a table no restore brings back (a
         # space post's bot) is cleared, so the row itself isn't lost.
         cleared = await self._dangling_set_null_columns(table)
         placeholders = ", ".join("?" for _ in cols)
         col_list = ", ".join(cols)
         sql = f"INSERT OR IGNORE INTO {table}({col_list}) VALUES({placeholders})"
-        clean_hash = table in _PICTURE_HASH_TABLES and "picture_hash" in cols
-        clean_bounds = table in _CALENDAR_BOUND_TABLES and "start_dt" in cols
-        for row in rows:
-            if clean_bounds:
-                # A backup from before migration 0100 can carry a date-only
-                # / offset-less bound the DB's trigger now refuses; bring it
-                # to the column's shape with the migration's rules.
-                tz = row.get("tz")
-                row = {
-                    **row,
-                    "start_dt": canonical_event_bound(
-                        row.get("start_dt"), tz=tz, is_end=False
-                    ),
-                    "end_dt": canonical_event_bound(
-                        row.get("end_dt"), tz=tz, is_end=True
-                    ),
-                }
-            if clean_hash:
-                # A backup from before migration 0098 can carry a hash the
-                # DB's trigger now refuses; drop the hash, never the row.
-                row = {
-                    **row,
-                    "picture_hash": clean_picture_hash(row.get("picture_hash")),
-                }
-            if cleared:
-                row = {**row, **dict.fromkeys(cleared)}
-            params = tuple(row.get(c) for c in cols)
-            try:
-                await self._db.enqueue(sql, params)
-            except Exception as exc:
-                log.warning(
-                    "backup: row import failed for %s: %s", table, exc, exc_info=True
-                )
+        now_iso = datetime.now(UTC).isoformat()
+        pending = rows
+        while pending:
+            failed: list[tuple[dict, Exception]] = []
+            for row in pending:
+                try:
+                    clean = _restored_row(table, row, blob_cols, cleared, now_iso)
+                    await self._db.enqueue(sql, tuple(clean.get(c) for c in cols))
+                except (sqlite3.Error, ValueError, TypeError) as exc:
+                    failed.append((row, exc))
+            # A reply before the comment it answers (a self-reference) goes
+            # in on the next pass; stop once a pass adds nothing.
+            if len(failed) == len(pending):
+                break
+            pending = [row for row, _ in failed]
+        for _row, error in failed:
+            log.warning("backup: row import failed for %s: %s", table, error)
 
     async def _dangling_set_null_columns(self, table: str) -> tuple[str, ...]:
         """Columns of *table* that reference, ``ON DELETE SET NULL``, a table
@@ -604,11 +631,47 @@ def _encode_bytes(value: object) -> dict[str, str]:
     raise TypeError(f"unserialisable {type(value).__name__}")
 
 
-def _decode_bytes(row: dict) -> dict:
-    """Turn every ``{"$b64": "..."}`` cell of a restored row back into bytes."""
-    return {
-        k: base64.b64decode(v[_BYTES_KEY])
-        if isinstance(v, dict) and set(v) == {_BYTES_KEY}
-        else v
-        for k, v in row.items()
-    }
+def _restored_row(
+    table: str,
+    row: dict,
+    blob_cols: frozenset[str],
+    cleared: tuple[str, ...],
+    now_iso: str,
+) -> dict:
+    """One archived row brought to the shape the schema takes now. Raises on
+    a cell that can't be (the caller logs the row and goes on)."""
+    row = dict(row)
+    for col in blob_cols:
+        value = row.get(col)
+        if isinstance(value, dict):
+            if set(value) != {_BYTES_KEY} or not isinstance(value[_BYTES_KEY], str):
+                raise ValueError(f"{col}: not a {_BYTES_KEY} cell")
+            row[col] = base64.b64decode(value[_BYTES_KEY], validate=True)
+    if table in _CALENDAR_BOUND_TABLES and "start_dt" in row:
+        # A backup from before migration 0100 can carry a date-only /
+        # offset-less bound the DB's trigger now refuses; bring it to the
+        # column's shape with the migration's rules.
+        tz = row.get("tz")
+        row["start_dt"] = canonical_event_bound(
+            row.get("start_dt"), tz=tz, is_end=False
+        )
+        row["end_dt"] = canonical_event_bound(row.get("end_dt"), tz=tz, is_end=True)
+    if table in _PICTURE_HASH_TABLES and "picture_hash" in row:
+        # A backup from before migration 0098 can carry a hash the DB's
+        # trigger now refuses; drop the hash, never the row.
+        row["picture_hash"] = clean_picture_hash(row.get("picture_hash"))
+    for col in _COORD_COLUMNS.get(table, ()):
+        if row.get(col) is not None:
+            # Coordinates are 4 dp everywhere (CLAUDE.md), an archive's too.
+            row[col] = round(float(row[col]), 4)
+    if (
+        table == _REMINDER_TABLE
+        and row.get("sent_at") is None
+        and str(row.get("fire_at") or "") <= now_iso
+    ):
+        # A reminder whose time passed while the household was down would
+        # all fire at once on restore, for events long over.
+        row["sent_at"] = now_iso
+    for col in cleared:
+        row[col] = None
+    return row

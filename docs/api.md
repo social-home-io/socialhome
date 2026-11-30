@@ -215,7 +215,7 @@ Admins also have:
 | GET | `/api/users/{user_id}` | Fetch a user profile. |
 | PATCH | `/api/users/{user_id}` | Admin-only update (or self). |
 | GET | `/api/users/{user_id}/picture` | Fetch another user's avatar. 404 `NOT_FOUND` for a caller a guardian block (§CP.F2) separates from that user, either way — the same answer as no picture. |
-| GET | `/api/users/{user_id}/export` | Admin-only export of another user's data. Never the private gallery albums (D7) the admin can't see: those albums, the photos in them and the notification rows that name them are left out (`GET /api/me/export` keeps all of one's own). |
+| GET | `/api/users/{user_id}/export` | Admin-only export of another user's data. Never the private gallery albums (D7) the admin can't see: those albums, the photos in them (and favourites of them) and the notification rows that name them are left out; nor the person's drafts, live location, private nicknames, reading marks or highlights (`GET /api/me/export` keeps all of one's own). `404` for an id that is not a person of this household. No export carries a KEK-wrapped key or a push endpoint. |
 
 ### Personal user aliases (§4.1.6)
 
@@ -1761,7 +1761,7 @@ Every page loads `/static/dashboard.js`, which reloads a page restored from the 
 | PUT | `/api/admin/moments/reach-max` | Admin sets the household's maximum moment reach (v_96). Body `{reach_max}` — a whole number 1–5, `5` = no limit (the default); `422` otherwise, `403` for a non-admin. Returns `{reach_max}`. A person's `moments.reach` may be lower, never higher; moments already written keep their reach. Stored in `instance_config` (`moments.reach_max`). |
 | POST | `/api/backup/pre_backup` | HA snapshot hook. |
 | POST | `/api/backup/post_backup` | HA snapshot hook. |
-| GET / POST | `/api/backup/{export\|import}` | Full archive round-trip. |
+| GET / POST | `/api/backup/{export\|import}` | Full archive round-trip. The archive holds every member's household data (no keys or tokens) and is confidential. Import checks every table before the first row goes in (`BACKUP_INVALID` otherwise), takes only the table's own columns, writes media only inside the media dir, rounds coordinates to 4 dp and marks reminders whose time passed as sent. |
 | POST | `/api/recovery-kit` | Admin-only. Body `{"passphrase": str}` (≥8 chars, in body so it never hits access logs); returns the passphrase-sealed `.shrk` Recovery Kit (trust layer for same-identity disaster recovery — see `docs/crypto.md` "Recovery Kit"). 422 on a short/missing passphrase. |
 | POST | `/api/setup/recovery/restore` | **Setup-gated, no bearer** (fresh-box only; 409 once setup is complete). Body `{"kit_b64": str, "passphrase": str}`. Validates the Kit, wipes the auto-minted throwaway identity, restores the Kit's trust layer (same `instance_id`), marks setup complete, and schedules a process restart. Returns `{instance_id, restart_required: true}`. 422 `BAD_KIT` (wrong passphrase / corrupt — generic, no oracle) or `RESTORE_FAILED`. |
 | GET / PUT | `/api/theme` | Household theme. `GET` returns `{primary_color, accent_color, surface_color, surface_dark, mode, font_family, density, corner_radius, updated_at}`. `PUT` (admin) takes a partial body of those fields: colours `#RRGGBB` (`surface_*` nullable), `mode` ∈ `light` \| `dark` \| `auto`, `font_family` ∈ `system` \| `serif` \| `rounded` \| `mono`, `density` ∈ `compact` \| `comfortable` \| `spacious`, `corner_radius` 0–24. A bad value is `422 INVALID_THEME` naming the field and the allowed values; nothing is saved. |

@@ -14,6 +14,7 @@ from socialhome.crypto import (
 )
 from socialhome.db.database import AsyncDatabase
 from socialhome.db.migrations import run_migrations
+from socialhome.domain.errors import NotFoundError
 from socialhome.services.data_export_service import (
     EXPORTABLE_QUERIES,
     NOT_IN_USER_EXPORT,
@@ -496,3 +497,68 @@ async def test_export_writes_a_profile_picture_as_base64(env):
     parsed = json.loads(await svc.export_to_bytes("alice-id"))
     pic = parsed["tables"]["user_profile_pictures"][0]
     assert pic["bytes_webp"] == "UklGRg=="
+
+
+async def test_another_households_person_has_no_export(env):
+    """Only a person of this household has an export — a remote author's id
+    would hand an admin what that person sent to someone else here."""
+    db, svc = env
+    await db.enqueue(
+        "INSERT INTO highlights(id, author_user_id, highlight_date,"
+        " audience_kind, expires_at) VALUES('h1', 'remote-id', '2026-11-30', 'users',"
+        " '2999-01-01')"
+    )
+    with pytest.raises(NotFoundError):
+        await svc.export_for_user("remote-id", viewer_user_id="bob-id")
+
+
+async def test_someone_elses_export_leaves_out_the_subjects_private_tables(env):
+    """A household admin's export of a member carries no drafts, live
+    location, nicknames or highlights (their audience is per person)."""
+    db, svc = env
+    seed = [
+        (
+            "INSERT INTO post_drafts(id, username, context, type, content)"
+            " VALUES('d1', 'alice', 'feed', 'text', 'unsent')"
+        ),
+        (
+            "INSERT INTO user_aliases(viewer_user_id, target_user_id, alias)"
+            " VALUES('alice-id', 'bob-id', 'Bobby')"
+        ),
+        (
+            "INSERT INTO highlights(id, author_user_id, highlight_date,"
+            " audience_kind, expires_at) VALUES('h1', 'alice-id', '2026-11-30', 'users',"
+            " '2999-01-01')"
+        ),
+    ]
+    for sql in seed:
+        await db.enqueue(sql)
+    own = await svc.export_for_user("alice-id")
+    admins = await svc.export_for_user("alice-id", viewer_user_id="bob-id")
+    for table in ("post_drafts", "user_aliases", "highlights"):
+        assert table in own.tables
+        assert table not in admins.tables
+
+
+async def test_wrapped_private_keys_never_leave_in_an_export(env):
+    db, svc = env
+    await db.enqueue(
+        "UPDATE users SET user_identity_private_key='wrapped' WHERE user_id=?",
+        ("alice-id",),
+    )
+    out = await svc.export_for_user("alice-id")
+    assert not any(k.endswith("private_key") for k in out.tables["users"][0])
+
+
+async def test_the_subjects_conversations_come_through_their_membership(env):
+    db, svc = env
+    for sql in (
+        "INSERT INTO conversations(id, type) VALUES('cv1', 'dm'), ('cv2', 'dm')",
+        (
+            "INSERT INTO conversation_members(conversation_id, username)"
+            " VALUES('cv1', 'alice'), ('cv2', 'bob')"
+        ),
+    ):
+        await db.enqueue(sql)
+    out = await svc.export_for_user("alice-id")
+    assert [r["id"] for r in out.tables["conversations"]] == ["cv1"]

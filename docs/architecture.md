@@ -1031,11 +1031,21 @@ comment or an RSVP). Restore inserts with foreign keys on: a parent of the
 Recovery Kit's trust layer (`remote_instances`) is there when the Kit was
 restored first, and a `SET NULL` reference to a table no restore brings back
 (a space post's bot) is cleared instead of losing the row. BLOB cells (profile
-pictures, space covers) travel as `{"$b64": …}`. The per-person export
+pictures, space covers) travel as `{"$b64": …}`. The archive holds every
+member's household data (DMs, private albums, child-protection records) and
+is as confidential as the data directory. A restore checks every table
+before the first insert, takes only the table's own column names, writes
+media only inside the media dir, rounds coordinates to 4 dp, marks reminders
+whose time passed as sent, and inserts a reply that came before its comment
+on a second pass. App installs are skipped: their bundles are not in the
+archive. The per-person export
 (`services/data_export_service.py`) works the same way: `EXPORTABLE_QUERIES`
 picks the subject's own rows only, and every table with a person column is in
 it or in `NOT_IN_USER_EXPORT` with its reason; a query the schema can't run
-fails the export instead of leaving a table out.
+fails the export instead of leaving a table out. Only a person of this
+household has an export; an admin's export of a member leaves out their
+drafts, live location, nicknames, reading marks and highlights, and no
+export carries a KEK-wrapped key or a push endpoint.
 
 ### Replay cache
 

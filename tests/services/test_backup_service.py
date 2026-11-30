@@ -480,14 +480,27 @@ def test_backed_up_tables_carry_no_secret_columns(schema):
         "is_minor",
         "child_protection_enabled",
     }
-    secret = (SENSITIVE_FIELDS - personal) | {"token", "token_hash"}
+    secret = SENSITIVE_FIELDS - personal
     found = {
         (t, r[1])
         for t in EXPORTABLE_TABLES
         for r in conn.execute(f"PRAGMA table_info({t})")
         if r[1] in secret
+        or any(word in r[1] for word in ("private_key", "secret", "token", "join_code"))
     }
-    assert found - {("spaces", "identity_private_key")} == set()
+    # KEK-wrapped seeds (useless without the KEK, which stays in the data
+    # directory) a restore onto the same data directory needs, and the
+    # code people share to join a space.
+    assert (
+        found
+        - {
+            ("spaces", "identity_private_key"),
+            ("users", "user_identity_private_key"),
+            ("users", "user_pq_private_key"),
+            ("spaces", "join_code"),
+        }
+        == set()
+    )
 
 
 def test_restore_order_puts_every_parent_first(schema):
@@ -598,3 +611,175 @@ async def test_restore_brings_back_rsvps_comments_and_space_events(tmp_dir):
     assert post["content"] == "from a bot" and post["bot_id"] is None
     assert await tgt.fetchone("SELECT 1 FROM space_bots") is None
     await tgt.shutdown()
+
+
+# ─── A crafted archive restores what it can and nothing else ─────────────
+
+
+def _archive(tables: dict[str, object], media: dict[str, bytes] | None = None):
+    blob = io.BytesIO()
+    members: dict[str, bytes] = {
+        "manifest.json": json.dumps(
+            {"schema_version": 1, "instance_id": "x", "table_names": list(tables)}
+        ).encode(),
+    }
+    for name, rows in tables.items():
+        members[f"tables/{name}.json"] = json.dumps(rows).encode()
+    for name, data in (media or {}).items():
+        members[f"media/{name}"] = data
+    with tarfile.open(fileobj=blob, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return blob.getvalue()
+
+
+@pytest.fixture
+async def empty(tmp_dir):
+    db = AsyncDatabase(tmp_dir / "e.db", batch_timeout_ms=10)
+    await db.startup()
+    yield db, BackupService(db, tmp_dir / "media")
+    await db.shutdown()
+
+
+_ALICE = {"username": "alice", "user_id": "a", "display_name": "Alice"}
+
+
+async def test_a_column_name_from_the_archive_is_never_sql(empty):
+    """An archive key is not a column: it is dropped, not spliced into the
+    INSERT (it used to copy the identity seed into a bio)."""
+    db, svc = empty
+    evil = (
+        "username, user_id, display_name, bio) SELECT 'm','m-id','M',"
+        " routing_secret || ? FROM instance_identity --"
+    )
+    await svc.restore_from_bytes(_archive({"users": [{**_ALICE, evil: "x"}]}))
+    rows = await db.fetchall("SELECT user_id, bio FROM users")
+    assert [(r["user_id"], r["bio"]) for r in rows] == [("a", None)]
+
+
+async def test_media_outside_the_media_dir_is_never_written(empty, tmp_dir):
+    _db, svc = empty
+    blob = _archive(
+        {"users": [_ALICE]},
+        media={"../escaped.txt": b"x", "ok/pic.webp": b"RIFF"},
+    )
+    await svc.restore_from_bytes(blob)
+    assert not (tmp_dir / "escaped.txt").exists()
+    assert (tmp_dir / "media" / "ok" / "pic.webp").read_bytes() == b"RIFF"
+
+
+async def test_a_malformed_table_is_refused_before_any_row_goes_in(empty):
+    db, svc = empty
+    with pytest.raises(BackupError):
+        await svc.restore_from_bytes(
+            _archive({"users": [_ALICE], "feed_posts": ["not a row"]})
+        )
+    assert await db.fetchone("SELECT 1 FROM users") is None
+
+
+async def test_a_bad_blob_cell_loses_its_row_only(empty):
+    """A cell that isn't base64, or a ``$b64`` cell in a text column, is
+    that row's problem — the rest of the archive restores."""
+    db, svc = empty
+    await svc.restore_from_bytes(
+        _archive(
+            {
+                "users": [
+                    _ALICE,
+                    {
+                        **_ALICE,
+                        "username": "bob",
+                        "user_id": "b",
+                        "display_name": {"$b64": "UklGRg=="},
+                    },
+                ],
+                "user_profile_pictures": [
+                    {
+                        "user_id": "a",
+                        "bytes_webp": {"$b64": "!!"},
+                        "hash": "h",
+                        "width": 1,
+                        "height": 1,
+                    },
+                ],
+            }
+        )
+    )
+    assert [r["user_id"] for r in await db.fetchall("SELECT user_id FROM users")] == [
+        "a"
+    ]
+    assert await db.fetchone("SELECT 1 FROM user_profile_pictures") is None
+    marker = await db.fetchone(
+        "SELECT value FROM instance_config WHERE key='backup.restored_at'"
+    )
+    assert marker is not None
+
+
+async def test_a_reply_listed_before_its_comment_still_comes_back(empty):
+    db, svc = empty
+    comment = {
+        "id": "c1",
+        "post_id": "p1",
+        "author": "a",
+        "type": "text",
+        "content": "hi",
+    }
+    reply = {**comment, "id": "c2", "parent_id": "c1", "content": "re"}
+    await svc.restore_from_bytes(
+        _archive(
+            {
+                "users": [_ALICE],
+                "feed_posts": [
+                    {"id": "p1", "author": "a", "type": "text", "content": "x"}
+                ],
+                "post_comments": [reply, {**comment, "parent_id": None}],
+            }
+        )
+    )
+    rows = await db.fetchall("SELECT id FROM post_comments ORDER BY id")
+    assert [r["id"] for r in rows] == ["c1", "c2"]
+
+
+async def test_restore_marks_past_reminders_sent_and_rounds_coordinates(empty):
+    """A reminder whose time passed while the household was down must not
+    fire on restore; a zone's coordinates are 4 dp like everywhere."""
+    db, svc = empty
+    reminder = {
+        "event_id": "e",
+        "user_id": "a",
+        "occurrence_at": "2020-01-01T10:00:00+00:00",
+        "minutes_before": 30,
+        "fire_at": "2020-01-01T09:30:00+00:00",
+        "sent_at": None,
+    }
+    future = {
+        **reminder,
+        "occurrence_at": "2999-01-01T10:00:00+00:00",
+        "fire_at": "2999-01-01T09:30:00+00:00",
+    }
+    zone = {
+        "id": "z",
+        "name": "Home",
+        "latitude": 47.123456789,
+        "longitude": 8.987654321,
+        "radius_m": 100,
+        "created_at": "t",
+        "updated_at": "t",
+    }
+    await svc.restore_from_bytes(
+        _archive(
+            {
+                "users": [_ALICE],
+                "household_zones": [zone],
+                "space_calendar_rsvp_reminders": [reminder, future],
+            }
+        )
+    )
+    rows = await db.fetchall(
+        "SELECT fire_at, sent_at FROM space_calendar_rsvp_reminders ORDER BY fire_at"
+    )
+    assert rows[0]["sent_at"] is not None and rows[1]["sent_at"] is None
+    z = await db.fetchone("SELECT latitude, longitude FROM household_zones")
+    assert (z["latitude"], z["longitude"]) == (47.1235, 8.9877)
