@@ -4981,12 +4981,57 @@ class SpaceService(
         target = await self._spaces.get_member(space_id, user_id)
         if target is None:
             return
+        await self._leave_local_seat(
+            space,
+            target,
+            actor_user_id=actor.user_id,
+            is_self=is_self,
+            delegated_local=delegated_local,
+        )
+
+    async def leave_for(
+        self, space_id: str, *, user_id: str, actor_user_id: str
+    ) -> bool:
+        """End a local person's seat as THEIR OWN leave, decided by someone
+        the caller has authorised to decide it for them — a guardian for
+        their minor (§CP, ``ChildProtectionService.kick_from_space``). The
+        same path as a self-leave: the row, the roster tombstone, the host's
+        ``SPACE_INSTANCE_LEFT`` (paired, mesh or GFS relay), the rotation
+        where this household mints keys, and the release once nobody of
+        ours is left. ``actor_user_id`` is who the audit names. Returns
+        ``False`` when the person holds no seat."""
+        space = await self._require_space(space_id)
+        target = await self._spaces.get_member(space_id, user_id)
+        if target is None:
+            return False
+        await self._leave_local_seat(
+            space,
+            target,
+            actor_user_id=actor_user_id,
+            is_self=True,
+            delegated_local=await self._executes_locally_as_delegated_admin(space),
+        )
+        return True
+
+    async def _leave_local_seat(
+        self,
+        space: Space,
+        target: SpaceMember,
+        *,
+        actor_user_id: str,
+        is_self: bool,
+        delegated_local: bool,
+    ) -> None:
+        """The one way a local seat ends on a leave or a local removal: the
+        seat (:meth:`_end_local_seat`), the rotation where we mint, then the
+        release."""
+        space_id = space.id
         if target.role == SpaceRole.OWNER:
             raise SpacePermissionError(
                 "owner cannot be removed (transfer ownership first)"
             )
         await self._end_local_seat(
-            space, target, actor_user_id=actor.user_id, is_self=is_self
+            space, target, actor_user_id=actor_user_id, is_self=is_self
         )
         # A follower's leave (unfollow) or removal (not a ban) does not
         # rotate at once: the rotation is owed and batched (v_96,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1308,3 +1310,50 @@ async def test_remote_user_placed_ignores_a_block_while_not_protected(env):
     await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
     await svc.on_remote_user_placed("u-x")
     assert gate.blocks == []
+
+
+# ─── A guardian removes their minor from a space ─────────────────────────
+
+
+async def test_a_guardians_kick_is_the_minors_leave(env):
+    """The seat ends through the space service's one leave path (host told,
+    roster on every household, release) — never a bare local delete."""
+    svc, _db = env
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    assert await svc.kick_from_space(
+        minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+    )
+    spaces.leave_for.assert_awaited_once_with(
+        "sp-adult", user_id="lila-id", actor_user_id="mom-id"
+    )
+    log = await svc.list_audit_log("lila-id")
+    assert [e["action"] for e in log] == ["kick_from_space"]
+
+
+async def test_only_the_minors_guardian_may_kick(env):
+    """An admin who is not this minor's guardian (or another minor's
+    guardian) gets nothing ended."""
+    svc, _db = env
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    with pytest.raises(GuardianRequiredError):
+        await svc.kick_from_space(
+            minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="admin-id"
+        )
+    spaces.leave_for.assert_not_awaited()
+
+
+async def test_a_kick_of_a_minor_without_a_seat_records_nothing(env):
+    svc, _db = env
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    svc.attach_space_service(SimpleNamespace(leave_for=AsyncMock(return_value=False)))
+    assert not await svc.kick_from_space(
+        minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+    )
+    assert await svc.list_audit_log("lila-id") == []

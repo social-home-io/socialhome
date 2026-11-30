@@ -12298,6 +12298,36 @@ async def test_a_space_we_host_or_still_sit_in_is_never_released(stack):
     assert await stack.space_svc.release_unjoined_space("no-such-space") is False
 
 
+# ─── A guardian ends a minor's seat: the same leave (§CP) ──────────────────
+
+
+async def test_a_guardians_removal_is_the_minors_leave_on_every_household(stack):
+    """The seat ends through the one leave path: the host hears
+    ``SPACE_INSTANCE_LEFT`` and the household is released when the minor
+    was its last person there. The guardian is the audited actor."""
+    space, (minor,), fed, purger = await _joined_stub(stack, people=("minor",))
+    guardian = await stack.provision_user("mom")
+    assert await stack.space_svc.leave_for(
+        space.id, user_id=minor.user_id, actor_user_id=guardian.user_id
+    )
+    assert await stack.space_repo.get_member(space.id, minor.user_id) is None
+    assert [c["to_instance_id"] for c in _leaves(fed)] == ["host-h"]
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    purger.purge.assert_awaited_once_with("peer-c")
+    assert not await stack.space_svc.leave_for(
+        space.id, user_id=minor.user_id, actor_user_id=guardian.user_id
+    )
+
+
+async def test_a_guardians_removal_never_ends_an_owners_seat(stack):
+    owner = await stack.provision_user("kidowner")
+    space = await stack.space_svc.create_space(owner_username="kidowner", name="K")
+    with pytest.raises(SpacePermissionError):
+        await stack.space_svc.leave_for(
+            space.id, user_id=owner.user_id, actor_user_id="mom-id"
+        )
+
+
 # ─── Startup: spaces left before the release existed (#1449) ──────────────
 
 

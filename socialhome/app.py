@@ -4072,8 +4072,8 @@ def create_app(config: Config | None = None) -> web.Application:
 
     # ── Child protection service ────────────────────────────────────────
     child_protection_service = ChildProtectionService(repos.cp, user_repo, bus)
-    # Wire the space repo so `kick_from_space` can drop members directly
-    # (bypassing the admin-or-self guard on SpaceService.remove_member).
+    # The space repo for the guardian's space views; ``kick_from_space``
+    # ends a seat through the space service (attached at startup).
     child_protection_service.attach_space_repo(space_repo)
     child_protection_service.attach_conversation_repo(conversation_repo)
 
@@ -5130,6 +5130,8 @@ def create_app(config: Config | None = None) -> web.Application:
         )
         # §CP.F1 age gate on add_member + §CP.R public-tier gate.
         real_space_service.attach_child_protection(child_protection_service)
+        # §CP — a guardian's removal of their minor is the minor's leave.
+        child_protection_service.attach_space_service(real_space_service)
         real_space_service.attach_local_area_budget(local_area_budget)
         # A follow of a space we hold no row for finds its host in a paired
         # household's directory or the cached GFS listing (v_96).

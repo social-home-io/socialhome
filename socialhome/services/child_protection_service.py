@@ -46,7 +46,6 @@ from ..domain.events import (
     CpProtectionDisabled,
     CpProtectionEnabled,
     CpSpaceAgeGateChanged,
-    SpaceMemberLeft,
 )
 from ..domain.space import AgeRestrictedError, SpacePermissionError
 from ..infrastructure.event_bus import EventBus
@@ -58,6 +57,7 @@ from .space_member_guard import NOT_A_SPACE_MEMBER, require_seat
 if TYPE_CHECKING:
     from .preferences_service import PreferencesService
     from .protection_gate import ProtectionGateMixin
+    from .space_service import SpaceService
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +115,7 @@ class ChildProtectionService:
         "_household",
         "_repo",
         "_space_repo",
+        "_space_service",
         "_users",
     )
 
@@ -128,6 +129,7 @@ class ChildProtectionService:
         self._users = user_repo
         self._bus = bus
         self._space_repo = None
+        self._space_service: SpaceService | None = None
         self._conv_repo = None
         #: The services that enforce §CP (one per class — a service rebuilt
         #: at startup replaces its create-time twin). They hear about a new
@@ -146,6 +148,11 @@ class ChildProtectionService:
         remove a minor directly (bypassing the usual admin-or-self check
         while still emitting ``SpaceMemberLeft`` via the bus)."""
         self._space_repo = space_repo
+
+    def attach_space_service(self, svc: SpaceService) -> None:
+        """Wire :class:`SpaceService` so ``kick_from_space`` ends the
+        minor's seat through the one leave path."""
+        self._space_service = svc
 
     def attach_household_features(self, svc: PreferencesService) -> None:
         """Wire :class:`PreferencesService` so age-from-birthday checks
@@ -540,30 +547,25 @@ class ChildProtectionService:
     ) -> bool:
         """Remove a minor from a specific space as the guardian.
 
-        Returns ``True`` when a row was removed, ``False`` when the
-        minor wasn't a member. Raises :class:`GuardianRequiredError`
-        if the caller isn't a guardian. Emits a :class:`SpaceMemberLeft`
-        event so realtime / notification services fan out the change.
+        Only a guardian of THIS minor may (:class:`GuardianRequiredError`
+        otherwise). The seat ends as the minor's own leave
+        (:meth:`SpaceService.leave_for`): the host and every member
+        household learn of it, and the household leaves the space when the
+        minor was its last person there. Returns ``True`` when a seat
+        ended, ``False`` when the minor held none.
         """
         await self._require_guardian(guardian_user_id, minor_user_id)
-        if self._space_repo is None:
-            raise RuntimeError("space_repo not attached")
-        member = await self._space_repo.get_member(space_id, minor_user_id)
-        if member is None:
+        if self._space_service is None:
+            raise RuntimeError("space_service not attached")
+        if not await self._space_service.leave_for(
+            space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
+        ):
             return False
-        await self._space_repo.delete_member(space_id, minor_user_id)
         await self.record_action(
             minor_id=minor_user_id,
             guardian_id=guardian_user_id,
             action="kick_from_space",
             detail={"space_id": space_id},
-        )
-        await self._bus.publish(
-            SpaceMemberLeft(
-                space_id=space_id,
-                user_id=minor_user_id,
-                role=member.role,
-            )
         )
         return True
 
