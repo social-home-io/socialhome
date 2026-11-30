@@ -1057,10 +1057,11 @@ async def test_a_retraction_missed_for_over_a_month_still_heals(homes):
 
 
 async def test_a_hosts_series_answers_keep_to_the_series_dates(homes):
-    """§25.6: the host's record of a series carries answers in whatever
-    spelling it held; a member stores each under the date's own key — once,
-    and not dropped again as "no longer on the host's list" — and an
-    answer naming no date of the series is not stored."""
+    """§25.6: of the host's answers to a series, a member stores those under
+    a date of the series (spelt as the range read spells it) — and keeps
+    them on the next stream; one under another spelling, off the rule or at
+    the edge of the calendar is not stored, and never stops the stream: the
+    next event of the same chunk still lands."""
     host, member = homes
     seed = T0 + timedelta(days=3)
     await host.repos.space_cal.save_event(
@@ -1076,26 +1077,29 @@ async def test_a_hosts_series_answers_keep_to_the_series_dates(homes):
         space_id=SPACE,
     )
     await _stream(host, member)
+    await _event(host)  # new to the member: comes in the same chunk below
     week2 = seed + timedelta(weeks=1)
-    exporter = host.exporters["calendar"]
-    records = await collect_batches(record_batches(exporter, SPACE))
+    records = await collect_batches(record_batches(host.exporters["calendar"], SPACE))
     (rec,) = [r for r in records if r["id"] == "ev-w"]
+
+    def answer(user_id: str, occ: str) -> dict:
+        return {
+            "user_id": user_id,
+            "occurrence_at": occ,
+            "status": "going",
+            "updated_at": "2026-11-02T10:00:00+00:00",
+        }
+
     rec["rsvps"] = [
-        {
-            "user_id": CARL,
-            "occurrence_at": week2.astimezone(timezone(timedelta(hours=2))).isoformat(),
-            "status": "going",
-            "updated_at": "2026-11-02T10:00:00+00:00",
-        },
-        {
-            "user_id": ANNA,
-            "occurrence_at": (seed + timedelta(days=1)).isoformat(),
-            "status": "going",
-            "updated_at": "2026-11-02T10:00:00+00:00",
-        },
+        answer("u-z", "9999-12-31T23:59:59+00:00"),
+        answer(CARL, week2.isoformat()),
+        answer(CARL, week2.astimezone(timezone(timedelta(hours=2))).isoformat()),
+        answer(ANNA, (seed + timedelta(days=1)).isoformat()),
     ]
     rec["rsvps_at"] = "2026-11-03T10:00:00+00:00"
+    others = [r for r in records if r["id"] != "ev-w"]
     for _ in range(2):
-        await member.receiver._apply("calendar", SPACE, [rec], provider=HOST)
+        await member.receiver._apply("calendar", SPACE, [rec, *others], provider=HOST)
     rows = await member.repos.space_cal.list_rsvps("ev-w")
     assert [(r.user_id, r.occurrence_at) for r in rows] == [(CARL, week2.isoformat())]
+    assert await member.repos.space_cal.get_event("ev-1") is not None

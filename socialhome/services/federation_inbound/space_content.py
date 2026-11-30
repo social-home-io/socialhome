@@ -1937,9 +1937,26 @@ class SpaceContentInboundHandlers:
             ),
             space_id=space_id,
         ):
-            log_cross_space_refusal(
-                event, space_id=space_id, what="RSVP for event", row_id=event_id
-            )
+            if result[0] != space_id:
+                log_cross_space_refusal(
+                    event, space_id=space_id, what="RSVP for event", row_id=event_id
+                )
+                return
+            # Held here, but no date of the series (yet): the rule edit that
+            # adds it may still be on its way, so it waits in the buffer and
+            # is checked again on the next flush (every update of the event
+            # flushes), ageing out if that date never comes.
+            try:
+                await self._calendar_repo.buffer_pending_rsvp(
+                    event_id=event_id,
+                    user_id=user_id,
+                    occurrence_at=occurrence_at,
+                    status=status,
+                    updated_at=updated_at,
+                    space_id=space_id,
+                )
+            except AttributeError:
+                log.debug("calendar_repo lacks buffer_pending_rsvp")
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
         """Apply a peer's RSVP removal. Like _on_rsvp_updated, buffers

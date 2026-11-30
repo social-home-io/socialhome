@@ -119,19 +119,28 @@ on it — and comes back only if the event becomes a series again.
 
 ### An answer to a series names one of its dates
 
-An RSVP (and a reminder's occurrence) to a recurring event names one of
-the series' own dates: its start, or a date its rule emits (within the
-expansion cap). Every writer goes through the repositories'
-`upsert_rsvp` / `remove_rsvp` — a local answer, a live `SPACE_RSVP_*` or
-`PERSONAL_CALENDAR_RSVP_*`, one buffered before its event arrived
-(checked when the event lands), and a §25.6 sync record — and an answer
-naming anything else (a date off the rule, before the start, past its
-COUNT / UNTIL, a string that is no instant) is not stored, with a
-WARNING. A date written in another offset is stored once, under the
-spelling the range read uses (`domain/calendar.py` `series_answer_key`),
-so a household cannot pile rows under its people with made-up dates.
-An answer for a date a later edit of the rule removed is dropped when it
-arrives late: it named no date the series still has.
+**A space series.** An RSVP to a recurring space event names one of the
+series' own dates — its start, or a date its rule emits within the
+expansion cap — spelt as the range read spells it (`domain/calendar.py`
+`series_answer_key`, which never raises on a rule or date a peer chose).
+`SqliteSpaceCalendarRepo.upsert_rsvp` refuses anything else, with a
+WARNING, so every writer is held to it: a local answer (the service
+resolves it first and answers 422), a live `SPACE_RSVP_UPDATED`, a
+buffered one, and a §25.6 sync record. Withdrawals, reads and the sync's
+clean-up keep using the stored key as it is. Out of order: an answer for
+a date a rule edit adds can overtake that edit; the receiving household
+then buffers it (`pending_federated_rsvps`) instead of dropping it, every
+later update of the event flushes the buffer again, and it lands once the
+date exists — or ages out. An answer for a date a later edit removed is
+not stored when it arrives late: it names no date the series still has.
+
+**A personal invite** takes one answer per person, a series included:
+`SqliteCalendarRepo.upsert_rsvp` keys a series invite's answer to its
+start and drops whatever else that person held for it (an answer under a
+start the series has since moved from, or a date a peer named), and a
+withdrawal clears the person's answer whatever date it names. So no
+household can pile rows under its invitee, and a moved series keeps one
+answer.
 
 ### Personal-calendar RSVPs answer one invite
 
@@ -480,7 +489,7 @@ event (or that recipient's part of it) with a WARNING when:
 - on create/update, that existing mirror is not on one of the
   recipient's own personal calendars.
 
-Only local users get a mirror (and the default `tentative` RSVP): an
+Only local users get a mirror (no answer is stored on receipt): an
 attendee id that isn't in this household's `users` table — the
 sender's own users, a third household's users, unknown ids — produces
 no row. The attendee-less delete fallback looks the mirror up by

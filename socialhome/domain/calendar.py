@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
 from ..utils.rrule import expand_rrule
@@ -418,42 +419,48 @@ ANSWER_FOR_INVITE_STATUS: dict[str, str] = {
 
 
 def series_answer_key(event: CalendarEvent, occurrence_at: str) -> str | None:
-    """The ``occurrence_at`` an answer to series *event* for the date
-    *occurrence_at* is stored under — that date as the range read spells
-    it (so the app's per-date reads find it, one key per date whatever
-    offset the sender wrote) — or ``None`` when it names no date of the
-    series: off the rule, before the start, past its COUNT / UNTIL or the
-    expansion cap, or no instant at all (no time or no offset).
+    """The spelling of the date of series *event* that *occurrence_at*
+    names — as the range read spells it, so the app's per-date reads find
+    it — or ``None`` when it names no date of the series: off the rule,
+    before the start, past its COUNT / UNTIL or the expansion cap, out of
+    range, or no instant at all (no time, no offset, over 64 characters).
 
     The series' own start is always one (RFC 5545: DTSTART is the first
-    instance), even when the rule itself would not emit it — a personal
-    invite's one answer for the whole series is keyed there. Every writer
-    of an answer goes through this (the repositories' ``upsert_rsvp`` /
-    ``remove_rsvp``), so a household answers only for dates the series
-    has, live, buffered or by sync alike.
+    instance), even when the rule itself would not emit it. Total: a rule
+    or date a peer chose never raises here. Cached, so a sync stream that
+    re-sends the same answers costs one expansion per answer once.
     """
-    if len(occurrence_at) > 64:
+    return _series_answer_key(
+        event.start, event.end, event.rrule or "", event.tz, occurrence_at
+    )
+
+
+@lru_cache(maxsize=4096)
+def _series_answer_key(
+    start: datetime, end: datetime, rrule: str, tz: str, occurrence_at: str
+) -> str | None:
+    if len(occurrence_at) > 64 or "T" not in occurrence_at:
         return None
     try:
         occ = datetime.fromisoformat(occurrence_at)
-    except ValueError:
-        return None
-    if occ.tzinfo is None or "T" not in occurrence_at:
-        return None
-    if occ == event.start:
-        return event.start.isoformat()
-    for start, _end in expand_rrule(
-        event.start,
-        event.end,
-        event.rrule,
-        # A second either side: an occurrence is kept by the expansion only
-        # when it ends after the window opens, and an event may last 0 s.
-        window_start=occ - timedelta(seconds=1),
-        window_end=occ + timedelta(seconds=1),
-        tz=event.tz,
-    ):
-        if start == occ:
+        if occ.tzinfo is None:
+            return None
+        if occ == start:
             return start.isoformat()
+        for s, _e in expand_rrule(
+            start,
+            end,
+            rrule,
+            # A second either side: the expansion keeps an occurrence only
+            # when it ends after the window opens, and an event may last 0 s.
+            window_start=occ - timedelta(seconds=1),
+            window_end=occ + timedelta(seconds=1),
+            tz=tz,
+        ):
+            if s == occ:
+                return s.isoformat()
+    except OverflowError, ValueError, KeyError:  # KeyError: an unknown tz
+        return None
     return None
 
 

@@ -2614,9 +2614,9 @@ class SpaceCalendarService(
         * Non-recurring + omitted → ``event.start``.
         * Non-recurring + given matching ``event.start`` → accepted.
         * Recurring + omitted → :class:`ValueError`.
-        * Recurring + given → must match one of the rrule's expanded
-          occurrences within a 1-year window from the seed; otherwise
-          :class:`ValueError`.
+        * Recurring + given → must be one of the series' dates
+          (:func:`series_answer_key`: its start or a date the rule emits
+          within the expansion cap); otherwise :class:`ValueError`.
         """
         is_recurring = bool(event.rrule)
         if occurrence_at is None:

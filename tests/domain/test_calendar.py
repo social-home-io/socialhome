@@ -444,3 +444,30 @@ def test_what_is_no_instant_is_no_key(bad):
     """A date without a time, a time without an offset, or no date at all
     names no instant of the series."""
     assert series_answer_key(_series("FREQ=DAILY"), bad) is None
+
+
+@pytest.mark.parametrize(
+    ("rrule", "occ"),
+    [
+        ("FREQ=WEEKLY", "9999-12-31T23:59:59+00:00"),
+        ("FREQ=WEEKLY", "0001-01-01T00:00:00+00:00"),
+        ("FREQ=WEEKLY", "9999-12-31T23:59:59-14:00"),
+        ("FREQ=YEARLY;INTERVAL=10000", "2100-06-10T16:00:00+00:00"),
+        ("FREQ=DAILY;INTERVAL=9999999", "2100-06-10T16:00:00+00:00"),
+        ("FREQ=DAILY;INTERVAL=99999999999", "2100-06-10T16:00:00+00:00"),
+    ],
+)
+def test_a_peers_rule_or_date_never_raises(rrule, occ):
+    """Answers and rules come from other households: a date or a rule at
+    the edge of the calendar is no date of the series, never an error that
+    stops a sync stream or a flush."""
+    assert series_answer_key(_series(rrule), occ) is None
+
+
+def test_an_unknown_zone_is_no_date():
+    assert (
+        series_answer_key(
+            _series("FREQ=DAILY", tz="Mars/Olympus"), "2099-06-11T16:00:00+00:00"
+        )
+        is None
+    )

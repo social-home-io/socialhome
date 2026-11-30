@@ -760,19 +760,21 @@ async def test_a_stray_personal_row_is_no_answer_to_a_one_off_event(env):
     assert await env.cal_repo.list_rsvps("evt-1") == []
 
 
-async def test_a_personal_series_keeps_its_per_date_answers(env):
+async def test_a_personal_series_invite_holds_one_answer_per_person(env):
+    """An invite takes one answer per person, a series included: under the
+    series' start, the latest replacing the earlier, whatever date the
+    answer named; a withdrawal naming any date clears it."""
     await _personal_event(env, rrule="FREQ=WEEKLY")
     week2 = _P_OLD + timedelta(weeks=1)
     await _answer(env, "accepted", _P_OLD, "2099-01-01T10:00:00+00:00")
-    await _answer(env, "declined", week2, "2099-01-01T10:00:00+00:00")
+    await _answer(env, "declined", week2, "2099-01-01T11:00:00+00:00")
 
     rsvps = await env.cal_repo.list_rsvps("evt-1")
     assert [(r.occurrence_at, r.status) for r in rsvps] == [
-        (_P_OLD.isoformat(), "accepted"),
-        (week2.isoformat(), "declined"),
+        (_P_OLD.isoformat(), "declined"),
     ]
-    by_new = await env.cal_repo.list_rsvps("evt-1", occurrence_at=week2.isoformat())
-    assert [r.status for r in by_new] == ["declined"]
+    await env.cal_repo.remove_rsvp("evt-1", "u-bob", occurrence_at=week2.isoformat())
+    assert await env.cal_repo.list_rsvps("evt-1") == []
 
 
 async def test_get_event_by_remote_finds_remote_invite(env):
@@ -1797,10 +1799,9 @@ async def test_a_series_answer_keeps_its_own_occurrence(env):
 
 
 async def test_a_space_series_answer_for_a_made_up_date_is_not_stored(env):
-    """Every writer goes through ``upsert_rsvp``: a date the series does not
-    have is not stored (``False``), another offset of a real date is
-    stored once under the date's own key, and a withdrawal in yet another
-    offset finds it."""
+    """Every writer goes through ``upsert_rsvp``: an answer is stored only
+    under a date of the series, spelt as the range read spells it; anything
+    else is refused (``False``)."""
     await _seed_space(env, "m2-s")
     start = datetime(2099, 7, 1, 18, tzinfo=UTC)
     await env.space_cal_repo.save_event(
@@ -1829,16 +1830,18 @@ async def test_a_space_series_answer_for_a_made_up_date_is_not_stored(env):
         assert not await env.space_cal_repo.upsert_rsvp(answer(bad), space_id="m2-s")
     week2 = start + timedelta(weeks=1)
     plus2 = timezone(timedelta(hours=2))
-    assert await env.space_cal_repo.upsert_rsvp(
+    # Another spelling of a real date is not that date's key: refused, so
+    # one date has one row (the app always sends the range read's key).
+    assert not await env.space_cal_repo.upsert_rsvp(
         answer(week2.astimezone(plus2).isoformat()), space_id="m2-s"
+    )
+    assert await env.space_cal_repo.upsert_rsvp(
+        answer(week2.isoformat()), space_id="m2-s"
     )
     rows = await env.space_cal_repo.list_rsvps("m2-ev")
     assert [r.occurrence_at for r in rows] == [week2.isoformat()]
     assert await env.space_cal_repo.remove_rsvp(
-        "m2-ev",
-        "uid-bob",
-        occurrence_at=week2.astimezone(timezone(timedelta(hours=-3))).isoformat(),
-        space_id="m2-s",
+        "m2-ev", "uid-bob", occurrence_at=week2.isoformat(), space_id="m2-s"
     )
     assert await env.space_cal_repo.list_rsvps("m2-ev") == []
 

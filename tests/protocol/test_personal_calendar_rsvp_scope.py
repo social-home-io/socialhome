@@ -218,7 +218,7 @@ async def test_the_invited_household_answers_for_its_own_invitee(env):
     assert all(r[1] != "u-bob" for r in await _rsvps(db))
 
 
-# ── A series takes answers for its own dates only (M2) ───────────────────
+# ── A series invite takes one answer per person (M2) ─────────────────────
 
 
 async def _weekly_picnic(db) -> None:
@@ -237,19 +237,24 @@ async def _weekly_picnic(db) -> None:
     )
 
 
-async def test_an_invited_household_cannot_fill_a_series_with_made_up_dates(env):
-    """Bob's household may answer for Bob, but only for dates the series
-    has: a made-up instant, a date off the rule or a non-date string is
-    not stored, so a household cannot pile rows under its invitee."""
+async def test_an_invited_household_answers_a_series_invite_once(env):
+    """An invite takes one answer per person, a recurring one included:
+    whatever date a household names — made up, another offset, no date at
+    all — Bob holds one answer, under the series' start, the latest one.
+    So no household can pile rows under its invitee."""
     app, db = env
     await _weekly_picnic(db)
-    before = await _rsvps(db)
-    for occ in (
-        (START + timedelta(days=1)).isoformat(),  # a Thursday, not on the rule
-        (START + timedelta(weeks=1, minutes=1)).isoformat(),
-        (START - timedelta(weeks=1)).isoformat(),  # before the series starts
-        "x" * 5000,
-        "2026-06-17",
+    for occ, status in (
+        ((START + timedelta(days=1)).isoformat(), "accepted"),
+        (
+            (START + timedelta(weeks=2))
+            .astimezone(timezone(timedelta(hours=2)))
+            .isoformat(),
+            "accepted",
+        ),
+        ("x" * 5000, "tentative"),
+        ("9999-12-31T23:59:59+00:00", "accepted"),
+        ("2026-06-17", "declined"),
     ):
         await _send(
             app,
@@ -257,50 +262,49 @@ async def test_an_invited_household_cannot_fill_a_series_with_made_up_dates(env)
             {
                 "event_id": "ev-weekly",
                 "user_id": "u-bob",
-                "status": "accepted",
-                "occurrence_at": occ,
-            },
-        )
-    assert await _rsvps(db) == before
-
-
-async def test_a_series_answer_lands_under_its_dates_own_key(env):
-    """Control: the series' start (the one answer an invitee gives in the
-    app) and a later date of the rule are taken — the latter written in
-    another offset is stored under the date's own key, once."""
-    app, db = env
-    await _weekly_picnic(db)
-    week2 = START + timedelta(weeks=2)
-    for occ in (OCC, week2.astimezone(timezone(timedelta(hours=2))).isoformat()):
-        await _send(
-            app,
-            FET.PERSONAL_CALENDAR_RSVP_UPDATED,
-            {
-                "event_id": "ev-weekly",
-                "user_id": "u-bob",
-                "status": "accepted",
+                "status": status,
                 "occurrence_at": occ,
             },
         )
     assert [r for r in await _rsvps(db) if r[0] == "ev-weekly"] == [
-        ("ev-weekly", "u-bob", "accepted", OCC),
-        ("ev-weekly", "u-bob", "accepted", week2.isoformat()),
+        ("ev-weekly", "u-bob", "declined", OCC),
     ]
-    # Withdrawing names the date in yet another spelling: still that date.
+
+
+async def test_a_moved_series_invite_keeps_one_answer_and_a_withdrawal_clears_it(env):
+    """The organiser moves the series: Bob's next answer replaces the one
+    under the old start (one row, not two), and withdrawing — whatever date
+    it names — clears his answer."""
+    app, db = env
+    await _weekly_picnic(db)
     await _send(
         app,
-        FET.PERSONAL_CALENDAR_RSVP_DELETED,
+        FET.PERSONAL_CALENDAR_RSVP_UPDATED,
+        {"event_id": "ev-weekly", "user_id": "u-bob", "status": "accepted"},
+    )
+    repo = SqliteCalendarRepo(db)
+    held = await repo.get_event("ev-weekly")
+    moved = START + timedelta(days=1)
+    await repo.save_event(replace(held, start=moved, end=moved + timedelta(hours=2)))
+    await _send(
+        app,
+        FET.PERSONAL_CALENDAR_RSVP_UPDATED,
         {
             "event_id": "ev-weekly",
             "user_id": "u-bob",
-            "occurrence_at": week2.astimezone(
-                timezone(timedelta(hours=-5))
-            ).isoformat(),
+            "status": "declined",
+            "occurrence_at": moved.isoformat(),
         },
     )
     assert [r for r in await _rsvps(db) if r[0] == "ev-weekly"] == [
-        ("ev-weekly", "u-bob", "accepted", OCC),
+        ("ev-weekly", "u-bob", "declined", moved.isoformat()),
     ]
+    await _send(
+        app,
+        FET.PERSONAL_CALENDAR_RSVP_DELETED,
+        {"event_id": "ev-weekly", "user_id": "u-bob", "occurrence_at": OCC},
+    )
+    assert [r for r in await _rsvps(db) if r[0] == "ev-weekly"] == []
 
 
 async def test_an_invite_that_asks_no_answers_takes_none_from_the_invited_household(

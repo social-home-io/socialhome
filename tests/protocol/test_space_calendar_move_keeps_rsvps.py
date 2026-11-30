@@ -149,3 +149,59 @@ async def test_a_late_answer_for_somebody_else_is_still_refused(env):
             app, FET.SPACE_RSVP_UPDATED, _rsvp("u-wait", "going"), sender=sender
         )
     assert (await _answers(db))["u-wait"] == (MOVED, "waitlist")
+
+
+# ── A series takes answers for its own dates (M2) ────────────────────────
+
+SERIES = "ev-weekly"
+WEEK3 = "2026-06-24T18:00:00+00:00"  # added by the COUNT=2 → COUNT=4 edit
+
+
+async def _series_answers(db) -> list[tuple[str, str]]:
+    rows = await db.fetchall(
+        "SELECT user_id, occurrence_at FROM space_calendar_rsvps WHERE event_id=?"
+        " ORDER BY user_id, occurrence_at",
+        (SERIES,),
+    )
+    return [(r["user_id"], r["occurrence_at"]) for r in rows]
+
+
+def _series_rsvp(occurrence_at: str) -> dict:
+    return {
+        "event_id": SERIES,
+        "user_id": "u-o",
+        "status": "going",
+        "occurrence_at": occurrence_at,
+        "updated_at": _NOW,
+    }
+
+
+async def test_a_series_answer_waits_for_the_rule_edit_that_adds_its_date(env):
+    """Out of order: u-o answers a date the organiser's rule edit just added,
+    and the answer overtakes the edit. It is not stored yet (no such date
+    here) but waits in the buffer, and lands when the edit arrives. A date
+    the series never has is never stored, whoever sends it."""
+    app, db = env
+    await db.enqueue(
+        "INSERT INTO space_calendar_events(id, space_id, summary, start_dt, end_dt,"
+        " rrule, created_by) VALUES(?, ?, 'Choir', ?, ?, 'FREQ=WEEKLY;COUNT=2', ?)",
+        (SERIES, SP, _OCC, _CAL["end"], ACTOR),
+    )
+    for occ in (WEEK3, "2026-06-12T18:00:00+00:00", "9999-12-31T23:59:59+00:00"):
+        await _deliver(app, FET.SPACE_RSVP_UPDATED, _series_rsvp(occ), sender=OTHER)
+    assert await _series_answers(db) == []
+
+    await _deliver(
+        app,
+        FET.SPACE_CALENDAR_EVENT_UPDATED,
+        {
+            "id": SERIES,
+            "summary": "Choir",
+            "created_by": ACTOR,
+            "actor_user_id": ACTOR,
+            **_CAL,
+            "rrule": "FREQ=WEEKLY;COUNT=4",
+        },
+        sender=AUTHOR,
+    )
+    assert await _series_answers(db) == [("u-o", WEEK3)]

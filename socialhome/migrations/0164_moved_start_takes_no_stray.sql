@@ -16,6 +16,13 @@
 -- 0161 / 0162. No repair: a stray already promoted by an earlier move
 -- can't be told from a real answer.
 --
+-- Accepted: rows a series rule left under a date are cleared once a
+-- one-off move lands on that date, so an editor who adds a rule, moves,
+-- drops the rule and moves back can clear the event's answers. Anyone who
+-- may edit an event may delete it (answers and all) anyway, so this
+-- grants nothing new; under 0161 / 0162 those rows would instead have
+-- turned into answers people never gave.
+--
 -- CLAUDE.md "audit before a migration":
 --
 --   (1) Audited every path to these rows. All SQL is in

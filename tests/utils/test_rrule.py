@@ -286,3 +286,10 @@ def test_clean_rrule_length_cap_holds_either_way(strict):
     assert clean_rrule(at_cap, strict=strict) == at_cap
     with pytest.raises(CalendarRuleInvalidError):
         clean_rrule(at_cap + "X", strict=strict)
+
+
+def test_parse_byday_keeps_each_day_once():
+    """A 512-character rule could name one day ~100 times: each counts
+    once, so expanding it costs a week's days, not the rule's length."""
+    out = parse_rrule("FREQ=WEEKLY;BYDAY=" + ",".join(["MO", "TU", "MO"] * 50))
+    assert out["BYDAY"] == ["MO", "TU"]

@@ -151,23 +151,24 @@ _ANSWERS_EVENT = (
 log = logging.getLogger(__name__)
 
 
-def _answer_key(event: CalendarEvent | None, occurrence_at: str) -> str | None:
-    """The key an answer naming *occurrence_at* is written under, or
-    ``None`` to write nothing: a series' answer names one of its dates
-    (:func:`series_answer_key`, so a household cannot pile up rows under
-    made-up dates, and one date has one key whatever offset it came in);
-    a one-off event's is resolved to its start in SQL
-    (``_OCCURRENCE_KEY``); an unknown event's matches no row anyway."""
-    if event is None or not event.rrule:
-        return occurrence_at
-    key = series_answer_key(event, occurrence_at)
-    if key is None:
-        log.warning(
-            "RSVP for event %s names %.64r, not a date of the series — not stored",
-            event.id,
-            occurrence_at,
-        )
-    return key
+def _names_a_series_date(event: CalendarEvent, occurrence_at: str) -> bool:
+    """Does an answer to space series *event* name one of its dates, spelt
+    as the range read spells it (:func:`series_answer_key`)? Anything else
+    — a date off the rule, another spelling of a date, no date at all — is
+    not stored, so a household cannot pile rows under its people. Reads,
+    withdrawals and the sync's clean-up keep using the stored key as is."""
+    if series_answer_key(event, occurrence_at) == occurrence_at:
+        return True
+    log.warning(
+        "RSVP for event %s names %.64r, not a date of the series — not stored",
+        event.id,
+        occurrence_at,
+    )
+    return False
+
+
+def _is_series(event: CalendarEvent | None) -> bool:
+    return event is not None and bool(event.rrule)
 
 
 def _chunks(items: Sequence[str], size: int = _MAX_SQL_PARAMS) -> Iterator[list[str]]:
@@ -445,9 +446,19 @@ class SqliteCalendarRepo:
         an event this household doesn't hold."""
         if not rsvp.occurrence_at:
             raise ValueError("CalendarRSVP.occurrence_at must be set")
-        key = _answer_key(await self.get_event(rsvp.event_id), rsvp.occurrence_at)
-        if key is None:
-            return
+        key = rsvp.occurrence_at
+        event = await self.get_event(rsvp.event_id)
+        if event is not None and event.rrule:
+            # An invite takes one answer per person, the series' included:
+            # under its start, replacing whatever that person held (an
+            # answer under a start the series has since moved from, or a
+            # date a peer named) — never a row per date a peer makes up.
+            key = event.start.isoformat()
+            await self._db.enqueue(
+                "DELETE FROM calendar_event_rsvps"
+                " WHERE event_id=? AND user_id=? AND occurrence_at<>?",
+                (rsvp.event_id, rsvp.user_id, key),
+            )
         await self._db.enqueue(
             f"""
             INSERT INTO calendar_event_rsvps(
@@ -476,7 +487,8 @@ class SqliteCalendarRepo:
         *,
         occurrence_at: str | None = None,
     ) -> None:
-        if occurrence_at is None:
+        if occurrence_at is None or _is_series(await self.get_event(event_id)):
+            # A series invite's one answer, wherever it is keyed.
             await self._db.enqueue(
                 "DELETE FROM calendar_event_rsvps WHERE event_id=? AND user_id=?",
                 (event_id, user_id),
@@ -484,9 +496,6 @@ class SqliteCalendarRepo:
         else:
             # The occurrence is resolved like :meth:`upsert_rsvp`'s (an
             # answer cannot outlive its event: the FK cascades).
-            key = _answer_key(await self.get_event(event_id), occurrence_at)
-            if key is None:
-                return
             await self._db.enqueue(
                 f"""
                 DELETE FROM calendar_event_rsvps
@@ -496,7 +505,7 @@ class SqliteCalendarRepo:
                         WHERE e.id=?
                    )
                 """,
-                (event_id, user_id, key, event_id),
+                (event_id, user_id, occurrence_at, event_id),
             )
 
     async def list_rsvps(
@@ -1115,11 +1124,12 @@ class SqliteSpaceCalendarRepo:
         if not rsvp.occurrence_at:
             raise ValueError("CalendarRSVP.occurrence_at must be set")
         held = await self.get_event(rsvp.event_id)
-        key = _answer_key(
-            held[1] if held is not None and held[0] == space_id else None,
-            rsvp.occurrence_at,
-        )
-        if key is None:
+        if (
+            held is not None
+            and held[0] == space_id
+            and held[1].rrule
+            and not _names_a_series_date(held[1], rsvp.occurrence_at)
+        ):
             return False
         n = await self._db.enqueue_rowcount(
             f"""
@@ -1135,7 +1145,7 @@ class SqliteSpaceCalendarRepo:
             """,
             (
                 rsvp.user_id,
-                key,
+                rsvp.occurrence_at,
                 rsvp.status,
                 rsvp.updated_at,
                 rsvp.event_id,
@@ -1155,13 +1165,6 @@ class SqliteSpaceCalendarRepo:
         """Delete an RSVP, scoped through its parent event (§24.11).
 
         The occurrence is resolved like :meth:`upsert_rsvp`'s."""
-        held = await self.get_event(event_id)
-        key = _answer_key(
-            held[1] if held is not None and held[0] == space_id else None,
-            occurrence_at,
-        )
-        if key is None:
-            return False
         n = await self._db.enqueue_rowcount(
             f"""
             DELETE FROM space_calendar_rsvps
@@ -1171,7 +1174,7 @@ class SqliteSpaceCalendarRepo:
                     WHERE e.id=? AND e.space_id=?
                )
             """,
-            (event_id, user_id, key, event_id, space_id),
+            (event_id, user_id, occurrence_at, event_id, space_id),
         )
         return n > 0
 
@@ -1277,11 +1280,12 @@ class SqliteSpaceCalendarRepo:
     ) -> list[CalendarRSVP]:
         """Drain buffered RSVPs for ``event_id`` and apply them.
 
-        Called when an event lands locally (either local create or
-        inbound federation). Returns the list of applied RSVPs (excluding
-        ``removed`` rows which result in a delete). The buffer rows are
-        always cleared regardless of whether the apply succeeded —
-        callers shouldn't see the same buffered RSVP twice.
+        Called when an event lands or changes here (local create, inbound
+        federation). Returns the RSVPs applied. A buffered row is cleared
+        once applied (or, for ``removed``, once its delete ran); one the
+        event still refuses — an answer for a date of a series that the
+        rule edit adding it has not brought here yet — stays buffered for
+        the next flush and ages out through :meth:`gc_pending_rsvps`.
 
         Only rows buffered under ``space_id`` are drained (§24.11) — a
         row buffered for another space stays put and ages out through
@@ -1315,12 +1319,13 @@ class SqliteSpaceCalendarRepo:
                     updated_at=r["updated_at"],
                     occurrence_at=occurrence_at,
                 )
-                await self.upsert_rsvp(rsvp, space_id=space_id)
+                if not await self.upsert_rsvp(rsvp, space_id=space_id):
+                    continue  # still refused: stays buffered
                 applied.append(rsvp)
-        if rows:
             await self._db.enqueue(
-                "DELETE FROM pending_federated_rsvps WHERE event_id=? AND space_id=?",
-                (event_id, space_id),
+                "DELETE FROM pending_federated_rsvps"
+                " WHERE event_id=? AND user_id=? AND occurrence_at=? AND space_id=?",
+                (event_id, r["user_id"], occurrence_at, space_id),
             )
         return applied
 
