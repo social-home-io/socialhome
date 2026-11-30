@@ -972,9 +972,15 @@ class SpaceSyncScheduler:
             except Exception:  # pragma: no cover — defensive
                 log.exception("noting the host's deferral failed")
         key = (event.space_id, event.provider_instance_id)
-        if event.reason != "interrupted" and key in self._mesh_catchup_attempts:
-            # A mesh catch-up BEGIN the host refused was never served: it
-            # does not count against MAX_MESH_CATCHUP_ATTEMPTS.
+        if (
+            event.reason != "interrupted"
+            and event.sync_mode != "incremental"
+            and key in self._mesh_catchup_attempts
+        ):
+            # A full mesh catch-up BEGIN the host refused was never served:
+            # it does not count against MAX_MESH_CATCHUP_ATTEMPTS. (An
+            # incremental BEGIN never counted, so its refusal takes nothing
+            # back.)
             self._mesh_catchup_attempts[key] = max(
                 0, self._mesh_catchup_attempts[key] - 1
             )
@@ -1013,12 +1019,17 @@ class SpaceSyncScheduler:
         except TimeoutError:
             pass
         if not await self._federation.is_confirmed_peer(provider):
-            # A host reached only over the mesh: ``enqueue_sync_for_space``
-            # drops a household without a row (Fable review I4). Every
-            # member is equal — it is asked again the same way, over the
-            # mesh, with the same back-off.
+            # Not a confirmed peer: ``enqueue_sync_for_space`` drops a
+            # household it holds no paired row for (Fable review I4). Every
+            # member is equal — a host reached over the mesh is asked again
+            # the same way, over the mesh, with the same back-off — but only
+            # while it still serves a space we still hold a seat in.
             space = await self._space_repo.get(space_id)
-            if space is None:
+            if space is None or space.owner_instance_id == self._own_instance_id:
+                return
+            if space_id not in {
+                s.id for s in await self._list_joined_remote_spaces()
+            } or provider not in await self._mesh_targets(space):
                 return
             if sync_mode == "incremental":
                 await self._mesh_incremental(
