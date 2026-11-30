@@ -7893,10 +7893,15 @@ def cmd_gfs_member_mesh() -> None:
             )
         print("  host a offline; e created an event and paired d shows it ✓")
 
-        # 3c. v_91 — that event went up ONCE for both mailboxes: one multi
-        #     frame queued for 2 of 2 mailboxes (a's waits, d's drained).
+        # 3c. v_91 — each envelope of that create went up ONCE for both
+        #     mailboxes: one multi frame queued for 2 of 2 mailboxes (a's
+        #     waits, d's drained). The create sends the event and — since
+        #     the creator's own "going" federates (PR #1451) — that RSVP:
+        #     one or two envelopes, never one upload per mailbox.
         multi = _gfs_log_lines_matching("multi frame queued for", offset=multi_off)
-        if len(multi) != 1 or "for 2 of 2 mailboxes" not in multi[0]:
+        if not 1 <= len(multi) <= 2 or not all(
+            "for 2 of 2 mailboxes" in line for line in multi
+        ):
             raise SystemExit(
                 f"{step}: e's event did not go up as ONE multi-recipient "
                 f"upload for both mailboxes (GFS lines: {multi!r})"
