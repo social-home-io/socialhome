@@ -16,8 +16,9 @@ from ....domain.calendar import (
     clean_location,
     coerce_capacity,
     is_occurrence_id,
+    material_changes,
 )
-from ....domain.events import CalendarEventDeleted
+from ....domain.events import CalendarEventDeleted, CalendarEventUpdated
 from ....domain.federation import FederationEvent
 from ....domain.media_constraints import space_media_ref
 from ....domain.space_item import stored_stamp
@@ -113,6 +114,28 @@ class CalendarMixin(ReceiverBase):
             )
             if from_host and isinstance(r.get("rsvps"), list):
                 await self._persist_rsvps(event, r, space_id)
+            if held_here is not None:
+                await self._announce_update(held_here, space_id)
+
+    async def _announce_update(self, before: CalendarEvent, space_id: str) -> None:
+        """Tell this household an event it held changed by sync, as a live
+        ``SPACE_CALENDAR_EVENT_UPDATED`` does: one ``CalendarEventUpdated``
+        with the material changes, so its people coming hear of a move and
+        their personal-calendar copies, the feed card and open calendars
+        follow it. A move learned only by sync used to reach none of them.
+
+        Only when the stored row really changed (read back after the write,
+        so a full stream re-sending what is held publishes nothing): a sync
+        is no new edit, and a live update that arrives after it finds
+        nothing changed either — nobody is told twice."""
+        after = await self._space_calendar_repo.get_event(before.id)
+        if after is None or after[0] != space_id or after[1] == before:
+            return
+        await self._bus.publish(
+            CalendarEventUpdated(
+                event=after[1], material_changes=material_changes(before, after[1])
+            )
+        )
 
     async def _persist_schedules(
         self, space_id: str, records: list[dict[str, Any]], *, provider: str

@@ -348,9 +348,20 @@ Remote users RSVPing on our hosted spaces do NOT get a mirror written
 locally; their own instance handles the mirror when it processes the
 matching `SPACE_RSVP_UPDATED`.
 
+An edit reaches the mirrors on whichever path the household learns it:
+a local edit, a live `SPACE_CALENDAR_EVENT_UPDATED`, or a §25.6 sync
+record. The sync receiver publishes the same `CalendarEventUpdated`
+(with the material changes against the row it held) when a record
+really changed a held event — read back after the write, so a full
+stream that re-sends what is held publishes nothing, and a live update
+arriving after the sync finds nothing changed (nobody is told twice).
+So a move learned only by sync also moves the mirrors, the feed card and
+open calendars, and tells the people coming, as a live update does.
+
 Implementation: `socialhome/services/space_rsvp_mirror_bridge.py` —
 subscribes to `SpaceRsvpChanged`, `CalendarEventUpdated`,
-`CalendarEventDeleted` on the in-process event bus.
+`CalendarEventDeleted` on the in-process event bus;
+`federation/sync/space/receive_calendar.py` (`_announce_update`).
 
 ## Recurring events
 
