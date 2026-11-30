@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from socialhome.domain.events import (
     CommentAdded,
+    GalleryAlbumCreated,
     PollCreated,
     SpaceCommentSynced,
     SpacePostCreated,
@@ -14,6 +15,7 @@ from socialhome.domain.events import (
 )
 from socialhome.domain.post import Comment, CommentType, Post, PostType
 from socialhome.federation.pending_parent_buffer import (
+    PARENT_ALBUM,
     PARENT_COMMENT,
     PARENT_POLL,
     PARENT_POST,
@@ -304,3 +306,18 @@ async def test_a_poll_landing_replays_the_votes_that_waited_for_it() -> None:
         PollCreated(post_id="p", question="?", allow_multiple=False, space_id="sp")
     )
     assert rec.calls == ["vote"] and len(buf) == 0
+
+
+async def test_an_album_landing_replays_the_items_that_waited_for_it() -> None:
+    """A gallery item waits for its album (F7); a household album (no
+    space) or another space's releases nothing."""
+    bus = EventBus()
+    buf = PendingParentBuffer()
+    buf.attach_bus(bus)
+    rec = _Recorder()
+    assert _hold(buf, rec, "item", kind=PARENT_ALBUM, parent="alb")
+    await bus.publish(GalleryAlbumCreated(album_id="alb", space_id=None, owner_id="u"))
+    await bus.publish(GalleryAlbumCreated(album_id="alb", space_id="sp2", owner_id="u"))
+    assert rec.calls == []
+    await bus.publish(GalleryAlbumCreated(album_id="alb", space_id="sp", owner_id="u"))
+    assert rec.calls == ["item"] and len(buf) == 0

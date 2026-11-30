@@ -155,7 +155,11 @@ from ...federation.owner_bound_id import (
     is_owner_bound,
     owner_bound_id_refused,
 )
-from ...federation.pending_parent_buffer import PARENT_POLL, PARENT_POST
+from ...federation.pending_parent_buffer import (
+    PARENT_ALBUM,
+    PARENT_POLL,
+    PARENT_POST,
+)
 from ...federation.space_authorship import payload_actor
 from ...federation.space_scope import (
     log_cross_space_refusal,
@@ -1992,28 +1996,30 @@ class SpaceContentInboundHandlers:
         event: FederationEvent,
         space_id: str,
         kind: str,
-        post_id: str,
+        parent_id: str,
         *,
         what: str,
     ) -> bool:
-        """Hold ``event`` until ``kind`` ``post_id`` (the post, or its poll)
-        lands in ``space_id``, then replay it through the §24.11
-        post-decrypt gates and its handler again. ``False`` when it cannot
-        be held — the caller refuses as before."""
+        """Hold ``event`` until ``kind`` ``parent_id`` (a post, its poll, a
+        gallery album) lands in ``space_id``, then replay it through the
+        §24.11 post-decrypt gates and its handler again. ``False`` when it
+        cannot be held — the caller refuses as before."""
         buffer, federation = self._pending_parents, self._federation
         if buffer is None or federation is None:
             return False
         return buffer.hold(
             space_id=space_id,
             kind=kind,
-            parent_id=post_id,
-            token=f"{event.event_type}:{post_id}:{event.from_instance}:{event.msg_id}",
+            parent_id=parent_id,
+            token=(
+                f"{event.event_type}:{parent_id}:{event.from_instance}:{event.msg_id}"
+            ),
             sender=event.from_instance,
             size=len(orjson.dumps(event.payload or {})),
             replay=functools.partial(
-                federation.replay_held, event, reason=f"{kind} {post_id} landed"
+                federation.replay_held, event, reason=f"{kind} {parent_id} landed"
             ),
-            label=f"{event.event_type} from {event.from_instance} ({what} {post_id})",
+            label=f"{event.event_type} from {event.from_instance} ({what} {parent_id})",
         )
 
     async def _poll_missing(
@@ -2708,11 +2714,13 @@ class SpaceContentInboundHandlers:
         files this row names. Only the canonical local ``api/media/<name>``
         shape is stored (``local_media_ref``); anything else stores nothing.
         The item's ``album_id`` must reference a local album row of the
-        gated space already (the initial sync, or a
-        ``SPACE_GALLERY_ALBUM_CREATED`` ahead of the item, seeds those);
-        if it doesn't — unknown album, another space's album, or a
-        household album — the write is refused rather than
-        auto-creating a stub.
+        gated space (the initial sync, or a ``SPACE_GALLERY_ALBUM_CREATED``,
+        seeds those). An album not held here at all — its create still in
+        the sender's outbox while the item overtook it — is waited for
+        (``PendingParentBuffer``, bounded and expiring; nothing is stored
+        or fetched until it lands). Another space's album, a household
+        album or one deleted here is refused rather than auto-creating a
+        stub.
         """
         if self._gallery_repo is None:
             return
@@ -2763,6 +2771,23 @@ class SpaceContentInboundHandlers:
                 what="gallery item",
                 row_id=item_id,
                 reason="deleted here already",
+            )
+            return
+        if await self._gallery_repo.get_album(album_id) is None:
+            # Absent here — not another space's (that row exists). Only an
+            # album never seen is waited for; one deleted here is gone.
+            deleted = await self._gallery_repo.is_album_deleted(
+                album_id, space_id=space_id
+            ) or (
+                self._legacy_album_deletes is not None
+                and self._legacy_album_deletes.is_deleted(space_id, album_id)
+            )
+            if not deleted and self._hold_for(
+                event, space_id, PARENT_ALBUM, album_id, what="gallery item"
+            ):
+                return
+            log_cross_space_refusal(
+                event, space_id=space_id, what="gallery album", row_id=album_id
             )
             return
         is_new = await self._gallery_repo.get_item(item_id) is None

@@ -180,7 +180,14 @@ safely.
 `SPACE_GALLERY_ITEM_UPDATED` (v_79), `SPACE_GALLERY_ITEM_DELETED`. An item names its album by id, and a
 receiver files it only into an album it already holds **for that space**
 (`AbstractGalleryRepo.create_item_in_space`) — so the album has to arrive
-first. Until v_33 albums reached another household only in the §25.6
+first. An item that overtakes its album (the album's create still in the
+sender's outbox for a household that was offline) is **held**, not
+dropped: in the same parent-wait buffer as comments and polls
+(`PendingParentBuffer`, kind `album` — in memory, bounded per sender and
+overall, 10 min; nothing is stored or fetched while it waits), then
+replayed through the §24.11 gates and the handler once the album lands. An
+album held here for another space, or deleted here, is a refusal, never a
+wait. Until v_33 albums reached another household only in the §25.6
 initial sync: an album created after the other households joined existed
 on its creator's household alone, and every item uploaded into it was
 refused everywhere else (the picture bytes arrived over the media outbox,
