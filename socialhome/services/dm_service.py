@@ -1665,7 +1665,9 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         msg = await self._require_message(message_id)
         await self._require_membership(msg.conversation_id, username)
         blocked = await self._reader_block_counterparts(username)
-        if msg.sender_user_id in blocked:
+        if msg.sender_user_id in blocked or await self._refused_senders(
+            msg.conversation_id, username, {msg.sender_user_id}
+        ):
             return []
         return _visible_reactions(
             await self._convos.list_reactions(message_id), blocked

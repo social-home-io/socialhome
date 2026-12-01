@@ -20,6 +20,7 @@ unaffected.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
@@ -37,7 +38,12 @@ from socialhome.app_keys import (
 )
 from socialhome.config import Config
 from socialhome.domain.errors import DmNeedsGuardianError
+from socialhome.domain.federation import FederationEvent, FederationEventType
 from socialhome.domain.federation_capabilities import OURS
+from socialhome.federation.owner_bound_id import (
+    GROUP_CONVERSATION_KIND,
+    mint_owner_bound_id,
+)
 from socialhome.services.dm_service import RecipientBlockedError
 
 pytestmark = pytest.mark.security
@@ -315,6 +321,10 @@ async def test_a_household_refused_later_is_hidden_from_the_reader(trust_relay):
         m.content for m in await h.dm.list_messages(group.id, reader_username="dad")
     ]
     assert "from anna" in others
+    # Nor the reactions on such a message.
+    await h.dm.add_reaction("m-anna", username="mum", emoji="👍")
+    assert await h.dm.list_reactions("m-anna", username="kiki") == []
+    assert await h.dm.list_reactions("m-anna", username="dad") != []
 
 
 async def _old_dm(h: Household):
@@ -529,3 +539,41 @@ async def test_a_group_message_relayed_by_a_direct_household_is_keyed_on_its_sen
     assert await inbound._guardian_withheld(group.id, "u-anna", (), "peer-direct") == {
         "u-kiki"
     }
+
+
+def _roster_from_org(h: Household, conv_id: str, version: int) -> FederationEvent:
+    own = h.dm.groups._own_instance_id
+    return FederationEvent(
+        msg_id=f"r-{version}",
+        event_type=FederationEventType.DM_GROUP_ROSTER,
+        from_instance=ORG,
+        to_instance=own,
+        timestamp=datetime.now(UTC).isoformat(),
+        payload={
+            "conversation_id": conv_id,
+            "version": version,
+            "name": "grp",
+            "members": [
+                {"user_id": "u-mum", "instance_id": own, "username": "mum"},
+                {"user_id": "u-kiki", "instance_id": own, "username": "kiki"},
+                {"user_id": "u-anna", "instance_id": ORG, "username": "u-anna"},
+            ],
+        },
+    )
+
+
+async def test_a_refused_seat_is_declined_to_the_authority_every_time(trust_relay):
+    """A roster from a refused authority seats Mum but not Kiki, and tells
+    the authority Kiki isn't there — on the first roster of a new group,
+    and again on the next one (a lost leave is repeated)."""
+    h = trust_relay
+    await _protect_kiki(h)
+    conv_id = mint_owner_bound_id(
+        GROUP_CONVERSATION_KIND, space_id="", owner_user_id=ORG
+    )
+    for version in (1, 2):
+        h.sent.clear()
+        await h.dm.groups._on_roster(_roster_from_org(h, conv_id, version))
+        assert (ORG, FederationEventType.DM_GROUP_LEAVE) in h.sent
+    seated = {m.username for m in await h.dm._convos.list_members(conv_id)}
+    assert seated == {"mum"}

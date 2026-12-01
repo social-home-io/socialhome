@@ -491,6 +491,11 @@ class DmGroupService(ProtectionGateMixin):
         local_usernames, refused_seats = await self._seatable_here(
             event, conv_id, local_usernames, {m.instance_id for m in remote_members}
         )
+        for user_id in refused_seats:
+            # Every time, seated before or not: the authority learns the
+            # protected account isn't in the group, so it stops listing it
+            # there (idempotent; a lost leave is repeated on the next roster).
+            await self.send_leave(conv_id, user_id)
         if existing is None and not local_usernames:
             refuse(event, "no local member in a new group", conversation=conv_id)
             return
@@ -524,11 +529,6 @@ class DmGroupService(ProtectionGateMixin):
             creator_user_id=None,
             before=before,
         )
-        for user_id in refused_seats:
-            if user_id in before:
-                # The authority learns the seat ended, so it stops listing
-                # (and sending) the protected account there.
-                await self.send_leave(conv_id, user_id)
         for user_id in stale_leavers:
             # The authority still lists someone who left here — it hasn't
             # seen the leave (or it was lost): say it again.
