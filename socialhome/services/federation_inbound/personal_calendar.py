@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ...domain.calendar import CalendarEvent, CalendarRSVP
+from ...domain.events import CalendarEventDeleted
 from ...domain.federation import FederationEventType
 from ...infrastructure.event_bus import EventBus
 from ...utils.datetime import parse_iso8601_optional
@@ -233,6 +234,11 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
             ):
                 if existing is not None:
                     await self._calendar_repo.delete_event(existing.id)
+                    await self._bus.publish(
+                        CalendarEventDeleted(
+                            event_id=existing.id, summary=existing.summary
+                        )
+                    )
                 self._refuse(
                     event,
                     "the recipient may not exchange with the organiser",

@@ -220,9 +220,13 @@ in `_may_exchange`) rather than a rule of its own (owner decision
   the reason.
 - **Inviting.** The invite is itself a send: a protected organiser
   invites nobody of a household it may not message, nor someone a
-  guardian blocked (`403 INVITE_NEEDS_GUARDIAN`). An event stored before
-  the organiser was protected sends its later changes only to the
-  attendees the rule still allows; a deletion still goes to everyone.
+  guardian blocked (`403 INVITE_NEEDS_GUARDIAN`). Whoever edits an
+  event sends the change too, so a protected member may edit an event
+  (their own or, by household trust, another member's) only while the
+  rule lets them reach every attendee the change goes to. An event
+  stored before its organiser was protected sends later changes only to
+  the attendees the rule still allows; a deletion goes to everyone, and
+  carries the event id only, never its content.
 - **Receiving an invite.** An invite does not land on a protected
   account's calendar when it comes from a household the account may not
   message, or from an organiser a guardian blocked. A copy held from

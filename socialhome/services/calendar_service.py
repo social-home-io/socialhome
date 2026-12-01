@@ -767,6 +767,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                     instance_for_user=instance_for_user,
                     fields=fields,
                     keep_app_fields=keep_app_fields,
+                    actor_user_id=created_by,
                 )
                 return updated, False
 
@@ -798,6 +799,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 instance_for_user=instance_for_user,
                 fields=fields,
                 keep_app_fields=keep_app_fields,
+                actor_user_id=created_by,
             )
             return updated, False
         await self._emit(CalendarEventCreated(event=saved))
@@ -817,6 +819,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         instance_for_user: dict[str, str],
         fields: dict,
         keep_app_fields: bool = False,
+        actor_user_id: str | None = None,
     ) -> CalendarEvent:
         """Apply a create payload onto an existing fan-out sibling.
 
@@ -850,6 +853,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             instance_for_user = await self._resolve_attendee_instances(
                 prior.attendees,
             )
+        await self._require_actor_may_send(actor_user_id, instance_for_user)
         updated = replace(prior, **fields)
         await self._repo.save_event(updated)
         await self._emit(CalendarEventUpdated(event=updated))
@@ -1031,6 +1035,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             instance_for_user = await self._resolve_attendee_instances(
                 existing.attendees,
             )
+        await self._require_actor_may_send(actor_user_id, instance_for_user)
         updated = replace(
             existing,
             summary=new_summary,
@@ -1285,6 +1290,21 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
 
     # ── Federation helpers ──────────────────────────────────────────────
 
+    async def _require_actor_may_send(
+        self, actor_user_id: str | None, instance_for_user: dict[str, str]
+    ) -> None:
+        """Household trust lets a member edit another member's event, but
+        the change then goes to its attendees: the editor is sending too,
+        so a protected editor may change it only while the one sending rule
+        (:meth:`_may_exchange`) lets them reach every attendee it goes to
+        (Fable review N1). Refused with 403 ``INVITE_NEEDS_GUARDIAN``
+        before anything is stored."""
+        if not actor_user_id:
+            return
+        for uid, home in instance_for_user.items():
+            if not await self._may_exchange(actor_user_id, uid, home):
+                raise InviteNeedsGuardianError()
+
     async def _resolve_attendee_instances(
         self,
         attendees: tuple[str, ...] | list[str],
@@ -1339,7 +1359,14 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             ):
                 continue
             targets.setdefault(inst_id, []).append(uid)
-        payload_base = _personal_event_payload(event, calendar)
+        # A deletion only removes: it carries the id, never the content
+        # (the receiver reads nothing else), so it may go to every
+        # attendee without the content reaching anyone the rule refuses.
+        payload_base = (
+            {"event_id": event.id}
+            if event_type is FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+            else _personal_event_payload(event, calendar)
+        )
         for inst_id, uids in targets.items():
             payload = dict(payload_base)
             payload["attendee_user_ids"] = sorted(uids)

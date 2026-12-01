@@ -4211,6 +4211,56 @@ async def test_a_stored_event_reaches_only_whom_the_rule_still_allows(
     ]
 
 
+async def test_a_protected_member_cannot_send_through_anothers_event(
+    federated_cal_env,
+):
+    """Fable review N1: household trust lets Lina edit Anna's event, but
+    the edit goes to its attendees in Anna's name — Lina is sending too.
+    A protected editor is refused (403) before anything is stored or sent;
+    Anna herself still edits."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    await _seed_lina(e)
+    event = await _invite_bob(e)
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-lina"}))
+    e.sent.clear()
+    with pytest.raises(InviteNeedsGuardianError):
+        await e.cal_svc.update_event(
+            event.id, summary="call me 555", actor_user_id="uid-lina"
+        )
+    assert e.sent == []
+    assert (await e.cal_repo.get_event(event.id)).summary == "Sleepover"
+    await e.cal_svc.update_event(event.id, summary="Moved", actor_user_id="uid-anna")
+    assert [s[0] for s in e.sent] == ["i_org"]
+
+
+async def test_a_deletion_carries_no_content(federated_cal_env):
+    """Fable review N2: a deletion goes to every attendee, so it carries
+    the id only — never the event's text."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    event = await _invite_bob(e)
+    e.sent.clear()
+    await e.cal_svc.delete_event(event.id)
+    ((_to, event_type, payload),) = e.sent
+    assert event_type is FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+    assert payload == {"event_id": event.id, "attendee_user_ids": ["u-bob-remote"]}
+
+
 async def test_turning_protection_on_removes_invites_of_people_already_blocked(
     federated_cal_env,
 ):

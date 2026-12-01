@@ -133,7 +133,7 @@ Coded refusals (`socialhome/domain/errors.py` `CodedError` subclasses):
 | `RSVP_PAST` | 422 | — | `POST /api/calendars/events/{id}/rsvp` for an occurrence that has ended |
 | `INVITE_ANSWER_REFUSED` | 403 | — | Answering a personal-calendar invite that isn't yours to answer (not your own copy, you're not invited, it asks for no answers, or a guardian block separates you from the organiser) |
 | `INVITE_ANSWER_NEEDS_GUARDIAN` | 403 | — | A protected account answering (or withdrawing an answer to) a personal-calendar invite from a household the DM rule (§CP.F3) doesn't let it message |
-| `INVITE_NEEDS_GUARDIAN` | 403 | — | A protected account inviting someone to a personal-calendar event (create, or a new attendee list on update) from a household the DM rule doesn't let it message, or someone a guardian blocked (§CP.F2) |
+| `INVITE_NEEDS_GUARDIAN` | 403 | — | A protected account inviting someone to a personal-calendar event (create, or a new attendee list on update), or editing an event (its own or another member's) whose change would go to such a person: someone of a household the DM rule doesn't let it message, or someone a guardian blocked (§CP.F2) |
 | `POLL_CLOSED` | 409 | — | Voting on — or retracting a vote from — a closed poll, or one past its `closes_at` |
 | `POLL_EXISTS` | 409 | — | Attaching a poll or a schedule poll to a post that already has one (neither is ever edited) |
 | `HIGHLIGHT_AUDIENCE_MISMATCH` | 409 | `audience_kind`, `audience_count` (today's highlight) | `POST /api/highlights/frames` naming another audience than today's highlight — a day's frames share one audience, so the frame is refused rather than shown to today's people (change it for every frame with `PATCH /api/highlights/{id}/audience`) |
