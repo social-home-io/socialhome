@@ -1121,7 +1121,11 @@ class CalendarEventRsvpsView(BaseView):
 
     A personal-calendar event reads like the event itself (household
     trust, §23.60): on the organiser's household every invitee's answer,
-    on an invitee's copy their own — in the app's words.
+    on an invitee's copy their own — in the app's words. It also says
+    whether the caller may answer it (``can_answer``) and, if not, the
+    error code an answer would get (``answer_refused``, e.g.
+    ``INVITE_ANSWER_NEEDS_GUARDIAN``) — the same check the answer runs,
+    so the SPA never re-derives the rule.
     """
 
     async def get(self) -> web.Response:
@@ -1129,8 +1133,12 @@ class CalendarEventRsvpsView(BaseView):
         event_id = self.match("id")
         occurrence_at = self.request.query.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
+        extra: dict = {}
         if await space_cal_svc.resolve_space_id(event_id) is None:
-            rsvps = await self.svc(calendar_service_key).invite_answers(event_id)
+            cal_svc = self.svc(calendar_service_key)
+            rsvps = await cal_svc.invite_answers(event_id)
+            refused = await cal_svc.invite_answer_refusal(event_id, ctx.user_id)
+            extra = {"can_answer": refused is None, "answer_refused": refused}
         else:
             # Who RSVP'd is space content — members of the event's own
             # space only (same gate as the event read).
@@ -1150,5 +1158,6 @@ class CalendarEventRsvpsView(BaseView):
                     }
                     for r in rsvps
                 ],
+                **extra,
             }
         )

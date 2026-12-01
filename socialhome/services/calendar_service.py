@@ -40,7 +40,14 @@ from ..domain.calendar import (
     validate_capacity,
 )
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import InviteAnswerRefusedError, NotFoundError, WrongTypeError
+from ..domain.errors import (
+    CodedError,
+    InviteAnswerNeedsGuardianError,
+    InviteAnswerRefusedError,
+    InviteNeedsGuardianError,
+    NotFoundError,
+    WrongTypeError,
+)
 from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
@@ -389,8 +396,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
     async def _validate_attendees(
         self,
         attendees: list[str] | tuple[str, ...] | None,
+        *,
+        organiser: str,
     ) -> tuple[tuple[str, ...], dict[str, str]]:
         """Reject local user_ids; return (cleaned, instance_for_user).
+
+        An invite is a message from ``organiser`` to each attendee, so a
+        protected organiser invites only people the one sending rule lets
+        it reach (:meth:`_may_exchange`: the DM rule, no guardian block) —
+        refused here with 403 ``INVITE_NEEDS_GUARDIAN``; nothing is sent.
 
         Personal-calendar invites are reserved for confirmed paired-
         instance users. Coordinating with a household member is done by
@@ -437,6 +451,8 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 raise ValueError(
                     f"attendee {uid!r} is not on a confirmed paired instance",
                 )
+            if not await self._may_exchange(organiser, uid, home):
+                raise InviteNeedsGuardianError()
             instance_for_user[uid] = home
         return items, instance_for_user
 
@@ -711,7 +727,9 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         if end_dt < start_dt:
             raise ValueError("event end must not be before start")
 
-        attendee_tuple, instance_for_user = await self._validate_attendees(attendees)
+        attendee_tuple, instance_for_user = await self._validate_attendees(
+            attendees, organiser=created_by
+        )
 
         group_uuid = _clean_client_event_uuid(client_event_uuid)
 
@@ -749,6 +767,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                     instance_for_user=instance_for_user,
                     fields=fields,
                     keep_app_fields=keep_app_fields,
+                    actor_user_id=created_by,
                 )
                 return updated, False
 
@@ -780,6 +799,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 instance_for_user=instance_for_user,
                 fields=fields,
                 keep_app_fields=keep_app_fields,
+                actor_user_id=created_by,
             )
             return updated, False
         await self._emit(CalendarEventCreated(event=saved))
@@ -799,6 +819,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         instance_for_user: dict[str, str],
         fields: dict,
         keep_app_fields: bool = False,
+        actor_user_id: str | None = None,
     ) -> CalendarEvent:
         """Apply a create payload onto an existing fan-out sibling.
 
@@ -832,6 +853,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             instance_for_user = await self._resolve_attendee_instances(
                 prior.attendees,
             )
+        await self._require_actor_may_send(actor_user_id, instance_for_user)
         updated = replace(prior, **fields)
         await self._repo.save_event(updated)
         await self._emit(CalendarEventUpdated(event=updated))
@@ -1006,13 +1028,14 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             new_location = clean_location(location)
         if attendees is not None:
             attendee_tuple, instance_for_user = await self._validate_attendees(
-                attendees,
+                attendees, organiser=existing.created_by
             )
         else:
             attendee_tuple = existing.attendees
             instance_for_user = await self._resolve_attendee_instances(
                 existing.attendees,
             )
+        await self._require_actor_may_send(actor_user_id, instance_for_user)
         updated = replace(
             existing,
             summary=new_summary,
@@ -1173,6 +1196,22 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             if r.status in ANSWER_FOR_INVITE_STATUS
         ]
 
+    async def invite_answer_refusal(self, event_id: str, user_id: str) -> str | None:
+        """Why ``user_id`` can't answer (or withdraw an answer to) the
+        personal event ``event_id`` — the refusal's error code — or
+        ``None`` when they can. The SPA's answer buttons read it
+        (``can_answer``) instead of re-deriving the rule; it runs the
+        very check an answer runs (:meth:`_require_invitee`). An ended
+        invite is the SPA's own call (it shows "has ended")."""
+        event = await self.get_event(event_id)
+        if event.origin != "remote_invite":
+            return InviteAnswerRefusedError.code
+        try:
+            await self._require_invitee(event, user_id)
+        except CodedError as exc:
+            return exc.code
+        return None
+
     async def _require_invitee(self, invite: CalendarEvent, user_id: str) -> None:
         """Refuse an answer ``user_id`` can't give to ``invite``.
 
@@ -1183,7 +1222,11 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         Household trust — any member may read or write another's calendar
         (§23.60) — stops here. Fails closed without a user directory. An
         answer is a message to the organiser, so a guardian block between
-        the two refuses it as it refuses a DM (§CP.F2).
+        the two refuses it as it refuses a DM (§CP.F2), and a protected
+        account answers only a household the DM rule lets it message
+        (§CP.F3, owner 2026-12-01: one rule for sending — the same
+        :meth:`_may_message_household` DMs and app invites ask). That one
+        is checked last, so nobody else learns the invitee is protected.
         """
         refused = (
             not invite.rsvp_enabled
@@ -1200,8 +1243,67 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             refused = user is None or cal is None or cal.owner_username != user.username
         if refused:
             raise InviteAnswerRefusedError()
+        # A copy that names no household (the inbound handler never
+        # stores one) fails closed for a protected account: the DM rule
+        # reads an empty target as a local message.
+        household = invite.remote_instance_id
+        if (
+            not household and await self._is_protected(user_id)
+        ) or not await self._may_message_household(user_id, household or ""):
+            raise InviteAnswerNeedsGuardianError()
+
+    async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
+        """§CP.F2: a guardian blocked an organiser for a protected account —
+        that organiser's invites leave the account's calendar, as a new one
+        from them never lands
+        (:mod:`~socialhome.services.federation_inbound.personal_calendar`).
+        Nothing is sent: the blocked household is never told."""
+        if not await self._is_protected(minor_user_id):
+            return
+        await self._drop_invites_from(minor_user_id, {blocked_user_id})
+
+    async def on_account_protected(self, user_id: str) -> None:
+        """§CP.F2: blocks a guardian set while the account was unprotected
+        start counting now — their organisers' invites leave too."""
+        await self._drop_invites_from(
+            user_id, await self._guardian_block_counterparts(user_id)
+        )
+
+    async def _drop_invites_from(
+        self, minor_user_id: str, organisers: set[str] | frozenset[str]
+    ) -> None:
+        """Remove the invites ``organisers`` sent ``minor_user_id``."""
+        if self._user_repo is None or not organisers:
+            return
+        minor = await self._user_repo.get_by_user_id(minor_user_id)
+        if minor is None:
+            return
+        for organiser in sorted(organisers):
+            for invite in await self._repo.list_invites_from(
+                owner_username=minor.username, organiser_user_id=organiser
+            ):
+                await self._repo.delete_event(invite.id)
+                # Open calendars drop it now, not on the next reload.
+                await self._emit(
+                    CalendarEventDeleted(event_id=invite.id, summary=invite.summary)
+                )
 
     # ── Federation helpers ──────────────────────────────────────────────
+
+    async def _require_actor_may_send(
+        self, actor_user_id: str | None, instance_for_user: dict[str, str]
+    ) -> None:
+        """Household trust lets a member edit another member's event, but
+        the change then goes to its attendees: the editor is sending too,
+        so a protected editor may change it only while the one sending rule
+        (:meth:`_may_exchange`) lets them reach every attendee it goes to
+        (Fable review N1). Refused with 403 ``INVITE_NEEDS_GUARDIAN``
+        before anything is stored."""
+        if not actor_user_id:
+            return
+        for uid, home in instance_for_user.items():
+            if not await self._may_exchange(actor_user_id, uid, home):
+                raise InviteNeedsGuardianError()
 
     async def _resolve_attendee_instances(
         self,
@@ -1247,8 +1349,24 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         # the same peer share a single delivery.
         targets: dict[str, list[str]] = {}
         for uid, inst_id in instance_for_user.items():
+            # An event stored before its organiser was protected (or a
+            # block was set) keeps its attendees, but a change reaches only
+            # those the one sending rule still allows; a deletion only
+            # removes, so it goes to everyone.
+            if (
+                event_type is not FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+                and not await self._may_exchange(event.created_by, uid, inst_id)
+            ):
+                continue
             targets.setdefault(inst_id, []).append(uid)
-        payload_base = _personal_event_payload(event, calendar)
+        # A deletion only removes: it carries the id, never the content
+        # (the receiver reads nothing else), so it may go to every
+        # attendee without the content reaching anyone the rule refuses.
+        payload_base = (
+            {"event_id": event.id}
+            if event_type is FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+            else _personal_event_payload(event, calendar)
+        )
         for inst_id, uids in targets.items():
             payload = dict(payload_base)
             payload["attendee_user_ids"] = sorted(uids)

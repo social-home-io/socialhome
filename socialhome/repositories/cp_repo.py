@@ -184,7 +184,8 @@ class AbstractCpRepo(Protocol):
     async def get_user_protection(self, user_id: str) -> dict | None: ...
     async def list_protection_status(self) -> list[dict]: ...
 
-    # DM gate (§CP.F3)
+    # DM gate (§CP.F3): ``{status, source, relay_via}`` — ``relay_via`` is
+    # the introducer of a §11 trust-relay pair (``None`` for a QR pair).
     async def get_remote_instance_status(
         self,
         instance_id: str,
@@ -547,7 +548,7 @@ class SqliteCpRepo:
         instance_id: str,
     ) -> dict | None:
         row = await self._db.fetchone(
-            "SELECT status, source FROM remote_instances WHERE id=?",
+            "SELECT status, source, relay_via FROM remote_instances WHERE id=?",
             (instance_id,),
         )
         if row is None:
@@ -555,6 +556,9 @@ class SqliteCpRepo:
         return {
             "status": row["status"],
             "source": row["source"] or "manual",
+            # Set on a ``manual`` row the §11 trust relay introduced: the
+            # introducer's instance id.
+            "relay_via": row["relay_via"],
         }
 
     # ── admin check ────────────────────────────────────────────────────

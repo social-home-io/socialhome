@@ -14,9 +14,15 @@
  *
  * Names of invitees come from the paired-household people list
  * (``/api/calendars/invitees``), the same one the invite was picked from.
+ *
+ * Whether the invitee may answer comes from the server (``can_answer`` /
+ * ``answer_refused`` on ``…/rsvps``), never re-derived here: a protected
+ * account answers only a household it may message (the DM rule), so on
+ * any other invite the buttons stay visible but off, with the reason.
  */
 import { useEffect, useState } from 'preact/hooks'
 import { api } from '@/api'
+import { apiErrorMessage } from '@/apiErrors'
 import { Button } from '@/components/Button'
 import { showToast } from '@/components/Toast'
 import { t } from '@/i18n/i18n'
@@ -49,7 +55,10 @@ export function InviteAnswers({ event, mode, ended }: Props) {
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [busy, setBusy] = useState<Answer | 'withdraw' | null>(null)
+  // Why the viewer can't answer (the server's refusal code), or ``null``.
+  const [refused, setRefused] = useState<string | null>(null)
   const headingId = `sh-invite-answers-${id}`
+  const reasonId = `sh-invite-answers-reason-${id}`
 
   useEffect(() => {
     let live = true
@@ -57,12 +66,19 @@ export function InviteAnswers({ event, mode, ended }: Props) {
     // previous event's answers while this one loads.
     setAnswers(undefined)
     setFailed(false)
+    setRefused(null)
     if (mode === 'review') void loadCalendarInvitees()
     api.get(`/api/calendars/events/${encodeURIComponent(id)}/rsvps`)
       .then((body) => {
         if (!live) return
-        const rows = (body as { rsvps?: Array<{ user_id: string; status: Answer }> })?.rsvps ?? []
+        const read = body as {
+          rsvps?: Array<{ user_id: string; status: Answer }>
+          can_answer?: boolean
+          answer_refused?: string | null
+        } | null
+        const rows = read?.rsvps ?? []
         setAnswers(Object.fromEntries(rows.map(r => [r.user_id, r.status])))
+        setRefused(read?.can_answer === false ? (read.answer_refused ?? 'INVITE_ANSWER_REFUSED') : null)
       })
       .catch(() => { if (live) setFailed(true) })
     return () => { live = false }
@@ -139,18 +155,27 @@ export function InviteAnswers({ event, mode, ended }: Props) {
       setBusy(null)
     }
   }
+  // The same words the refused answer would show (one code → text map).
+  const reason = refused !== null
+    ? apiErrorMessage(403, `/api/calendars/events/${id}/rsvp`, { code: refused })
+    : null
   return (
     <>
       {loadFailed}
-      <div class="sh-event-rsvp" role="group" aria-label={t('event.rsvp.aria')}>
+      <div
+        class="sh-event-rsvp"
+        role="group"
+        aria-label={t('event.rsvp.aria')}
+        aria-describedby={reason && !ended ? reasonId : undefined}
+      >
         {ANSWERS.map(({ status, emoji }) => (
           <Button
             key={status}
             variant={mine === status ? 'primary' : 'secondary'}
             aria-pressed={mine === status}
             loading={busy === status}
-            disabled={ended || answers === undefined || busy !== null}
-            title={ended ? t('event.has_ended_tooltip') : undefined}
+            disabled={ended || reason !== null || answers === undefined || busy !== null}
+            title={ended ? t('event.has_ended_tooltip') : (reason ?? undefined)}
             onClick={() => void answer(status)}
           >
             <span aria-hidden="true">{emoji}</span> {t(`event.rsvp.${status}`)}
@@ -160,13 +185,16 @@ export function InviteAnswers({ event, mode, ended }: Props) {
           <Button
             variant="ghost"
             loading={busy === 'withdraw'}
-            disabled={busy !== null}
+            disabled={busy !== null || reason !== null}
             onClick={() => void withdraw()}
           >
             {t('event.rsvp.withdraw')}
           </Button>
         )}
       </div>
+      {reason && !ended && (
+        <p id={reasonId} class="sh-invite-answers__reason">{reason}</p>
+      )}
     </>
   )
 }

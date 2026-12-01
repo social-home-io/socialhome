@@ -252,6 +252,15 @@ class AbstractCalendarRepo(Protocol):
         self,
         source_event_id: str,
     ) -> list[CalendarEvent]: ...
+    # Another household's invites on ``owner_username``'s calendars that
+    # ``organiser_user_id`` organised — a guardian block on that organiser
+    # takes them off a protected account's calendar (§CP.F2).
+    async def list_invites_from(
+        self,
+        *,
+        owner_username: str,
+        organiser_user_id: str,
+    ) -> list[CalendarEvent]: ...
     # Resolve the full sibling set of a household fan-out by its
     # client-minted ``client_event_uuid`` — the server is the authority
     # on which rows belong to a shared event.
@@ -578,6 +587,24 @@ class SqliteCalendarRepo:
         rows = await self._db.fetchall(
             "SELECT * FROM calendar_events WHERE mirrored_from=?",
             (source_event_id,),
+        )
+        return [e for e in (_row_to_event(d) for d in rows_to_dicts(rows)) if e]
+
+    async def list_invites_from(
+        self,
+        *,
+        owner_username: str,
+        organiser_user_id: str,
+    ) -> list[CalendarEvent]:
+        """Inbound invites (``origin='remote_invite'``) on
+        ``owner_username``'s calendars whose organiser is
+        ``organiser_user_id``."""
+        rows = await self._db.fetchall(
+            "SELECT e.* FROM calendar_events e"
+            " JOIN calendars c ON c.id = e.calendar_id"
+            " WHERE c.owner_username=? AND e.origin='remote_invite'"
+            " AND e.created_by=?",
+            (owner_username, organiser_user_id),
         )
         return [e for e in (_row_to_event(d) for d in rows_to_dicts(rows)) if e]
 

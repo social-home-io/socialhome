@@ -3654,6 +3654,8 @@
   "error.group_member.too_old": "{name}'s household needs a Social Home update before they can join group chats.",
   "error.rsvp_past": "This event has already ended, so you can't reply to it anymore.",
   "error.invite_answer_refused": "Only the person invited can answer this invite.",
+  "error.invite_answer_needs_guardian": "Ask a grown-up to pair your household with this one directly.",
+  "error.invite_needs_guardian": "Ask a grown-up before you send this to these people.",
   "error.poll_closed": "This poll is closed, so votes can't change anymore.",
   "error.moment_rate_limit": "You can post one moment every 15 minutes. Try again a bit later — replies and reactions don't count.",
   "error.bid_too_low": "Your bid is too low. Bid at least {amount}.",

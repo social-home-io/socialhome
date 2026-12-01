@@ -200,6 +200,56 @@ remote user's home instance already prove it
 (`PersonalCalendarInboundHandlers._authorised_rsvp_event`;
 `tests/protocol/test_personal_calendar_rsvp_scope.py`).
 
+### A protected account's invites follow the DM rule
+
+One rule decides whether a protected account (§CP) may send to a
+household: the DM rule (§CP.F3 — only a household its own household
+paired with directly, never one the §11 trust relay introduced, which
+the pair row marks with `relay_via`). An invite answer is a message to
+the organiser's household, so it asks the same helper
+(`ProtectionGateMixin._may_message_household`, with the guardian block
+in `_may_exchange`) rather than a rule of its own (owner decision
+2026-12-01):
+
+- **Answering.** A protected invitee answers, or withdraws an answer to,
+  an invite only from a household it may message; otherwise
+  `403 INVITE_ANSWER_NEEDS_GUARDIAN` and nothing is stored or sent. A
+  guardian block (§CP.F2) between invitee and organiser refuses it too
+  (`INVITE_ANSWER_REFUSED`). `GET …/rsvps` says the same up front
+  (`can_answer`, `answer_refused`), so the app shows the buttons off with
+  the reason.
+- **Inviting.** The invite is itself a send: a protected organiser
+  invites nobody of a household it may not message, nor someone a
+  guardian blocked (`403 INVITE_NEEDS_GUARDIAN`). Whoever edits an
+  event sends the change too, so a protected member may edit an event
+  (their own or, by household trust, another member's) only while the
+  rule lets them reach every attendee the change goes to — so the
+  organiser's own edit of an event stored before she was protected is
+  refused until she drops the attendees the rule refuses, while another
+  (unprotected) member's edit reaches only the attendees still allowed.
+  A deletion goes to everyone, and carries the event id only, never its
+  content.
+- **Receiving an invite.** An invite does not land on a protected
+  account's calendar when it comes from a household the account may not
+  message, or from an organiser a guardian blocked. A copy held from
+  before (the account was protected later) stays, unanswerable, until
+  its organiser changes it: a change the rule refuses removes the copy,
+  so no new content from that household ever lands; a deletion still
+  removes it. A guardian block takes that organiser's held invites off
+  the account's calendar at once, and so does turning protection on for
+  blocks set earlier (`CalendarService.on_guardian_block` /
+  `on_account_protected`, the general §CP hooks).
+- **The organiser's side.** An answer is not stored when the organiser
+  is a protected account that may not message the answering household,
+  or a guardian block separates organiser and answerer. A withdrawal only
+  removes, so it is still applied.
+
+Every refusal is silent on the wire: nothing goes back, so another
+household never learns who is protected. Space events are not under
+this rule: a protected account sits in a space only through a path its
+guardian controls, so its space RSVPs are unchanged
+(`tests/protocol/test_protected_invite_answers.py`).
+
 ## Feed surface (Phase B) — opt-in (§23.15)
 
 A calendar event can mirror to the space feed as a `PostType.EVENT` post

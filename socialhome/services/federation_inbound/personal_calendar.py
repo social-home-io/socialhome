@@ -22,11 +22,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ...domain.calendar import CalendarEvent, CalendarRSVP
+from ...domain.events import CalendarEventDeleted
 from ...domain.federation import FederationEventType
 from ...infrastructure.event_bus import EventBus
 from ...utils.datetime import parse_iso8601_optional
 from ...utils.timezones import coerce_tz
 from ..inbound_media_store import verbatim_local_media_ref
+from ..protection_gate import ProtectionGateMixin
 
 if TYPE_CHECKING:
     from ...domain.federation import FederationEvent
@@ -37,10 +39,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class PersonalCalendarInboundHandlers:
+class PersonalCalendarInboundHandlers(ProtectionGateMixin):
     """Register PERSONAL_CALENDAR_* inbound handlers on the federation registry."""
 
-    __slots__ = ("_bus", "_calendar_repo", "_user_repo")
+    __slots__ = ("_bus", "_calendar_repo", "_child_protection", "_user_repo")
 
     def __init__(
         self,
@@ -52,6 +54,7 @@ class PersonalCalendarInboundHandlers:
         self._bus = bus
         self._calendar_repo = calendar_repo
         self._user_repo = user_repo
+        self._child_protection = None
 
     def attach_to(self, federation_service: FederationService) -> None:
         registry = federation_service._event_registry
@@ -217,6 +220,32 @@ class PersonalCalendarInboundHandlers:
                         f"row={row_id} recipient={recipient_user_id}",
                     )
                     continue
+            # Owner 2026-12-01: an invite lands only where the recipient
+            # could answer it — the DM rule for a protected account, and no
+            # guardian block (``ProtectionGateMixin._may_exchange``, the
+            # helper the answer and the organiser's own send ask too). A
+            # copy held from before (the account was protected later)
+            # stays until its organiser changes it: a change the rule
+            # refuses removes it, so no new content from that household
+            # ever lands. Nothing is sent back — another household never
+            # learns who is protected.
+            if not await self._may_exchange(
+                recipient_user_id, organizer_user_id, event.from_instance
+            ):
+                if existing is not None:
+                    await self._calendar_repo.delete_event(existing.id)
+                    await self._bus.publish(
+                        CalendarEventDeleted(
+                            event_id=existing.id, summary=existing.summary
+                        )
+                    )
+                self._refuse(
+                    event,
+                    "the recipient may not exchange with the organiser",
+                    remote_event_id,
+                    f"recipient={recipient_user_id}",
+                )
+                continue
             cal_id = (
                 existing.calendar_id
                 if existing is not None
@@ -392,6 +421,22 @@ class PersonalCalendarInboundHandlers:
         # echoes the original event id back).
         existing = await self._authorised_rsvp_event(event, local_event_id, user_id)
         if existing is None:
+            return
+        # The organiser's side asks the same rule: no answer is stored from
+        # a household a protected organiser may not message, or from
+        # someone a guardian blocked for them. A withdrawal only removes,
+        # so it still clears (``_on_rsvp_deleted``).
+        if not await self._may_exchange(
+            existing.created_by, user_id, event.from_instance
+        ):
+            log.warning(
+                "%s from %s: the organiser may not exchange with the answerer"
+                " (event=%s user=%s) — refusing",
+                event.event_type,
+                event.from_instance,
+                local_event_id,
+                user_id,
+            )
             return
         if not occurrence_at:
             occurrence_at = existing.start.isoformat()

@@ -919,7 +919,14 @@ class ChildProtectionService:
 
         Local DMs (``target_instance_id is None``) are always allowed.
         Cross-instance DMs require the target's instance to be a
-        directly-paired peer — no relay hops permitted.
+        directly-paired peer — no relay hops permitted, and no household
+        another household introduced (the §11 trust relay stores those as
+        ``source='manual'`` with ``relay_via`` naming the introducer; a
+        later QR pairing of the two clears it).
+
+        The one rule for whether a protected account may send to a
+        household: DMs, app invites and personal-calendar invite answers
+        all ask it (through ``ProtectionGateMixin._may_message_household``).
         """
         protection = await self._repo.get_user_protection(sender_user_id)
         if protection is None or not protection["child_protection_enabled"]:
@@ -931,7 +938,11 @@ class ChildProtectionService:
         info = await self._repo.get_remote_instance_status(target_instance_id)
         if info is None:
             return False
-        return info["status"] == "confirmed" and info["source"] == "manual"
+        return (
+            info["status"] == "confirmed"
+            and info["source"] == "manual"
+            and not info.get("relay_via")
+        )
 
     # ─── Internals ────────────────────────────────────────────────────────
 

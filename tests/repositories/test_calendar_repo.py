@@ -57,6 +57,49 @@ async def env(tmp_dir):
 # ── Personal calendars ──────────────────────────────────────────────────────
 
 
+async def test_list_invites_from_names_one_organisers_invites_on_ones_calendars(env):
+    """Only inbound invites, only that organiser's, only on that person's
+    calendars — what a guardian block takes off a protected calendar."""
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("bea", "uid-bea", "Bea"),
+    )
+    for cal_id, owner in (("c-a1", "alice"), ("c-a2", "alice"), ("c-b", "bea")):
+        await env.cal_repo.save_calendar(
+            Calendar(id=cal_id, name=cal_id, color="#fff", owner_username=owner)
+        )
+    start = datetime(2099, 1, 1, 10, tzinfo=UTC)
+    base = CalendarEvent(
+        id="x",
+        calendar_id="c-a1",
+        summary="Tea",
+        start=start,
+        end=start + timedelta(hours=1),
+        created_by="u-rex",
+        origin="remote_invite",
+        remote_event_id="r1",
+        remote_instance_id="peer-x",
+    )
+    for event in (
+        replace(base, id="ri-1"),
+        replace(base, id="ri-2", calendar_id="c-a2", remote_event_id="r2"),
+        replace(base, id="ri-other", created_by="u-cat", remote_event_id="r3"),
+        replace(base, id="ri-bea", calendar_id="c-b", remote_event_id="r4"),
+        replace(base, id="own", origin="local", remote_event_id=None),
+    ):
+        await env.cal_repo.save_event(event)
+    found = await env.cal_repo.list_invites_from(
+        owner_username="alice", organiser_user_id="u-rex"
+    )
+    assert sorted(e.id for e in found) == ["ri-1", "ri-2"]
+    assert (
+        await env.cal_repo.list_invites_from(
+            owner_username="alice", organiser_user_id="u-nobody"
+        )
+        == []
+    )
+
+
 async def test_save_and_get_calendar(env):
     """save_calendar persists a calendar; get_calendar retrieves it."""
     cal = Calendar(id="cal-1", name="Personal", color="#fff", owner_username="alice")

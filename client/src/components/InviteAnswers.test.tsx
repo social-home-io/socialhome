@@ -124,3 +124,43 @@ describe('InviteAnswers — a failed load', () => {
     })
   })
 })
+
+describe('InviteAnswers — a protected account (the DM rule)', () => {
+  beforeEach(() => {
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.post).mockReset()
+    vi.mocked(api.delete).mockReset()
+  })
+
+  it('keeps the buttons visible but off, with the reason the server gave', async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      rsvps: [{ user_id: 'u1', status: 'going' }],
+      can_answer: false,
+      answer_refused: 'INVITE_ANSWER_NEEDS_GUARDIAN',
+    })
+    const u = render(<InviteAnswers event={event} mode="answer" ended={false} />)
+    const reason = await u.findByText(
+      'Ask a grown-up to pair your household with this one directly.',
+    )
+    for (const name of [/Going/, /Maybe/, /Can't make it/]) {
+      const button = u.getByRole('button', { name }) as HTMLButtonElement
+      expect(button.disabled).toBe(true)
+      expect(button.title).toBe(reason.textContent)
+    }
+    // Her earlier answer still shows; withdrawing it is a send too.
+    expect(u.getByRole('button', { name: /Going/ }).getAttribute('aria-pressed')).toBe('true')
+    expect((u.getByRole('button', { name: 'Withdraw answer' }) as HTMLButtonElement).disabled)
+      .toBe(true)
+    expect(u.getByRole('group').getAttribute('aria-describedby')).toBe(reason.id)
+  })
+
+  it('answers as usual where the server says she may', async () => {
+    vi.mocked(api.get).mockResolvedValue({ rsvps: [], can_answer: true, answer_refused: null })
+    const u = render(<InviteAnswers event={event} mode="answer" ended={false} />)
+    await waitFor(() => {
+      expect((u.getByRole('button', { name: /Going/ }) as HTMLButtonElement).disabled).toBe(false)
+    })
+    expect(u.queryByText(/grown-up/)).toBeNull()
+    expect(u.getByRole('group').getAttribute('aria-describedby')).toBeNull()
+  })
+})

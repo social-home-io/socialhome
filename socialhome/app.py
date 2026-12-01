@@ -2045,11 +2045,17 @@ def _wire_federation_stack(
         pending_parents=pending_parent_buffer,
     )
     content_inbound.attach_to(federation_service)
-    PersonalCalendarInboundHandlers(
+    personal_calendar_handlers = PersonalCalendarInboundHandlers(
         bus=bus,
         calendar_repo=calendar_repo,
         user_repo=user_repo,
-    ).attach_to(federation_service)
+    )
+    # §CP.F2 / §CP.F3: an invite or answer passes only where a protected
+    # account may message (the DM rule) and no guardian block stands.
+    personal_calendar_handlers.attach_child_protection(
+        app[K.child_protection_service_key]
+    )
+    personal_calendar_handlers.attach_to(federation_service)
 
     # §25.6 Direct Space Sync — content transfer over DataChannel. What
     # streams is the space's retention window (everything when it keeps

@@ -30,7 +30,9 @@ __all__ = [
     "ImageTooLargeError",
     "ImageUnreadableError",
     "InvalidMediaRefError",
+    "InviteAnswerNeedsGuardianError",
     "InviteAnswerRefusedError",
+    "InviteNeedsGuardianError",
     "NotFoundError",
     "PayloadTooLargeError",
     "SpaceNotPublishableError",
@@ -203,6 +205,28 @@ class InviteAnswerRefusedError(CodedError, PermissionError):
     status = 403
     code = "INVITE_ANSWER_REFUSED"
     detail = "Only the person invited can answer this invite."
+
+
+class InviteAnswerNeedsGuardianError(CodedError, PermissionError):
+    """A protected account's answer to a personal-calendar invite from a
+    household it may not message (§CP.F3, the DM rule: only households its
+    own household paired with directly). The answer is a message to the
+    organiser, so the one rule for sending decides it."""
+
+    status = 403
+    code = "INVITE_ANSWER_NEEDS_GUARDIAN"
+    detail = "Ask a grown-up to pair your household with this one directly."
+
+
+class InviteNeedsGuardianError(CodedError, PermissionError):
+    """A protected account inviting someone to a personal-calendar event,
+    or editing one so the change would go to them, whom the one sending rule
+    keeps it from: a household it may not message (§CP.F3) or a person a
+    guardian blocked (§CP.F2)."""
+
+    status = 403
+    code = "INVITE_NEEDS_GUARDIAN"
+    detail = "Ask a grown-up before you send this to these people."
 
 
 class DownloadTooLargeError(CodedError):

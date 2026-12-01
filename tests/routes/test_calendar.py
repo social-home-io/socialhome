@@ -1751,6 +1751,97 @@ async def test_a_household_member_cannot_answer_anothers_invite(client):
     assert await _stored_answers(client, eid) == []
 
 
+async def _protect(client, user_id: str) -> None:
+    await client._db.enqueue(
+        "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=10"
+        " WHERE user_id=?",
+        (user_id,),
+    )
+
+
+async def _pair(client, instance_id: str, *, relay_via: str | None) -> None:
+    """A confirmed pair: by QR (``relay_via`` None) or introduced by the
+    §11 trust relay (``relay_via`` the introducer)."""
+    await client._db.enqueue(
+        "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+        " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+        " local_inbox_id, status, source, relay_via)"
+        " VALUES(?, 'Org', ?, 'k1', 'k2', 'https://org/wh', 'wh-org',"
+        " 'confirmed', 'manual', ?)",
+        (instance_id, "00" * 32, relay_via),
+    )
+
+
+async def _answer_flags(client, eid: str) -> tuple[bool, str | None]:
+    r = await client.get(
+        f"/api/calendars/events/{eid}/rsvps", headers=_auth(client._tok)
+    )
+    assert r.status == 200
+    body = await r.json()
+    return body["can_answer"], body["answer_refused"]
+
+
+async def test_a_protected_invitee_cannot_answer_a_household_she_may_not_message(
+    client,
+):
+    """Owner 2026-12-01: the DM rule decides — a household introduced by
+    the trust relay is not one a protected account may message, so its
+    invite can't be answered or withdrawn (403
+    ``INVITE_ANSWER_NEEDS_GUARDIAN``) and the read says so for the SPA's
+    disabled buttons (``can_answer: false`` with the reason)."""
+    cal = await _seed_member_calendar(client, username="admin", cal_id="cal-adm")
+    eid = await _seed_invite_copy(
+        client, cal_id=cal, attendees=[client._uid], row_id="ri-adm"
+    )
+    await _pair(client, "peer-x", relay_via="peer-introducer")
+    assert await _answer_flags(client, eid) == (True, None)
+    await _protect(client, client._uid)
+
+    r = await client.post(
+        f"/api/calendars/events/{eid}/rsvp",
+        json={"status": "going"},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 403
+    assert (await r.json())["error"]["code"] == "INVITE_ANSWER_NEEDS_GUARDIAN"
+    r = await client.delete(
+        f"/api/calendars/events/{eid}/rsvp", headers=_auth(client._tok)
+    )
+    assert r.status == 403
+    assert await _stored_answers(client, eid) == []
+    assert await _answer_flags(client, eid) == (
+        False,
+        "INVITE_ANSWER_NEEDS_GUARDIAN",
+    )
+
+
+async def test_a_protected_invitee_answers_a_directly_paired_household(client):
+    cal = await _seed_member_calendar(client, username="admin", cal_id="cal-adm")
+    eid = await _seed_invite_copy(
+        client, cal_id=cal, attendees=[client._uid], row_id="ri-adm"
+    )
+    await _pair(client, "peer-x", relay_via=None)
+    await _protect(client, client._uid)
+    assert await _answer_flags(client, eid) == (True, None)
+    r = await client.post(
+        f"/api/calendars/events/{eid}/rsvp",
+        json={"status": "going"},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 200, await r.text()
+    assert await _stored_answers(client, eid) == [(client._uid, "accepted")]
+
+
+async def test_answer_flags_on_someone_elses_invite_and_an_own_event(client):
+    """Only the invitee answers: another member's copy, and an event of
+    this household, read ``can_answer: false`` with the plain refusal."""
+    cal = await _seed_member_calendar(client, username="nolan", cal_id="cal-nol")
+    eid = await _seed_invite_copy(
+        client, cal_id=cal, attendees=["uid-nolan"], row_id="ri-nol"
+    )
+    assert await _answer_flags(client, eid) == (False, "INVITE_ANSWER_REFUSED")
+
+
 async def test_the_organiser_reads_who_answered_what(client):
     """On the organiser's household the event holds every invitee's
     answer (from ``PERSONAL_CALENDAR_RSVP_*``); the read gives each in

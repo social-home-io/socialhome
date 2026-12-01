@@ -3618,6 +3618,8 @@
   "error.group_member.too_old": "Le foyer de {name} doit mettre à jour Social Home avant de pouvoir rejoindre des discussions de groupe.",
   "error.rsvp_past": "Cet événement est déjà terminé : vous ne pouvez plus y répondre.",
   "error.invite_answer_refused": "Seule la personne invitée peut répondre à cette invitation.",
+  "error.invite_answer_needs_guardian": "Demandez à un adulte de jumeler directement votre foyer avec celui-ci.",
+  "error.invite_needs_guardian": "Demandez à un adulte avant d’envoyer ceci à ces personnes.",
   "error.poll_closed": "Ce sondage est clos : les votes ne peuvent plus changer.",
   "error.moment_rate_limit": "Vous pouvez publier un moment toutes les 15 minutes. Réessayez un peu plus tard — les réponses et réactions ne comptent pas.",
   "error.bid_too_low": "Votre enchère est trop basse. Proposez au moins {amount}.",
