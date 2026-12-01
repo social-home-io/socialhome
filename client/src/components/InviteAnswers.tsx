@@ -85,6 +85,8 @@ export function InviteAnswers({ event, mode, ended }: Props) {
           } | null
           const rows = reply?.rsvps ?? []
           loaded = true
+          // A frame's re-read can land after a failed first load.
+          setFailed(false)
           setAnswers(Object.fromEntries(rows.map(r => [r.user_id, r.status])))
           setRefused(reply?.can_answer === false ? (reply.answer_refused ?? 'INVITE_ANSWER_REFUSED') : null)
         })

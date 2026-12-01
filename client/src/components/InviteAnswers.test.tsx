@@ -186,6 +186,20 @@ describe("InviteAnswers — the organiser's open view stays live", () => {
     expect(u.queryByText("Couldn't load the answers.")).toBeNull()
   })
 
+  it('a frame after a failed first load shows the list, not the error', async () => {
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      if (url.endsWith('/rsvps')) throw new Error('Offline')
+      return { instances: [] }
+    })
+    const u = render(<InviteAnswers event={own} mode="review" ended={false} />)
+    await waitFor(() => expect(u.getByText("Couldn't load the answers.")).toBeTruthy())
+    vi.mocked(api.get).mockImplementation(async (url: string) =>
+      url.endsWith('/rsvps') ? { rsvps: [{ user_id: 'u-bob', status: 'going' }] } : { instances: [] })
+    deliver('calendar.rsvp_updated', { event_id: 'ev/own 1', calendar_id: 'cal-1' })
+    await waitFor(() => expect(u.getByText('Going')).toBeTruthy())
+    expect(u.queryByText("Couldn't load the answers.")).toBeNull()
+  })
+
   it('stops listening once closed', async () => {
     vi.mocked(api.get).mockImplementation(async (url: string) =>
       url.endsWith('/rsvps') ? { rsvps: [] } : { instances: [] })
