@@ -3420,7 +3420,7 @@ def _late_move(to_album, item_id="gi-late"):
 
 
 async def test_a_move_of_a_held_item_lands_when_the_new_album_comes_first(bus, repos):
-    """F5: the photo waits for album A, the edit moves it to album B. B
+    """F7: the photo waits for album A, the edit moves it to album B. B
     lands first — the edit waits for the photo, not for B, so it is not
     replayed (and lost) before the photo exists."""
     h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
@@ -3493,6 +3493,22 @@ async def test_an_edit_or_delete_of_a_deleted_item_is_not_held(bus, repos):
         _event(
             FederationEventType.SPACE_GALLERY_ITEM_DELETED,
             {"id": "gi-late", "album_id": "alb-late"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 0
+
+
+async def test_an_edit_or_delete_naming_an_album_deleted_here_is_not_held(bus, repos):
+    """Its create can never land (the album is gone here), so nothing waits
+    for the item: refused as before, no slot taken."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    gallery.tombstoned_albums["alb-gone"] = ("sp-1", "u-remote")
+    await h._on_gallery_item_updated(_late_move("alb-gone"))
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-gone"},
             space_id="sp-1",
         )
     )

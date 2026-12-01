@@ -152,6 +152,7 @@ from .gfs_relay_transport import (
     relay_envelope_fits,
 )
 from .host_equivalence import acting_hosts, serves_as_host
+from .host_hop import hop_may_carry
 from .inbound_retry import InboundRetry
 from .inbound_turn import yield_inbound_turn
 from .inbound_validator import (
@@ -460,12 +461,6 @@ _FILE_TRAFFIC: frozenset[FederationEventType] = frozenset(
         FederationEventType.SPACE_MEDIA_BLOB,
         FederationEventType.SPACE_MEDIA_WANTED,
     }
-)
-
-
-#: The legs of a mesh route (a relay's forward, a nack walking back).
-_ROUTED_LEG_TYPES: frozenset[FederationEventType] = frozenset(
-    {FederationEventType.SPACE_ROUTED, FederationEventType.SPACE_ROUTE_STALE}
 )
 
 
@@ -3573,9 +3568,9 @@ class FederationService:
             or entry.payload_id is None
             or instance.source is not InstanceSource.SPACE_SESSION
             or instance.relay_via
-            # A relayed leg is a route already: the host refuses it as a
-            # hop's inner event, and the row would count as delivered.
-            or entry.event_type in _ROUTED_LEG_TYPES
+            # A row the host would refuse as a hop's inner event (a relayed
+            # route leg, say) must not count as delivered through it.
+            or not hop_may_carry(entry.event_type)
         ):
             return None
         stored, payload_json = await self._outbox_payload_json(entry.payload_id)

@@ -188,13 +188,16 @@ overall, 10 min; nothing is stored or fetched while it waits), then
 replayed through the §24.11 gates and the handler once the album lands
 (live, or created by a §25.6 stream). An
 album held here for another space, or deleted here, is a refusal, never a
-wait. An edit or a delete of an item not held here (and not deleted here)
-waits for **that item** (kind `gallery_item`, released when the item's
-create lands — a replayed create releases it right after), not for the
-album it names: a move names only its new album, and the album's share of
-the buffer may be full. A move into an album not held here yet waits for
-that album the same way. A §25.6 catch-up carries the item's current
-state, so a wait it outlives heals there. Until v_33 albums reached another household only in the §25.6
+wait. An edit or a delete of an item not held here (and not deleted here,
+nor naming an album deleted here) waits for **that item** (kind
+`gallery_item`, released when the item's create lands live — a replayed
+create releases it right after), not for the album it names: a move names
+only its new album, and the album's share of the buffer may be full. A
+move into an album not held here yet waits for that album the same way. An
+item the §25.6 stream creates releases nothing: the catch-up already
+carries its current state, so a wait it outlives heals there.
+
+Until v_33 albums reached another household only in the §25.6
 initial sync: an album created after the other households joined existed
 on its creator's household alone, and every item uploaded into it was
 refused everywhere else (the picture bytes arrived over the media outbox,

@@ -2579,8 +2579,12 @@ class SpaceContentInboundHandlers:
         and the edit / delete replays right after it). Keyed on the item,
         not the album the payload names: a move names only its new album,
         and the album's share of the buffer may be full. Without this a
-        photo deleted while its create waited came back."""
+        photo deleted while its create waited came back. Not when the album
+        it names was deleted here: its create can never land."""
         assert self._gallery_repo is not None
+        album_id = str(event.payload.get("album_id") or "")
+        if album_id and await self._album_deleted_here(space_id, album_id):
+            return False
         return not await self._gallery_repo.is_item_deleted(
             item_id, space_id=space_id
         ) and self._hold_for(

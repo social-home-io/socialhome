@@ -327,7 +327,7 @@ async def test_an_album_landing_replays_the_items_that_waited_for_it() -> None:
 
 async def test_a_gallery_item_landing_replays_its_held_edits_and_deletes() -> None:
     """An edit or a delete of a photo not held here waits for the photo
-    itself (F5); a household upload (no space) or another space's
+    itself (F7); a household upload (no space) or another space's
     releases nothing."""
     bus = EventBus()
     buf = PendingParentBuffer()
