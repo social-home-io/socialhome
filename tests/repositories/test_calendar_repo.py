@@ -2212,3 +2212,49 @@ async def test_a_newer_buffered_withdrawal_still_clears_a_stored_answer(env):
     )
     await env.space_cal_repo.flush_pending_rsvps("key-f", space_id="key-s")
     assert await env.space_cal_repo.list_rsvps("key-f") == []
+
+
+async def test_the_flush_stamp_guard_edges(env):
+    """Equal stamps let the buffered answer apply; a stored stamp past the
+    clock-skew limit counts as none, so the buffered answer applies; and a
+    live withdrawal also clears a row buffered under its raw spelling before
+    keys were instants."""
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await _weekly(env, "key-g", start)
+    dates = [(start + timedelta(weeks=i)).isoformat() for i in range(2)]
+    far_future = (datetime.now(UTC) + timedelta(days=30)).isoformat()
+    for occ, stamp in zip(dates, ("2026-11-10T12:00:00+00:00", far_future)):
+        assert await env.space_cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id="key-g",
+                user_id="uid-bob",
+                status=RSVPStatus.GOING,
+                updated_at=stamp,
+                occurrence_at=occ,
+            ),
+            space_id="key-s",
+        )
+    await _buffer(
+        env, dates[0], RSVPStatus.MAYBE, "2026-11-10 12:00:00", event_id="key-g"
+    )
+    await _buffer(
+        env, dates[1], RSVPStatus.DECLINED, "2026-11-01T00:00:00Z", event_id="key-g"
+    )
+    await env.space_cal_repo.flush_pending_rsvps("key-g", space_id="key-s")
+    rows = await env.space_cal_repo.list_rsvps("key-g")
+    assert [(r.occurrence_at, r.status) for r in rows] == [
+        (dates[0], RSVPStatus.MAYBE),
+        (dates[1], RSVPStatus.DECLINED),
+    ]
+
+    # A row buffered before keys were instants, under its raw spelling.
+    raw = "2099-07-08T20:00:00+02:00"
+    await env.db.enqueue(
+        "INSERT INTO pending_federated_rsvps(event_id, user_id, occurrence_at,"
+        " status, updated_at, space_id) VALUES(?,?,?,?,?,?)",
+        ("key-h", "uid-bob", raw, RSVPStatus.GOING, "", "key-s"),
+    )
+    await env.space_cal_repo.drop_pending_rsvp(
+        event_id="key-h", user_id="uid-bob", occurrence_at=raw, space_id="key-s"
+    )
+    assert await _buffered(env, "key-h") == []
