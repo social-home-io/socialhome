@@ -16,11 +16,9 @@ import { CalendarImport, openCalendarImport } from '@/components/CalendarImport'
 import { CalendarGrid } from '@/components/CalendarGrid'
 import { CalendarUpcoming } from '@/components/CalendarUpcoming'
 import type { RowDecor } from '@/components/CalendarEventRow'
-import { EventOverflowMenu } from '@/components/EventOverflowMenu'
 import { LocationLink } from '@/components/LocationLink'
 import { SegmentedSwitch } from '@/components/SegmentedSwitch'
 import { InviteAnswers } from '@/components/InviteAnswers'
-import { ReminderPicker } from '@/components/ReminderPicker'
 import { showToast } from '@/components/Toast'
 import { currentUser } from '@/store/auth'
 import { householdUsers, loadHouseholdUsers } from '@/store/householdUsers'
@@ -508,8 +506,11 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
     }
   }
 
-  /** What an opened row shows: where, the note, the times, RSVP,
-   *  reminders, the host's approval queue, and Edit / Delete / ⋯. */
+  /** What an opened row shows: where, the note, the times, the invite's
+   *  answers, and Edit / Delete. No reminder picker and no ⋯ "Add to my
+   *  calendar": their ``/api/calendars/events/{id}/…`` routes serve space
+   *  events only. A household event reminds its calendar's owner 10 min
+   *  ahead on its own (``CalendarReminderScheduler``). */
   const detail = (e: CalendarEvent) => {
     // Answers belong to an invite that asked for them (§23.60): the
     // invitee answers on their own copy of another household's invite
@@ -544,11 +545,9 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
           // while the series runs — not closed by one past occurrence.
           <InviteAnswers event={e} mode={answerMode} ended={!e.rrule && isEventEnded(e)} />
         )}
-        <ReminderPicker eventId={e.id} occurrenceAt={e.rrule ? e.start : null} />
         <div class="sh-event-admin sh-row">
           <Button variant="secondary" onClick={() => handleEdit(e)}>{t('event.edit')}</Button>
           <Button variant="danger" onClick={() => handleDelete(e.id)}>{t('event.delete')}</Button>
-          <EventOverflowMenu eventId={e.id} />
         </div>
       </>
     )
