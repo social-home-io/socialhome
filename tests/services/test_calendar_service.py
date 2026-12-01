@@ -452,6 +452,7 @@ async def test_import_event_update_keeps_app_only_fields(federated_cal_env):
         attendees=["u-bob"],
         rsvp_enabled=True,
         cover_url="/api/media/cover.webp",
+        actor_user_id=imported.created_by,
     )
     e.sent.clear()
 
@@ -776,6 +777,7 @@ async def test_update_event_with_attendees_revalidates(federated_cal_env):
         await e.cal_svc.update_event(
             ev.id,
             attendees=["uid-lina-local"],
+            actor_user_id=ev.created_by,
         )
 
 
@@ -802,7 +804,9 @@ async def test_update_event_without_attendees_keeps_existing(federated_cal_env):
         attendees=["u-bob"],
     )
     e.sent.clear()
-    await e.cal_svc.update_event(ev.id, summary="Picnic — moved to 4pm")
+    await e.cal_svc.update_event(
+        ev.id, summary="Picnic — moved to 4pm", actor_user_id=ev.created_by
+    )
     # Update envelope went to the same paired instance.
     assert any(
         row[0] == "i_smith" and "PERSONAL_CALENDAR_EVENT_UPDATED" in str(row[1]).upper()
@@ -825,7 +829,9 @@ async def test_update_event_promotes_legacy_to_group(federated_cal_env):
     )
     assert ev.client_event_uuid is None
     grp = uuid.uuid4().hex
-    await e.cal_svc.update_event(ev.id, client_event_uuid=grp)
+    await e.cal_svc.update_event(
+        ev.id, client_event_uuid=grp, actor_user_id=ev.created_by
+    )
     saved = await e.cal_svc.get_event(ev.id)
     assert saved.client_event_uuid == grp
 
@@ -847,12 +853,16 @@ async def test_update_event_does_not_clear_existing_group(federated_cal_env):
     )
     assert ev.client_event_uuid == grp
     # Update an unrelated field without passing client_event_uuid.
-    await e.cal_svc.update_event(ev.id, summary="Picnic — renamed")
+    await e.cal_svc.update_event(
+        ev.id, summary="Picnic — renamed", actor_user_id=ev.created_by
+    )
     saved = await e.cal_svc.get_event(ev.id)
     assert saved.summary == "Picnic — renamed"
     assert saved.client_event_uuid == grp
     # A malformed uuid (cleans to None) is also a no-op — never a clear.
-    await e.cal_svc.update_event(ev.id, client_event_uuid="not a uuid!!")
+    await e.cal_svc.update_event(
+        ev.id, client_event_uuid="not a uuid!!", actor_user_id=ev.created_by
+    )
     saved2 = await e.cal_svc.get_event(ev.id)
     assert saved2.client_event_uuid == grp
 
@@ -947,7 +957,9 @@ async def test_remote_invite_event_does_not_re_federate(federated_cal_env):
     # (The model is: organiser owns the event; recipient can RSVP, not
     # edit. But the service doesn't enforce edit-blocking — the route
     # would, in production. Here we just verify no envelope is sent.)
-    await e.cal_svc.update_event(invite.id, summary="Renamed locally")
+    await e.cal_svc.update_event(
+        invite.id, summary="Renamed locally", actor_user_id=invite.created_by
+    )
     assert not any(
         "PERSONAL_CALENDAR_EVENT_UPDATED" in str(row[1]).upper() for row in e.sent
     )
@@ -2746,7 +2758,9 @@ async def test_update_event_rejects_uuid_already_used_on_calendar(env):
         created_by="uid-clash",
     )
     with pytest.raises(ValueError):
-        await env.cal_svc.update_event(legacy.id, client_event_uuid=grp)
+        await env.cal_svc.update_event(
+            legacy.id, client_event_uuid=grp, actor_user_id=legacy.created_by
+        )
     # Neither row moved.
     assert (await env.cal_svc.get_event(legacy.id)).client_event_uuid is None
     assert (await env.cal_svc.get_event(taken.id)).client_event_uuid == grp
@@ -2768,7 +2782,10 @@ async def test_update_event_keeps_own_uuid_without_clashing(env):
         client_event_uuid=grp,
     )
     updated = await env.cal_svc.update_event(
-        ev.id, summary="Mine, edited", client_event_uuid=grp
+        ev.id,
+        summary="Mine, edited",
+        client_event_uuid=grp,
+        actor_user_id=ev.created_by,
     )
     assert updated.client_event_uuid == grp
     assert updated.summary == "Mine, edited"
@@ -2802,7 +2819,9 @@ async def test_update_event_reraises_unrelated_integrity_error(env):
     env.cal_repo.save_event = _other_violation  # type: ignore[method-assign]
 
     with pytest.raises(sqlite3.IntegrityError):
-        await env.cal_svc.update_event(ev.id, summary="Edited")
+        await env.cal_svc.update_event(
+            ev.id, summary="Edited", actor_user_id=ev.created_by
+        )
 
 
 # ─── ADMIN_ONLY space calendar (§4.3 feature access levels) ─────────────
@@ -3438,9 +3457,13 @@ async def test_event_cover_must_be_local_media(env):
     )
     assert ev.cover_url == "/api/media/c.webp"
     with pytest.raises(InvalidMediaRefError):
-        await env.cal_svc.update_event(ev.id, cover_url="//evil.example/c.jpg")
+        await env.cal_svc.update_event(
+            ev.id, cover_url="//evil.example/c.jpg", actor_user_id=ev.created_by
+        )
     # Clearing stays allowed.
-    cleared = await env.cal_svc.update_event(ev.id, cover_url=None)
+    cleared = await env.cal_svc.update_event(
+        ev.id, cover_url=None, actor_user_id=ev.created_by
+    )
     assert cleared.cover_url is None
 
 
@@ -3484,11 +3507,15 @@ async def test_event_with_legacy_external_cover_stays_editable(
     client) or clearing it all succeed — only a *new* non-local cover is
     refused."""
     ev = await _personal_event_with_legacy_cover(env)
-    up = await env.cal_svc.update_event(ev.id, summary="Brunch", **cover_kw)
+    up = await env.cal_svc.update_event(
+        ev.id, summary="Brunch", **cover_kw, actor_user_id=ev.created_by
+    )
     assert up.summary == "Brunch"
     assert up.cover_url == want_cover
     with pytest.raises(InvalidMediaRefError):
-        await env.cal_svc.update_event(ev.id, cover_url="https://other.example/x.jpg")
+        await env.cal_svc.update_event(
+            ev.id, cover_url="https://other.example/x.jpg", actor_user_id=ev.created_by
+        )
 
 
 @pytest.mark.parametrize(
@@ -3618,7 +3645,10 @@ async def test_all_day_without_tz_is_anchored_to_the_resolved_zone(federated_cal
     assert ev.end == datetime(2026, 10, 29, 23, 0, tzinfo=UTC)
     # A PATCH without a tz follows the same rule in the event's own zone.
     moved = await env.cal_svc.update_event(
-        ev.id, start="2026-10-30T00:00:00+00:00", end="2026-10-30T23:59:00+00:00"
+        ev.id,
+        start="2026-10-30T00:00:00+00:00",
+        end="2026-10-30T23:59:00+00:00",
+        actor_user_id=ev.created_by,
     )
     assert moved.start == datetime(2026, 10, 29, 23, 0, tzinfo=UTC)
     assert moved.end == datetime(2026, 10, 30, 23, 0, tzinfo=UTC)
@@ -4190,7 +4220,8 @@ async def test_a_stored_event_reaches_only_whom_the_rule_still_allows(
     federated_cal_env,
 ):
     """An event stored before its organiser was protected: an edit goes
-    to nobody the rule now refuses; its deletion still goes out."""
+    (by another, unprotected member) to nobody the rule now refuses; its
+    deletion still goes out."""
     e = federated_cal_env
     await _seed_paired(e.db, instance_id="i_org")
     await _seed_remote(
@@ -4203,7 +4234,8 @@ async def test_a_stored_event_reaches_only_whom_the_rule_still_allows(
     event = await _invite_bob(e)
     e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
     e.sent.clear()
-    await e.cal_svc.update_event(event.id, summary="Changed")
+    await _seed_lina(e)
+    await e.cal_svc.update_event(event.id, summary="Changed", actor_user_id="uid-lina")
     assert e.sent == []
     await e.cal_svc.delete_event(event.id)
     assert [s[1] for s in e.sent] == [
@@ -4324,3 +4356,22 @@ async def test_invite_answers_speak_the_apps_words(federated_cal_env):
         await e.cal_svc.withdraw_invite_answer(event_id="ghost", user_id="uid-anna")
     with pytest.raises(KeyError):
         await e.cal_svc.invite_answers("ghost")
+
+
+async def test_an_edit_always_names_its_editor(federated_cal_env):
+    """#1465 follow-up: the edit of a personal event goes to its attendees'
+    households, so the protected-editor check must always run — the editor
+    is required, and no caller can skip the check by leaving it out."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    event = await _invite_bob(e)
+    with pytest.raises(TypeError, match="actor_user_id"):
+        await e.cal_svc.update_event(event.id, summary="Changed")  # type: ignore[call-arg]
+    assert (await e.cal_repo.get_event(event.id)).summary == "Sleepover"

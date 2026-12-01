@@ -123,6 +123,7 @@ const MESSAGES: Record<string, (body: ApiErrorBody, params: Params) => string | 
   DM_BLOCKED: () => t('error.dm_blocked'),
   DM_YOU_BLOCKED: () => t('error.dm_you_blocked'),
   DM_NOT_ALLOWED: () => t('error.dm_not_allowed'),
+  DM_NEEDS_GUARDIAN: () => t('error.dm_needs_guardian'),
   DM_GROUP_NOT_ALLOWED: () => t('error.dm_group_not_allowed'),
   GROUP_MEMBER_UNSUPPORTED: (_b, p) => {
     switch (p.reason) {

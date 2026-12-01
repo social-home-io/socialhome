@@ -3639,6 +3639,7 @@
   "error.dm_blocked": "Esta persona te ha bloqueado, así que no puedes enviarle mensajes.",
   "error.dm_you_blocked": "Has bloqueado a esta persona. Desbloquéala en Ajustes para seguir hablando.",
   "error.dm_not_allowed": "No puedes enviar mensajes a esta persona.",
+  "error.dm_needs_guardian": "Pide a un adulto que vincule tu hogar directamente con el suyo.",
   "error.dm_group_not_allowed": "Una de estas personas no se puede añadir a este grupo. Quítala y vuelve a intentarlo.",
   "error.group_member.legacy_group": "Este grupo no puede incluir a personas de otros hogares. Crea un grupo nuevo para añadirlas.",
   "error.group_member.not_paired": "{name} podrá unirse cuando su hogar esté vinculado con el tuyo.",

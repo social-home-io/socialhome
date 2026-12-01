@@ -11,10 +11,12 @@ import pytest
 
 from socialhome.db.database import AsyncDatabase
 from socialhome.repositories.instance_config_repo import SqliteInstanceConfigRepo
+from socialhome.services.backup_service import BACKUP_RESTORED_AT_KEY
 from socialhome.services.recovery_kit_service import RECOVERED_AT_KEY
 from socialhome.services.recovery_reconnect_service import (
     RECONNECTED_AT_KEY,
     RecoveryReconnectService,
+    restored_from_kit_alone,
 )
 
 
@@ -235,5 +237,27 @@ async def test_rotation_gets_the_restore_marker_and_failure_warns(tmp_dir, caplo
         assert any("echo healing" in r.getMessage() for r in caplog.records)
         await svc.maybe_rotate_space_authority(_Rec())
         assert seen == ["2026-10-01T00:00:00+00:00|"]
+    finally:
+        await db.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("recovered", "backup", "expect"),
+    [
+        (None, None, False),
+        ("2026-12-01T10:00:00+00:00", None, True),
+        ("2026-12-01T10:00:00+00:00", "2026-12-01T10:05:00+00:00", False),
+        (None, "2026-12-01T10:05:00+00:00", False),
+    ],
+)
+async def test_restored_from_kit_alone(tmp_path, recovered, backup, expect):
+    """A Recovery Kit restore with no data backup imported after it."""
+    db = await _make_db(tmp_path)
+    try:
+        if recovered:
+            await _set(db, RECOVERED_AT_KEY, recovered)
+        if backup:
+            await _set(db, BACKUP_RESTORED_AT_KEY, backup)
+        assert await restored_from_kit_alone(SqliteInstanceConfigRepo(db)) is expect
     finally:
         await db.shutdown()

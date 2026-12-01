@@ -229,6 +229,17 @@ class InviteNeedsGuardianError(CodedError, PermissionError):
     detail = "Ask a grown-up before you send this to these people."
 
 
+class DmNeedsGuardianError(CodedError, PermissionError):
+    """A protected account starting a DM or a group with, adding to a group,
+    or messaging into a conversation with, someone of a household the DM
+    rule (§CP.F3) doesn't let it message — one the §11 trust relay
+    introduced, never paired directly."""
+
+    status = 403
+    code = "DM_NEEDS_GUARDIAN"
+    detail = "Ask a grown-up to pair your household with theirs directly."
+
+
 class DownloadTooLargeError(CodedError):
     """A gallery download asks for more photos or bytes than one ZIP holds.
     The SPA says how many fit (``max_items``) and how big (``max_mb``)."""
