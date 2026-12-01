@@ -6468,9 +6468,8 @@ body.sh-dm-thread-open .sh-messages {
 
   .sh-event-rsvp { gap: var(--sh-space-xs); }
   .sh-event-admin {
-    /* Edit + Delete + ⋯ trio fits on one row on a 320-360px phone if
-     * we shrink button padding slightly. The kebab is anchored right
-     * via margin-left:auto in the JSX wrapper. */
+    /* The row's actions (Edit + Delete, or Delete + Report in a
+     * space) fit on one row on a 320-360px phone with a tighter gap. */
     gap: var(--sh-space-xs);
   }
   /* Page header: the "+ New event" button takes its own row above the
