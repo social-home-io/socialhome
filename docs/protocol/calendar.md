@@ -309,8 +309,10 @@ the `calendar.created` frame; the notification service and the HA bridge
 skip a `synced` create — **no bell, no HA event**, as for a post learned
 by sync. A one-off event that has already ended gets no card (a joiner
 catching up on the past); a series always counts as upcoming. Live and
-sync in either order give one card (the bridge's `linked_event_id`
-guard; a held event is never re-announced as new).
+sync in either order — or racing each other — give one card: the bridge
+inserts the card with one conditional statement (`insert_event_card`,
+only while no post links the event) and announces it only when that
+insert happened; a held event is never re-announced as new.
 
 `space_posts.linked_event_id` is a plain TEXT column with a partial
 index (`idx_space_posts_linked_event`); no FK because an `ON DELETE SET

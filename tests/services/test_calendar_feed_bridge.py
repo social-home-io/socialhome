@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -11,6 +12,7 @@ from socialhome.db.database import AsyncDatabase
 from socialhome.domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
+    SpacePostCreated,
 )
 from socialhome.domain.post import PostType
 from socialhome.infrastructure.event_bus import EventBus
@@ -191,6 +193,38 @@ async def test_duplicate_create_is_idempotent(env):
     await env.bus.publish(CalendarEventCreated(event=ev))
     feed = await env.post_repo.list_feed("sp-feed")
     assert len(feed) == 1
+
+
+async def test_concurrent_live_and_synced_create_make_one_card(env):
+    """A live ``CalendarEventCreated`` and a ``synced=True`` one for the same
+    event racing on the bus leave ONE feed card and one SpacePostCreated:
+    the pre-check is only an early-out, the insert itself is conditional."""
+    from socialhome.domain.calendar import CalendarEvent
+
+    now = datetime(2026, 7, 2, tzinfo=UTC)
+    ev = CalendarEvent(
+        id="ev-race",
+        calendar_id="sp-feed",
+        summary="Race party",
+        start=now,
+        end=now,
+        created_by="uid-alice",
+        announce_in_feed=True,
+    )
+    await env.cal_repo.save_event(ev, space_id="sp-feed")
+    created: list[SpacePostCreated] = []
+
+    async def _seen(e: SpacePostCreated) -> None:
+        created.append(e)
+
+    env.bus.subscribe(SpacePostCreated, _seen)
+    await asyncio.gather(
+        env.bus.publish(CalendarEventCreated(event=ev)),
+        env.bus.publish(CalendarEventCreated(event=ev, synced=True)),
+    )
+    feed = await env.post_repo.list_feed("sp-feed")
+    assert len(feed) == 1
+    assert len(created) == 1
 
 
 async def test_get_by_linked_event_id_returns_none_for_no_match(env):
