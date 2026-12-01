@@ -3948,6 +3948,15 @@ nothing is queued on (a queued leave keeps its seat until it is out; the
 start-up capabilities announce does not count). That also ends the seats of
 spaces whose rows migration 0160 dropped. With no person here yet (the boot
 between a Recovery Kit restore and the backup's import) it judges no seat.
+After a Recovery Kit alone (no data backup) the seats come back without
+the people, rosters or `space_instances` that justified them, and the
+first boot with a person ends them. Nothing could have used them: the
+sync scheduler asks only for spaces our people sit in, a host answers our
+BEGIN `not_seated`, nobody rebuilds a host's roster from its members, and
+no one may mint an invite for a space we own without a seat in it. A
+person who rejoins through a new invite link is seated afresh — the
+host's kept seat has the same static-static keys, so the §D2b redeem
+re-seats us either way.
 Each space and seat fails on its own. No notice is sent; each side ends its own. A runtime pass, not a migration:
 the seats hold live keys, connections and outboxes only
 `PeerUnpairService.purge` can end, and a SQL copy of

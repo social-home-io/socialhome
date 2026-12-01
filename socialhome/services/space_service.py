@@ -2037,6 +2037,9 @@ class SpaceService(
             # No person here yet — the boot between a Recovery Kit restore
             # (seats come back) and the data backup's import (the spaces
             # and rosters that justify them come back): nothing to judge by.
+            # After a Recovery Kit alone the first boot with a person ends
+            # them: nothing rebuilds the rosters from them, and a rejoin by
+            # a new invite link re-seats (see docs/protocol/spaces.md).
             return released
         justified = await self._households_our_spaces_need()
         for seat in seats:
