@@ -200,6 +200,42 @@ remote user's home instance already prove it
 (`PersonalCalendarInboundHandlers._authorised_rsvp_event`;
 `tests/protocol/test_personal_calendar_rsvp_scope.py`).
 
+### A protected account's invites follow the DM rule
+
+One rule decides whether a protected account (§CP) may send to a
+household: the DM rule (§CP.F3 — only a household its own household
+paired with directly, never one the §11 trust relay introduced, which
+the pair row marks with `relay_via`). An invite answer is a message to
+the organiser's household, so it asks the same helper
+(`ProtectionGateMixin._may_message_household`) rather than a rule of its
+own (owner decision 2026-12-01):
+
+- **Answering.** A protected invitee answers, or withdraws an answer to,
+  an invite only from a household it may message; otherwise
+  `403 INVITE_ANSWER_NEEDS_GUARDIAN` and nothing is stored or sent. A
+  guardian block (§CP.F2) between invitee and organiser refuses it too
+  (`INVITE_ANSWER_REFUSED`). `GET …/rsvps` says the same up front
+  (`can_answer`, `answer_refused`), so the app shows the buttons off with
+  the reason.
+- **Receiving an invite.** A new invite does not land on a protected
+  account's calendar when it comes from a household the account may not
+  message, or from an organiser a guardian blocked. A copy held from
+  before (the account was protected later) keeps following its
+  organiser's edits and deletion, so it never shows a stale time; it just
+  can't be answered. A guardian block takes that organiser's held invites
+  off the account's calendar at once (`CalendarService.on_guardian_block`,
+  the general §CP.F2 hook).
+- **The organiser's side.** An answer is not stored when the organiser
+  is a protected account that may not message the answering household,
+  or a guardian block separates organiser and answerer. A withdrawal only
+  removes, so it is still applied.
+
+Every refusal is silent on the wire: nothing goes back, so another
+household never learns who is protected. Space events are not under
+this rule: a protected account sits in a space only through a path its
+guardian controls, so its space RSVPs are unchanged
+(`tests/protocol/test_protected_invite_answers.py`).
+
 ## Feed surface (Phase B) — opt-in (§23.15)
 
 A calendar event can mirror to the space feed as a `PostType.EVENT` post

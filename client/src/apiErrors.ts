@@ -135,6 +135,7 @@ const MESSAGES: Record<string, (body: ApiErrorBody, params: Params) => string | 
   // Calendar, polls, moments.
   RSVP_PAST: () => t('error.rsvp_past'),
   INVITE_ANSWER_REFUSED: () => t('error.invite_answer_refused'),
+  INVITE_ANSWER_NEEDS_GUARDIAN: () => t('error.invite_answer_needs_guardian'),
   POLL_CLOSED: () => t('error.poll_closed'),
   MOMENT_RATE_LIMIT: () => t('error.moment_rate_limit'),
   OWN_MOMENT: () => t('error.moment_own_save'),

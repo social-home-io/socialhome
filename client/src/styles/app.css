@@ -6417,6 +6417,13 @@ body.sh-dm-thread-open .sh-messages {
   overflow-wrap: anywhere;
 }
 .sh-invite-answers__row .sh-event-status-pill { flex-shrink: 0; }
+/* Why a protected account's answer buttons are off (the DM rule). */
+.sh-invite-answers__reason {
+  margin: var(--sh-space-xs) 0 0;
+  font-size: var(--sh-font-size-sm);
+  color: var(--sh-text-muted);
+  overflow-wrap: anywhere;
+}
 .sh-event-admin {
   justify-content: flex-end;
   padding-top: var(--sh-space-sm);

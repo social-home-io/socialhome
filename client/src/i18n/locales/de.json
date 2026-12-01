@@ -3618,6 +3618,7 @@
   "error.group_member.too_old": "Der Haushalt von {name} braucht ein Social-Home-Update, bevor {name} Gruppenchats beitreten kann.",
   "error.rsvp_past": "Dieser Termin ist schon vorbei, du kannst nicht mehr zu- oder absagen.",
   "error.invite_answer_refused": "Nur die eingeladene Person kann auf diese Einladung antworten.",
+  "error.invite_answer_needs_guardian": "Deine Aufsichtsperson muss Nachrichten an diesen Haushalt erst erlauben.",
   "error.poll_closed": "Diese Umfrage ist geschlossen, Stimmen können nicht mehr geändert werden.",
   "error.moment_rate_limit": "Du kannst alle 15 Minuten einen Moment posten. Versuch es etwas später – Antworten und Reaktionen zählen nicht.",
   "error.bid_too_low": "Dein Gebot ist zu niedrig. Biete mindestens {amount}.",
