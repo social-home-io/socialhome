@@ -125,9 +125,30 @@ async def test_disable_protection_204(client):
 # ─── Guardians ───────────────────────────────────────────────────────────
 
 
+async def _protect_lila(client) -> None:
+    await client._db.enqueue(
+        "UPDATE users SET child_protection_enabled=1, is_minor=1,"
+        " declared_age=12 WHERE user_id='lila-id'"
+    )
+
+
+async def test_add_guardian_to_an_unprotected_account_422(client):
+    """A guardian only for a protected account (migration 0165)."""
+    await _seed_minor(client)
+    await _seed_minor(client, username="mom", uid="mom-id")
+    r = await client.post(
+        "/api/cp/users/lila-id/guardians/mom-id",
+        headers=_auth(client._tok),
+    )
+    assert r.status == 422
+    r = await client.get("/api/cp/users/lila-id/guardians", headers=_auth(client._tok))
+    assert (await r.json())["guardians"] == []
+
+
 async def test_add_guardian_admin_204(client):
     await _seed_minor(client)
     await _seed_minor(client, username="mom", uid="mom-id")
+    await _protect_lila(client)
     r = await client.post(
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
@@ -138,6 +159,7 @@ async def test_add_guardian_admin_204(client):
 async def test_list_guardians_admin_sees_all(client):
     await _seed_minor(client)
     await _seed_minor(client, username="mom", uid="mom-id")
+    await _protect_lila(client)
     r = await client.post(
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
@@ -154,6 +176,7 @@ async def test_list_guardians_admin_sees_all(client):
 async def test_remove_guardian_204(client):
     await _seed_minor(client)
     await _seed_minor(client, username="mom", uid="mom-id")
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
@@ -188,6 +211,7 @@ async def test_block_for_minor_succeeds_when_guardian(client):
         (sha256_token_hash(raw),),
     )
     # Admin assigns mom as guardian.
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
@@ -313,6 +337,7 @@ async def test_list_minors_for_self_guardian_200(client):
     """Every caller can list their own assigned minors."""
     await _seed_minor(client)
     # admin is a guardian of lila.
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/" + client._uid,
         headers=_auth(client._tok),
@@ -346,6 +371,7 @@ async def test_list_minors_other_guardian_requires_admin(client):
 
 async def test_list_blocks_as_guardian_200(client):
     await _seed_minor(client)
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/" + client._uid,
         headers=_auth(client._tok),
@@ -586,6 +612,7 @@ async def test_get_age_gate_answers_an_outsider_like_an_unknown_space(client):
 async def test_guardian_kick_ends_the_minors_seat(client):
     await _seed_minor(client)
     mom = await _add_user(client, "mom", "mom-id")
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/mom-id", headers=_auth(client._tok)
     )

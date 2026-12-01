@@ -20,6 +20,7 @@ from socialhome.domain.child_protection import (
     ProtectedCapability,
 )
 from socialhome.domain.conversation import Conversation, ConversationType
+from socialhome.domain.events import CpGuardianRemoved
 from socialhome.domain.preferences import HouseholdPreferences
 from socialhome.domain.space import SpacePermissionError
 from socialhome.infrastructure.event_bus import EventBus
@@ -301,6 +302,7 @@ async def test_list_protection_status_non_admin_403(env):
 
 async def test_add_and_list_guardian(env):
     svc, _ = env
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -332,6 +334,7 @@ async def test_add_guardian_non_admin_403(env):
 
 async def test_remove_guardian(env):
     svc, _ = env
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -348,6 +351,7 @@ async def test_remove_guardian(env):
 async def test_is_guardian_of(env):
     svc, _ = env
     assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -371,6 +375,7 @@ async def test_block_for_minor_requires_guardian(env):
 
 async def test_block_then_unblock(env):
     svc, _ = env
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -815,6 +820,7 @@ async def _seed_conv(db, *, conv_id: str, members: list[str]) -> None:
 async def test_list_conversations_for_minor_returns_rows(env):
     svc, db = env
     svc.attach_conversation_repo(SqliteConversationRepo(db))
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -842,6 +848,7 @@ async def test_list_conversations_for_minor_stranger_denied(env):
 async def test_list_dm_contacts_dedups_and_excludes_minor(env):
     svc, db = env
     svc.attach_conversation_repo(SqliteConversationRepo(db))
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -1037,6 +1044,7 @@ async def test_add_guardian_unknown_guardian_raises(env):
 async def test_add_guardian_both_present_still_works(env):
     """Sanity check: the precheck doesn't break the happy path."""
     svc, db = env
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -1304,7 +1312,9 @@ async def test_unblock_while_not_protected_lifts_nothing(env):
     gate = await _lift_env(env, "u-x")
     await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
     gate.lifted.clear()
-    await _unblock(svc, "u-x")
+    # Lifting protection ended the guardianship: the unblock is refused.
+    with pytest.raises(GuardianRequiredError):
+        await _unblock(svc, "u-x")
     assert gate.lifted == []
 
 
@@ -1441,9 +1451,10 @@ async def test_a_kick_of_a_minor_without_a_seat_records_nothing(env):
     assert "kick_from_space" not in [e["action"] for e in log]
 
 
-async def test_a_stale_guardians_block_ends_no_adults_seat(env):
-    """Protection lifted, the guardian row stays: a block then ends none of
-    the (now adult) person's seats."""
+async def test_a_former_guardians_block_ends_no_adults_seat(env):
+    """Protection lifted: the guardianship ends with it, so a block by the
+    former guardian is refused and ends none of the (now adult) person's
+    seats."""
     svc, db = env
     await _protected_lila_seated(svc, db)
     await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
@@ -1453,9 +1464,10 @@ async def test_a_stale_guardians_block_ends_no_adults_seat(env):
     )
     spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
     svc.attach_space_service(spaces)
-    await svc.block_user_for_minor(
-        minor_user_id="lila-id", blocked_user_id="bad-id", guardian_user_id="mom-id"
-    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.block_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="bad-id", guardian_user_id="mom-id"
+        )
     spaces.leave_for.assert_not_awaited()
 
 
@@ -1472,3 +1484,111 @@ async def test_a_refused_kick_is_not_audited(env):
         )
     log = await svc.list_audit_log("lila-id")
     assert "kick_from_space" not in [e["action"] for e in log]
+
+
+# ─── Guardians only for protected accounts (follow-up to #1462) ─────────
+
+
+async def _protect(svc, username: str = "lila", age: int = 12) -> None:
+    await svc.enable_protection(
+        minor_username=username, declared_age=age, actor_user_id="admin-id"
+    )
+
+
+async def _guardian_rows(db) -> list[tuple[str, str]]:
+    rows = await db.fetchall(
+        "SELECT minor_user_id, guardian_user_id FROM cp_guardians ORDER BY 1, 2"
+    )
+    return [(r["minor_user_id"], r["guardian_user_id"]) for r in rows]
+
+
+async def test_add_guardian_refuses_an_unprotected_account(env):
+    """A guardian is only ever assigned to a protected account: a link to an
+    adult would hand its holder their DM list, spaces and audit log."""
+    svc, db = env
+    with pytest.raises(ValueError, match="protected"):
+        await svc.add_guardian(
+            minor_user_id="lila-id",
+            guardian_user_id="mom-id",
+            actor_user_id="admin-id",
+        )
+    assert await _guardian_rows(db) == []
+
+
+async def test_add_guardian_refuses_a_protected_guardian(env):
+    """A protected account is nobody's guardian."""
+    svc, db = env
+    await _protect(svc, "lila")
+    await _protect(svc, "mom", age=16)
+    with pytest.raises(ValueError, match="protected"):
+        await svc.add_guardian(
+            minor_user_id="lila-id",
+            guardian_user_id="mom-id",
+            actor_user_id="admin-id",
+        )
+    assert await _guardian_rows(db) == []
+
+
+async def test_disable_protection_ends_every_guardianship(env):
+    """Lifting protection ends the guardians' rights over the account, and
+    each of them hears of it (their Parent Control list changes)."""
+    svc, db = env
+    removed: list[tuple[str, str]] = []
+
+    async def _on_removed(event) -> None:
+        removed.append((event.minor_user_id, event.guardian_user_id))
+
+    svc._bus.subscribe(CpGuardianRemoved, _on_removed)
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    assert await _guardian_rows(db) == []
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    assert await svc.list_minors_for_guardian("mom-id") == []
+    assert removed == [("lila-id", "mom-id")]
+
+
+async def test_reenabling_protection_restores_no_guardian(env):
+    """Turning protection back on starts with no guardian: the earlier one
+    regains nothing until an admin assigns them again."""
+    svc, _db = env
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await _protect(svc)
+    assert await svc.list_guardians("lila-id") == []
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="mom-id"
+        )
+    with pytest.raises(GuardianRequiredError):
+        await svc.block_user_for_minor(
+            minor_user_id="lila-id",
+            blocked_user_id="bad-id",
+            guardian_user_id="mom-id",
+        )
+    with pytest.raises(GuardianRequiredError):
+        await svc.get_audit_log("lila-id", "mom-id")
+
+
+async def test_protecting_a_guardian_ends_their_guardianships(env):
+    """A guardian who becomes protected stops being anyone's guardian, and
+    the account they looked after hears of it."""
+    svc, db = env
+    removed: list[tuple[str, str]] = []
+
+    async def _on_removed(event) -> None:
+        removed.append((event.minor_user_id, event.guardian_user_id))
+
+    svc._bus.subscribe(CpGuardianRemoved, _on_removed)
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await _protect(svc, "mom", age=17)
+    assert await _guardian_rows(db) == []
+    assert removed == [("lila-id", "mom-id")]

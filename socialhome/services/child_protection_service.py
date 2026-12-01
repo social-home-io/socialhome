@@ -28,6 +28,7 @@ shape and can be enabled when the matching UX lands.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from datetime import date as _date
 from typing import TYPE_CHECKING
@@ -196,7 +197,8 @@ class ChildProtectionService:
         household's midnight, not the server's.
         """
         await self._require_admin(actor_user_id)
-        if await self._users.get(minor_username) is None:
+        subject = await self._users.get(minor_username)
+        if subject is None:
             # ``cp_repo.enable_protection`` runs ``UPDATE users SET … WHERE
             # username=?`` — a typo'd username would silently affect 0 rows
             # but still emit ``CpProtectionEnabled``, telling subscribers a
@@ -218,10 +220,16 @@ class ChildProtectionService:
                     f"date_of_birth (computed {age_from_dob})"
                 )
 
+        # A protected account is nobody's guardian: the flag's trigger
+        # (migration 0165) ends those links, and each child hears of it.
+        looked_after = await self._repo.list_minors_for_guardian(subject.user_id)
         await self._repo.enable_protection(
             minor_username=minor_username,
             declared_age=declared_age,
             date_of_birth=date_of_birth,
+        )
+        await self._publish_guardians_removed(
+            (child, subject.user_id) for child in looked_after
         )
         minor = await self._users.get(minor_username)
         failed: list[str] = []
@@ -259,11 +267,18 @@ class ChildProtectionService:
         # Every household a block covers now — none of them is once the
         # account is no longer protected.
         covered = await self._covered_households(minor.user_id)
+        # Lifting protection ends every guardian's rights over the account
+        # (the flag's trigger, migration 0165, drops the links): turning it
+        # on again starts with no guardian until an admin picks them.
+        guardians = await self._repo.list_guardians(minor.user_id)
         await self._repo.disable_protection(minor_username)
         await self._bus.publish(
             CpProtectionDisabled(
                 minor_username=minor_username,
             )
+        )
+        await self._publish_guardians_removed(
+            (minor.user_id, guardian) for guardian in guardians
         )
         await self._lift(minor.user_id, covered)
 
@@ -287,6 +302,13 @@ class ChildProtectionService:
             raise UserNotFoundError(minor_user_id)
         if await self._users.get_by_user_id(guardian_user_id) is None:
             raise UserNotFoundError(guardian_user_id)
+        # A guardian is an unprotected person of a protected account: a
+        # link to an adult would hand its holder the adult's DM list, spaces
+        # and audit log. Migration 0165 holds the same rule in the database.
+        if not await self.is_protected(minor_user_id):
+            raise ValueError("Only a protected account can have a guardian")
+        if await self.is_protected(guardian_user_id):
+            raise ValueError("A protected account cannot be a guardian")
         await self._repo.add_guardian(
             minor_user_id=minor_user_id,
             guardian_user_id=guardian_user_id,
@@ -317,6 +339,19 @@ class ChildProtectionService:
                 guardian_user_id=guardian_user_id,
             )
         )
+
+    async def _publish_guardians_removed(
+        self, links: Iterable[tuple[str, str]]
+    ) -> None:
+        """Tell each guardian whose link to a child ended without
+        :meth:`remove_guardian` (their Parent Control list changes)."""
+        for minor_user_id, guardian_user_id in links:
+            await self._bus.publish(
+                CpGuardianRemoved(
+                    minor_user_id=minor_user_id,
+                    guardian_user_id=guardian_user_id,
+                )
+            )
 
     async def list_guardians(self, minor_user_id: str) -> list[str]:
         return await self._repo.list_guardians(minor_user_id)
@@ -366,8 +401,8 @@ class ChildProtectionService:
         # in — each through the one leave path (the host and every member
         # household learn of it). A failure is logged and never blocks the
         # block itself, nor the other spaces.
-        # Only of a protected minor: a guardian row outlives
-        # ``disable_protection`` and gives no right over an adult's seats.
+        # Only of a protected minor. Lifting protection ends the
+        # guardianship (migration 0165), so this is belt and braces.
         if self._space_service is None or not await self._repo.is_minor(minor_user_id):
             return
         for space_id in await self._repo.list_spaces_shared_with(
@@ -565,10 +600,10 @@ class ChildProtectionService:
         minor was its last person there. Returns ``True`` when a seat
         ended, ``False`` when the minor held none.
 
-        Only while the person IS a protected minor: a guardian row left
-        from before protection was lifted (or set on an adult) gives no
-        right to end an adult's seat. The guardian's action is audited even
-        when a later step of the leave fails.
+        Only while the person IS a protected minor (lifting protection also
+        ends the guardianship, migration 0165, so this is belt and braces).
+        The guardian's action is audited even when a later step of the
+        leave fails.
         """
         await self._require_guardian(guardian_user_id, minor_user_id)
         if not await self._repo.is_minor(minor_user_id):

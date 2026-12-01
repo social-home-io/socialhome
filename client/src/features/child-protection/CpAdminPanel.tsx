@@ -286,7 +286,10 @@ function GuardianList({ minorUserId, allUsers }: {
   minorUserId: string
   allUsers: User[]
 }) {
-  const candidates = allUsers.filter(u => u.user_id !== minorUserId)
+  // A protected account is nobody's guardian (the server refuses it).
+  const candidates = allUsers.filter(
+    u => u.user_id !== minorUserId && !protection.value[u.user_id]?.is_minor,
+  )
   const picker = useSignal<string>('')
 
   return (
