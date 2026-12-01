@@ -180,6 +180,10 @@ when all of these hold, and otherwise drops it with a WARNING:
   envelope's `from_instance` — so a household never answers for a local
   member or for another household's invitee.
 
+The answer's `updated_at` is stored as one UTC instant, never as sent: a
+re-spelt instant is no change, and a stamp that names no instant (or none
+in range) counts as missing and is stamped on arrival.
+
 The invitee answers in the app on their own copy of the invite
 (`POST` / `DELETE /api/calendars/events/{id}/rsvp`, the same route and
 the same going / maybe / can't-make-it buttons as a space event; stored

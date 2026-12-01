@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from ...domain.calendar import CalendarEvent, CalendarRSVP
 from ...domain.events import CalendarEventDeleted, CalendarInviteAnswersChanged
 from ...domain.federation import FederationEventType
+from ...domain.space_item import stored_stamp_iso
 from ...infrastructure.event_bus import EventBus
 from ...utils.datetime import parse_iso8601_optional
 from ...utils.timezones import coerce_tz
@@ -411,7 +412,12 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
         user_id = str(p.get("user_id") or "")
         status = str(p.get("status") or "")
         occurrence_at = str(p.get("occurrence_at") or "")
-        updated_at = str(p.get("updated_at") or datetime.now(UTC).isoformat())
+        # One UTC instant, never the sender's spelling: bounded in size, and
+        # a re-spelt instant is no change (no second frame). A stamp naming
+        # no instant counts as missing — stamped on arrival.
+        updated_at = (
+            stored_stamp_iso(p.get("updated_at")) or datetime.now(UTC).isoformat()
+        )
         if not local_event_id or not user_id or not status:
             return
         if status not in ("accepted", "declined", "tentative"):

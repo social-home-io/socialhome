@@ -41,6 +41,7 @@ from socialhome.domain.space_item import (
     required_scope,
     stamp_to_db,
     stored_stamp,
+    stored_stamp_iso,
 )
 from socialhome.domain.writer_cert import (
     WRITER_SCOPE_COMMENT,
@@ -211,6 +212,19 @@ def test_stored_stamp_reads_naive_as_utc_and_keeps_the_skew_rule():
     assert stored_stamp("2036-10-03 12:00:00", now=now) is None
     for raw in (None, 3, "", "not a date"):
         assert stored_stamp(raw, now=now) is None
+
+
+def test_stored_stamp_iso_is_one_utc_spelling_and_overflow_safe():
+    now = datetime(2026, 10, 3, 12, tzinfo=UTC)
+    assert (
+        stored_stamp_iso("2026-10-03T13:00:00+02:00", now=now)
+        == "2026-10-03T11:00:00+00:00"
+    )
+    assert stored_stamp_iso("2026-10-03 11:00:00", now=now) == (
+        "2026-10-03T11:00:00+00:00"
+    )
+    for raw in (None, "", "x" * 5000, "0001-01-01T00:00:00+01:00"):
+        assert stored_stamp_iso(raw, now=now) is None
 
 
 @pytest.mark.parametrize(

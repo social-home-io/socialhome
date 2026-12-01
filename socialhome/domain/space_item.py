@@ -455,6 +455,20 @@ def stored_stamp(raw: object, *, now: datetime | None = None) -> datetime | None
     return item_stamp(parsed.isoformat(), now=now)
 
 
+def stored_stamp_iso(raw: object, *, now: datetime | None = None) -> str | None:
+    """:func:`stored_stamp` spelt as one UTC ISO instant
+    (``2026-06-24T18:00:00+00:00``) — one spelling per instant, bounded in
+    size. ``None`` when it names no instant, or one outside the UTC range
+    (``0001-01-01T00:00:00+01:00`` overflows ``astimezone``)."""
+    stamp = stored_stamp(raw, now=now)
+    if stamp is None:
+        return None
+    try:
+        return stamp.astimezone(UTC).isoformat()
+    except ValueError, OverflowError:
+        return None
+
+
 def reaction_emoji_ok(emoji: object, *, legacy: bool = False) -> TypeGuard[str]:
     """The reaction emoji rule: a non-empty string of at most
     :data:`MAX_REACTION_EMOJI_CHARS` characters, already NFC and trimmed —

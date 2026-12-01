@@ -7,7 +7,7 @@ RSVP responses propagate back to the organiser's local row.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -442,6 +442,54 @@ async def test_an_answer_arriving_tells_the_organisers_open_view(env):
         ("local-evt", "cal-anna"),
         ("local-evt", "cal-anna"),
     ]
+
+
+async def test_an_answers_stamp_is_stored_as_one_utc_instant(env):
+    """The answerer's ``updated_at`` is stored as one UTC instant, never as
+    sent: a re-spelt instant (another offset) is the same answer — no
+    second change, no second frame — and a stamp naming no instant (an
+    oversized string, one past year 1 in UTC) is stored as the time it
+    arrived, as a missing one is."""
+    fed, cal_repo, _ = env
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    fed.bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    rsvp_upd = fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED
+    ]
+    now = _organiser_event(cal_repo)
+    stamp = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    for spelt in (
+        stamp.isoformat(),
+        stamp.astimezone(timezone(timedelta(hours=2))).isoformat(),
+    ):
+        await rsvp_upd(
+            _envelope(
+                FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+                {**_rsvp_payload("u-bob", now), "updated_at": spelt},
+            )
+        )
+    assert len(seen) == 1
+    (stored,) = cal_repo.rsvps.values()
+    assert stored.updated_at == stamp.isoformat()
+    for junk in ("9" * 5000, "0001-01-01T00:00:00+01:00"):
+        before = datetime.now(UTC)
+        await rsvp_upd(
+            _envelope(
+                FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+                {
+                    **_rsvp_payload("u-bob", now, status="declined"),
+                    "updated_at": junk,
+                },
+            )
+        )
+        (stored,) = cal_repo.rsvps.values()
+        assert len(stored.updated_at) < 40
+        assert datetime.fromisoformat(stored.updated_at) >= before
+        cal_repo.rsvps.clear()
 
 
 async def test_inbound_rsvp_deleted_for_unknown_event_noop(env):

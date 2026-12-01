@@ -30,7 +30,7 @@ from ..domain.calendar import (
     RSVPStatus,
     series_answer_key,
 )
-from ..domain.space_item import stored_stamp
+from ..domain.space_item import stored_stamp, stored_stamp_iso
 from ..domain.tombstone import SpaceRowTombstone
 from ..utils.rrule import expand_rrule
 from .base import (
@@ -1333,7 +1333,7 @@ class SqliteSpaceCalendarRepo:
         its date arrives. Bounded: no ``occurrence_at`` over 64
         characters, at most ``_MAX_BUFFERED_PER_PERSON`` keys per person
         and event, and ``updated_at`` stored as one UTC instant
-        (:func:`stored_stamp`; ``''`` when it names none).
+        (:func:`stored_stamp_iso`; ``''`` when it names none).
 
         ``space_id`` is the space the §24.11 pipeline gated the sender
         on and is stored with the row, so the buffer cannot launder a
@@ -1356,11 +1356,7 @@ class SqliteSpaceCalendarRepo:
         # or names one outside the UTC range — ``0001-01-01T00:00:00+01:00``
         # overflows ``astimezone``, as in :func:`_buffer_key`): bounded in
         # size, and one order for the flush however it was spelt.
-        stamp = stored_stamp(updated_at)
-        try:
-            updated_at = stamp.astimezone(UTC).isoformat() if stamp is not None else ""
-        except ValueError, OverflowError:
-            updated_at = ""
+        updated_at = stored_stamp_iso(updated_at) or ""
         await self._db.enqueue(
             """
             INSERT INTO pending_federated_rsvps(
