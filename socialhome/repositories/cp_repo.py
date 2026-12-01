@@ -547,7 +547,7 @@ class SqliteCpRepo:
         instance_id: str,
     ) -> dict | None:
         row = await self._db.fetchone(
-            "SELECT status, source FROM remote_instances WHERE id=?",
+            "SELECT status, source, relay_via FROM remote_instances WHERE id=?",
             (instance_id,),
         )
         if row is None:
@@ -555,6 +555,9 @@ class SqliteCpRepo:
         return {
             "status": row["status"],
             "source": row["source"] or "manual",
+            # Set on a ``manual`` row the §11 trust relay introduced: the
+            # introducer's instance id.
+            "relay_via": row["relay_via"],
         }
 
     # ── admin check ────────────────────────────────────────────────────

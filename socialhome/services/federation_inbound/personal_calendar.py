@@ -27,6 +27,7 @@ from ...infrastructure.event_bus import EventBus
 from ...utils.datetime import parse_iso8601_optional
 from ...utils.timezones import coerce_tz
 from ..inbound_media_store import verbatim_local_media_ref
+from ..protection_gate import ProtectionGateMixin
 
 if TYPE_CHECKING:
     from ...domain.federation import FederationEvent
@@ -37,10 +38,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class PersonalCalendarInboundHandlers:
+class PersonalCalendarInboundHandlers(ProtectionGateMixin):
     """Register PERSONAL_CALENDAR_* inbound handlers on the federation registry."""
 
-    __slots__ = ("_bus", "_calendar_repo", "_user_repo")
+    __slots__ = ("_bus", "_calendar_repo", "_child_protection", "_user_repo")
 
     def __init__(
         self,
@@ -52,6 +53,7 @@ class PersonalCalendarInboundHandlers:
         self._bus = bus
         self._calendar_repo = calendar_repo
         self._user_repo = user_repo
+        self._child_protection = None
 
     def attach_to(self, federation_service: FederationService) -> None:
         registry = federation_service._event_registry
@@ -130,6 +132,23 @@ class PersonalCalendarInboundHandlers:
             remote_event_id,
             detail,
         )
+
+    async def _may_exchange(
+        self, local_user_id: str, remote_user_id: str, household: str
+    ) -> bool:
+        """Whether an invite or an answer may pass between
+        ``local_user_id`` and ``remote_user_id`` of ``household``.
+
+        Owner 2026-12-01: one rule decides whether a protected account may
+        send to a household — the DM rule (§CP.F3,
+        :meth:`_may_message_household`, the same helper the invitee's own
+        answer asks in ``CalendarService._require_invitee``) — and it
+        holds on the way in too, with the guardian block (§CP.F2). Nothing
+        is sent back on a refusal: another household never learns who is
+        protected."""
+        return await self._may_message_household(
+            local_user_id, household
+        ) and not await self._guardian_blocked(local_user_id, remote_user_id)
 
     async def _recipient_calendar_ids(self, recipient_user_id: str) -> set[str]:
         """Ids of the personal calendars a LOCAL recipient owns (empty otherwise)."""
@@ -217,6 +236,21 @@ class PersonalCalendarInboundHandlers:
                         f"row={row_id} recipient={recipient_user_id}",
                     )
                     continue
+            # A new invite lands only where the recipient could answer it.
+            # A copy already held (from before the account was protected)
+            # keeps following its organiser, so it never shows a stale
+            # time; its answers stay refused, and a guardian block takes it
+            # off the calendar (``CalendarService.on_guardian_block``).
+            if existing is None and not await self._may_exchange(
+                recipient_user_id, organizer_user_id, event.from_instance
+            ):
+                self._refuse(
+                    event,
+                    "the recipient may not exchange with the organiser",
+                    remote_event_id,
+                    f"recipient={recipient_user_id}",
+                )
+                continue
             cal_id = (
                 existing.calendar_id
                 if existing is not None
@@ -392,6 +426,22 @@ class PersonalCalendarInboundHandlers:
         # echoes the original event id back).
         existing = await self._authorised_rsvp_event(event, local_event_id, user_id)
         if existing is None:
+            return
+        # The organiser's side asks the same rule: no answer is stored from
+        # a household a protected organiser may not message, or from
+        # someone a guardian blocked for them. A withdrawal only removes,
+        # so it still clears (``_on_rsvp_deleted``).
+        if not await self._may_exchange(
+            existing.created_by, user_id, event.from_instance
+        ):
+            log.warning(
+                "%s from %s: the organiser may not exchange with the answerer"
+                " (event=%s user=%s) — refusing",
+                event.event_type,
+                event.from_instance,
+                local_event_id,
+                user_id,
+            )
             return
         if not occurrence_at:
             occurrence_at = existing.start.isoformat()

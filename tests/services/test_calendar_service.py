@@ -18,7 +18,11 @@ from socialhome.domain.calendar import (
     RsvpPastError,
     RSVPStatus,
 )
-from socialhome.domain.errors import InvalidMediaRefError, InviteAnswerRefusedError
+from socialhome.domain.errors import (
+    InvalidMediaRefError,
+    InviteAnswerNeedsGuardianError,
+    InviteAnswerRefusedError,
+)
 from socialhome.domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
@@ -3981,6 +3985,180 @@ async def test_a_guardian_block_keeps_an_invitee_from_answering(federated_cal_en
         )
     assert await e.cal_repo.list_rsvps(invite.id) == []
     assert e.sent == []
+
+
+class _Protection:
+    """A child-protection stand-in: ``protected`` users, the households
+    each may message (the DM rule, §CP.F3), and guardian blocks."""
+
+    def __init__(
+        self,
+        *,
+        protected: set[str],
+        may_message: set[tuple[str, str]] = frozenset(),  # type: ignore[assignment]
+        blocks: set[frozenset[str]] = frozenset(),  # type: ignore[assignment]
+    ) -> None:
+        self.protected = protected
+        self.may_message = may_message
+        self.blocks = blocks
+        self.asked: list[tuple[str, str | None]] = []
+
+    def register_gate(self, _gate) -> None:
+        pass
+
+    async def is_protected(self, user_id: str) -> bool:
+        return user_id in self.protected
+
+    async def is_dm_allowed(self, *, sender_user_id, target_instance_id) -> bool:
+        self.asked.append((sender_user_id, target_instance_id))
+        return (
+            sender_user_id not in self.protected
+            or not target_instance_id
+            or (sender_user_id, target_instance_id) in self.may_message
+        )
+
+    async def is_guardian_blocked(self, a: str, b: str) -> bool:
+        return frozenset({a, b}) in self.blocks
+
+    async def is_restricted(self, _user_id, _capability) -> bool:
+        return False
+
+    async def require_unrestricted(self, _user_id, _capability) -> None:
+        return None
+
+    async def guardian_blocks_household(self, _user_id, _instance_id) -> bool:
+        return False
+
+    async def guardian_block_counterparts(self, _user_id) -> frozenset[str]:
+        return frozenset()
+
+
+async def test_a_protected_invitee_answers_only_a_household_it_may_message(
+    federated_cal_env,
+):
+    """Owner 2026-12-01: one rule decides whether a protected account may
+    send to a household — the DM rule (§CP.F3). An invite answer is a
+    message to the organiser's household, so it asks the same helper: a
+    household it may not message refuses the answer AND its withdrawal
+    (403 ``INVITE_ANSWER_NEEDS_GUARDIAN``); nothing is stored or sent."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e, organiser_instance="i_relay")
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="accepted")
+    cp = _Protection(protected={"uid-anna"})
+    e.cal_svc.attach_child_protection(cp)
+    e.sent.clear()
+    with pytest.raises(InviteAnswerNeedsGuardianError) as exc:
+        await e.cal_svc.answer_invite(
+            event_id=invite.id, user_id="uid-anna", answer="declined"
+        )
+    assert exc.value.status == 403
+    assert exc.value.code == "INVITE_ANSWER_NEEDS_GUARDIAN"
+    with pytest.raises(InviteAnswerNeedsGuardianError):
+        await e.cal_svc.withdraw_invite_answer(event_id=invite.id, user_id="uid-anna")
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["accepted"]
+    assert e.sent == []
+    # The household the answer goes to is the one asked about.
+    assert ("uid-anna", "i_relay") in cp.asked
+
+    # Once the household is one she may message, she answers as before.
+    cp.may_message = {("uid-anna", "i_relay")}
+    await e.cal_svc.answer_invite(
+        event_id=invite.id, user_id="uid-anna", answer="declined"
+    )
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["declined"]
+    assert [s[0] for s in e.sent] == ["i_relay"]
+
+
+async def test_an_adult_answers_any_household_the_dm_rule_is_for_protected_only(
+    federated_cal_env,
+):
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e, organiser_instance="i_relay")
+    e.cal_svc.attach_child_protection(_Protection(protected=set()))
+    await e.cal_svc.answer_invite(
+        event_id=invite.id, user_id="uid-anna", answer="going"
+    )
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["accepted"]
+
+
+async def test_invite_answer_refusal_names_why_the_buttons_are_off(federated_cal_env):
+    """The SPA reads whether the viewer may answer (``can_answer``) from
+    the same check the answer runs — never its own copy of the rule."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e, organiser_instance="i_relay")
+    await _seed_lina(e)
+    cp = _Protection(protected={"uid-anna"})
+    e.cal_svc.attach_child_protection(cp)
+    assert (
+        await e.cal_svc.invite_answer_refusal(invite.id, "uid-anna")
+        == "INVITE_ANSWER_NEEDS_GUARDIAN"
+    )
+    # Someone who isn't the invitee: refused as before, the protection of
+    # another member never shows.
+    assert (
+        await e.cal_svc.invite_answer_refusal(invite.id, "uid-lina")
+        == "INVITE_ANSWER_REFUSED"
+    )
+    cp.may_message = {("uid-anna", "i_relay")}
+    assert await e.cal_svc.invite_answer_refusal(invite.id, "uid-anna") is None
+
+
+async def test_a_guardian_block_removes_the_blocked_organisers_invites(
+    federated_cal_env,
+):
+    """§CP.F2: a block set after an invite landed takes the invite off the
+    protected account's calendar (the existing guardian-block hook).
+    Other organisers' invites, and another member's copy, stay; an
+    unprotected account keeps everything."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)  # organised by u-bob-remote
+    other = replace(
+        invite, id="ri_other", created_by="u-cat-remote", remote_event_id="org-2"
+    )
+    await e.cal_repo.save_event(other)
+    await _seed_lina(e)
+    lina_cal = await e.cal_svc.create_calendar(name="Lina", owner_username="lina")
+    lina_copy = replace(
+        invite, id="ri_lina", calendar_id=lina_cal.id, attendees=("uid-lina",)
+    )
+    await e.cal_repo.save_event(lina_copy)
+
+    e.cal_svc.attach_child_protection(_Protection(protected=set()))
+    await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+    assert await e.cal_repo.get_event(invite.id) is not None
+
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+    assert await e.cal_repo.get_event(invite.id) is None
+    assert await e.cal_repo.get_event(other.id) is not None
+    assert await e.cal_repo.get_event(lina_copy.id) is not None
+    # Nothing goes to the blocked organiser's household.
+    assert e.sent == []
+
+
+async def test_space_event_answers_are_not_under_the_dm_rule(space_cal_env):
+    """Owner 2026-12-01: a protected account sits in a space only through
+    a path its guardian controls, so a space event's RSVP is not asked
+    the DM rule — it answers even where it may message no household."""
+    env = space_cal_env
+    cp = _Protection(protected={"uid-alice"})
+    env.space_cal_svc.attach_child_protection(cp)
+    start = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Picnic",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=2)).isoformat(),
+        created_by="uid-alice",
+    )
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-alice", status=RSVPStatus.GOING
+    )
+    assert [r.status for r in await env.space_cal_repo.list_rsvps(event.id)] == [
+        RSVPStatus.GOING
+    ]
+    assert cp.asked == []
 
 
 async def test_invite_answers_speak_the_apps_words(federated_cal_env):

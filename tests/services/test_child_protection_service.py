@@ -599,6 +599,41 @@ async def test_dm_allowed_for_minor_to_directly_paired_remote(env):
     )
 
 
+async def test_dm_blocked_for_minor_to_a_trust_relay_pair(env):
+    """§CP.F3: a household another household introduced (the §11 trust
+    relay — ``source='manual'`` with ``relay_via`` naming the introducer)
+    is not one the minor's own household paired with directly, however
+    confirmed the pair is. Adults are unaffected."""
+    svc, db = env
+    await svc.enable_protection(
+        minor_username="lila",
+        declared_age=12,
+        actor_user_id="admin-id",
+    )
+    await db.enqueue(
+        """
+        INSERT INTO remote_instances(
+            id, display_name, remote_identity_pk,
+            key_self_to_remote, key_remote_to_self,
+            remote_inbox_url, local_inbox_id, status, source, relay_via
+        ) VALUES('intro-iid', 'I', 'aa', 'k', 'k', 'https://x', 'wh',
+                 'confirmed', 'manual', 'introducer-iid')
+        """,
+    )
+    assert (
+        await svc.is_dm_allowed(
+            sender_user_id="lila-id", target_instance_id="intro-iid"
+        )
+        is False
+    )
+    assert (
+        await svc.is_dm_allowed(
+            sender_user_id="admin-id", target_instance_id="intro-iid"
+        )
+        is True
+    )
+
+
 # ─── Guardian audit log ────────────────────────────────────────────────────
 
 

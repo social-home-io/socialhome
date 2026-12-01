@@ -30,6 +30,7 @@ __all__ = [
     "ImageTooLargeError",
     "ImageUnreadableError",
     "InvalidMediaRefError",
+    "InviteAnswerNeedsGuardianError",
     "InviteAnswerRefusedError",
     "NotFoundError",
     "PayloadTooLargeError",
@@ -203,6 +204,17 @@ class InviteAnswerRefusedError(CodedError, PermissionError):
     status = 403
     code = "INVITE_ANSWER_REFUSED"
     detail = "Only the person invited can answer this invite."
+
+
+class InviteAnswerNeedsGuardianError(CodedError, PermissionError):
+    """A protected account's answer to a personal-calendar invite from a
+    household it may not message (§CP.F3, the DM rule: only households its
+    own household paired with directly). The answer is a message to the
+    organiser, so the one rule for sending decides it."""
+
+    status = 403
+    code = "INVITE_ANSWER_NEEDS_GUARDIAN"
+    detail = "Your guardian needs to allow messages to this household first."
 
 
 class DownloadTooLargeError(CodedError):

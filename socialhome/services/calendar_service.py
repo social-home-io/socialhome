@@ -40,7 +40,13 @@ from ..domain.calendar import (
     validate_capacity,
 )
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import InviteAnswerRefusedError, NotFoundError, WrongTypeError
+from ..domain.errors import (
+    CodedError,
+    InviteAnswerNeedsGuardianError,
+    InviteAnswerRefusedError,
+    NotFoundError,
+    WrongTypeError,
+)
 from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
@@ -1173,6 +1179,22 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             if r.status in ANSWER_FOR_INVITE_STATUS
         ]
 
+    async def invite_answer_refusal(self, event_id: str, user_id: str) -> str | None:
+        """Why ``user_id`` can't answer (or withdraw an answer to) the
+        personal event ``event_id`` — the refusal's error code — or
+        ``None`` when they can. The SPA's answer buttons read it
+        (``can_answer``) instead of re-deriving the rule; it runs the
+        very check an answer runs (:meth:`_require_invitee`). An ended
+        invite is the SPA's own call (it shows "has ended")."""
+        event = await self.get_event(event_id)
+        if event.origin != "remote_invite":
+            return InviteAnswerRefusedError.code
+        try:
+            await self._require_invitee(event, user_id)
+        except CodedError as exc:
+            return exc.code
+        return None
+
     async def _require_invitee(self, invite: CalendarEvent, user_id: str) -> None:
         """Refuse an answer ``user_id`` can't give to ``invite``.
 
@@ -1183,7 +1205,11 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         Household trust — any member may read or write another's calendar
         (§23.60) — stops here. Fails closed without a user directory. An
         answer is a message to the organiser, so a guardian block between
-        the two refuses it as it refuses a DM (§CP.F2).
+        the two refuses it as it refuses a DM (§CP.F2), and a protected
+        account answers only a household the DM rule lets it message
+        (§CP.F3, owner 2026-12-01: one rule for sending — the same
+        :meth:`_may_message_household` DMs and app invites ask). That one
+        is checked last, so nobody else learns the invitee is protected.
         """
         refused = (
             not invite.rsvp_enabled
@@ -1200,6 +1226,26 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             refused = user is None or cal is None or cal.owner_username != user.username
         if refused:
             raise InviteAnswerRefusedError()
+        if not await self._may_message_household(
+            user_id, invite.remote_instance_id or ""
+        ):
+            raise InviteAnswerNeedsGuardianError()
+
+    async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
+        """§CP.F2: a guardian blocked an organiser for a protected account —
+        that organiser's invites leave the account's calendar, as a new one
+        from them never lands
+        (:mod:`~socialhome.services.federation_inbound.personal_calendar`).
+        Nothing is sent: the blocked household is never told."""
+        if self._user_repo is None or not await self._is_protected(minor_user_id):
+            return
+        minor = await self._user_repo.get_by_user_id(minor_user_id)
+        if minor is None:
+            return
+        for invite in await self._repo.list_invites_from(
+            owner_username=minor.username, organiser_user_id=blocked_user_id
+        ):
+            await self._repo.delete_event(invite.id)
 
     # ── Federation helpers ──────────────────────────────────────────────
 
