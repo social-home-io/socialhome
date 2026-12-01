@@ -27,9 +27,12 @@ import pytest
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
+    call_signaling_service_key,
     child_protection_service_key,
     db_key,
     dm_service_key,
+    federation_inbound_service_key,
+    typing_service_key,
 )
 from socialhome.config import Config
 from socialhome.domain.errors import DmNeedsGuardianError
@@ -93,6 +96,8 @@ async def _household(aiohttp_client, tmp_dir, *, relay_via: str | None) -> House
     dm = app[dm_service_key]
     dm._federation = outbound
     dm._groups._federation = outbound
+    app[call_signaling_service_key]._federation = outbound
+    app[typing_service_key]._federation = outbound
     for username, user_id, admin in (
         ("mum", "u-mum", 1),
         ("kiki", "u-kiki", 0),
@@ -235,3 +240,107 @@ async def test_a_group_from_before_protection_takes_no_new_message(trust_relay):
     # The others still talk.
     await h.dm.send_message(group.id, sender_username="mum", content="hi")
     assert [to for to, _ in h.sent] == [ORG]
+
+
+async def _old_dm(h: Household):
+    """Kiki's DM with Anna from before protection, with one message of
+    hers in it."""
+    conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    msg = await h.dm.send_message(conv.id, sender_username="kiki", content="hi")
+    await _protect_kiki(h)
+    h.sent.clear()
+    return conv, msg
+
+
+async def test_no_edit_reaction_or_group_name_reaches_a_refused_household(
+    trust_relay,
+):
+    """Review: an edit goes out as a new message, a reaction and a group
+    name carry words too — each is a send under the same rule."""
+    h = trust_relay
+    _conv, msg = await _old_dm(h)
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.edit_message(
+            msg.id, editor_username="kiki", new_content="call me after school"
+        )
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.add_reaction(msg.id, username="kiki", emoji="call me 555")
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await h.db.enqueue(
+        "INSERT INTO conversation_members(conversation_id, username) VALUES(?, 'kiki')",
+        (group.id,),
+    )
+    h.sent.clear()
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.rename_group(group.id, actor_username="kiki", name="secret club")
+    assert h.sent == []
+    stored = await h.db.fetchone(
+        "SELECT content FROM conversation_messages WHERE id=?", (msg.id,)
+    )
+    assert stored["content"] == "hi"
+
+
+async def test_no_call_or_typing_reaches_a_refused_household(trust_relay):
+    h = trust_relay
+    conv, _msg = await _old_dm(h)
+    calls = h.app[call_signaling_service_key]
+    with pytest.raises(DmNeedsGuardianError):
+        await calls.initiate_call(
+            caller_user_id="u-kiki",
+            conversation_id=conv.id,
+            call_type="audio",
+            sdp_offer="v=0",
+        )
+    await h.app[typing_service_key].user_started_typing(
+        conversation_id=conv.id, sender_user_id="u-kiki", sender_username="kiki"
+    )
+    assert h.sent == []
+
+
+async def test_a_refused_household_rings_no_protected_account(trust_relay):
+    """One rule holds on the way in too: no call offer from a household
+    the protected account may not message rings it."""
+    h = trust_relay
+    conv, _msg = await _old_dm(h)
+    calls = h.app[call_signaling_service_key]
+    reason = await calls._reject_inbound_offer(
+        from_instance=ORG,
+        caller_user_id="u-anna",
+        callee_user_id="u-kiki",
+        conversation_id=conv.id,
+        call_type="audio",
+    )
+    assert reason == "dm rule"
+
+
+async def test_a_refused_household_sends_a_protected_account_no_message(
+    trust_relay,
+):
+    """A message from a household the protected account may not message
+    doesn't land — a 1:1 (or one not here yet) is refused outright; a group
+    leaves the protected account out and still reaches the others."""
+    h = trust_relay
+    conv, _msg = await _old_dm(h)
+    inbound = h.app[federation_inbound_service_key]
+    assert await inbound._guardian_withheld(conv.id, "u-anna", (), ORG) is None
+    assert (
+        await inbound._guardian_withheld("new-conv", "u-anna", ("u-kiki",), ORG) is None
+    )
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await h.db.enqueue(
+        "INSERT INTO conversation_members(conversation_id, username) VALUES(?, 'kiki')",
+        (group.id,),
+    )
+    assert await inbound._guardian_withheld(group.id, "u-anna", (), ORG) == {"u-kiki"}
+
+
+async def test_a_direct_household_still_reaches_a_protected_account(direct):
+    h = direct
+    conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    await _protect_kiki(h)
+    inbound = h.app[federation_inbound_service_key]
+    assert await inbound._guardian_withheld(conv.id, "u-anna", (), ORG) == frozenset()

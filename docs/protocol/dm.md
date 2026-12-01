@@ -160,6 +160,25 @@ rule, it covers 1:1s only; groups ignore personal blocks:
 Locally the blocker can't send into a 1:1 with a remote person they blocked
 either, and that 1:1 drops out of their list.
 
+### The DM rule (§CP.F3)
+
+A protected account exchanges DMs only with households its own household
+paired with directly — not one the §11 trust relay introduced (the pair
+row's `relay_via`), a mesh-only or a space-session household. Like a
+guardian block it never leaves the household. On the way out the account
+can't start a DM or a group with such a household's people, add them,
+or send, edit, react, rename a group, type or call into a person-made
+conversation that seats them (`403 DM_NEEDS_GUARDIAN`); nobody may seat
+the account beside such a household in a group (`DM_GROUP_NOT_ALLOWED`).
+On the way in the same refusals as a guardian block apply (WARNING
+`guardian block or DM rule`): a `DM_MESSAGE` or reaction from such a
+household is refused when the account is its only local audience and
+withheld from it in a group, and a `CALL_OFFER` never rings it. Household
+and space chats are exempt. Not done here: a group the account already
+sits in (from before protection, or seated by another household's
+roster) keeps it seated — it can't send there and sees nothing new from
+such a household.
+
 ### Guardian blocks (§CP.F2)
 
 A guardian can block a person (local or on another household) for a

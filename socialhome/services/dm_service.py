@@ -618,6 +618,10 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
     ) -> None:
         """A member of the authority household renames the group."""
         conv = await self._group_for_change(conversation_id, actor_username)
+        # The name rides the roster to every member household: words the
+        # actor wrote, so the DM rule (§CP.F3) holds as for a send.
+        actor = await self._require_user(actor_username)
+        await self._require_may_message_into(conv, actor.user_id)
         await self._commit_group(
             conv,
             local_usernames=await self._active_local_usernames(conversation_id),
@@ -743,17 +747,7 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         # §CP.F2 guardian blocks — every seat, local or remote, 1:1 or group.
         # ``withheld`` are the local members this message must not reach.
         withheld = await self._guard_guardian_blocks(conv, sender.user_id)
-        # §CP.F3 the DM rule — every other household in a person-made
-        # conversation. A system chat is not one anyone chose to share
-        # (being in the household or the space is the consent).
-        if not conv.is_system:
-            await self._require_may_message(
-                sender.user_id,
-                {
-                    seat.instance_id
-                    for seat in await self._convos.list_remote_members(conversation_id)
-                },
-            )
+        await self._require_may_message_into(conv, sender.user_id)
         # 1:1 DM block gate (§Privacy) — the peer may be local or on
         # another household (a remote seat): the sender can't message
         # someone they blocked either way. Group DMs ignore personal blocks
@@ -1161,6 +1155,10 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
             raise DmTooLongError(MAX_DM_LENGTH)
         if msg.type == "location":
             new_content = normalise_location_content(new_content)
+        # An edit goes out as a new DM_MESSAGE: the same DM rule as a send.
+        await self._require_may_message_into(
+            await self._require_conversation(msg.conversation_id), editor.user_id
+        )
         await self._convos.edit_message(message_id, new_content)
         edited_at = datetime.now(UTC)
         # Every open thread tab swaps the bubble in place; the members an
@@ -1535,10 +1533,10 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         await self._require_membership(msg.conversation_id, username, write=True)
         actor = await self._require_user(username)
         # §CP.F2: a reaction is a message too — same rule as a send, and
-        # never onto a message the reader isn't shown.
-        await self._guard_guardian_blocks(
-            await self._require_conversation(msg.conversation_id), actor.user_id
-        )
+        # never onto a message the reader isn't shown. §CP.F3 likewise.
+        conv = await self._require_conversation(msg.conversation_id)
+        await self._guard_guardian_blocks(conv, actor.user_id)
+        await self._require_may_message_into(conv, actor.user_id)
         if msg.sender_user_id in await self._guardian_block_counterparts(actor.user_id):
             raise RecipientBlockedError(
                 await self._guardian_block_detail(actor.user_id)
@@ -1847,6 +1845,21 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
             if not await self._may_message_household(user_id, household):
                 return False
         return True
+
+    async def _require_may_message_into(self, conv: Conversation, user_id: str) -> None:
+        """§CP.F3 for anything *user_id* sends into *conv* (a message, an
+        edit, a reaction, a group name): every other household seated in a
+        person-made conversation. A system chat is not one anyone chose to
+        share (being in the household or the space is the consent)."""
+        if conv.is_system or not await self._is_protected(user_id):
+            return
+        await self._require_may_message(
+            user_id,
+            {
+                seat.instance_id
+                for seat in await self._convos.list_remote_members(conv.id)
+            },
+        )
 
     async def _require_may_message(self, user_id: str, households: set[str]) -> None:
         """Refuse a protected account's send to a household the DM rule
