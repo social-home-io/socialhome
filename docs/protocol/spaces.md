@@ -369,7 +369,9 @@ approval" below.
 `SPACE_ROUTE_STALE` (v_28+). Generic source-routed envelope, the
 discovery probe that finds the path, and the signed nack a restarted
 target sends back so the origin re-discovers instead of waiting out its
-route cache. See "Mesh routing (SPACE_ROUTED)" below. From v_89 a
+route cache — or, with `reason: "hop_down"`, the unsigned nack a relay
+sends when a hop further on cannot take a flagged envelope. See "Mesh
+routing (SPACE_ROUTED)" below. From v_89 a
 `space_session` seat (a household seated from an invite link or a member
 card) may send or be forwarded a `SPACE_ROUTED` in exactly one shape, the
 **host hop**: three hops `[member, host, member]`, the routing space's host
@@ -4756,6 +4758,84 @@ rediscovers naturally. The nack only shortens that outage; it never
 widens the trust surface (see
 [`capabilities.md`](./capabilities.md) for the v_28 row).
 
+### Hop-down nack (relay-originated, `reason: "hop_down"`)
+
+**Trigger.** A hop further along the route cannot take the envelope — the
+relay's next hop is not paired with it any more (`unknown_instance`), or
+the live send failed. Before, the relay queued the forward in its outbox
+(a copy that could land after the target's ephemeral expired, nacked onto
+a record the origin no longer had) or dropped it, and told nobody; the
+origin kept routing through the dead hop until its route cache expired.
+
+**Opt-in flag.** An origin that keeps a pending record adds the plaintext
+routing flag `hop_nack: true` to its forward `SPACE_ROUTED` payload (a
+host hop keeps no record and sets nothing). A relay that sees the flag
+keeps it on its forward and sends with `queue=False`; an older relay
+rebuilds the forward payload field by field and drops the flag, so a relay
+that still sees it knows every hop behind it understands the nack. When
+the flagged forward is not delivered and was not back-pressure — a drop,
+`unknown_instance`, an exception, or a leg the outbox refuses as "no such
+household" — the relay sends `SPACE_ROUTE_STALE` to the hop the envelope
+came from (the §24.11-authenticated `path[position]`):
+
+```
+{
+  "route_id":     "<32 hex>",
+  "path":         ["a", "b", "c", "d"],
+  "position":     2,                  # the relay that SENT it (its own index)
+  "reason":       "hop_down",
+  "stale_eph_pk": "<32 b64url>"       # the sealed blob's plaintext target_eph_pk
+}
+```
+
+No signature and no identity pk; no content (encryption-first). A 429 or
+relay throttle stays queued and sends no nack, and so does a leg past the
+relay's in-memory forward budget (handed to the outbox): back-pressure,
+not a dead hop. An unflagged envelope is forwarded exactly as before
+(`queue=True`, never a hop nack).
+
+**Walk-back.** Every relay applies the same structural checks as for the
+target's nack (path cap, position range, `path[position] == from`,
+`path[position - 1] == self`, dedup on `route_id`, seat and `v_28` gates
+for the next hop) and skips only the identity-pk derive check. A nack
+with a `reason` other than `hop_down` is dropped at every hop — no
+fallback; a nack without `reason` is the target's signed one.
+
+**At the origin.** Honoured only for a live pending record whose target is
+`path[-1]`, whose sealed-under key is `stale_eph_pk` and whose path equals
+the nack's `path` exactly; then the same steps as a verified stale nack:
+consume the record, `invalidate_if_eph`, cache-first rediscovery, one
+retransmit flagged as a retry (a retry's nack gives up), one deferred
+attempt if no route is found.
+
+**Why unsigned is safe.** Only a household on the path can start one: each
+hop takes it only from the authenticated `path[position]`, and the origin
+only for its own record's exact path, target and key — and a household on
+the path could already drop the envelope. The effect is bounded to one
+invalidation and one retransmit per `route_id`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as HFS A<br/>(origin)
+    participant B as HFS B<br/>(relay)
+    participant C as HFS C<br/>(relay)
+    participant D as HFS D<br/>(target)
+    A->>B: SPACE_ROUTED (hop_nack: true)
+    B->>C: SPACE_ROUTED (hop_nack kept, queue=False)
+    C-xD: forward fails (unpaired / dropped)
+    C->>B: SPACE_ROUTE_STALE<br/>(reason=hop_down, position=2,<br/>stale_eph_pk)
+    B->>A: SPACE_ROUTE_STALE (position=1)
+    Note over A: record live, same path,<br/>target and key?<br/>invalidate, rediscover
+    A->>B: SPACE_ROUTED (retry, new route_id)
+    B->>D: SPACE_ROUTED
+```
+
+**Older peers.** No version bump: an older relay strips the flag (so no
+hop behind it sends a hop nack), an older target ignores it, and an older
+hop handed a hop nack drops it as malformed (no `sig`) — the behaviour
+before. The flag only ever reaches relays that understand it.
+
 ### What relays can and cannot see
 
 | Field                | Relay sees? | Notes                                          |
@@ -4770,7 +4850,8 @@ widens the trust surface (see
 | `sealed.nonce`       | yes         |                                                |
 | `sealed.ciphertext`  | yes (bytes) | undecipherable without the matching priv half  |
 | **inner payload**    | **no**      | only the target can derive the seal key        |
-| `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
+| `hop_nack`           | yes         | opt-in routing flag: "tell me if a hop further on is down" |
+| `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` (or, a relay's hop-down nack, `reason` instead of the key and signature) — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
 
 For the discovery leg, relays also see ROUTE_FOUND's
 `target_identity_pk` + `target_eph_sig` (v_21+) — public key + a
