@@ -4306,6 +4306,94 @@ async def test_turning_protection_on_removes_invites_of_people_already_blocked(
     assert await e.cal_repo.get_event(invite.id) is None
 
 
+async def _anna_organises_for_bob(e) -> CalendarEvent:
+    """Anna's own event inviting u-bob-remote, who answered it, and
+    u-cat-remote, who answered too — as the inbound handler stores them."""
+    cal = await e.cal_svc.create_calendar(name="Anna", owner_username="anna")
+    now = datetime.now(UTC) + timedelta(days=2)
+    event = CalendarEvent(
+        id="anna-party",
+        calendar_id=cal.id,
+        summary="Birthday",
+        start=now,
+        end=now + timedelta(hours=2),
+        created_by="uid-anna",
+        attendees=("u-bob-remote", "u-cat-remote"),
+        rsvp_enabled=True,
+    )
+    await e.cal_repo.save_event(event)
+    for uid in ("u-bob-remote", "u-cat-remote"):
+        await e.cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id=event.id,
+                user_id=uid,
+                status="accepted",
+                updated_at=now.isoformat(),
+                occurrence_at=now.isoformat(),
+            )
+        )
+    return event
+
+
+async def test_a_guardian_block_removes_the_blocked_persons_answers(
+    federated_cal_env,
+):
+    """§CP.F2, the organiser side (Fable L3 in #1465): when the protected
+    account organised the event, the answers the now-blocked person stored
+    on it leave too. Other people's answers stay, nothing is sent, an open
+    view is told (ids only); an unprotected account keeps everything."""
+    e = federated_cal_env
+    e.cal_svc._bus = EventBus()
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    e.cal_svc._bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    event = await _anna_organises_for_bob(e)
+
+    e.cal_svc.attach_child_protection(_Protection(protected=set()))
+    await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+    assert len(await e.cal_repo.list_rsvps(event.id)) == 2
+    assert seen == []
+
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+    assert [r.user_id for r in await e.cal_repo.list_rsvps(event.id)] == [
+        "u-cat-remote"
+    ]
+    assert [(x.event_id, x.calendar_id) for x in seen] == [
+        (event.id, event.calendar_id)
+    ]
+    # The blocked household is never told.
+    assert e.sent == []
+    # The event itself stays.
+    assert await e.cal_repo.get_event(event.id) is not None
+
+
+async def test_turning_protection_on_removes_answers_of_people_already_blocked(
+    federated_cal_env,
+):
+    """A block set while the account was unprotected counts from when
+    protection comes on — the blocked person's answers on her events
+    leave then too."""
+    e = federated_cal_env
+    event = await _anna_organises_for_bob(e)
+
+    class _Blocked(_Protection):
+        async def guardian_block_counterparts(self, user_id) -> frozenset[str]:
+            return frozenset({"u-bob-remote"}) if user_id == "uid-anna" else frozenset()
+
+    e.cal_svc.attach_child_protection(_Blocked(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.on_account_protected("uid-anna")
+    assert [r.user_id for r in await e.cal_repo.list_rsvps(event.id)] == [
+        "u-cat-remote"
+    ]
+    assert e.sent == []
+
+
 async def test_space_event_answers_are_not_under_the_dm_rule(space_cal_env):
     """Owner 2026-12-01: a protected account sits in a space only through
     a path its guardian controls, so a space event's RSVP is not asked

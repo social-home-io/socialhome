@@ -260,7 +260,11 @@ in `_may_exchange`) rather than a rule of its own (owner decision
 - **The organiser's side.** An answer is not stored when the organiser
   is a protected account that may not message the answering household,
   or a guardian block separates organiser and answerer. A withdrawal only
-  removes, so it is still applied.
+  removes, so it is still applied. Answers stored before a block go too:
+  a guardian block removes the blocked person's answers from the events
+  the protected account organised, and so does turning protection on for
+  blocks set earlier (the same two hooks); nothing is sent, and an open
+  answers list drops them live (`calendar.rsvp_updated`).
 
 Every refusal is silent on the wire: nothing goes back, so another
 household never learns who is protected. Space events are not under

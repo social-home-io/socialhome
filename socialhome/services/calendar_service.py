@@ -1258,21 +1258,38 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             raise InviteAnswerNeedsGuardianError()
 
     async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
-        """§CP.F2: a guardian blocked an organiser for a protected account —
-        that organiser's invites leave the account's calendar, as a new one
-        from them never lands
-        (:mod:`~socialhome.services.federation_inbound.personal_calendar`).
-        Nothing is sent: the blocked household is never told."""
+        """§CP.F2: a guardian blocked someone for a protected account —
+        their invites leave the account's calendar, as a new one from them
+        never lands
+        (:mod:`~socialhome.services.federation_inbound.personal_calendar`),
+        and their answers leave the events the account organised. Nothing
+        is sent: the blocked household is never told."""
         if not await self._is_protected(minor_user_id):
             return
         await self._drop_invites_from(minor_user_id, {blocked_user_id})
+        await self._drop_answers_from(minor_user_id, {blocked_user_id})
 
     async def on_account_protected(self, user_id: str) -> None:
         """§CP.F2: blocks a guardian set while the account was unprotected
-        start counting now — their organisers' invites leave too."""
-        await self._drop_invites_from(
-            user_id, await self._guardian_block_counterparts(user_id)
-        )
+        start counting now — their organisers' invites leave too, and so do
+        their answers on the account's own events."""
+        counterparts = await self._guardian_block_counterparts(user_id)
+        await self._drop_invites_from(user_id, counterparts)
+        await self._drop_answers_from(user_id, counterparts)
+
+    async def _drop_answers_from(
+        self, minor_user_id: str, answerers: set[str] | frozenset[str]
+    ) -> None:
+        """Remove the answers ``answerers`` stored on the events
+        ``minor_user_id`` organised — as a new one from them is not stored
+        (:mod:`~socialhome.services.federation_inbound.personal_calendar`).
+        Nothing is sent; an open answers list is told (ids only)."""
+        for answerer in sorted(answerers):
+            for event in await self._repo.list_events_answered_by(
+                organiser_user_id=minor_user_id, answerer_user_id=answerer
+            ):
+                if await self._repo.remove_rsvp(event.id, answerer):
+                    await self._answers_changed(event)
 
     async def _drop_invites_from(
         self, minor_user_id: str, organisers: set[str] | frozenset[str]

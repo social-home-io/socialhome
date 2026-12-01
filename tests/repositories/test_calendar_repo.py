@@ -103,6 +103,67 @@ async def test_list_invites_from_names_one_organisers_invites_on_ones_calendars(
     )
 
 
+async def test_list_events_answered_by_names_ones_own_events_with_their_answer(env):
+    """Only events the organiser made here (never another household's
+    invite copy), only those the answerer answered — what a guardian block
+    clears on a protected organiser's events."""
+    await env.cal_repo.save_calendar(
+        Calendar(id="c-a", name="A", color="#fff", owner_username="alice")
+    )
+    start = datetime(2099, 1, 1, 10, tzinfo=UTC)
+    base = CalendarEvent(
+        id="x",
+        calendar_id="c-a",
+        summary="Tea",
+        start=start,
+        end=start + timedelta(hours=1),
+        created_by="uid-kid",
+        attendees=("u-rex",),
+        rsvp_enabled=True,
+    )
+    for event in (
+        replace(base, id="own-1"),
+        replace(base, id="own-2"),
+        replace(base, id="own-unanswered"),
+        replace(base, id="other-organiser", created_by="uid-mum"),
+        replace(
+            base,
+            id="ri-copy",
+            origin="remote_invite",
+            remote_event_id="r1",
+            remote_instance_id="peer-x",
+        ),
+    ):
+        await env.cal_repo.save_event(event)
+    for event_id, user_id in (
+        ("own-1", "u-rex"),
+        ("own-2", "u-rex"),
+        ("own-2", "u-cat"),
+        ("own-unanswered", "u-cat"),
+        ("other-organiser", "u-rex"),
+        ("ri-copy", "u-rex"),
+    ):
+        await env.cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id=event_id,
+                user_id=user_id,
+                status="accepted",
+                updated_at="2099-01-01T00:00:00+00:00",
+                occurrence_at=start.isoformat(),
+            )
+        )
+    found = await env.cal_repo.list_events_answered_by(
+        organiser_user_id="uid-kid", answerer_user_id="u-rex"
+    )
+    assert sorted(e.id for e in found) == ["own-1", "own-2"]
+    assert (
+        await env.cal_repo.list_events_answered_by(
+            organiser_user_id="uid-kid", answerer_user_id="u-nobody"
+        )
+        == []
+    )
+
+
 async def test_save_and_get_calendar(env):
     """save_calendar persists a calendar; get_calendar retrieves it."""
     cal = Calendar(id="cal-1", name="Personal", color="#fff", owner_username="alice")

@@ -285,6 +285,15 @@ class AbstractCalendarRepo(Protocol):
         owner_username: str,
         organiser_user_id: str,
     ) -> list[CalendarEvent]: ...
+    # ``organiser_user_id``'s own events (never an inbound invite copy)
+    # that ``answerer_user_id`` answered — a guardian block on that
+    # answerer clears their answers off a protected organiser's events.
+    async def list_events_answered_by(
+        self,
+        *,
+        organiser_user_id: str,
+        answerer_user_id: str,
+    ) -> list[CalendarEvent]: ...
     # Resolve the full sibling set of a household fan-out by its
     # client-minted ``client_event_uuid`` — the server is the authority
     # on which rows belong to a shared event.
@@ -636,6 +645,24 @@ class SqliteCalendarRepo:
             " WHERE c.owner_username=? AND e.origin='remote_invite'"
             " AND e.created_by=?",
             (owner_username, organiser_user_id),
+        )
+        return [e for e in (_row_to_event(d) for d in rows_to_dicts(rows)) if e]
+
+    async def list_events_answered_by(
+        self,
+        *,
+        organiser_user_id: str,
+        answerer_user_id: str,
+    ) -> list[CalendarEvent]:
+        """Events ``organiser_user_id`` made on this household (not
+        ``origin='remote_invite'`` copies) holding an answer from
+        ``answerer_user_id``."""
+        rows = await self._db.fetchall(
+            "SELECT e.* FROM calendar_events e"
+            " WHERE e.created_by=? AND e.origin<>'remote_invite'"
+            " AND EXISTS (SELECT 1 FROM calendar_event_rsvps r"
+            " WHERE r.event_id = e.id AND r.user_id=?)",
+            (organiser_user_id, answerer_user_id),
         )
         return [e for e in (_row_to_event(d) for d in rows_to_dicts(rows)) if e]
 
