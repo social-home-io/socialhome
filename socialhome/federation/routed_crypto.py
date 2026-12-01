@@ -94,6 +94,7 @@ import hashlib
 import os
 import time
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes as _hashes
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -245,6 +246,17 @@ ROUTED_SENT_AT_FIELD: str = "sent_at"
 #: At most this many digits: unix seconds for the next few thousand years.
 _MAX_SENT_AT_DIGITS: int = 12
 
+#: The sealed blob's field on a retransmit naming the route it repeats
+#: (``nonce:ciphertext``, both b64url): the original ``route_id`` sealed
+#: under the same origin→target key as the body, with its own nonce and an
+#: AAD bound to this ``route_id`` (:func:`_retry_of_aad`) — a relay sees
+#: ciphertext only and cannot forge or move it. The target claims both
+#: route ids before it dispatches, so whichever copy arrives second is
+#: dropped (``SpaceRoutedHandler``). Not part of the body's AAD or the
+#: origin signature: an older target ignores it and opens the body as
+#: before. Rides under the blob's ``kem_suite`` like the body.
+ROUTED_RETRY_OF_FIELD: str = "retry_of"
+
 
 def sealed_sent_at(sealed: dict) -> int | None:
     """The ``sent_at`` a sealed blob names, or ``None`` when it names none.
@@ -342,6 +354,7 @@ def seal_inner_body(
     route_id: str,
     inner_event_type: str,
     sent_at: int | None = None,
+    retry_of: str | None = None,
 ) -> dict[str, str]:
     """Origin → target seal of an inner payload laid out under *body_suite*
     (:mod:`socialhome.federation.relay_event_body`): its JSON, or — for a
@@ -376,7 +389,52 @@ def seal_inner_body(
         sealed[EVENT_BODY_SUITE_FIELD] = named
     if sent_at is not None:
         sealed[ROUTED_SENT_AT_FIELD] = str(sent_at)
+    if retry_of is not None:
+        retry_nonce = _fresh_nonce()
+        retry_ct = AESGCM(send_key).encrypt(
+            retry_nonce, retry_of.encode("utf-8"), _retry_of_aad(route_id)
+        )
+        sealed[ROUTED_RETRY_OF_FIELD] = (
+            f"{b64url_encode(retry_nonce)}:{b64url_encode(retry_ct)}"
+        )
     return sealed
+
+
+def _retry_of_aad(route_id: str) -> bytes:
+    return b"space-routed-retry-of:v1:" + route_id.encode("utf-8")
+
+
+def unseal_retry_of(
+    *,
+    sealed: dict[str, str],
+    target_eph_priv_b64: str,
+    route_id: str,
+) -> str | None:
+    """Target side of ``retry_of`` (:data:`ROUTED_RETRY_OF_FIELD`): the
+    route id this envelope repeats, or ``None`` when it names none. Raises
+    :class:`ValueError` for one that does not open under this route's key
+    and ``route_id`` (forged, moved or damaged — never guessed)."""
+    raw = sealed.get(ROUTED_RETRY_OF_FIELD)
+    if raw is None:
+        return None
+    # Its key comes from the same KEM as the body: an unknown suite is
+    # refused here too, whoever calls (Fable round-2 M-a).
+    _require_known_suite(sealed)
+    if not isinstance(raw, str) or raw.count(":") != 1:
+        raise ValueError(f"malformed {ROUTED_RETRY_OF_FIELD}")
+    nonce_b64, ct_b64 = raw.split(":")
+    _send, recv_key = derive_directional_keys(
+        my_priv_b64=target_eph_priv_b64,
+        peer_pub_b64=str(sealed.get("origin_eph_pk") or ""),
+        is_origin=False,
+    )
+    try:
+        plain = AESGCM(recv_key).decrypt(
+            b64url_decode(nonce_b64), b64url_decode(ct_b64), _retry_of_aad(route_id)
+        )
+        return plain.decode("utf-8")
+    except (InvalidTag, UnicodeDecodeError) as exc:
+        raise ValueError(f"{ROUTED_RETRY_OF_FIELD} does not open") from exc
 
 
 def unseal_inner_body(

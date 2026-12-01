@@ -703,3 +703,74 @@ def test_a_malformed_sent_at_is_refused_never_guessed(raw):
 
 def test_no_sent_at_reads_as_none():
     assert rc.sealed_sent_at({}) is None
+
+
+# ── A retransmit names the route it repeats, sealed (retry_of) ─────────
+
+
+def _seal_retry(retry_of: str | None, *, route_id: str = "r-new") -> tuple:
+    o_priv, o_pub, t_priv, t_pub = _ephemeral_pair()
+    sealed = rc.seal_inner_body(
+        body=b'{"post_id":"p1"}',
+        body_suite=EVENT_BODY_SUITE_JSON,
+        origin_eph_priv_b64=o_priv,
+        origin_eph_pub_b64=o_pub,
+        target_eph_pub_b64=t_pub,
+        route_id=route_id,
+        inner_event_type="space_post_created",
+        retry_of=retry_of,
+    )
+    return sealed, t_priv
+
+
+def test_retry_of_round_trips_sealed_and_an_older_reader_still_opens_the_body():
+    sealed, t_priv = _seal_retry("a" * 32)
+    # Never in the clear: a relay sees ciphertext only.
+    assert "a" * 32 not in str(sealed)
+    assert (
+        rc.unseal_retry_of(sealed=sealed, target_eph_priv_b64=t_priv, route_id="r-new")
+        == "a" * 32
+    )
+    # The body opens exactly as before (an older target reads only this).
+    assert (
+        rc.unseal_inner_payload(
+            sealed=sealed,
+            target_eph_priv_b64=t_priv,
+            route_id="r-new",
+            inner_event_type="space_post_created",
+        )
+        == '{"post_id":"p1"}'
+    )
+
+
+def test_no_retry_of_is_none_and_keeps_todays_shape():
+    sealed, t_priv = _seal_retry(None)
+    assert rc.ROUTED_RETRY_OF_FIELD not in sealed
+    assert (
+        rc.unseal_retry_of(sealed=sealed, target_eph_priv_b64=t_priv, route_id="r-new")
+        is None
+    )
+
+
+def test_retry_of_is_bound_to_its_route_and_cannot_be_forged():
+    sealed, t_priv = _seal_retry("a" * 32)
+    with pytest.raises(ValueError):
+        rc.unseal_retry_of(sealed=sealed, target_eph_priv_b64=t_priv, route_id="r-x")
+    tampered = dict(sealed)
+    tampered[rc.ROUTED_RETRY_OF_FIELD] = sealed[rc.ROUTED_RETRY_OF_FIELD][:-2] + "AA"
+    with pytest.raises(ValueError):
+        rc.unseal_retry_of(
+            sealed=tampered, target_eph_priv_b64=t_priv, route_id="r-new"
+        )
+
+
+def test_retry_of_under_an_unknown_kem_suite_is_refused():
+    """Fable round-2 M-a: its key comes from the body's KEM, so an unknown
+    suite is refused by ``unseal_retry_of`` itself, never opened."""
+    sealed, t_priv = _seal_retry("a" * 32)
+    with pytest.raises(ValueError):
+        rc.unseal_retry_of(
+            sealed={**sealed, "kem_suite": "rot13"},
+            target_eph_priv_b64=t_priv,
+            route_id="r-new",
+        )

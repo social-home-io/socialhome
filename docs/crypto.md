@@ -486,6 +486,18 @@ gates passed. A target below v_98 gets none (its AAD would not match); an
 origin below v_98 sends none — the legacy window, bounded by the ephemeral
 key's 300 s, which closes as households upgrade.
 
+**Routed `retry_of`.** The one retransmit after a `SPACE_ROUTE_STALE`
+nack names the route it repeats: `sealed.retry_of` is
+`nonce:ciphertext` (b64url) — the original `route_id` sealed with AES-256-GCM
+under the same origin→target key as the body, a fresh 96-bit nonce and AAD
+`space-routed-retry-of:v1:<route_id>`. It rides under the blob's
+`kem_suite`; relays see ciphertext only and cannot forge or move it. The
+target claims both route ids in the replay cache before dispatch, so only
+one of the two copies is taken. Not in the body's AAD nor under the origin
+signature, so an older target ignores it — and a relay can strip it (then
+the target may take both copies); see the residuals under
+[Hop-down nack](protocol/spaces.md#hop-down-nack-relay-originated-reason-hop_down).
+
 **Direct-answer reply key (`x25519-hkdf-sha256-v1`, v_98)**
 (`federation/reply_keys.py`). A direct file answer to a member household we
 hold no row for is the #1439 media frame under a key its request carried

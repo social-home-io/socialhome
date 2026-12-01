@@ -188,7 +188,16 @@ overall, 10 min; nothing is stored or fetched while it waits), then
 replayed through the §24.11 gates and the handler once the album lands
 (live, or created by a §25.6 stream). An
 album held here for another space, or deleted here, is a refusal, never a
-wait. Until v_33 albums reached another household only in the §25.6
+wait. An edit or a delete of an item not held here (and not deleted here,
+nor naming an album deleted here) waits for **that item** (kind
+`gallery_item`, released when the item's create lands live — a replayed
+create releases it right after), not for the album it names: a move names
+only its new album, and the album's share of the buffer may be full. A
+move into an album not held here yet waits for that album the same way. An
+item the §25.6 stream creates releases nothing: the catch-up already
+carries its current state, so a wait it outlives heals there.
+
+Until v_33 albums reached another household only in the §25.6
 initial sync: an album created after the other households joined existed
 on its creator's household alone, and every item uploaded into it was
 refused everywhere else (the picture bytes arrived over the media outbox,
@@ -360,7 +369,9 @@ approval" below.
 `SPACE_ROUTE_STALE` (v_28+). Generic source-routed envelope, the
 discovery probe that finds the path, and the signed nack a restarted
 target sends back so the origin re-discovers instead of waiting out its
-route cache. See "Mesh routing (SPACE_ROUTED)" below. From v_89 a
+route cache — or, with `reason: "hop_down"`, the unsigned nack a relay
+sends when a hop further on cannot take a flagged envelope. See "Mesh
+routing (SPACE_ROUTED)" below. From v_89 a
 `space_session` seat (a household seated from an invite link or a member
 card) may send or be forwarded a `SPACE_ROUTED` in exactly one shape, the
 **host hop**: three hops `[member, host, member]`, the routing space's host
@@ -4563,8 +4574,17 @@ already run. The origin then applies, in order, each a fail-closed drop:
    still be sealing under a stale key. Not the 60 s ephemeral window — a
    relay's outbox retry ladder can deliver a stale-sealed envelope to a
    rebooted target well after that, and its nack must still land on a
-   live record. A nack for a send we never made, or one past the window,
-   is a no-op;
+   live record. A send whose first leg was only **queued** — the GFS
+   relay's `202` (accepted, maybe held up to a day, never reported
+   later), a relay throttle or 429, or any failure our outbox took it
+   for — keeps its record for the queue's life instead
+   (`RELAY_TIMESTAMP_SKEW_SECONDS`, a day plus the live skew; it also
+   covers our outbox's ~9.7 h retry ladder), since that copy can reach
+   the target hours after its key expired — only for an inner of the
+   always-kept class (≤ 64 KiB), and only while fewer than 256 records
+   (`_MAX_QUEUED_PENDING_ROUTED`) hold that window; past it a queued send
+   keeps the normal one, so day-long records never crowd out live ones. A nack for a send we never
+   made, or one past the window, is a no-op;
 2. `path[-1]` is that record's target;
 3. `target_identity_pk` equals the identity pk the origin **pinned at
    discovery** (`RouteDiscoveryService.cached_target_identity_pk`) — a
@@ -4669,7 +4689,9 @@ healed by the member's next §25.6 sync (on its restart and at least every
 
 | Case | How often | Heal |
 |---|---|---|
-| The target was away longer than the origin's pending window (270 s) | every longer outage | its catch-up sync on restart |
+| The target was away longer than the origin's pending window (270 s; a day when the first leg was only queued) | every longer outage | its catch-up sync on restart |
+| A relay's onward leg was queued (its outbox, or a GFS `202`) and reached the target after its key expired — the origin's first leg was live, so its record kept only the 270 s window | a relay hop that is down for longer than the pending window | the target's nack finds no record; the content is healed only by §25.6 sync |
+| A flagged leg went past the relay's in-memory budget into its outbox, and later hits `relay_too_large` / `unknown_instance` when the outbox sends it | a relay under load whose next hop then goes away | lost without a nack (as before hop nacks); content healed by §25.6 sync |
 | The record was demoted under the 16 MiB budget (newer large sends) | > ~32 frame-sized sends within 270 s | sync; the newest of a page's saves is the one kept |
 | The retransmit itself was nacked (the target restarted twice) | rare | sync |
 | The one deferred attempt still found no route | the target stayed unreachable > ~35 s after its nack | sync |
@@ -4752,6 +4774,126 @@ rediscovers naturally. The nack only shortens that outage; it never
 widens the trust surface (see
 [`capabilities.md`](./capabilities.md) for the v_28 row).
 
+### Hop-down nack (relay-originated, `reason: "hop_down"`)
+
+**Trigger.** A hop further along the route can never take the envelope —
+the relay's next hop is not paired with it any more (`unknown_instance`),
+the frame is one the relay can never carry (`relay_too_large`), the
+relay cannot open its key to that hop (`key_decrypt_error`), its outbox is
+full of its own rows and will not take a relayed one
+(`relayed_row_dropped`), the send raised, or the relay's outbox refuses a
+leg handed to it past its in-memory budget. Before, such a forward was dropped and nobody was told;
+the origin kept routing through the dead hop until its route cache
+expired.
+
+**Opt-in flag.** An origin that keeps a pending record adds the plaintext
+routing flag `hop_nack: true` to its forward `SPACE_ROUTED` payload (a
+host hop keeps no record and sets nothing). A relay that sees the flag
+keeps it on its forward; an older relay rebuilds the forward payload field
+by field and drops the flag, so a relay that still sees it knows every hop
+behind it understands the nack. The forward itself is sent exactly as an
+unflagged one (`queue=True`): delivered, accepted by a GFS (`202`),
+back-pressure (429, throttle) or a transient failure the outbox took are
+all healed by the outbox, with **no** nack. Only the undeliverable cases
+above send `SPACE_ROUTE_STALE` to the hop the envelope came from (the
+§24.11-authenticated `path[position]`), in order with that hop's other
+legs, and log `next hop <id> down (<error>); hop_down nack to <id>` at
+`INFO`:
+
+```
+{
+  "route_id":     "<32 hex>",
+  "path":         ["a", "b", "c", "d"],
+  "position":     2,                  # the relay that SENT it (its own index)
+  "reason":       "hop_down",
+  "stale_eph_pk": "<32 b64url>"       # the key the envelope was SEALED under
+}                                     # (the sealed blob's plaintext target_eph_pk;
+                                      #  nothing is stale — it binds the nack to the send)
+```
+
+No signature and no identity pk; no content (encryption-first).
+
+**Walk-back.** Every relay applies the same structural checks as for the
+target's nack (a plausible `route_id`, path cap, position range,
+`path[position] == from`, `path[position - 1] == self`, dedup on
+`route_id`, seat and `v_28` gates for the next hop) and skips only the
+identity-pk derive check. A nack with a `reason` other than `hop_down` is
+dropped at every hop — no fallback; a nack without `reason` is the
+target's signed one.
+
+**At the origin.** Honoured only for a live pending record whose target is
+`path[-1]`, whose sealed-under key is `stale_eph_pk` and whose path equals
+the nack's `path` exactly; then the same steps as a verified stale nack:
+consume the record, `invalidate_if_eph`, cache-first rediscovery, one
+retransmit flagged as a retry (a retry's nack gives up), one deferred
+attempt if no route is found. The origin's dedup slot for a `route_id` is
+taken only once a nack (either kind) matched the record, so a bad nack
+from the first hop cannot burn it for the genuine one. Its recovery line
+ends `(hop_down nack)` or `(stale nack)`.
+
+**One copy only (`retry_of`).** A retransmit — after either kind of nack —
+names the route it repeats inside its seal: `sealed.retry_of` is the
+original `route_id` encrypted under the same origin→target key as the
+body (own nonce, AAD `space-routed-retry-of:v1:<route_id>`), so relays see
+ciphertext only and cannot forge or move it. The target claims both route
+ids in its replay cache before it dispatches, so whichever copy arrives
+second — the original that did get through after all, or the retransmit —
+is dropped. An older target ignores the field.
+
+**What an unsigned nack allows.** Only a household on the path can start
+one: each hop takes it only from the authenticated `path[position]`, and
+the origin only for its own record's exact path, target and key. Such a
+household could already drop the envelope; what a nack adds is a
+retransmit (also triggered by a forward that failed after the next hop
+took it), and `retry_of` keeps that to one dispatch at a target that reads
+it. A relay on the retransmit's path could strip `retry_of` (it is not
+under the origin signature, so older targets keep reading the envelope);
+then the target dispatches the inner a second time. That needs a malicious
+relay on BOTH paths (the original's and the retransmit's) and re-opens one
+replay per `route_id` — no content is exposed. Binding `retry_of` into the
+body's AAD (as `sent_at` is) closes it but breaks v_98 targets, so it waits
+for a version bump (open follow-up). The effect stays bounded to one
+invalidation and one retransmit per `route_id`. A relay whose outbox is full
+(`relayed_row_dropped`) nacks once per flagged leg it cannot keep; each origin
+re-sends that leg once. Route-id claims at the target are global, not per
+origin: an on-path household that learned `R` could pre-claim it (send its
+own envelope with `route_id = R` or `retry_of = R`) and suppress the
+origin's retransmit — it could drop the envelope anyway. Open follow-up:
+namespace claims by origin at the same version bump that binds `retry_of`
+into the AAD.
+
+**Cost.** Per undeliverable flagged leg: one nack of ~0.3 KB walked back
+over at most 7 hops (path cap 8), then at the origin one route
+invalidation, at most one discovery flood per target (single-flight +
+negative cooldown) and one retransmit of an item that would otherwise be
+lost. A relay with N flagged envelopes in flight toward a hop that
+vanished sends N nacks (N × ≤ 7 × 0.3 KB), and the origins re-send those N
+items once each; no fan-out, no repeat per `route_id`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as HFS A<br/>(origin)
+    participant B as HFS B<br/>(relay)
+    participant C as HFS C<br/>(relay)
+    participant D as HFS D<br/>(target)
+    A->>B: SPACE_ROUTED (hop_nack: true)
+    B->>C: SPACE_ROUTED (hop_nack kept)
+    C-xD: forward undeliverable (unpaired / too large)
+    C->>B: SPACE_ROUTE_STALE<br/>(reason=hop_down, position=2,<br/>stale_eph_pk)
+    B->>A: SPACE_ROUTE_STALE (position=1)
+    Note over A: record live, same path,<br/>target and key?<br/>invalidate, rediscover
+    A->>B: SPACE_ROUTED (retry, new route_id,<br/>sealed retry_of)
+    B->>D: SPACE_ROUTED
+    Note over D: claims route_id AND retry_of:<br/>a second copy is dropped
+```
+
+**Older peers.** No version bump: an older relay strips the flag (so no
+hop behind it sends a hop nack), an older target ignores the flag and
+`retry_of`, and an older hop handed a hop nack drops it as malformed (no
+`sig`) — the behaviour before. The flag only ever reaches relays that
+understand it.
+
 ### What relays can and cannot see
 
 | Field                | Relay sees? | Notes                                          |
@@ -4766,7 +4908,9 @@ widens the trust surface (see
 | `sealed.nonce`       | yes         |                                                |
 | `sealed.ciphertext`  | yes (bytes) | undecipherable without the matching priv half  |
 | **inner payload**    | **no**      | only the target can derive the seal key        |
-| `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
+| `hop_nack`           | yes         | opt-in routing flag: "tell me if a hop further on is down" |
+| `sealed.retry_of`    | yes (bytes) | a retransmit's original `route_id`, ciphertext under the origin→target key — a relay can strip it, not read, forge or move it |
+| `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` (or, a relay's hop-down nack, `reason` instead of the key and signature) — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
 
 For the discovery leg, relays also see ROUTE_FOUND's
 `target_identity_pk` + `target_eph_sig` (v_21+) — public key + a

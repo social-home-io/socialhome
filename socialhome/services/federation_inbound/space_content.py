@@ -157,6 +157,7 @@ from ...federation.owner_bound_id import (
 )
 from ...federation.pending_parent_buffer import (
     PARENT_ALBUM,
+    PARENT_GALLERY_ITEM,
     PARENT_POLL,
     PARENT_POST,
 )
@@ -2569,21 +2570,25 @@ class SpaceContentInboundHandlers:
             )
         )
 
-    async def _waits_for_album(self, event: FederationEvent, space_id: str) -> bool:
-        """Hold an edit or a delete of a gallery item not held here when the
-        album it names is not held here either: its create is most likely
-        waiting for that album too (``PendingParentBuffer`` replays oldest
-        first, so the create lands before it). Without this a photo deleted
-        while its create waited came back when the album landed."""
+    async def _waits_for_item(
+        self, event: FederationEvent, space_id: str, item_id: str
+    ) -> bool:
+        """Hold an edit or a delete of a gallery item not held here — and not
+        deleted here — until that item lands (its create most likely waits
+        for its album; the replayed create publishes ``GalleryItemUploaded``
+        and the edit / delete replays right after it). Keyed on the item,
+        not the album the payload names: a move names only its new album,
+        and the album's share of the buffer may be full. Without this a
+        photo deleted while its create waited came back. Not when the album
+        it names was deleted here: its create can never land."""
         assert self._gallery_repo is not None
         album_id = str(event.payload.get("album_id") or "")
-        return bool(
-            album_id
-            and await self._gallery_repo.get_album(album_id) is None
-            and not await self._album_deleted_here(space_id, album_id)
-            and self._hold_for(
-                event, space_id, PARENT_ALBUM, album_id, what="gallery item"
-            )
+        if album_id and await self._album_deleted_here(space_id, album_id):
+            return False
+        return not await self._gallery_repo.is_item_deleted(
+            item_id, space_id=space_id
+        ) and self._hold_for(
+            event, space_id, PARENT_GALLERY_ITEM, item_id, what="gallery item"
         )
 
     async def _album_deleted_here(self, space_id: str, album_id: str) -> bool:
@@ -2921,7 +2926,7 @@ class SpaceContentInboundHandlers:
             return
         item = await self._gallery_repo.get_item(item_id)
         if item is None:
-            if not await self._waits_for_album(event, space_id):
+            if not await self._waits_for_item(event, space_id, item_id):
                 log_not_applied(
                     event,
                     what="gallery item",
@@ -2959,6 +2964,18 @@ class SpaceContentInboundHandlers:
             )
             return
         to_album = str(p.get("album_id") or "") or None
+        if (
+            to_album
+            and to_album != item.album_id
+            and await self._gallery_repo.get_album(to_album) is None
+            and not await self._album_deleted_here(space_id, to_album)
+            and self._hold_for(
+                event, space_id, PARENT_ALBUM, to_album, what="gallery item"
+            )
+        ):
+            # A move into an album not held here yet: wait for it (the
+            # photo itself may have just landed with its own album).
+            return
         from_album = await self._gallery_repo.edit_item_in_space(
             item_id, space_id=space_id, patch=patch, to_album_id=to_album
         )
@@ -3014,7 +3031,7 @@ class SpaceContentInboundHandlers:
             return
         item = await self._gallery_repo.get_item(item_id)
         if item is None:
-            if not await self._waits_for_album(event, space_id):
+            if not await self._waits_for_item(event, space_id, item_id):
                 log_not_applied(
                     event,
                     what="gallery item",

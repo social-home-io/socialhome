@@ -7,7 +7,13 @@ one household routinely reaches a third before the author's definition.
 A gallery item waits for its album (:data:`PARENT_ALBUM`, released on
 :class:`~socialhome.domain.events.GalleryAlbumCreated`) — an album made while
 a member household was offline sits in the sender's outbox while the item
-uploaded into it right after reaches that household first.
+uploaded into it right after reaches that household first. An edit or a
+delete of a gallery item not held here waits for that item itself
+(:data:`PARENT_GALLERY_ITEM`, released on
+:class:`~socialhome.domain.events.GalleryItemUploaded`) — not for the album
+it names: a move names only its new album, and the album's share of the
+buffer may be full. A replayed create publishes ``GalleryItemUploaded``, so
+the drain replays its edits and deletes right after it.
 
 A comment, a reaction, an edit or a delete names the row it hangs off — the
 post, or for a reply the parent comment. With several delivery paths per
@@ -61,6 +67,7 @@ from typing import TYPE_CHECKING
 from ..domain.events import (
     CommentAdded,
     GalleryAlbumCreated,
+    GalleryItemUploaded,
     PollCreated,
     SpaceCommentSynced,
     SpacePostCreated,
@@ -80,7 +87,15 @@ PARENT_COMMENT = "comment"
 PARENT_POLL = "poll"
 #: The space gallery album a gallery item is uploaded into.
 PARENT_ALBUM = "album"
-_PARENT_KINDS = (PARENT_POST, PARENT_COMMENT, PARENT_POLL, PARENT_ALBUM)
+#: The space gallery item an edit or a delete names.
+PARENT_GALLERY_ITEM = "gallery_item"
+_PARENT_KINDS = (
+    PARENT_POST,
+    PARENT_COMMENT,
+    PARENT_POLL,
+    PARENT_ALBUM,
+    PARENT_GALLERY_ITEM,
+)
 
 #: Defaults — long enough for a host coming back online to hear the post
 #: over another path, small against a flood.
@@ -169,6 +184,7 @@ class PendingParentBuffer:
         bus.subscribe(SpaceCommentSynced, self._on_comment_synced)
         bus.subscribe(PollCreated, self._on_poll_created)
         bus.subscribe(GalleryAlbumCreated, self._on_album_created)
+        bus.subscribe(GalleryItemUploaded, self._on_gallery_item_uploaded)
 
     def hold(
         self,
@@ -268,6 +284,14 @@ class PendingParentBuffer:
         if event.space_id:
             await self.release(
                 space_id=event.space_id, kind=PARENT_ALBUM, parent_id=event.album_id
+            )
+
+    async def _on_gallery_item_uploaded(self, event: GalleryItemUploaded) -> None:
+        if event.space_id:
+            await self.release(
+                space_id=event.space_id,
+                kind=PARENT_GALLERY_ITEM,
+                parent_id=event.item_id,
             )
 
     async def _on_comment_synced(self, event: SpaceCommentSynced) -> None:

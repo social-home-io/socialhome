@@ -24,12 +24,18 @@ from socialhome.crypto import (
 )
 from socialhome.domain.federation import (
     DELIVERY_ERROR_QUEUED,
+    RTC_SIGNAL_EVENT_TYPES,
     SPACE_SESSION_ALLOWED_EVENT_TYPES,
+    DeliveryResult,
     FederationEvent,
     FederationEventType,
     InstanceSource,
 )
-from socialhome.federation.host_hop import HOST_HOP_UNAVAILABLE, HostHop
+from socialhome.federation.host_hop import (
+    HOST_HOP_UNAVAILABLE,
+    HostHop,
+    hop_may_carry,
+)
 from socialhome.federation.member_card import build_card
 from tests.federation.test_routed_envelope import (
     _build_chain,
@@ -64,7 +70,7 @@ def _carry_space_id(node: _Node) -> None:
         )
         dest = fed.peers.get(to_instance_id)
         if dest is None or event_type is not FederationEventType.SPACE_ROUTED:
-            return SimpleNamespace(ok=True, instance_id=to_instance_id)
+            return DeliveryResult(ok=True, instance_id=to_instance_id)
         ev = FederationEvent(
             msg_id=f"m-{len(fed.sent)}",
             event_type=event_type,
@@ -75,7 +81,7 @@ def _carry_space_id(node: _Node) -> None:
             space_id=space_id,
         )
         asyncio.create_task(dest._on_routed(ev))
-        return SimpleNamespace(ok=True, instance_id=to_instance_id)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
     fed.send_event = send_event  # type: ignore[method-assign]
 
@@ -761,3 +767,17 @@ async def test_no_hop_took_it_is_never_reported_as_delivered():
     send, _sent = _hop_with({"admin": _leg(False, "nope")}, ["admin"])
     result = await send()
     assert not result.ok and result.error == HOST_HOP_UNAVAILABLE
+
+
+def test_a_host_hop_carries_seat_vocabulary_only():
+    """One rule for the hop's own check and the outbox handing a row to it:
+    never a route leg (nor its nack), never an RTC signal."""
+    assert not hop_may_carry(FederationEventType.SPACE_ROUTED)
+    assert not hop_may_carry(FederationEventType.SPACE_ROUTE_STALE)
+    for rtc in RTC_SIGNAL_EVENT_TYPES:
+        assert not hop_may_carry(rtc)
+    assert all(
+        hop_may_carry(t)
+        for t in SPACE_SESSION_ALLOWED_EVENT_TYPES
+        if t is not FederationEventType.SPACE_ROUTED and t not in RTC_SIGNAL_EVENT_TYPES
+    )
