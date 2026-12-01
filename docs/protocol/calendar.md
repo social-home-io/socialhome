@@ -79,8 +79,13 @@ flushed when the event lands. `SPACE_RSVP_DELETED` follows the same
 shape and buffers as `status="removed"` so an out-of-order delete is
 honoured at flush time rather than resurrected.
 
-The buffer is bounded by a periodic GC sweep that drops rows older
-than 24 h whose event still hasn't arrived (e.g. cancelled upstream).
+The buffer is bounded by an hourly sweep
+(`SpaceCalendarReminderScheduler` → `gc_pending_rsvps`) that drops rows
+received more than 7 days ago whose event still hasn't arrived (e.g.
+cancelled upstream) — and rows no flush drains (buffered under another
+space, or a legacy NULL space). An out-of-order answer overtakes its event
+by minutes, and a household that was away gets the event with the host's
+answers by sync anyway, so a week is generous.
 
 ### A moved event keeps its answers
 

@@ -581,28 +581,37 @@ async def test_rsvp_buffer_removed_status_drops_live_row(env):
 
 
 async def test_rsvp_buffer_gc_drops_old_rows(env):
-    """gc_pending_rsvps purges rows older than the cutoff."""
-    # Stuff a row whose received_at is in the past via raw SQL — the
-    # public API only writes 'now()'.
-    await env.db.enqueue(
-        """
-        INSERT INTO pending_federated_rsvps(
-            event_id, user_id, occurrence_at, status, updated_at, received_at
-        ) VALUES(?,?,?,?,?,?)
-        """,
-        (
-            "ev-old",
-            "uid-x",
-            "2024-01-01T00:00:00",
-            "going",
-            "2024-01-01T00:00:00",
-            "2024-01-01T00:00:00",
+    """gc_pending_rsvps purges rows received before the cut-off — compared
+    in the column's own ``datetime('now')`` shape, so a row received later
+    on the cut-off's day stays (an ISO ``T…+00:00`` cut-off string would
+    sort every same-day ``YYYY-MM-DD HH:MM:SS`` row before it)."""
+    for user_id, received_at in (
+        ("uid-old", "2026-11-24 11:59:59"),
+        ("uid-new", "2026-11-24 12:00:01"),
+    ):
+        await env.db.enqueue(
+            """
+            INSERT INTO pending_federated_rsvps(
+                event_id, user_id, occurrence_at, status, updated_at, received_at
+            ) VALUES(?,?,?,?,?,?)
+            """,
+            (
+                "ev-old",
+                user_id,
+                "2026-12-01T00:00:00+00:00",
+                "going",
+                "2026-11-24T00:00:00+00:00",
+                received_at,
+            ),
+        )
+    n = await env.space_cal_repo.gc_pending_rsvps(
+        received_before=datetime(
+            2026, 11, 24, 13, 0, tzinfo=timezone(timedelta(hours=1))
         ),
     )
-    n = await env.space_cal_repo.gc_pending_rsvps(
-        older_than_iso="2025-01-01T00:00:00",
-    )
     assert n == 1
+    rows = await env.db.fetchall("SELECT user_id FROM pending_federated_rsvps", ())
+    assert [r["user_id"] for r in rows] == ["uid-new"]
 
 
 # ── Personal-calendar RSVPs + remote-invite columns (§23.60) ───────────────

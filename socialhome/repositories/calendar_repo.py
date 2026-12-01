@@ -833,7 +833,7 @@ class AbstractSpaceCalendarRepo(Protocol):
         *,
         space_id: str,
     ) -> list[CalendarRSVP]: ...
-    async def gc_pending_rsvps(self, *, older_than_iso: str) -> int: ...
+    async def gc_pending_rsvps(self, *, received_before: datetime) -> int: ...
 
     # ── Phase D: reminders ─────────────────────────────────────────────
     async def upsert_reminder(self, reminder: EventReminder) -> None: ...
@@ -1401,24 +1401,25 @@ class SqliteSpaceCalendarRepo:
             )
         return applied
 
-    async def gc_pending_rsvps(self, *, older_than_iso: str) -> int:
-        """Drop buffered RSVPs older than ``older_than_iso``.
+    async def gc_pending_rsvps(self, *, received_before: datetime) -> int:
+        """Drop buffered RSVPs received before ``received_before`` and
+        return how many went: the bound for an answer whose event never
+        arrives here (or one buffered under another space, or a legacy
+        NULL space, which no flush drains). Run hourly by
+        :class:`~socialhome.services.space_calendar_reminder_scheduler.SpaceCalendarReminderScheduler`.
 
-        Returns the row count that was purged. Called periodically by a
-        scheduler (Phase E) to bound the buffer when an event never
-        arrives (e.g. cancelled upstream before propagating).
+        ``received_at`` is SQLite ``datetime('now')`` (naive UTC
+        ``YYYY-MM-DD HH:MM:SS``), so the cut-off is spelt the same way
+        here — an ISO ``T…+00:00`` string would sort every row of the
+        cut-off's day before it. A naive ``received_before`` is UTC.
         """
-        cur = await self._db.fetchall(
-            "SELECT COUNT(*) AS n FROM pending_federated_rsvps WHERE received_at<?",
-            (older_than_iso,),
+        if received_before.tzinfo is None:
+            received_before = received_before.replace(tzinfo=UTC)
+        cutoff = received_before.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        return await self._db.enqueue_rowcount(
+            "DELETE FROM pending_federated_rsvps WHERE received_at<?",
+            (cutoff,),
         )
-        n = int(cur[0]["n"]) if cur else 0
-        if n:
-            await self._db.enqueue(
-                "DELETE FROM pending_federated_rsvps WHERE received_at<?",
-                (older_than_iso,),
-            )
-        return n
 
     # ── Phase D: reminders ─────────────────────────────────────────────
 
