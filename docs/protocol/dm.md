@@ -170,14 +170,16 @@ can't start a DM or a group with such a household's people, add them,
 or send, edit, react, rename a group, type or call into a person-made
 conversation that seats them (`403 DM_NEEDS_GUARDIAN`); nobody may seat
 the account beside such a household in a group (`DM_GROUP_NOT_ALLOWED`).
-On the way in the same refusals as a guardian block apply (WARNING
-`guardian block or DM rule`): a `DM_MESSAGE` or reaction from such a
-household is refused when the account is its only local audience and
-withheld from it in a group, and a `CALL_OFFER` never rings it. Household
-and space chats are exempt. Not done here: a group the account already
-sits in (from before protection, or seated by another household's
-roster) keeps it seated — it can't send there and sees nothing new from
-such a household.
+On the way in (WARNING `guardian block or DM rule`), keyed on the
+sender's own household (a group's authority relays others'): a
+`DM_MESSAGE`, `DM_HISTORY_CHUNK` row or reaction from such a household is
+refused when the account is its only local audience, and in a group is
+stored for the others and not pushed to the account live; a `CALL_OFFER`
+never rings it. Household and space chats are exempt. Not done here: a
+group the account already sits in (from before protection, or seated by
+another household's roster) keeps it seated — it can't send there, and
+the group's stored messages from such a household are not hidden from
+its message list or unread count (unlike a guardian block's).
 
 ### Guardian blocks (§CP.F2)
 

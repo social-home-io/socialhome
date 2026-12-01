@@ -193,7 +193,9 @@ export default function CpAdminPanel() {
                     )}
                   </td>
                 </tr>
-                {guardiansFor.value === u.user_id && (
+                {/* Lifting protection ends every guardian link: no list
+                  * stays open for someone who can't have one. */}
+                {protectedUser && guardiansFor.value === u.user_id && (
                   <tr role="row"><td role="cell" colspan={4} class="sh-cp-guardians-row">
                     <GuardianList minorUserId={u.user_id} allUsers={users.value} />
                   </td></tr>

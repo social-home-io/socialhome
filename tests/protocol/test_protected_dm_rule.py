@@ -30,6 +30,7 @@ from socialhome.app_keys import (
     call_signaling_service_key,
     child_protection_service_key,
     db_key,
+    dm_history_receiver_key,
     dm_service_key,
     federation_inbound_service_key,
     typing_service_key,
@@ -62,6 +63,8 @@ def _config(tmp_dir, name: str) -> Config:
 
 class _Outbound:
     """The DM service's federation boundary: records each send."""
+
+    own_instance_id = "us"
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, Any]] = []
@@ -344,3 +347,105 @@ async def test_a_direct_household_still_reaches_a_protected_account(direct):
     await _protect_kiki(h)
     inbound = h.app[federation_inbound_service_key]
     assert await inbound._guardian_withheld(conv.id, "u-anna", (), ORG) == frozenset()
+
+
+async def _old_group_call(h: Household):
+    """Mum's group with Kiki, Dad and Anna from before protection, and a
+    call Mum rings in it."""
+    group = await h.dm.create_group_dm(
+        creator_username="mum",
+        member_usernames=["kiki", "dad"],
+        member_user_ids=["u-anna"],
+    )
+    await _protect_kiki(h)
+    calls = h.app[call_signaling_service_key]
+    started = await calls.initiate_call(
+        caller_user_id="u-mum",
+        conversation_id=group.id,
+        call_type="audio",
+        sdp_offer="v=0",
+    )
+    h.sent.clear()
+    return group, calls, started["call_id"]
+
+
+async def test_a_protected_account_opens_no_call_leg_to_a_refused_household(
+    trust_relay,
+):
+    """Answering Anna's mesh leg, or joining the call late, would open a
+    leg to her household: refused. Answering Mum (at home) is fine."""
+    h = trust_relay
+    _group, calls, call_id = await _old_group_call(h)
+    with pytest.raises(DmNeedsGuardianError):
+        await calls.answer_call(
+            call_id=call_id,
+            answerer_user_id="u-kiki",
+            sdp_answer="v=0",
+            to_user_id="u-anna",
+        )
+    with pytest.raises(DmNeedsGuardianError):
+        await calls.join_call(
+            call_id=call_id, joiner_user_id="u-kiki", sdp_offers={"u-anna": "v=0"}
+        )
+    assert h.sent == []
+    await calls.answer_call(
+        call_id=call_id, answerer_user_id="u-kiki", sdp_answer="v=0"
+    )
+
+
+async def test_a_protected_account_adds_nobody_of_a_refused_household(trust_relay):
+    h = trust_relay
+    group = await h.dm.create_group_dm(
+        creator_username="kiki", member_usernames=["mum", "dad"]
+    )
+    await _protect_kiki(h)
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.add_group_members(
+            group.id, actor_username="kiki", user_ids=["u-anna"]
+        )
+
+
+async def test_dm_history_from_a_refused_household_does_not_land(trust_relay):
+    """The history catch-up is no way round the inbound rule: a 1:1's
+    messages from a refused household are refused; a group's are kept for
+    the others. Keyed on the sender's own household."""
+    h = trust_relay
+    conv, _msg = await _old_dm(h)
+    receiver = h.app[dm_history_receiver_key]
+    assert await receiver._guardian_blocked_here(conv.id, "u-anna") is True
+    # One of our own people is never held back.
+    assert await receiver._guardian_blocked_here(conv.id, "u-dad") is False
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await h.db.enqueue(
+        "INSERT INTO conversation_members(conversation_id, username) VALUES(?, 'kiki')",
+        (group.id,),
+    )
+    assert await receiver._guardian_blocked_here(group.id, "u-anna") is False
+
+
+async def test_a_group_message_relayed_by_a_direct_household_is_keyed_on_its_sender(
+    trust_relay,
+):
+    """A group's authority relays other households' members: the rule asks
+    the sender's own household, not the relaying one."""
+    h = trust_relay
+    group = await h.dm.create_group_dm(
+        creator_username="mum",
+        member_usernames=["kiki", "dad"],
+        member_user_ids=["u-anna"],
+    )
+    await _protect_kiki(h)
+    # A household paired by QR relays it.
+    await h.db.enqueue(
+        "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+        " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+        " local_inbox_id, status, source) VALUES('peer-direct', 'D', ?, 'k1',"
+        " 'k2', 'https://d/wh', 'wh-d', 'confirmed', 'manual')",
+        ("00" * 32,),
+    )
+    inbound = h.app[federation_inbound_service_key]
+    assert await inbound._guardian_withheld(group.id, "u-anna", (), "peer-direct") == {
+        "u-kiki"
+    }

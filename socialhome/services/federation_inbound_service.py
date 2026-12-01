@@ -1484,7 +1484,13 @@ class FederationInboundService(ProtectionGateMixin):
         """
         blocked = await self._guardian_block_counterparts(sender_user_id)
         conv = await self._conversation_repo.get(conv_id)
-        dm_rule = from_instance is not None and (conv is None or not conv.is_system)
+        dm_rule = (
+            from_instance is not None
+            and (conv is None or not conv.is_system)
+            # One of our own people (a group authority's echo): the DM rule
+            # is about other households.
+            and await self._user_repo.get_by_user_id(sender_user_id) is None
+        )
         if not blocked and not dm_rule:
             return frozenset()
         if conv is not None:
@@ -1497,9 +1503,16 @@ class FederationInboundService(ProtectionGateMixin):
                     audience.add(local.user_id)
         withheld = audience & blocked
         if dm_rule:
+            # Keyed on the sender's own household — a group's authority
+            # relays other households' members — and on the household that
+            # sent it when the sender isn't known here yet.
+            home = (
+                await self._user_repo.get_instance_for_user(sender_user_id)
+                or from_instance
+            )
             for uid in audience - withheld:
                 if await self._is_protected(uid) and not (
-                    await self._may_message_household(uid, str(from_instance))
+                    await self._may_message_household(uid, str(home))
                 ):
                     withheld.add(uid)
         if not withheld:

@@ -1348,10 +1348,10 @@ to another household: only one its own household paired with directly —
 a household the §11 trust relay introduced (the pair row's `relay_via`)
 does not count until the two households pair by QR. DMs, groups and calls
 (`DM_NEEDS_GUARDIAN`: starting one, adding to one, or sending, editing,
-reacting, renaming, typing or calling into one where another household
-is refused; a message, reaction or call offer from such a household does
-not reach the account either — a 1:1 is refused, a group leaves the
-account out), game invites,
+reacting, renaming or calling into one where another household is
+refused; typing just isn't sent there; a message, history catch-up,
+reaction or call offer from such a household does not reach the account
+in a 1:1, and in a group isn't pushed to it live), game invites,
 personal-calendar invites (`INVITE_NEEDS_GUARDIAN`) and answers to them
 (`INVITE_ANSWER_NEEDS_GUARDIAN`) all ask it; a personal-calendar invite
 from a household it may not message, or from someone a guardian blocked,
