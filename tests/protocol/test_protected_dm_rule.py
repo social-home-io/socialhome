@@ -20,7 +20,7 @@ unaffected.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -230,12 +230,39 @@ async def test_nobody_seats_a_protected_account_beside_a_trust_relay_household(
         await h.dm.add_group_members(group.id, actor_username="mum", usernames=["kiki"])
 
 
-async def test_a_group_from_before_protection_takes_no_new_message(trust_relay):
+async def _seat_kiki(h: Household, conversation_id: str) -> None:
+    """Kiki seated in a group behind every gate's back (a seat no step-out
+    reached): the per-send checks still hold."""
+    await h.db.enqueue(
+        "INSERT INTO conversation_members(conversation_id, username) VALUES(?, 'kiki')",
+        (conversation_id,),
+    )
+
+
+async def test_protection_steps_the_account_out_of_such_a_group(trust_relay):
+    """Turning protection on steps the account out of every group seating a
+    household the rule keeps it from (as a guardian block does); a group
+    with only its own household stays."""
     h = trust_relay
-    group = await h.dm.create_group_dm(
+    mixed = await h.dm.create_group_dm(
         creator_username="mum", member_usernames=["kiki"], member_user_ids=["u-anna"]
     )
+    home = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["kiki", "dad"]
+    )
     await _protect_kiki(h)
+    groups = {c.id for c in await h.dm._convos.list_for_user("kiki")}
+    assert mixed.id not in groups
+    assert home.id in groups
+
+
+async def test_a_group_seat_that_escaped_takes_no_new_message(trust_relay):
+    h = trust_relay
+    await _protect_kiki(h)
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await _seat_kiki(h, group.id)
     h.sent.clear()
     with pytest.raises(DmNeedsGuardianError):
         await h.dm.send_message(group.id, sender_username="kiki", content="hi")
@@ -243,6 +270,20 @@ async def test_a_group_from_before_protection_takes_no_new_message(trust_relay):
     # The others still talk.
     await h.dm.send_message(group.id, sender_username="mum", content="hi")
     assert [to for to, _ in h.sent] == [ORG]
+
+
+async def test_no_roster_seats_a_protected_account_beside_a_refused_household(
+    trust_relay,
+):
+    """A group's authority can't seat a protected account of ours beside a
+    household the rule keeps it from — itself included."""
+    h = trust_relay
+    await _protect_kiki(h)
+    groups = h.dm.groups
+    event = SimpleNamespace(from_instance=ORG, msg_id="m", event_type="x")
+    assert await groups._seatable_here(event, "g", ["kiki", "dad"], set()) == ["dad"]
+    direct = SimpleNamespace(from_instance="peer-direct", msg_id="m", event_type="x")
+    assert await groups._seatable_here(direct, "g", ["kiki"], {ORG}) == []
 
 
 async def _old_dm(h: Household):
@@ -268,6 +309,8 @@ async def test_no_edit_reaction_or_group_name_reaches_a_refused_household(
         )
     with pytest.raises(DmNeedsGuardianError):
         await h.dm.add_reaction(msg.id, username="kiki", emoji="call me 555")
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.remove_reaction(msg.id, username="kiki", emoji="call me 555")
     group = await h.dm.create_group_dm(
         creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
     )
@@ -352,12 +395,13 @@ async def test_a_direct_household_still_reaches_a_protected_account(direct):
 async def _old_group_call(h: Household):
     """Mum's group with Kiki, Dad and Anna from before protection, and a
     call Mum rings in it."""
+    await _protect_kiki(h)
     group = await h.dm.create_group_dm(
         creator_username="mum",
-        member_usernames=["kiki", "dad"],
+        member_usernames=["dad"],
         member_user_ids=["u-anna"],
     )
-    await _protect_kiki(h)
+    await _seat_kiki(h, group.id)
     calls = h.app[call_signaling_service_key]
     started = await calls.initiate_call(
         caller_user_id="u-mum",
@@ -387,6 +431,10 @@ async def test_a_protected_account_opens_no_call_leg_to_a_refused_household(
         await calls.join_call(
             call_id=call_id, joiner_user_id="u-kiki", sdp_offers={"u-anna": "v=0"}
         )
+    # Nor do its ICE candidates go there.
+    await calls.add_ice_candidate(
+        call_id=call_id, from_user_id="u-kiki", candidate={"candidate": "call me"}
+    )
     assert h.sent == []
     await calls.answer_call(
         call_id=call_id, answerer_user_id="u-kiki", sdp_answer="v=0"
@@ -415,6 +463,8 @@ async def test_dm_history_from_a_refused_household_does_not_land(trust_relay):
     assert await receiver._guardian_blocked_here(conv.id, "u-anna") is True
     # One of our own people is never held back.
     assert await receiver._guardian_blocked_here(conv.id, "u-dad") is False
+    # A sender we know no home for is judged by the household that sent it.
+    assert await receiver._guardian_blocked_here(conv.id, "u-ghost", ORG) is True
     group = await h.dm.create_group_dm(
         creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
     )
@@ -431,12 +481,11 @@ async def test_a_group_message_relayed_by_a_direct_household_is_keyed_on_its_sen
     """A group's authority relays other households' members: the rule asks
     the sender's own household, not the relaying one."""
     h = trust_relay
-    group = await h.dm.create_group_dm(
-        creator_username="mum",
-        member_usernames=["kiki", "dad"],
-        member_user_ids=["u-anna"],
-    )
     await _protect_kiki(h)
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await _seat_kiki(h, group.id)
     # A household paired by QR relays it.
     await h.db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"

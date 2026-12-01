@@ -84,6 +84,7 @@ if TYPE_CHECKING:
     )
     from .audio_transcription_service import AudioTranscriptionService
     from .bazaar_thread_service import BazaarThreadService
+    from .child_protection_service import ChildProtectionService
     from .dm_media_sync_service import DmMediaSyncService
     from .system_chat_policy import SystemChatPolicy
 
@@ -1575,6 +1576,13 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         clean = emoji.strip()
         if not clean:
             raise ValueError("emoji must not be empty")
+        if len(clean) > 32:
+            raise ValueError("emoji glyph too long")
+        # Taking a reaction back carries no words, but it still goes out:
+        # the same DM rule as a send (§CP.F3).
+        await self._require_may_message_into(
+            await self._require_conversation(msg.conversation_id), actor.user_id
+        )
         await self._convos.remove_reaction(message_id, actor.user_id, clean)
         await self._publish_reaction(msg, actor.user_id, clean, "remove")
         await self._fan_to_remote(
@@ -1867,6 +1875,42 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         the one thing that helps: a grown-up pairing the households."""
         if not await self._may_message_all(user_id, households):
             raise DmNeedsGuardianError()
+
+    def attach_child_protection(
+        self, child_protection_service: ChildProtectionService
+    ) -> None:
+        """The §CP hooks here, and the DM rule for the group rosters this
+        household receives (:class:`DmGroupService`)."""
+        super().attach_child_protection(child_protection_service)
+        self._groups.attach_child_protection(child_protection_service)
+
+    async def on_account_protected(self, user_id: str) -> None:
+        """§CP.F3: a newly protected account steps out of every group that
+        seats a household the DM rule keeps it from (as a guardian block
+        steps it out, :meth:`on_guardian_block`). A 1:1 stays — nothing new
+        passes either way."""
+        user = await self._users.get_by_user_id(user_id)
+        if user is None or not await self._is_protected(user_id):
+            return
+        failed: list[str] = []
+        for conv in await self._convos.list_for_user(user.username):
+            if conv.type is not ConversationType.GROUP_DM or conv.is_system:
+                continue
+            households = {
+                seat.instance_id
+                for seat in await self._convos.list_remote_members(conv.id)
+            }
+            if await self._may_message_all(user_id, households):
+                continue
+            try:
+                await self.leave(conv.id, username=user.username)
+            except Exception as exc:
+                log.warning(
+                    "§CP.F3 leave of group %s failed: %s", conv.id, exc, exc_info=True
+                )
+                failed.append(conv.id)
+        if failed:
+            raise RuntimeError(f"could not leave {len(failed)} group(s)")
 
     async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
         """§CP.F2: the protected account steps out of every group it shares

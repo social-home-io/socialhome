@@ -616,6 +616,7 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
         else:
             others = [u for u in record.participants if u != from_user_id]
         record.last_activity = time.time()
+        protected = await self._is_protected(from_user_id)
 
         for other in others:
             other_instance = await self._instance_of(other)
@@ -624,6 +625,15 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
                 and self._federation is not None
                 and other_instance != self._federation.own_instance_id
             ):
+                # No leg is ever opened to such a household (§CP.F2 / §CP.F3):
+                # its candidates don't go there either.
+                if await self._guardian_blocked(from_user_id, other) or (
+                    protected
+                    and not await self._may_message_household(
+                        from_user_id, other_instance
+                    )
+                ):
+                    continue
                 payload: dict[str, Any] = {
                     "call_id": call_id,
                     "from_user": from_user_id,

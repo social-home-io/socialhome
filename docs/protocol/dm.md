@@ -175,11 +175,13 @@ sender's own household (a group's authority relays others'): a
 `DM_MESSAGE`, `DM_HISTORY_CHUNK` row or reaction from such a household is
 refused when the account is its only local audience, and in a group is
 stored for the others and not pushed to the account live; a `CALL_OFFER`
-never rings it. Household and space chats are exempt. Not done here: a
-group the account already sits in (from before protection, or seated by
-another household's roster) keeps it seated — it can't send there, and
-the group's stored messages from such a household are not hidden from
-its message list or unread count (unlike a guardian block's).
+never rings it. Household and space chats are exempt. A protected
+account never shares a group with such a household: turning protection
+on steps it out of every group seating one (as a guardian block does),
+and a `DM_GROUP_ROSTER` that would seat it beside one — the authority
+included — leaves it out (WARNING `DM rule: a protected account is not
+seated`), ending an existing seat. A 1:1 from before protection stays,
+with nothing new passing either way.
 
 ### Guardian blocks (§CP.F2)
 

@@ -62,6 +62,7 @@ from ..federation.owner_bound_id import (
 from ..infrastructure.event_bus import EventBus
 from ..repositories.conversation_repo import AbstractConversationRepo
 from ..repositories.user_repo import AbstractUserRepo
+from .protection_gate import ProtectionGateMixin
 
 if TYPE_CHECKING:
     from ..domain.federation import FederationEvent
@@ -113,11 +114,16 @@ class GroupManagedElsewhereError(PermissionError):
     """
 
 
-class DmGroupService:
-    """Membership authority for group conversations, and its receiver side."""
+class DmGroupService(ProtectionGateMixin):
+    """Membership authority for group conversations, and its receiver side.
+
+    The DM rule (§CP.F3, via :class:`ProtectionGateMixin`): a roster never
+    seats a protected account of ours beside a household it may not
+    message — the authority included."""
 
     __slots__ = (
         "_bus",
+        "_child_protection",
         "_convos",
         "_federation",
         "_federation_repo",
@@ -145,6 +151,7 @@ class DmGroupService:
         self._history: DmHistoryScheduler | None = None
         self._scope = DmScope(conversation_repo=conversation_repo, user_repo=user_repo)
         self._pending: PendingSeatBuffer | None = None
+        self._child_protection = None
 
     def attach_federation(
         self,
@@ -474,6 +481,9 @@ class DmGroupService:
         if seats is None:
             return
         local_usernames, remote_members, stale_leavers = seats
+        local_usernames = await self._seatable_here(
+            event, conv_id, local_usernames, {m.instance_id for m in remote_members}
+        )
         if existing is None and not local_usernames:
             refuse(event, "no local member in a new group", conversation=conv_id)
             return
@@ -517,6 +527,38 @@ class DmGroupService:
             await self._history.enqueue_request(
                 instance_id=sender, conversation_id=conv_id
             )
+
+    async def _seatable_here(
+        self,
+        event: FederationEvent,
+        conv_id: str,
+        local_usernames: list[str],
+        households: set[str],
+    ) -> list[str]:
+        """§CP.F3: the local entries a roster may seat — never a protected
+        account beside a household the DM rule keeps it from (the
+        authority included). Such an account is left out, so an existing
+        seat ends as a removal; its name and messages never travel there."""
+        households = households | {str(event.from_instance or "")}
+        households.discard(self._own_instance_id)
+        kept: list[str] = []
+        for username in local_usernames:
+            user = await self._users.get(username)
+            if user is not None and await self._is_protected(user.user_id):
+                refused = [
+                    h
+                    for h in households
+                    if not await self._may_message_household(user.user_id, h)
+                ]
+                if refused:
+                    refuse(
+                        event,
+                        "DM rule: a protected account is not seated",
+                        conversation=conv_id,
+                    )
+                    continue
+            kept.append(username)
+        return kept
 
     async def _seats_from(
         self,

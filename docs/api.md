@@ -1350,8 +1350,9 @@ does not count until the two households pair by QR. DMs, groups and calls
 (`DM_NEEDS_GUARDIAN`: starting one, adding to one, or sending, editing,
 reacting, renaming or calling into one where another household is
 refused; typing just isn't sent there; a message, history catch-up,
-reaction or call offer from such a household does not reach the account
-in a 1:1, and in a group isn't pushed to it live), game invites,
+reaction or call offer from such a household does not reach the account;
+turning protection on steps it out of every group seating one, and no
+group roster seats it beside one), game invites,
 personal-calendar invites (`INVITE_NEEDS_GUARDIAN`) and answers to them
 (`INVITE_ANSWER_NEEDS_GUARDIAN`) all ask it; a personal-calendar invite
 from a household it may not message, or from someone a guardian blocked,

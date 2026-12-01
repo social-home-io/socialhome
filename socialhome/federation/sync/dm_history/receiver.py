@@ -116,7 +116,9 @@ class DmHistoryReceiver(ProtectionGateMixin):
                     message=msg.id,
                 )
                 continue
-            if await self._guardian_blocked_here(conversation_id, msg.sender_user_id):
+            if await self._guardian_blocked_here(
+                conversation_id, msg.sender_user_id, event.from_instance
+            ):
                 refuse(
                     event,
                     "guardian block or DM rule",
@@ -176,7 +178,7 @@ class DmHistoryReceiver(ProtectionGateMixin):
         return saved
 
     async def _guardian_blocked_here(
-        self, conversation_id: str, sender_user_id: str
+        self, conversation_id: str, sender_user_id: str, from_instance: str = ""
     ) -> bool:
         """Whether nobody here may receive *sender_user_id*'s messages in
         this conversation — a guardian block (§CP.F2), or the DM rule
@@ -191,9 +193,12 @@ class DmHistoryReceiver(ProtectionGateMixin):
             if (conv is not None and conv.is_system)
             # One of our own people: the DM rule is about other households.
             or await self._user_repo.get_by_user_id(sender_user_id) is not None
+            # A sender we know no home for: the household that sent it.
             else await self._user_repo.get_instance_for_user(sender_user_id)
+            or from_instance
+            or None
         )
-        if not blocked and not sender_home:
+        if not blocked and (not sender_home or self._child_protection is None):
             return False
         audience: set[str] = set()
         for m in await self._conversation_repo.list_members(conversation_id):
