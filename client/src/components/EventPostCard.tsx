@@ -20,8 +20,7 @@
  *   through the api client (``downloadEventIcs``).
  *
  * The component is intentionally read-mostly: capacity edits, host
- * approval, and reminder configuration live in the calendar event
- * detail (CalendarPage) rather than the feed card.
+ * approval and reminder configuration are not part of the feed card.
  */
 import { useEffect, useState } from 'preact/hooks'
 import { signal } from '@preact/signals'

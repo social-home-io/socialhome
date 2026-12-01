@@ -207,10 +207,60 @@ describe('CalendarPage', () => {
     expect(header.getAttribute('aria-controls')).toBe(detail.id)
   })
 
+  it('an opened household event asks for no reminders: that route serves space events only', async () => {
+    // Regression: the opened row mounted ``ReminderPicker``, whose
+    // ``/api/calendars/events/{id}/reminders`` route resolves the id
+    // against space events only — a household event always got a 404
+    // (an empty list on open, an error toast on every preset). Household
+    // events have no per-person reminders; their calendar's owner gets
+    // the household "starts in 10 min" notification instead.
+    const now = new Date()
+    const iso = (day: number, hour: number) =>
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hour, 0, 0).toISOString()
+
+    const { api } = await import('@/api')
+    vi.mocked(api.get).mockClear()
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      if (url === '/api/calendars') {
+        return [{ id: 'cal-1', name: 'Family', owner_username: 'admin', color: null }]
+      }
+      if (url.startsWith('/api/calendars/cal-1/events')) {
+        return [{
+          id: 'ev-remind', calendar_id: 'cal-1', summary: 'Dentist',
+          description: null,
+          start: iso(3, 9), end: iso(3, 10),
+          all_day: false, rrule: null, capacity: null,
+          created_by: 'u1', attendees: ['u1'],
+          rsvp_enabled: false, location: null, cover_url: null,
+        }]
+      }
+      return []
+    })
+
+    const { render, waitFor, fireEvent } = await import('@testing-library/preact')
+    const mod = await import('./CalendarPage')
+    const { container } = render(<mod.default />)
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('.sh-cal-row__head').length).toBe(1)
+    }, { timeout: 2000 })
+    fireEvent.click(container.querySelector('.sh-cal-row__head') as HTMLElement)
+    await waitFor(() => {
+      expect(container.querySelectorAll('.sh-cal-row__detail').length).toBe(1)
+    }, { timeout: 2000 })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(container.querySelector('.sh-reminder-picker')).toBeNull()
+    const urls = vi.mocked(api.get).mock.calls.map(c => String(c[0]))
+    expect(urls.filter(u => u.includes('/reminders'))).toEqual([])
+    // The rest of the detail is still there.
+    expect(container.querySelector('.sh-event-admin')).not.toBeNull()
+  })
+
   it('does not open the detail from a click on the row wrapper outside the header button', async () => {
     // The wrapper ``.sh-cal-row`` div must not own the toggle —
-    // otherwise the detail (which holds Edit / Delete / RSVP /
-    // ReminderPicker) would sit inside the click target and the
+    // otherwise the detail (which holds Edit / Delete / the invite's
+    // answers) would sit inside the click target and the
     // disclosure semantics would be a lie.
     //
     const now = new Date()
