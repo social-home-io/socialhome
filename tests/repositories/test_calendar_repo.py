@@ -1942,6 +1942,53 @@ async def test_buffered_answers_under_two_starts_flush_newest_last(
     assert await env.space_cal_repo.list_rsvps("cev-buf") == []
 
 
+async def test_buffered_stamp_past_the_utc_range_is_kept_unstamped(
+    two_space_calendars,
+):
+    """A stamp that names an instant before year 1 in UTC
+    (``0001-01-01T00:00:00+01:00``) overflows ``astimezone``: the answer
+    is still buffered — unstamped (``''``), as for a stamp naming no
+    instant — and the flush orders and applies it without raising."""
+    env = two_space_calendars
+    start = datetime(2026, 9, 3, tzinfo=UTC)
+    await env.space_cal_repo.buffer_pending_rsvp(
+        event_id="cev-ovf",
+        user_id="uid-dave",
+        occurrence_at=start.isoformat(),
+        status="going",
+        updated_at="0001-01-01T00:00:00+01:00",
+        space_id="cs-a",
+    )
+    await env.space_cal_repo.buffer_pending_rsvp(
+        event_id="cev-ovf",
+        user_id="uid-erin",
+        occurrence_at=start.isoformat(),
+        status="maybe",
+        updated_at="2026-08-01T00:00:00+00:00",
+        space_id="cs-a",
+    )
+    row = await env.db.fetchone(
+        "SELECT updated_at FROM pending_federated_rsvps WHERE user_id='uid-dave'"
+    )
+    assert row is not None and row["updated_at"] == ""
+    assert await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="cev-ovf",
+            calendar_id="cs-a",
+            summary="overflow",
+            start=start,
+            end=start,
+            created_by="uid-alice",
+        ),
+        space_id="cs-a",
+    )
+    flushed = await env.space_cal_repo.flush_pending_rsvps("cev-ovf", space_id="cs-a")
+    assert sorted((r.user_id, r.status) for r in flushed) == [
+        ("uid-dave", "going"),
+        ("uid-erin", "maybe"),
+    ]
+
+
 async def test_a_series_answer_keeps_its_own_occurrence(env):
     await _seed_space(env, "cs-s")
     start = datetime(2026, 7, 1, 18, tzinfo=UTC)

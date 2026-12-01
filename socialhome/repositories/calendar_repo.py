@@ -1352,10 +1352,15 @@ class SqliteSpaceCalendarRepo:
         if len(occurrence_at) > _MAX_OCCURRENCE_CHARS:
             return
         occurrence_at = _buffer_key(occurrence_at)
-        # The stamp is kept as one UTC instant (``''`` when it names none):
-        # bounded in size, and one order for the flush however it was spelt.
+        # The stamp is kept as one UTC instant (``''`` when it names none,
+        # or names one outside the UTC range — ``0001-01-01T00:00:00+01:00``
+        # overflows ``astimezone``, as in :func:`_buffer_key`): bounded in
+        # size, and one order for the flush however it was spelt.
         stamp = stored_stamp(updated_at)
-        updated_at = stamp.astimezone(UTC).isoformat() if stamp is not None else ""
+        try:
+            updated_at = stamp.astimezone(UTC).isoformat() if stamp is not None else ""
+        except ValueError, OverflowError:
+            updated_at = ""
         await self._db.enqueue(
             """
             INSERT INTO pending_federated_rsvps(
