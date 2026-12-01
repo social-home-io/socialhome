@@ -430,7 +430,10 @@ member household holds the whole cohort; no message beyond the
 needed. The household that made the change raises the two events from
 `SpaceCalendarService`; every other household raises the same events
 from its inbound handler (the material changes diffed against the row
-it held, the cohort read before the delete). Each then notifies only its
+it held, the cohort read before the delete). The inbound handler's event
+carries the gated space as its `calendar_id` — a space event's calendar
+is its space, never the sender's `calendar_id` — so open calendars get
+the `calendar.*` frame from the space's members only. Each then notifies only its
 **local** users in the cohort — once each, however many occurrences they
 answered — never the person who made the change (the payload's
 `actor_user_id`), nor anyone who blocked them or whom a guardian block
