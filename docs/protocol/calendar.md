@@ -133,9 +133,10 @@ key as it is.
 Out of order: an answer for a date a rule edit adds can overtake that
 edit. The receiving household then buffers it (`pending_federated_rsvps`)
 instead of dropping it; every later live or synced update of the event
-flushes the buffer, so it lands once the date exists. A withdrawal that
-also overtakes the edit takes the buffered answer's place, so the edit
-never lands an answer that was taken back. The buffer holds at most 16
+flushes the buffer, so it lands once the date exists. A later live answer
+or withdrawal for the same date clears what waited there, so the edit
+never lands an answer that was taken back (a withdrawal that finds
+nothing leaves nothing behind). The buffer holds at most 16
 answers per person and event, and an answer the event still refuses is
 kept for a day after it arrived, then dropped — no household can grow it,
 or each flush's work, without bound. An answer for a date a later edit

@@ -467,7 +467,8 @@ def _series_answer_key(
         ):
             if s == occ:
                 return s.isoformat()
-    except OverflowError, ValueError, KeyError:  # KeyError: an unknown tz
+    # KeyError: an unknown zone; TypeError: a start without an offset.
+    except OverflowError, ValueError, KeyError, TypeError:
         return None
     return None
 

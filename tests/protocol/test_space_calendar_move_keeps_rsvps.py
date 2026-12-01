@@ -243,3 +243,60 @@ async def test_a_withdrawal_overtaking_the_rule_edit_keeps_the_answer_out(env):
         sender=AUTHOR,
     )
     assert await _series_answers(db) == []
+
+
+async def test_a_withdrawal_that_found_nothing_never_undoes_a_later_answer(env):
+    """A withdrawal that finds no answer (a double tap, a second device)
+    leaves nothing behind: the answer u-o gives after it stays through the
+    next update of the event, on a one-off event and on a series date."""
+    app, db = env
+    await db.enqueue(
+        "INSERT INTO space_calendar_events(id, space_id, summary, start_dt, end_dt,"
+        " rrule, created_by) VALUES(?, ?, 'Choir', ?, ?, 'FREQ=WEEKLY;COUNT=4', ?)",
+        (SERIES, SP, _OCC, _CAL["end"], ACTOR),
+    )
+    for event_id, occ in ((EV, _OCC), (SERIES, WEEK3)):
+        await _deliver(
+            app,
+            FET.SPACE_RSVP_DELETED,
+            {
+                "event_id": event_id,
+                "user_id": "u-o",
+                "occurrence_at": occ,
+                "updated_at": "2026-06-01T09:00:00+00:00",
+            },
+            sender=OTHER,
+        )
+        await _deliver(
+            app,
+            FET.SPACE_RSVP_UPDATED,
+            {
+                "event_id": event_id,
+                "user_id": "u-o",
+                "status": "declined",
+                "occurrence_at": occ,
+                "updated_at": "2026-06-01T10:00:00+00:00",
+            },
+            sender=OTHER,
+        )
+    await _deliver(
+        app,
+        FET.SPACE_CALENDAR_EVENT_UPDATED,
+        {**_move(), "start": _OCC, "end": _CAL["end"], "summary": "Workshop 2"},
+        sender=AUTHOR,
+    )
+    await _deliver(
+        app,
+        FET.SPACE_CALENDAR_EVENT_UPDATED,
+        {
+            "id": SERIES,
+            "summary": "Choir, renamed",
+            "created_by": ACTOR,
+            "actor_user_id": ACTOR,
+            **_CAL,
+            "rrule": "FREQ=WEEKLY;COUNT=4",
+        },
+        sender=AUTHOR,
+    )
+    assert (await _answers(db))["u-o"] == (_OCC, "declined")
+    assert await _series_answers(db) == [("u-o", WEEK3)]

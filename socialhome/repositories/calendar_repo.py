@@ -127,8 +127,8 @@ def _parse(value: str | None) -> datetime | None:
 #: The most RSVPs buffered for one person on one event
 #: (``pending_federated_rsvps``): answers that arrived before their event,
 #: or before the rule edit that adds their date. A real person answers a
-#: handful of dates ahead; anything beyond is dropped, so no household can
-#: grow the buffer (or each flush's work) without bound.
+#: handful of dates ahead; anything beyond is dropped, so a household
+#: cannot grow one event's buffer (or its flush's work) without bound.
 _MAX_BUFFERED_PER_PERSON = 16
 
 #: How long a buffered answer the event still refuses waits for the rule
@@ -793,6 +793,9 @@ class AbstractSpaceCalendarRepo(Protocol):
         updated_at: str,
         space_id: str,
     ) -> None: ...
+    async def drop_pending_rsvp(
+        self, *, event_id: str, user_id: str, occurrence_at: str, space_id: str
+    ) -> None: ...
     async def flush_pending_rsvps(
         self,
         event_id: str,
@@ -1284,6 +1287,17 @@ class SqliteSpaceCalendarRepo:
                 user_id,
                 occurrence_at,
             ),
+        )
+
+    async def drop_pending_rsvp(
+        self, *, event_id: str, user_id: str, occurrence_at: str, space_id: str
+    ) -> None:
+        """Forget what waited under one key: a live answer or withdrawal
+        for it is newer than anything buffered there."""
+        await self._db.enqueue(
+            "DELETE FROM pending_federated_rsvps"
+            " WHERE event_id=? AND user_id=? AND occurrence_at=? AND space_id=?",
+            (event_id, user_id, occurrence_at, space_id),
         )
 
     async def flush_pending_rsvps(
