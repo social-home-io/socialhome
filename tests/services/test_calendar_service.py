@@ -4394,6 +4394,37 @@ async def test_turning_protection_on_removes_answers_of_people_already_blocked(
     assert e.sent == []
 
 
+@pytest.mark.parametrize("hook", ["guardian_block", "account_protected"])
+async def test_a_failing_invite_drop_still_drops_the_answers(
+    federated_cal_env, monkeypatch, hook
+):
+    """The two §CP.F2 drops are independent: when taking the blocked
+    person's invites off fails, their answers still leave — and the hook
+    still raises, so the protection gate runner logs it and the admin is
+    told to retry (each drop is idempotent)."""
+    e = federated_cal_env
+    event = await _anna_organises_for_bob(e)
+
+    class _Blocked(_Protection):
+        async def guardian_block_counterparts(self, user_id) -> frozenset[str]:
+            return frozenset({"u-bob-remote"}) if user_id == "uid-anna" else frozenset()
+
+    e.cal_svc.attach_child_protection(_Blocked(protected={"uid-anna"}))
+
+    async def _boom(**_kw):
+        raise RuntimeError("invites unreadable")
+
+    monkeypatch.setattr(e.cal_repo, "list_invites_from", _boom)
+    with pytest.raises(RuntimeError, match="invites unreadable"):
+        if hook == "guardian_block":
+            await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+        else:
+            await e.cal_svc.on_account_protected("uid-anna")
+    assert [r.user_id for r in await e.cal_repo.list_rsvps(event.id)] == [
+        "u-cat-remote"
+    ]
+
+
 async def test_space_event_answers_are_not_under_the_dm_rule(space_cal_env):
     """Owner 2026-12-01: a protected account sits in a space only through
     a path its guardian controls, so a space event's RSVP is not asked

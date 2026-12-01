@@ -1266,16 +1266,36 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         is sent: the blocked household is never told."""
         if not await self._is_protected(minor_user_id):
             return
-        await self._drop_invites_from(minor_user_id, {blocked_user_id})
-        await self._drop_answers_from(minor_user_id, {blocked_user_id})
+        await self._drop_from(minor_user_id, {blocked_user_id})
 
     async def on_account_protected(self, user_id: str) -> None:
         """§CP.F2: blocks a guardian set while the account was unprotected
         start counting now — their organisers' invites leave too, and so do
         their answers on the account's own events."""
         counterparts = await self._guardian_block_counterparts(user_id)
-        await self._drop_invites_from(user_id, counterparts)
-        await self._drop_answers_from(user_id, counterparts)
+        await self._drop_from(user_id, counterparts)
+
+    async def _drop_from(
+        self, minor_user_id: str, counterparts: set[str] | frozenset[str]
+    ) -> None:
+        """Both §CP.F2 drops, each independent of the other: a failing one
+        is logged at WARNING and the other still runs; the first failure is
+        then raised so the protection gate runner reports it and the admin
+        retries (both drops are idempotent)."""
+        failure: Exception | None = None
+        for drop in (self._drop_invites_from, self._drop_answers_from):
+            try:
+                await drop(minor_user_id, counterparts)
+            except Exception as exc:  # noqa: BLE001 — re-raised after both run
+                log.warning(
+                    "§CP calendar %s failed for %s: %s",
+                    drop.__name__,
+                    minor_user_id,
+                    exc,
+                )
+                failure = failure or exc
+        if failure is not None:
+            raise failure
 
     async def _drop_answers_from(
         self, minor_user_id: str, answerers: set[str] | frozenset[str]
