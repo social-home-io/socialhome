@@ -1330,11 +1330,6 @@ async def test_calendar_event_created_on_space_calendar_notifies_members(stack):
 async def test_calendar_event_first_learned_by_sync_rings_no_bell(stack):
     """An event this household catches up on by §25.6 sync gets its feed
     card, but no bell — as for a post learned by sync."""
-    from socialhome.domain.calendar import CalendarEvent
-    from socialhome.domain.events import CalendarEventCreated
-    from socialhome.repositories.space_post_repo import SqliteSpacePostRepo
-    from socialhome.services.space_service import SpaceService
-
     alice = await stack.provision_user("alice-sync")
     bob = await stack.provision_user("bob-sync")
     space_svc = SpaceService(

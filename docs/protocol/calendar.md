@@ -299,8 +299,8 @@ feed card is the entry point and members RSVP per occurrence via the
 existing endpoint.
 
 **An event first learned by §25.6 sync gets the card too.** Sync carries
-no cards (sync pages and resume skip them; every household mints its
-own), so the sync receiver (`receive_calendar.py`, `_announce_new`)
+no card but the host's (every household mints its own; a member
+provider's card and sync pages' cards are skipped), so the sync receiver (`receive_calendar.py`, `_announce_new`)
 publishes `CalendarEventCreated(synced=True)` when a record stores an
 event this household did not hold — read back after the write, so an
 occurrence-shaped id (`<series>@<start>`) is never announced. The bridge

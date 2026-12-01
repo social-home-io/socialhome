@@ -543,6 +543,17 @@ async def test_an_ended_one_off_event_learned_by_sync_gets_no_card(homes):
     assert await _cards(member) == 0
 
 
+async def test_an_event_under_way_learned_by_sync_still_gets_a_card(homes):
+    """Only an event whose END is past is skipped: one that began a
+    quarter of an hour ago and runs on gets its card."""
+    host, member = homes
+    created = _with_cards(member)
+    await host.repos.space_cal.save_event(_announced(days=-1 / 96), space_id=SPACE)
+    await _stream(host, member)
+    assert [e.synced for e in created] == [True]
+    assert await _cards(member) == 1
+
+
 async def test_a_series_learned_by_sync_gets_a_card_however_long_ago_it_began(
     homes,
 ):
