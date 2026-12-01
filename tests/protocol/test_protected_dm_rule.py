@@ -281,9 +281,40 @@ async def test_no_roster_seats_a_protected_account_beside_a_refused_household(
     await _protect_kiki(h)
     groups = h.dm.groups
     event = SimpleNamespace(from_instance=ORG, msg_id="m", event_type="x")
-    assert await groups._seatable_here(event, "g", ["kiki", "dad"], set()) == ["dad"]
+    assert await groups._seatable_here(event, "g", ["kiki", "dad"], set()) == (
+        ["dad"],
+        ["u-kiki"],
+    )
     direct = SimpleNamespace(from_instance="peer-direct", msg_id="m", event_type="x")
-    assert await groups._seatable_here(direct, "g", ["kiki"], {ORG}) == []
+    assert await groups._seatable_here(direct, "g", ["kiki"], {ORG}) == ([], ["u-kiki"])
+
+
+async def test_a_household_refused_later_is_hidden_from_the_reader(trust_relay):
+    """Fable round 4: a household can become refused while the account
+    sits in a group with it (unpaired, then re-introduced by the trust
+    relay). Whatever the group still stores from it, the protected reader
+    isn't shown — the read path asks the rule itself."""
+    h = trust_relay
+    await _protect_kiki(h)
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await _seat_kiki(h, group.id)
+    await h.dm.send_message(group.id, sender_username="mum", content="from mum")
+    await h.db.enqueue(
+        "INSERT INTO conversation_messages(id, conversation_id, sender_user_id,"
+        " content, type) VALUES('m-anna', ?, 'u-anna', 'from anna', 'text')",
+        (group.id,),
+    )
+    seen = [
+        m.content for m in await h.dm.list_messages(group.id, reader_username="kiki")
+    ]
+    assert "from anna" not in seen
+    assert "from mum" in seen
+    others = [
+        m.content for m in await h.dm.list_messages(group.id, reader_username="dad")
+    ]
+    assert "from anna" in others
 
 
 async def _old_dm(h: Household):

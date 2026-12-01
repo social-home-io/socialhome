@@ -432,6 +432,13 @@ class DmGroupService(ProtectionGateMixin):
             payload={"conversation_id": conversation_id, "user_id": user_id},
         )
 
+    async def authority_household(self, conversation_id: str) -> str | None:
+        """The paired household a group is bound to, or ``None`` (ours, a
+        legacy group, or no pair)."""
+        if self._federation_repo is None or not is_owner_bound(conversation_id):
+            return None
+        return await self._authority_instance(conversation_id)
+
     async def _authority_instance(self, conversation_id: str) -> str | None:
         """The paired household ``conversation_id`` is bound to, if any."""
         assert self._federation_repo is not None
@@ -481,7 +488,7 @@ class DmGroupService(ProtectionGateMixin):
         if seats is None:
             return
         local_usernames, remote_members, stale_leavers = seats
-        local_usernames = await self._seatable_here(
+        local_usernames, refused_seats = await self._seatable_here(
             event, conv_id, local_usernames, {m.instance_id for m in remote_members}
         )
         if existing is None and not local_usernames:
@@ -517,6 +524,11 @@ class DmGroupService(ProtectionGateMixin):
             creator_user_id=None,
             before=before,
         )
+        for user_id in refused_seats:
+            if user_id in before:
+                # The authority learns the seat ended, so it stops listing
+                # (and sending) the protected account there.
+                await self.send_leave(conv_id, user_id)
         for user_id in stale_leavers:
             # The authority still lists someone who left here — it hasn't
             # seen the leave (or it was lost): say it again.
@@ -534,14 +546,16 @@ class DmGroupService(ProtectionGateMixin):
         conv_id: str,
         local_usernames: list[str],
         households: set[str],
-    ) -> list[str]:
+    ) -> tuple[list[str], list[str]]:
         """§CP.F3: the local entries a roster may seat — never a protected
         account beside a household the DM rule keeps it from (the
         authority included). Such an account is left out, so an existing
-        seat ends as a removal; its name and messages never travel there."""
+        seat ends as a removal (the authority is told). Returns the kept
+        usernames and the user ids left out."""
         households = households | {str(event.from_instance or "")}
         households.discard(self._own_instance_id)
         kept: list[str] = []
+        left_out: list[str] = []
         for username in local_usernames:
             user = await self._users.get(username)
             if user is not None and await self._is_protected(user.user_id):
@@ -556,9 +570,10 @@ class DmGroupService(ProtectionGateMixin):
                         "DM rule: a protected account is not seated",
                         conversation=conv_id,
                     )
+                    left_out.append(user.user_id)
                     continue
             kept.append(username)
-        return kept
+        return kept, left_out
 
     async def _seats_from(
         self,

@@ -1340,11 +1340,37 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
             limit=limit,
         )
         blocked = await self._reader_block_counterparts(reader_username)
-        if not blocked:
+        refused = await self._refused_senders(
+            conversation_id, reader_username, {m.sender_user_id for m in messages}
+        )
+        if not blocked and not refused:
             return messages, blocked
         # §CP.F2: a group can still carry a blocked person's messages for the
         # others — never for the reader a guardian block separates them from.
-        return [m for m in messages if m.sender_user_id not in blocked], blocked
+        # §CP.F3 likewise for a protected reader and a household the DM rule
+        # keeps it from (one that became refused after the reader sat down).
+        hidden = blocked | refused
+        return [m for m in messages if m.sender_user_id not in hidden], blocked
+
+    async def _refused_senders(
+        self, conversation_id: str, reader_username: str, senders: set[str]
+    ) -> frozenset[str]:
+        """The *senders* of other households a protected reader may not
+        message (§CP.F3); none in a system chat or for anyone else."""
+        reader = await self._users.get(reader_username)
+        if reader is None or not await self._is_protected(reader.user_id):
+            return frozenset()
+        conv = await self._convos.get(conversation_id)
+        if conv is None or conv.is_system:
+            return frozenset()
+        refused: set[str] = set()
+        for sender in senders:
+            if await self._users.get_by_user_id(sender) is not None:
+                continue  # one of ours
+            home = await self._users.get_instance_for_user(sender)
+            if not home or not await self._may_message_household(reader.user_id, home):
+                refused.add(sender)
+        return frozenset(refused)
 
     async def _reader_block_counterparts(self, reader_username: str) -> frozenset[str]:
         """Everyone a guardian block separates from the reader (either way)."""
@@ -1861,13 +1887,19 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         share (being in the household or the space is the consent)."""
         if conv.is_system or not await self._is_protected(user_id):
             return
-        await self._require_may_message(
-            user_id,
-            {
-                seat.instance_id
-                for seat in await self._convos.list_remote_members(conv.id)
-            },
-        )
+        await self._require_may_message(user_id, await self._households_in(conv))
+
+    async def _households_in(self, conv: Conversation) -> set[str]:
+        """Every other household a person-made conversation reaches: its
+        remote seats, and a group's authority (which may seat nobody)."""
+        households = {
+            seat.instance_id for seat in await self._convos.list_remote_members(conv.id)
+        }
+        if conv.type is ConversationType.GROUP_DM:
+            authority = await self._groups.authority_household(conv.id)
+            if authority:
+                households.add(authority)
+        return households
 
     async def _require_may_message(self, user_id: str, households: set[str]) -> None:
         """Refuse a protected account's send to a household the DM rule
@@ -1896,11 +1928,7 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         for conv in await self._convos.list_for_user(user.username):
             if conv.type is not ConversationType.GROUP_DM or conv.is_system:
                 continue
-            households = {
-                seat.instance_id
-                for seat in await self._convos.list_remote_members(conv.id)
-            }
-            if await self._may_message_all(user_id, households):
+            if await self._may_message_all(user_id, await self._households_in(conv)):
                 continue
             try:
                 await self.leave(conv.id, username=user.username)

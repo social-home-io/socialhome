@@ -180,8 +180,11 @@ account never shares a group with such a household: turning protection
 on steps it out of every group seating one (as a guardian block does),
 and a `DM_GROUP_ROSTER` that would seat it beside one — the authority
 included — leaves it out (WARNING `DM rule: a protected account is not
-seated`), ending an existing seat. A 1:1 from before protection stays,
-with nothing new passing either way.
+seated`), ending an existing seat and telling the authority. A household
+that becomes refused later (unpaired, then introduced again by the trust
+relay) can still share an old group: the message list never shows a
+protected reader what such a household's people wrote there. A 1:1 from
+before protection stays, with nothing new passing either way.
 
 ### Guardian blocks (§CP.F2)
 

@@ -1262,6 +1262,9 @@ class _FakeGuardianBlocks:
     def register_gate(self, gate) -> None:
         pass
 
+    async def is_protected(self, user_id: str) -> bool:
+        return False
+
     async def guardian_block_counterparts(self, user_id: str) -> frozenset[str]:
         self.reads += 1
         if self._fail:
