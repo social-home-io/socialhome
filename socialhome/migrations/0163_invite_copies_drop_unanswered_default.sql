@@ -20,8 +20,8 @@
 --       ``PERSONAL_CALENDAR_RSVP_*`` on the organiser's ``local`` event
 --       (untouched here). Readers: ``list_rsvps`` (now the
 --       ``GET …/rsvps`` route). The 0162 trigger and repair key rows by
---       start and never read status. Backup / export name a
---       ``calendar_rsvps`` table that does not exist (pre-existing).
+--       start and never read status. Backup / restore and the data
+--       export copy these rows as they are (#1462).
 --   (2) Non-migration alternatives considered and rejected: hiding a
 --       ``tentative`` on a copy at read time (it can't tell the default
 --       from a real "maybe", and a real one would vanish); leaving the
