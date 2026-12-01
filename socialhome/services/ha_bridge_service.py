@@ -94,6 +94,7 @@ from ..domain.events import (
     TaskDeadlineDue,
     UserStatusChanged,
 )
+from ..domain.post import PostType
 from ..domain.task import Task
 from ..domain.user import User
 from ..infrastructure.event_bus import EventBus
@@ -210,6 +211,13 @@ class HaBridgeService:
 
     async def _on_space_post_created(self, event: SpacePostCreated) -> None:
         post = event.post
+        # A calendar event's feed card (minted by ``CalendarFeedBridge`` on
+        # every household, for a synced event too) is not a post its
+        # author wrote: the event fires its own
+        # ``socialhome.calendar_event_created`` — one HA event per event,
+        # as one bell (``NotificationService``).
+        if post.type is PostType.EVENT and post.linked_event_id:
+            return
         await self._fire_personal(
             "socialhome.space_post_created",
             (post.author,),

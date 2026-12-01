@@ -384,6 +384,24 @@ async def test_calendar_event_first_learned_by_sync_fires_nothing(env):
     assert adapter.calls == []
 
 
+async def test_calendar_feed_card_fires_no_space_post_created(env):
+    """A calendar event's feed card (``PostType.EVENT`` with a
+    ``linked_event_id``, minted by the feed bridge on every household — for
+    a synced event too) is no post its author wrote: the event has its own
+    ``calendar_event_created``, so the card fires nothing."""
+    bus, adapter = env
+    card = Post(
+        id="card1",
+        author=ANNA.user_id,
+        type=PostType.EVENT,
+        content="Summer party",
+        created_at=datetime(2026, 4, 15, tzinfo=UTC),
+        linked_event_id="e1",
+    )
+    await bus.publish(SpacePostCreated(post=card, space_id="sp1"))
+    assert adapter.calls == []
+
+
 # ─── Classification guard ────────────────────────────────────────────────
 
 
