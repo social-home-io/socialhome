@@ -1087,3 +1087,37 @@ async def test_set_preference_key_starts_over_on_a_broken_blob(env):
     assert orjson.loads(got.preferences_json) == {"k": [1, 2]}
     with pytest.raises(ValueError):
         await env.user_repo.set_preference_key(u.user_id, 'a"b', 1)
+
+
+@pytest.mark.parametrize("protected_after_read", [True, False])
+async def test_a_stale_save_never_writes_protection(env, protected_after_read):
+    """Fable review: a profile save reads the row, then writes all of it. A
+    protection toggle in between must survive the stale write — protection
+    is written only by the child-protection repo, never by a user save."""
+    from dataclasses import replace
+
+    await env.user_svc.provision(username="kid", display_name="Kid")
+    if not protected_after_read:
+        await env.db.enqueue(
+            "UPDATE users SET child_protection_enabled=1, is_minor=1,"
+            " declared_age=12, date_of_birth='2014-01-01' WHERE username='kid'"
+        )
+    stale = await env.user_repo.get("kid")
+    await env.db.enqueue(
+        "UPDATE users SET child_protection_enabled=?, is_minor=?,"
+        " declared_age=?, date_of_birth=? WHERE username='kid'",
+        (1, 1, 12, "2014-01-01") if protected_after_read else (0, 0, None, None),
+    )
+    await env.user_repo.save(replace(stale, display_name="Kiddo"))
+    row = await env.db.fetchone(
+        "SELECT display_name, child_protection_enabled, is_minor, declared_age,"
+        " date_of_birth FROM users WHERE username='kid'"
+    )
+    assert row["display_name"] == "Kiddo"
+    expect = (1, 1, 12, "2014-01-01") if protected_after_read else (0, 0, None, None)
+    assert (
+        row["child_protection_enabled"],
+        row["is_minor"],
+        row["declared_age"],
+        row["date_of_birth"],
+    ) == expect

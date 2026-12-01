@@ -1452,8 +1452,19 @@ refused on accept.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/cp/protection` | **Admin-only.** Protection status for every household user — `{users: [{user_id, username, is_minor, declared_age}]}`. `is_minor`/`declared_age` are `SENSITIVE_FIELDS` stripped from `/api/users`; this admin-gated endpoint is their only surface (powers the admin panel's "Protected" column). |
-| POST | `/api/cp/minors/{minor_id}/spaces/{space_id}/kick` | **Guardian of this minor only, while the person is a protected minor** (`403` otherwise, admins included; a guardian row left after protection was lifted gives no kick). A guardian block (§CP.F2) ends the minor's seat in every space the blocked person shares the same way. Ends the minor's seat as the minor's own leave (`SpaceService.leave_for`): the host gets `SPACE_INSTANCE_LEFT` over whatever path reaches it (paired, mesh, GFS relay), the roster tombstone reaches every member household, the key rotates where this household mints it, and the household leaves the space when the minor was its last person there. `{removed, space_id}` — `removed: false` when the minor held no seat; `404` for an unknown space; `403` when the minor owns the space (transfer ownership first). A follower seat does not rotate the key at once (owed, as on any unfollow). Audited as `kick_from_space`, and in the membership audit as `removed` by the guardian. |
+| POST | `/api/cp/minors/{minor_id}/spaces/{space_id}/kick` | **Guardian of this minor only, while the person is a protected minor** (`403` otherwise, admins included; lifting protection ends every guardianship). A guardian block (§CP.F2) ends the minor's seat in every space the blocked person shares the same way. Ends the minor's seat as the minor's own leave (`SpaceService.leave_for`): the host gets `SPACE_INSTANCE_LEFT` over whatever path reaches it (paired, mesh, GFS relay), the roster tombstone reaches every member household, the key rotates where this household mints it, and the household leaves the space when the minor was its last person there. `{removed, space_id}` — `removed: false` when the minor held no seat; `404` for an unknown space; `403` when the minor owns the space (transfer ownership first). A follower seat does not rotate the key at once (owed, as on any unfollow). Audited as `kick_from_space`, and in the membership audit as `removed` by the guardian. |
 | GET | `/api/cp/spaces/{space_id}/age-gate` | `{min_age}` of a space. A household admin (who sets it with `PATCH`, admin-only) or a caller with a seat in the space reads it; anyone else gets the space gate's `403 "Not a space member."` — for a real id and an unknown one alike, so it is no oracle for which spaces exist or how they are gated. |
+
+**Guardians and guardian reads only exist for a protected account.** A
+guardian (`POST /api/cp/users/{minor_id}/guardians/{guardian_id}`, admin)
+is an active, unprotected person of this household assigned to a
+protected account — anything else is `422`. Lifting protection ends every
+guardian link and every guardian block of the account (migration 0165),
+and each former guardian gets `cp.guardian_removed`; turning protection on
+again starts with none. The guardian-or-admin reads
+(`/api/cp/minors/{minor_id}/conversations`, `dm-contacts`, `spaces`,
+`blocks`, `audit-log`, `membership-audit`) answer `403` for an account
+that is not protected — an admin included.
 
 Two distinct audit surfaces:
 

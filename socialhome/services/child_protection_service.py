@@ -300,8 +300,11 @@ class ChildProtectionService:
         # 500. ``INSERT OR IGNORE`` covers UNIQUE/CHECK/NOT NULL but not FK.
         if await self._users.get_by_user_id(minor_user_id) is None:
             raise UserNotFoundError(minor_user_id)
-        if await self._users.get_by_user_id(guardian_user_id) is None:
+        guardian = await self._users.get_by_user_id(guardian_user_id)
+        if guardian is None:
             raise UserNotFoundError(guardian_user_id)
+        if guardian.state != "active":
+            raise ValueError("Only an active person can be a guardian")
         # A guardian is an unprotected person of a protected account: a
         # link to an adult would hand its holder the adult's DM list, spaces
         # and audit log. Migration 0165 holds the same rule in the database.
@@ -430,12 +433,7 @@ class ChildProtectionService:
 
         Callable by the assigned guardian or a household admin (§CP.A2).
         """
-        if not await self._repo.is_guardian_of(
-            actor_user_id, minor_user_id
-        ) and not await self._repo.is_admin(actor_user_id):
-            raise GuardianRequiredError(
-                "caller must be a guardian of this minor",
-            )
+        await self._require_guardian_or_admin(actor_user_id, minor_user_id)
         return await self._repo.list_blocks_for_minor(minor_user_id)
 
     async def list_spaces_for_minor(
@@ -449,12 +447,7 @@ class ChildProtectionService:
         Guardian-or-admin only. Powers the Parent Dashboard's per-minor
         "Joined spaces" list + the per-space kick action.
         """
-        if not await self._repo.is_guardian_of(
-            actor_user_id, minor_user_id
-        ) and not await self._repo.is_admin(actor_user_id):
-            raise GuardianRequiredError(
-                "caller must be a guardian of this minor",
-            )
+        await self._require_guardian_or_admin(actor_user_id, minor_user_id)
         if self._space_repo is None:
             return []
         spaces = await self._space_repo.list_for_user(minor_user_id)
@@ -534,6 +527,12 @@ class ChildProtectionService:
         actor_user_id: str,
         minor_user_id: str,
     ) -> None:
+        """A guardian of *minor_user_id*, or a household admin — and only
+        while the account is protected: an admin's reach over a person's
+        DMs, spaces, blocks and audit trails ends with the protection, as
+        a guardian's does (Fable review)."""
+        if not await self.is_protected(minor_user_id):
+            raise GuardianRequiredError("not a protected account")
         if await self._repo.is_guardian_of(actor_user_id, minor_user_id):
             return
         if await self._repo.is_admin(actor_user_id):
@@ -675,18 +674,7 @@ class ChildProtectionService:
         limit: int = 50,
     ) -> list[dict]:
         """Audit-log accessor with ACL — guardians or admins only."""
-        is_guardian = await self.is_guardian_of(
-            requester_user_id,
-            minor_user_id,
-        )
-        if not is_guardian:
-            # Admin bypass — reuse the existing admin check.
-            try:
-                await self._require_admin(requester_user_id)
-            except SpacePermissionError as exc:
-                raise GuardianRequiredError(
-                    "Only a guardian or household admin may view the audit log",
-                ) from exc
+        await self._require_guardian_or_admin(requester_user_id, minor_user_id)
         return await self.list_audit_log(minor_user_id, limit=limit)
 
     # ── Membership audit ──────────────────────────────────────────────
@@ -732,17 +720,7 @@ class ChildProtectionService:
 
         Raises :class:`GuardianRequiredError` for any other caller.
         """
-        is_guardian = await self.is_guardian_of(
-            requester_user_id,
-            minor_user_id,
-        )
-        if not is_guardian:
-            try:
-                await self._require_admin(requester_user_id)
-            except SpacePermissionError as exc:
-                raise GuardianRequiredError(
-                    "Only a guardian or household admin may view the membership audit",
-                ) from exc
+        await self._require_guardian_or_admin(requester_user_id, minor_user_id)
         return await self._repo.list_membership_audit(minor_user_id, limit=limit)
 
     async def is_blocked_for_minor(

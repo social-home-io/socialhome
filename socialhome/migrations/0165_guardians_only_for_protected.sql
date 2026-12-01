@@ -18,9 +18,16 @@
 -- ``ChildProtectionService`` checks the same rule first (a clear 422) and
 -- tells each guardian whose link ended (``CpGuardianRemoved``).
 --
--- Repair: the links that break the rule are dropped. They grant rights
--- over an adult (or a guardian who is a protected child), and keeping
--- them would bring them back on re-protection; nothing else reads them.
+-- A guardian block (``cp_minor_blocks``) is a guardian's decision for a
+-- protected account, read only while the account is protected: it ends
+-- with the protection too, so re-protecting starts with no block an
+-- earlier guardian set (Fable review), and only a protected account can
+-- have one.
+--
+-- Repair: the links and blocks that break the rule are dropped. Links
+-- grant rights over an adult (or a guardian who is a protected child),
+-- blocks of an unprotected account are inert; keeping either would bring
+-- it back on re-protection.
 --
 -- CLAUDE.md "audit before a migration":
 --
@@ -30,9 +37,11 @@
 --       which already join on ``child_protection_enabled = 1``); the
 --       backup restores the table after ``users`` (a refused row is
 --       logged and skipped, per row). The flag is written by
---       ``SqliteCpRepo.enable_protection`` / ``disable_protection`` and by
---       the full-row user upsert (``SqliteUserRepo``), which rewrites it
---       unchanged — the triggers fire only on a real change. Readers:
+--       ``SqliteCpRepo.enable_protection`` / ``disable_protection`` only:
+--       the full-row user upsert (``SqliteUserRepo.save``) no longer writes
+--       the protection columns, so a stale save can't flip it. Blocks are
+--       read only through joins on ``child_protection_enabled = 1``
+--       (``cp_repo``'s pair / counterpart / household reads). Readers:
 --       ``is_guardian_of`` (blocks, the Parent Dashboard lists, audit
 --       logs, kick), ``list_guardians`` (app requests, the realtime §CP
 --       fan-out, the guardians endpoint), ``list_minors_for_guardian``.
@@ -41,8 +50,8 @@
 --       services, and the next reader forgets it — #1462 added it to two);
 --       deleting the links in ``disable_protection`` only (the upsert is a
 --       second writer of the flag, and nothing would refuse a bad insert).
---   (3) Smallest change: a DELETE of the rows that break the rule and four
---       triggers. No table, column or index.
+--   (3) Smallest change: two DELETEs of the rows that break the rule and
+--       five triggers. No table, column or index.
 
 DELETE FROM cp_guardians
  WHERE minor_user_id = guardian_user_id
@@ -50,6 +59,19 @@ DELETE FROM cp_guardians
         SELECT user_id FROM users WHERE child_protection_enabled = 1)
     OR guardian_user_id IN (
         SELECT user_id FROM users WHERE child_protection_enabled = 1);
+
+DELETE FROM cp_minor_blocks
+ WHERE minor_user_id NOT IN (
+        SELECT user_id FROM users WHERE child_protection_enabled = 1);
+
+CREATE TRIGGER cp_minor_blocks_only_for_protected_insert
+BEFORE INSERT ON cp_minor_blocks
+WHEN NOT EXISTS (
+      SELECT 1 FROM users
+       WHERE user_id = NEW.minor_user_id AND child_protection_enabled = 1)
+BEGIN
+    SELECT RAISE(ABORT, 'cp_minor_blocks: only a protected account has guardian blocks');
+END;
 
 CREATE TRIGGER cp_guardians_only_for_protected_insert
 BEFORE INSERT ON cp_guardians
@@ -84,6 +106,7 @@ AFTER UPDATE OF child_protection_enabled ON users
 WHEN OLD.child_protection_enabled = 1 AND NEW.child_protection_enabled = 0
 BEGIN
     DELETE FROM cp_guardians WHERE minor_user_id = NEW.user_id;
+    DELETE FROM cp_minor_blocks WHERE minor_user_id = NEW.user_id;
 END;
 
 CREATE TRIGGER users_protected_ends_guardianships

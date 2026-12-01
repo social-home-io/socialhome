@@ -729,6 +729,7 @@ async def test_get_audit_log_allows_guardian(env):
 
 async def test_get_audit_log_allows_admin(env):
     svc, _db = env
+    await _protect(svc)
     await svc.record_action(
         minor_id="lila-id",
         guardian_id="mom-id",
@@ -866,6 +867,7 @@ async def test_list_dm_contacts_dedups_and_excludes_minor(env):
 
 async def test_list_dm_contacts_admin_allowed(env):
     svc, db = env
+    await _protect(svc)
     svc.attach_conversation_repo(SqliteConversationRepo(db))
     await _seed_conv(db, conv_id="c1", members=["lila", "mom"])
     contacts = await svc.list_dm_contacts_for_minor(
@@ -1307,7 +1309,7 @@ async def test_unblock_of_a_local_person_lifts_nothing(env):
     assert gate.lifted == []
 
 
-async def test_unblock_while_not_protected_lifts_nothing(env):
+async def test_unblock_after_protection_is_lifted_is_refused(env):
     svc, _ = env
     gate = await _lift_env(env, "u-x")
     await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
@@ -1592,3 +1594,61 @@ async def test_protecting_a_guardian_ends_their_guardianships(env):
     await _protect(svc, "mom", age=17)
     assert await _guardian_rows(db) == []
     assert removed == [("lila-id", "mom-id")]
+
+
+async def test_an_admin_reads_nothing_of_an_unprotected_account(env):
+    """Fable review: the admin bypass of the guardian reads is for protected
+    accounts only — a former guardian who is an admin (or any admin) reads
+    no adult's DM list, contacts, spaces, blocks or audit trails."""
+    svc, _db = env
+    await _protect(svc)
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    for read in (
+        svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="admin-id"
+        ),
+        svc.list_dm_contacts_for_minor(
+            minor_user_id="lila-id", actor_user_id="admin-id"
+        ),
+        svc.list_spaces_for_minor(minor_user_id="lila-id", actor_user_id="admin-id"),
+        svc.list_blocks_for_minor(minor_user_id="lila-id", actor_user_id="admin-id"),
+        svc.get_audit_log("lila-id", "admin-id"),
+        svc.get_membership_audit("lila-id", "admin-id"),
+    ):
+        with pytest.raises(GuardianRequiredError):
+            await read
+    # A protected account's admin read still works.
+    await _protect(svc)
+    assert (
+        await svc.list_blocks_for_minor(
+            minor_user_id="lila-id", actor_user_id="admin-id"
+        )
+        == []
+    )
+
+
+async def test_lifting_protection_ends_the_guardians_blocks(env):
+    """A block is a guardian's decision for a protected account: lifting
+    protection ends it, and protecting the account again brings none back."""
+    svc, db = env
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.block_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="bad-id", guardian_user_id="mom-id"
+    )
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await _protect(svc)
+    assert await svc.is_guardian_blocked("lila-id", "bad-id") is False
+    assert await db.fetchall("SELECT 1 FROM cp_minor_blocks") == []
+
+
+async def test_add_guardian_refuses_an_inactive_person(env):
+    svc, db = env
+    await _protect(svc)
+    await db.enqueue("UPDATE users SET state='inactive' WHERE user_id='mom-id'")
+    with pytest.raises(ValueError, match="active"):
+        await svc.add_guardian(
+            minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+        )
