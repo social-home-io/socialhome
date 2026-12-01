@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, fireEvent } from '@testing-library/preact'
+import { render, fireEvent, waitFor } from '@testing-library/preact'
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
@@ -19,10 +19,10 @@ beforeEach(() => {
 describe('ReminderPicker', () => {
   it('fetches reminders on mount', async () => {
     apiMock.get.mockResolvedValueOnce({ reminders: [] })
-    render(<ReminderPicker eventId="ev-1" />)
+    render(<ReminderPicker eventId="ev-mount" />)
     await Promise.resolve()
     expect(apiMock.get).toHaveBeenCalledWith(
-      '/api/calendars/events/ev-1/reminders',
+      '/api/calendars/events/ev-mount/reminders',
       {},
     )
   })
@@ -69,39 +69,68 @@ describe('ReminderPicker', () => {
     )
   })
 
+  // Every test uses its own event id: the reminder cache is a
+  // module-level signal that outlives a test, so a shared id would start
+  // from the previous test's rows.
   it('POSTs when a preset chip is clicked', async () => {
-    apiMock.get.mockResolvedValueOnce({ reminders: [] })
+    apiMock.get.mockResolvedValue({ reminders: [] })
     apiMock.post.mockResolvedValueOnce({})
-    apiMock.get.mockResolvedValueOnce({ reminders: [] })
-    const { findByText } = render(<ReminderPicker eventId="ev-1" />)
-    const chip = await findByText('1 hour before')
-    fireEvent.click(chip)
-    await Promise.resolve()
-    expect(apiMock.post).toHaveBeenCalledWith(
-      '/api/calendars/events/ev-1/reminders',
-      expect.objectContaining({ minutes_before: 60 }),
-    )
+    const { findByRole } = render(<ReminderPicker eventId="ev-post" />)
+    fireEvent.click(await findByRole('button', { name: '1 hour before' }))
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledWith(
+      '/api/calendars/events/ev-post/reminders',
+      { minutes_before: 60, occurrence_at: undefined },
+    ))
   })
 
   it('removes an active reminder by clicking its chip again', async () => {
     apiMock.get.mockResolvedValueOnce({
       reminders: [
-        {
-          event_id: 'ev-1',
-          user_id: 'me',
-          occurrence_at: '',
-          minutes_before: 60,
-          fire_at: '',
-          sent_at: null,
-        },
+        { event_id: 'ev-del', user_id: 'me', occurrence_at: '', minutes_before: 60, fire_at: '', sent_at: null },
       ],
     })
     apiMock.delete.mockResolvedValueOnce(undefined)
     apiMock.get.mockResolvedValueOnce({ reminders: [] })
-    const { findByText } = render(<ReminderPicker eventId="ev-1" />)
-    const chip = await findByText('1 hour before')
+    const { findByRole } = render(<ReminderPicker eventId="ev-del" />)
+    const chip = await findByRole('button', { name: '1 hour before' })
+    // Click once the server's rows are in, not on the first paint.
+    await waitFor(() => expect(chip.getAttribute('aria-pressed')).toBe('true'))
     fireEvent.click(chip)
+    await waitFor(() => expect(apiMock.delete).toHaveBeenCalledWith(
+      '/api/calendars/events/ev-del/reminders?minutes_before=60',
+    ))
+    expect(apiMock.post).not.toHaveBeenCalled()
+    await waitFor(() => expect(chip.getAttribute('aria-pressed')).toBe('false'))
+  })
+
+  it('a second tap while the first is in flight sends nothing more', async () => {
+    apiMock.get.mockResolvedValue({ reminders: [] })
+    let release!: (v: unknown) => void
+    apiMock.post.mockReturnValueOnce(new Promise((r) => { release = r }))
+    const { findByRole } = render(<ReminderPicker eventId="ev-double" />)
+    const chip = await findByRole('button', { name: '15 min before' })
+    fireEvent.click(chip)
+    fireEvent.click(chip)
+    expect(apiMock.post).toHaveBeenCalledTimes(1)
+    expect(apiMock.delete).not.toHaveBeenCalled()
+    release({})
+    await waitFor(() => expect(apiMock.get).toHaveBeenCalledTimes(2))
+  })
+
+  it('a failed re-read keeps the reminders it already showed', async () => {
+    apiMock.get.mockResolvedValueOnce({
+      reminders: [
+        { event_id: 'ev-keep', user_id: 'me', occurrence_at: '', minutes_before: 60, fire_at: '', sent_at: null },
+      ],
+    })
+    apiMock.post.mockResolvedValueOnce({})
+    apiMock.get.mockRejectedValueOnce(new Error('offline'))
+    const { findByRole } = render(<ReminderPicker eventId="ev-keep" />)
+    const hour = await findByRole('button', { name: '1 hour before' })
+    await waitFor(() => expect(hour.getAttribute('aria-pressed')).toBe('true'))
+    fireEvent.click(await findByRole('button', { name: '1 day before' }))
+    await waitFor(() => expect(apiMock.get).toHaveBeenCalledTimes(2))
     await Promise.resolve()
-    expect(apiMock.delete).toHaveBeenCalled()
+    expect(hour.getAttribute('aria-pressed')).toBe('true')
   })
 })

@@ -14,7 +14,7 @@
  * be removed. Recurring events pass ``occurrenceAt`` — the server keys
  * reminders per occurrence and refuses a series without it.
  */
-import { useEffect } from 'preact/hooks'
+import { useEffect, useRef } from 'preact/hooks'
 import { signal } from '@preact/signals'
 import { api } from '@/api'
 import { showToast } from '@/components/Toast'
@@ -64,12 +64,17 @@ async function refresh(eventId: string, occurrenceAt?: string | null) {
       [k]: res.reminders ?? [],
     }
   } catch {
-    remindersByEvent.value = { ...remindersByEvent.value, [k]: [] }
+    // Keep what we last knew: blanking it would show a set reminder as
+    // unset, so its next tap would re-add instead of remove.
+    if (!(k in remindersByEvent.value)) {
+      remindersByEvent.value = { ...remindersByEvent.value, [k]: [] }
+    }
   }
 }
 
 export function ReminderPicker({ eventId, occurrenceAt, startsAt }: ReminderPickerProps) {
   const k = key(eventId, occurrenceAt)
+  const busy = useRef(false)
 
   useEffect(() => {
     void refresh(eventId, occurrenceAt)
@@ -91,32 +96,32 @@ export function ReminderPicker({ eventId, occurrenceAt, startsAt }: ReminderPick
       .map((m) => ({ minutes: m, label: humanizeMinutes(m) })),
   ].sort((a, b) => a.minutes - b.minutes)
 
-  const add = async (minutes: number) => {
+  // One toggle at a time: a second tap before the first one's refresh
+  // lands would act on the stale pressed state (a repeat POST / DELETE
+  // and a second toast). Not ``disabled`` — that would drop keyboard focus.
+  const toggle = async (minutes: number, on: boolean) => {
+    if (busy.current) return
+    busy.current = true
     try {
-      await api.post(`/api/calendars/events/${eventId}/reminders`, {
-        minutes_before: minutes,
-        occurrence_at: occurrenceAt ?? undefined,
-      })
-      showToast(t('event.reminder.added'), 'success')
+      if (on) {
+        const params = new URLSearchParams({ minutes_before: String(minutes) })
+        if (occurrenceAt) params.set('occurrence_at', occurrenceAt)
+        await api.delete(
+          `/api/calendars/events/${eventId}/reminders?${params.toString()}`,
+        )
+      } else {
+        await api.post(`/api/calendars/events/${eventId}/reminders`, {
+          minutes_before: minutes,
+          occurrence_at: occurrenceAt ?? undefined,
+        })
+      }
+      showToast(t(on ? 'event.reminder.removed' : 'event.reminder.added'), 'success')
       await refresh(eventId, occurrenceAt)
     } catch (e) {
       const msg = (e as Error)?.message || t('event.reminder.failed')
       showToast(msg, 'error')
-    }
-  }
-
-  const remove = async (minutes: number) => {
-    try {
-      const params = new URLSearchParams({ minutes_before: String(minutes) })
-      if (occurrenceAt) params.set('occurrence_at', occurrenceAt)
-      await api.delete(
-        `/api/calendars/events/${eventId}/reminders?${params.toString()}`,
-      )
-      showToast(t('event.reminder.removed'), 'success')
-      await refresh(eventId, occurrenceAt)
-    } catch (e) {
-      const msg = (e as Error)?.message || t('event.reminder.failed')
-      showToast(msg, 'error')
+    } finally {
+      busy.current = false
     }
   }
 
@@ -135,7 +140,7 @@ export function ReminderPicker({ eventId, occurrenceAt, startsAt }: ReminderPick
               type="button"
               class={`sh-reminder-chip${on ? ' sh-reminder-chip--active' : ''}`}
               aria-pressed={on}
-              onClick={() => { void (on ? remove(c.minutes) : add(c.minutes)) }}
+              onClick={() => { void toggle(c.minutes, on) }}
             >
               {c.label}
             </button>
