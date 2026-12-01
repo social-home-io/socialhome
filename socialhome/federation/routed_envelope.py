@@ -366,6 +366,8 @@ def _leg_queued(result: DeliveryResult) -> bool:
 #: hop-nacks a flagged leg on exactly these (and on a send that raised);
 #: everything else — delivered, a GFS ``202``, back-pressure, a failure the
 #: outbox took — is healed by the outbox as before, with no nack.
+#: ``dropped`` is defensive: ``send_event`` with ``queue=True`` answers it
+#: only for best-effort event types, never for ``SPACE_ROUTED``.
 _UNDELIVERABLE_ERRORS: frozenset[str] = frozenset(
     {
         "unknown_instance",
@@ -546,7 +548,8 @@ class _HopNack:
 @dataclass(slots=True, frozen=True)
 class _RelayLeg:
     """One leg a relay passes on (F5). Process-local, never persisted as
-    such (past its budget it goes to the outbox as a sealed envelope)."""
+    such (past its budget it goes to the outbox as a payload-ref row,
+    sealed for the next hop when it goes — ``queue_relayed``)."""
 
     next_hop: str
     event_type: FederationEventType

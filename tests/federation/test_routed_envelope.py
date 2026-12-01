@@ -5507,3 +5507,53 @@ async def test_a_nack_with_an_implausible_route_id_takes_no_slot(route_id: str):
     await _settle()
     assert route_id not in b.handler._seen_nacks
     assert _stale_sends(b) == []
+
+
+async def _one_hop_retry(retry_of: str) -> tuple[_Node, dict[str, Any], str]:
+    """a sends a retransmit naming *retry_of* straight to c ([a, c]); the
+    leg is captured (not delivered). Returns ``(c, leg, route_id)``."""
+    a, _b, c = _build_identity_chain(3)
+    a.fed.peers.clear()
+    route_id = await a.handler.send_routed(
+        path=[a.instance_id, c.instance_id],
+        target_eph_pk_b64=_mint_target_eph(c),
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
+        is_retry=True,
+        retry_of=retry_of,
+    )
+    return c, _routed_sends(a)[0]["payload"], route_id
+
+
+async def _deliver_leg(c: _Node, leg: dict[str, Any]) -> None:
+    await c.handler._on_routed(
+        FederationEvent(
+            msg_id="m-leg",
+            event_type=FederationEventType.SPACE_ROUTED,
+            from_instance=leg["path"][0],
+            to_instance=c.instance_id,
+            timestamp="2026-05-22T00:00:00Z",
+            payload=leg,
+        )
+    )
+
+
+async def test_a_tampered_retry_of_is_dropped_and_claims_nothing():
+    c, leg, _route_id = await _one_hop_retry("a" * 32)
+    sealed = dict(leg["sealed"])
+    retry = sealed[routed_crypto.ROUTED_RETRY_OF_FIELD]
+    sealed[routed_crypto.ROUTED_RETRY_OF_FIELD] = retry[:-2] + (
+        "AA" if not retry.endswith("AA") else "BB"
+    )
+    await _deliver_leg(c, leg | {"sealed": sealed})
+    assert c.dispatched == []
+    assert not c.fed.__dict__.get("claimed")
+
+
+async def test_an_implausible_retry_of_is_dropped_before_any_claim():
+    """A ``retry_of`` ``send_routed`` could never have minted (too long) is
+    dropped before the envelope's own route id is claimed."""
+    c, leg, _route_id = await _one_hop_retry("x" * 65)
+    await _deliver_leg(c, leg)
+    assert c.dispatched == []
+    assert not c.fed.__dict__.get("claimed")

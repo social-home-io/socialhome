@@ -494,7 +494,9 @@ under the same origin→target key as the body, a fresh 96-bit nonce and AAD
 `kem_suite`; relays see ciphertext only and cannot forge or move it. The
 target claims both route ids in the replay cache before dispatch, so only
 one of the two copies is taken. Not in the body's AAD nor under the origin
-signature, so an older target ignores it.
+signature, so an older target ignores it — and a relay can strip it (then
+the target may take both copies); see the residuals under
+[Hop-down nack](protocol/spaces.md#hop-down-nack-relay-originated-reason-hop_down).
 
 **Direct-answer reply key (`x25519-hkdf-sha256-v1`, v_98)**
 (`federation/reply_keys.py`). A direct file answer to a member household we

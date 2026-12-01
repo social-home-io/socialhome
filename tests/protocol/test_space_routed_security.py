@@ -952,3 +952,141 @@ def test_origin_signature_never_covers_the_plaintext():
         )
         == signed
     )
+
+
+# ── Hop-down nacks and retry_of (mesh follow-ups) ──────────────────────
+
+
+async def test_hop_down_nack_not_matching_the_origins_record_triggers_nothing():
+    """A relay's unsigned ``hop_down`` nack is honoured only for the exact
+    send the origin made: same path, same target, the key it sealed under,
+    from the authenticated first hop. Anything else — another path, another
+    target, another key, or a household off the path — invalidates nothing
+    and retransmits nothing."""
+    handler, rs, _target, path, route_id, dead_pub = await _origin_with_pending_send()
+    origin_id, relay_id, target_id = path
+    _p, other_pub = routed_crypto.generate_ephemeral_keypair()
+
+    def _hop_down(nack_path: list[str], key: str) -> dict:
+        return {
+            "route_id": route_id,
+            "path": nack_path,
+            "position": 1,
+            "reason": "hop_down",
+            "stale_eph_pk": key,
+        }
+
+    cases = [
+        # Another key than the one the send was sealed under.
+        (_hop_down(path, other_pub), relay_id),
+        # Another (longer) path through the same first hop.
+        (_hop_down([origin_id, relay_id, "elsewhere", target_id], dead_pub), relay_id),
+        # Another target.
+        (_hop_down([origin_id, relay_id, "someone-else"], dead_pub), relay_id),
+        # A household off the path naming itself as the first hop.
+        (_hop_down([origin_id, "stranger", target_id], dead_pub), "stranger"),
+        # A household off the path claiming to be the first hop.
+        (_hop_down(path, dead_pub), "stranger"),
+    ]
+    for payload, sender in cases:
+        await handler._on_route_stale(
+            _nack_event(payload, from_instance=sender, to_instance=origin_id)
+        )
+    try:
+        assert rs.invalidated == []
+        assert rs.discover_calls == []
+        assert route_id in handler._pending_routed
+        routed = [
+            s
+            for s in handler._federation.sent  # type: ignore[attr-defined]
+            if s["event_type"] is FederationEventType.SPACE_ROUTED
+        ]
+        assert len(routed) == 1, "no retransmit"
+    finally:
+        _cancel_deferred(handler)
+
+
+async def test_a_forged_retry_of_cannot_suppress_a_dispatch():
+    """A relay cannot use ``retry_of`` to make the target drop another item:
+    a ``retry_of`` it injects into one genuine envelope (naming the route of
+    a second one) does not open under that envelope's key, so that copy is
+    dropped WITHOUT claiming anything — and the second item is still
+    dispatched."""
+    member = generate_identity_keypair()
+    member_id = derive_instance_id(member.public_key)
+    relay_id = "relay-instance"
+    fed = _MemberTargetFed("victim-instance")
+    fed.identity_pks[member_id] = member.public_key
+    dispatched: list = []
+
+    async def _dispatch(ev) -> None:
+        dispatched.append(ev)
+
+    target_priv, target_pub = routed_crypto.generate_ephemeral_keypair()
+    handler = SpaceRoutedHandler(
+        federation_service=fed,  # type: ignore[arg-type]
+        federation_repo=SimpleNamespace(get_instance=_no_row),  # type: ignore[arg-type]
+        event_dispatcher=_dispatch,
+        target_eph_lookup=lambda pub: target_priv if pub == target_pub else None,
+    )
+    path = [member_id, relay_id, fed.own_instance_id]
+
+    def _signed(route_id: str, post_id: str) -> FederationEvent:
+        origin_priv, origin_pub = routed_crypto.generate_ephemeral_keypair()
+        sealed = routed_crypto.seal_inner_payload(
+            inner_payload_json=orjson.dumps(
+                {"space_id": "sp-1", "post_id": post_id}
+            ).decode(),
+            origin_eph_priv_b64=origin_priv,
+            origin_eph_pub_b64=origin_pub,
+            target_eph_pub_b64=target_pub,
+            route_id=route_id,
+            inner_event_type=INNER_EVENT,
+        )
+        sealed["origin_identity_pk"] = member.public_key.hex()
+        sealed["origin_sig_suite"] = routed_crypto.ROUTED_ORIGIN_SIG_SUITE_ED25519
+        sealed["origin_sig"] = routed_crypto.sign_routed_origin(
+            seed=member.private_key,
+            route_id=route_id,
+            direction="forward",
+            path=path,
+            inner_event_type=INNER_EVENT,
+            sealed=sealed,
+        )
+        return FederationEvent(
+            msg_id=f"m-{route_id}",
+            event_type=FederationEventType.SPACE_ROUTED,
+            from_instance=relay_id,
+            to_instance=fed.own_instance_id,
+            timestamp="2026-09-19T00:00:00Z",
+            payload={
+                "route_id": route_id,
+                "path": path,
+                "position": 1,
+                "direction": "forward",
+                "inner_event_type": INNER_EVENT,
+                "sealed": sealed,
+            },
+        )
+
+    first = _signed("r" * 32, "p-first")
+    second = _signed("s" * 32, "p-second")
+    # The relay seals "this repeats route r…" under its own key: it does not
+    # hold the origin→target key of ``second``, so it cannot open there.
+    relay_priv, relay_pub = routed_crypto.generate_ephemeral_keypair()
+    forged = routed_crypto.seal_inner_body(
+        body=b"{}",
+        body_suite="json",
+        origin_eph_priv_b64=relay_priv,
+        origin_eph_pub_b64=relay_pub,
+        target_eph_pub_b64=target_pub,
+        route_id="s" * 32,
+        inner_event_type=INNER_EVENT,
+        retry_of="r" * 32,
+    )[routed_crypto.ROUTED_RETRY_OF_FIELD]
+    second.payload["sealed"][routed_crypto.ROUTED_RETRY_OF_FIELD] = forged
+    await handler._on_routed(second)
+    assert dispatched == []
+    assert not fed.__dict__.get("_claimed_routes")
+    await handler._on_routed(first)
+    assert [ev.payload["post_id"] for ev in dispatched] == ["p-first"]

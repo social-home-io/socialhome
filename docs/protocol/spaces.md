@@ -4691,6 +4691,7 @@ healed by the member's next §25.6 sync (on its restart and at least every
 |---|---|---|
 | The target was away longer than the origin's pending window (270 s; a day when the first leg was only queued) | every longer outage | its catch-up sync on restart |
 | A relay's onward leg was queued (its outbox, or a GFS `202`) and reached the target after its key expired — the origin's first leg was live, so its record kept only the 270 s window | a relay hop that is down for longer than the pending window | the target's nack finds no record; the content is healed only by §25.6 sync |
+| A flagged leg went past the relay's in-memory budget into its outbox, and later hits `relay_too_large` / `unknown_instance` when the outbox sends it | a relay under load whose next hop then goes away | lost without a nack (as before hop nacks); content healed by §25.6 sync |
 | The record was demoted under the 16 MiB budget (newer large sends) | > ~32 frame-sized sends within 270 s | sync; the newest of a page's saves is the one kept |
 | The retransmit itself was nacked (the target restarted twice) | rare | sync |
 | The one deferred attempt still found no route | the target stayed unreachable > ~35 s after its nack | sync |
@@ -4777,9 +4778,11 @@ widens the trust surface (see
 
 **Trigger.** A hop further along the route can never take the envelope —
 the relay's next hop is not paired with it any more (`unknown_instance`),
-the frame is one the relay can never carry (`relay_too_large`), the send
-raised, or the relay's outbox refuses a leg handed to it past its
-in-memory budget. Before, such a forward was dropped and nobody was told;
+the frame is one the relay can never carry (`relay_too_large`), the
+relay cannot open its key to that hop (`key_decrypt_error`), its outbox is
+full of its own rows and will not take a relayed one
+(`relayed_row_dropped`), the send raised, or the relay's outbox refuses a
+leg handed to it past its in-memory budget. Before, such a forward was dropped and nobody was told;
 the origin kept routing through the dead hop until its route cache
 expired.
 
@@ -4852,7 +4855,12 @@ body's AAD (as `sent_at` is) closes it but breaks v_98 targets, so it waits
 for a version bump (open follow-up). The effect stays bounded to one
 invalidation and one retransmit per `route_id`. A relay whose outbox is full
 (`relayed_row_dropped`) nacks once per flagged leg it cannot keep; each origin
-re-sends that leg once.
+re-sends that leg once. Route-id claims at the target are global, not per
+origin: an on-path household that learned `R` could pre-claim it (send its
+own envelope with `route_id = R` or `retry_of = R`) and suppress the
+origin's retransmit — it could drop the envelope anyway. Open follow-up:
+namespace claims by origin at the same version bump that binds `retry_of`
+into the AAD.
 
 **Cost.** Per undeliverable flagged leg: one nack of ~0.3 KB walked back
 over at most 7 hops (path cap 8), then at the origin one route
@@ -4901,6 +4909,7 @@ understand it.
 | `sealed.ciphertext`  | yes (bytes) | undecipherable without the matching priv half  |
 | **inner payload**    | **no**      | only the target can derive the seal key        |
 | `hop_nack`           | yes         | opt-in routing flag: "tell me if a hop further on is down" |
+| `sealed.retry_of`    | yes (bytes) | a retransmit's original `route_id`, ciphertext under the origin→target key — a relay can strip it, not read, forge or move it |
 | `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` (or, a relay's hop-down nack, `reason` instead of the key and signature) — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
 
 For the discovery leg, relays also see ROUTE_FOUND's
