@@ -417,6 +417,9 @@ def unseal_retry_of(
     raw = sealed.get(ROUTED_RETRY_OF_FIELD)
     if raw is None:
         return None
+    # Its key comes from the same KEM as the body: an unknown suite is
+    # refused here too, whoever calls (Fable round-2 M-a).
+    _require_known_suite(sealed)
     if not isinstance(raw, str) or raw.count(":") != 1:
         raise ValueError(f"malformed {ROUTED_RETRY_OF_FIELD}")
     nonce_b64, ct_b64 = raw.split(":")

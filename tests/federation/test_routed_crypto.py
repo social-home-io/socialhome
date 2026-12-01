@@ -762,3 +762,15 @@ def test_retry_of_is_bound_to_its_route_and_cannot_be_forged():
         rc.unseal_retry_of(
             sealed=tampered, target_eph_priv_b64=t_priv, route_id="r-new"
         )
+
+
+def test_retry_of_under_an_unknown_kem_suite_is_refused():
+    """Fable round-2 M-a: its key comes from the body's KEM, so an unknown
+    suite is refused by ``unseal_retry_of`` itself, never opened."""
+    sealed, t_priv = _seal_retry("a" * 32)
+    with pytest.raises(ValueError):
+        rc.unseal_retry_of(
+            sealed={**sealed, "kem_suite": "rot13"},
+            target_eph_priv_b64=t_priv,
+            route_id="r-new",
+        )

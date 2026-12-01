@@ -4834,8 +4834,14 @@ retransmit (also triggered by a forward that failed after the next hop
 took it), and `retry_of` keeps that to one dispatch at a target that reads
 it. A relay on the retransmit's path could strip `retry_of` (it is not
 under the origin signature, so older targets keep reading the envelope);
-then an older-style duplicate is possible. The effect stays bounded to one
-invalidation and one retransmit per `route_id`.
+then the target dispatches the inner a second time. That needs a malicious
+relay on BOTH paths (the original's and the retransmit's) and re-opens one
+replay per `route_id` — no content is exposed. Binding `retry_of` into the
+body's AAD (as `sent_at` is) closes it but breaks v_98 targets, so it waits
+for a version bump (open follow-up). The effect stays bounded to one
+invalidation and one retransmit per `route_id`. A relay whose outbox is full
+(`relayed_row_dropped`) nacks once per flagged leg it cannot keep; each origin
+re-sends that leg once.
 
 **Cost.** Per undeliverable flagged leg: one nack of ~0.3 KB walked back
 over at most 7 hops (path cap 8), then at the origin one route

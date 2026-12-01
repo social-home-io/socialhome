@@ -1899,6 +1899,12 @@ class SpaceRoutedHandler:
                 # v_98, the replay fix: a forward leg is taken once, in the
                 # durable §24.11 replay cache (25 h, kept over a restart) —
                 # recorded only once its gates passed (Fable I3).
+                if retry_of is not None and not _is_route_id(retry_of):
+                    log.warning(
+                        "SPACE_ROUTED route_id=%s: implausible retry_of; dropping",
+                        route_id[:8],
+                    )
+                    return
                 if not _is_route_id(
                     route_id
                 ) or not await self._federation.claim_routed(route_id):
@@ -1907,9 +1913,8 @@ class SpaceRoutedHandler:
                         route_id[:8],
                     )
                     return
-                if retry_of is not None and (
-                    not _is_route_id(retry_of)
-                    or not await self._federation.claim_routed(retry_of)
+                if retry_of is not None and not await self._federation.claim_routed(
+                    retry_of
                 ):
                     # The retransmit of a route we already took (its first
                     # copy arrived after all), or the late first copy's
