@@ -466,6 +466,9 @@ class TypingService(VisibilityMixin, SingleTargetSender, ProtectionGateMixin):
                     seat_uid = ru.user_id if ru is not None else None
                 if seat_uid not in blocked:
                     wanted.add(rm.instance_id)
+        # §CP.F3: a protected typist signals no household the DM rule
+        # keeps it from.
+        protected = await self._is_protected(sender_user_id)
         seen_instances: set[str] = set()
         for rm in remote_members:
             inst = getattr(rm, "instance_id", None)
@@ -473,6 +476,10 @@ class TypingService(VisibilityMixin, SingleTargetSender, ProtectionGateMixin):
                 continue
             seen_instances.add(inst)
             if blocked and inst not in wanted:
+                continue
+            if protected and not await self._may_message_household(
+                sender_user_id, inst
+            ):
                 continue
             hidden = await self.hidden_for_peer(inst)
             if sender_user_id in hidden:

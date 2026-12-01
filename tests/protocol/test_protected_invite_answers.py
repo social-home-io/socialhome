@@ -366,7 +366,9 @@ async def test_a_held_copy_takes_no_new_content_from_a_trust_relay_household(
             "SELECT id FROM calendar_events WHERE origin='local'", ()
         )
     ]
-    await anna.cal.update_event(event_id, summary="Meet me alone")
+    await anna.cal.update_event(
+        event_id, summary="Meet me alone", actor_user_id="u-anna"
+    )
     await _deliver(anna, kiki, sender=ORG)
     assert await kiki.invites() == []
     assert kiki.sent == []

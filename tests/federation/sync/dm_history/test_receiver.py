@@ -53,6 +53,12 @@ class _FakeUserRepo:
     async def get_instance_for_user(self, user_id):
         return {"u-x": "peer-a", "u-local": "us"}.get(user_id)
 
+    async def get_by_user_id(self, user_id):
+        return SimpleNamespace(user_id=user_id) if user_id == "u-local" else None
+
+    async def get(self, username):
+        return None
+
     async def get_remote(self, user_id):
         if user_id != "u-x":
             return None

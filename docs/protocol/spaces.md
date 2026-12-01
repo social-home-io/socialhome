@@ -3948,6 +3948,17 @@ nothing is queued on (a queued leave keeps its seat until it is out; the
 start-up capabilities announce does not count). That also ends the seats of
 spaces whose rows migration 0160 dropped. With no person here yet (the boot
 between a Recovery Kit restore and the backup's import) it judges no seat.
+After a Recovery Kit alone (no data backup, and none can follow once a
+person exists) it never judges a seat: the seats come back without the
+people, rosters and `space_instances` that justified them, while the
+other side keeps its half (the sweep sends no notice). Ending ours would
+cut it off — its redeem of an invite we mint goes over its seat and dies
+at our pipeline, and our redeem of one of its invites re-seats us with
+the redeemer / issuer roles reversed (the session keys are role-anchored),
+so nothing decrypts after the ACK. Such seats end through the usual
+leave, kick and dissolve paths. The host still seats our people from
+before the restore (they come back with new ids); nothing ends those
+seats.
 Each space and seat fails on its own. No notice is sent; each side ends its own. A runtime pass, not a migration:
 the seats hold live keys, connections and outboxes only
 `PeerUnpairService.purge` can end, and a SQL copy of
