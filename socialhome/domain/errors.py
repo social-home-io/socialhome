@@ -219,13 +219,14 @@ class InviteAnswerNeedsGuardianError(CodedError, PermissionError):
 
 
 class InviteNeedsGuardianError(CodedError, PermissionError):
-    """A protected account inviting someone to a personal-calendar event
-    whom the one sending rule keeps it from: a household it may not message
-    (§CP.F3) or a person a guardian blocked (§CP.F2)."""
+    """A protected account inviting someone to a personal-calendar event,
+    or editing one so the change would go to them, whom the one sending rule
+    keeps it from: a household it may not message (§CP.F3) or a person a
+    guardian blocked (§CP.F2)."""
 
     status = 403
     code = "INVITE_NEEDS_GUARDIAN"
-    detail = "Ask a grown-up before you invite this person."
+    detail = "Ask a grown-up before you send this to these people."
 
 
 class DownloadTooLargeError(CodedError):

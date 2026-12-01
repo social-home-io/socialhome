@@ -3646,7 +3646,7 @@
   "error.rsvp_past": "Este evento ya terminó, así que ya no puedes responder.",
   "error.invite_answer_refused": "Solo la persona invitada puede responder a esta invitación.",
   "error.invite_answer_needs_guardian": "Pide a un adulto que vincule tu hogar directamente con este.",
-  "error.invite_needs_guardian": "Pide a un adulto antes de invitar a esta persona.",
+  "error.invite_needs_guardian": "Pide a un adulto antes de enviar esto a estas personas.",
   "error.poll_closed": "Esta encuesta está cerrada, así que ya no se pueden cambiar los votos.",
   "error.moment_rate_limit": "Puedes publicar un momento cada 15 minutos. Inténtalo un poco más tarde; las respuestas y reacciones no cuentan.",
   "error.bid_too_low": "Tu puja es demasiado baja. Puja al menos {amount}.",

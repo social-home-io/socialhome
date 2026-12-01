@@ -3619,7 +3619,7 @@
   "error.rsvp_past": "Dit evenement is al voorbij, dus je kunt er niet meer op reageren.",
   "error.invite_answer_refused": "Alleen wie is uitgenodigd kan op deze uitnodiging antwoorden.",
   "error.invite_answer_needs_guardian": "Vraag een volwassene om je huishouden rechtstreeks met dit huishouden te koppelen.",
-  "error.invite_needs_guardian": "Vraag een volwassene voordat je deze persoon uitnodigt.",
+  "error.invite_needs_guardian": "Vraag een volwassene voordat je dit naar deze personen stuurt.",
   "error.poll_closed": "Deze peiling is gesloten, dus stemmen kunnen niet meer veranderen.",
   "error.moment_rate_limit": "Je kunt elke 15 minuten één moment plaatsen. Probeer het iets later — reacties tellen niet mee.",
   "error.bid_too_low": "Je bod is te laag. Bied minstens {amount}.",

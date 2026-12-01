@@ -1347,8 +1347,9 @@ to another household: only one its own household paired with directly —
 a household the §11 trust relay introduced (the pair row's `relay_via`)
 does not count until the two households pair by QR. DMs, game invites,
 personal-calendar invites (`INVITE_NEEDS_GUARDIAN`) and answers to them
-(`INVITE_ANSWER_NEEDS_GUARDIAN`) all ask it; a personal-calendar invite from a household it may not message,
-or from someone a guardian blocked, does not land on its calendar. Space
+(`INVITE_ANSWER_NEEDS_GUARDIAN`) all ask it; a personal-calendar invite
+from a household it may not message, or from someone a guardian blocked,
+does not land on its calendar. Space
 events are not under it (the account is in a space only through a path
 its guardian controls).
 
