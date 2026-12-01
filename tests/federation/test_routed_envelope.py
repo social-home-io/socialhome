@@ -1017,6 +1017,7 @@ async def test_forward_send_event_failure_is_logged(caplog):
         logging.WARNING, logger="socialhome.federation.routed_envelope"
     ):
         await handler_b._on_routed(ev)
+        await _settle()
     assert any("forward to c failed" in r.message for r in caplog.records)
 
 
@@ -1532,6 +1533,7 @@ async def test_route_stale_relay_forwards_toward_origin():
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
     )
+    await _settle()
     fwd = _stale_sends(b)
     assert len(fwd) == 1
     assert fwd[0]["to"] == a.instance_id
@@ -1720,7 +1722,9 @@ async def test_route_stale_duplicate_is_forwarded_once():
     b.fed.peers.clear()
     ev = _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
     await b.handler._on_route_stale(ev)
+    await _settle()
     await b.handler._on_route_stale(ev)
+    await _settle()
     assert len(_stale_sends(b)) == 1
 
 
@@ -1736,10 +1740,12 @@ async def test_route_stale_forged_structural_reject_does_not_poison_dedup():
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance="zzz", to_instance=b.instance_id)
     )
+    await _settle()
     assert _stale_sends(b) == []
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
     )
+    await _settle()
     assert len(_stale_sends(b)) == 1
 
 
@@ -1758,6 +1764,7 @@ async def test_route_stale_relay_forward_failure_is_logged(caplog):
         await b.handler._on_route_stale(
             _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
         )
+        await _settle()
     assert any(
         r.levelno == logging.WARNING
         and "SPACE_ROUTE_STALE" in r.message
@@ -3563,6 +3570,7 @@ async def test_route_stale_relay_forward_not_delivered_is_a_warning(caplog):
         await b.handler._on_route_stale(
             _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
         )
+        await _settle()
     assert failed.await_count == 1
     assert any(
         r.levelno == logging.WARNING
@@ -4489,3 +4497,191 @@ def test_only_a_minted_route_id_is_claimed_durably():
     assert not routed_envelope_mod._is_route_id("x" * 4000)
     assert not routed_envelope_mod._is_route_id("")
     assert not routed_envelope_mod._is_route_id("é" * 8)
+
+
+# ── F5: a relay answers before its forward is taken ─────────────────────
+
+
+class _InboxLikeFederationService(_LinkedFederationService):
+    """``send_event`` the way an HTTPS-inbox POST behaves: it answers only
+    once the receiver's handler returned, and each household has ONE
+    outbound connection (a full aiohttp pool), held for the whole POST."""
+
+    def __init__(self, *, own_instance_id: str) -> None:
+        super().__init__(own_instance_id=own_instance_id)
+        self.pool = asyncio.Semaphore(1)
+
+    async def send_event(
+        self,
+        *,
+        to_instance_id: str,
+        event_type: FederationEventType,
+        payload: dict,
+        space_id: str | None = None,
+        queue: bool = True,
+    ) -> Any:
+        self.sent.append({"to": to_instance_id, "payload": payload})
+        async with self.pool:
+            await asyncio.sleep(0.01)  # the network
+            dest = self.peers.get(to_instance_id)
+            if dest is not None:
+                await dest._on_routed(
+                    FederationEvent(
+                        msg_id=f"m-{len(self.sent)}",
+                        event_type=event_type,
+                        from_instance=self._own_instance_id,
+                        to_instance=to_instance_id,
+                        timestamp="2026-05-22T00:00:00Z",
+                        payload=payload,
+                    )
+                )
+        return SimpleNamespace(ok=True, instance_id=to_instance_id, error=None)
+
+
+async def test_two_relays_forwarding_toward_each_other_do_not_wait_on_each_other():
+    """F5 (demo run 2): a's inbox handler awaited its forward to d while d's
+    awaited its forward back through a — every household's handler waited on
+    another's, until the senders' 10 s timeouts. Here b relays a→d traffic
+    to c and c relays d→a traffic to b, each holding its one connection for
+    the POST: with the forward awaited inside the handler both relays wait
+    for each other forever."""
+    feds = {n: _InboxLikeFederationService(own_instance_id=n) for n in "bc"}
+    handlers = {
+        n: SpaceRoutedHandler(
+            federation_service=feds[n],  # type: ignore[arg-type]
+            federation_repo=_FakeFederationRepo(),  # type: ignore[arg-type]
+            event_dispatcher=AsyncMock(),
+            target_eph_lookup=lambda _pub: None,
+        )
+        for n in "bc"
+    }
+    feds["b"].peers["c"] = handlers["c"]
+    feds["c"].peers["b"] = handlers["b"]
+    # b's own POST to c is under way and holds b's one connection …
+    to_d = _make_envelope(route_id="rid-to-d", path=["a", "b", "c", "d"], position=0)
+    # … while c relays a d→a envelope to b, holding c's.
+    to_a = _make_envelope(
+        route_id="rid-to-a",
+        path=["d", "c", "b", "a"],
+        position=0,
+        from_instance="d",
+        to_instance="c",
+    )
+    await asyncio.wait_for(
+        asyncio.gather(handlers["b"]._on_routed(to_d), handlers["c"]._on_routed(to_a)),
+        timeout=2.0,
+    )
+    for _ in range(50):
+        if {"d", "a"} <= {s["to"] for f in feds.values() for s in f.sent}:
+            break
+        await asyncio.sleep(0.01)
+    assert {s["to"] for s in feds["c"].sent} == {"d", "b"}
+    assert {s["to"] for s in feds["b"].sent} == {"c", "a"}
+    for h in handlers.values():
+        await h.stop()
+
+
+async def test_a_relay_handler_returns_before_its_forward_is_taken():
+    nodes = _build_chain(["a", "b", "c"])
+    gate = asyncio.Event()
+    sent: list[dict] = []
+
+    async def _slow(**kwargs):
+        sent.append(kwargs)
+        await gate.wait()
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    nodes["b"].fed.send_event = _slow  # type: ignore[method-assign]
+    ev = _make_envelope(route_id="rid-slow", path=["a", "b", "c", "d"], position=0)
+    await asyncio.wait_for(nodes["b"].handler._on_routed(ev), timeout=1.0)
+    await _settle()
+    assert [s["to_instance_id"] for s in sent] == ["c"]
+    gate.set()
+    await nodes["b"].handler.stop()
+
+
+async def test_forwards_to_one_next_hop_leave_in_the_order_they_came():
+    """Off the request path, but in order: the second forward to c goes out
+    only once the first one is done."""
+    nodes = _build_chain(["a", "b", "c"])
+    first_gate = asyncio.Event()
+    order: list[str] = []
+
+    async def _send(**kwargs):
+        rid = kwargs["payload"]["route_id"]
+        order.append(f"start {rid}")
+        if rid == "rid-1":
+            await first_gate.wait()
+        order.append(f"done {rid}")
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    nodes["b"].fed.send_event = _send  # type: ignore[method-assign]
+    for rid in ("rid-1", "rid-2"):
+        await asyncio.wait_for(
+            nodes["b"].handler._on_routed(
+                _make_envelope(route_id=rid, path=["a", "b", "c", "d"], position=0)
+            ),
+            timeout=1.0,
+        )
+    await _settle()
+    assert order == ["start rid-1"]
+    first_gate.set()
+    await _settle()
+    assert order == ["start rid-1", "done rid-1", "start rid-2", "done rid-2"]
+    await nodes["b"].handler.stop()
+
+
+async def test_past_the_forward_budget_the_leg_that_brought_it_waits(monkeypatch):
+    """Bounded: past ``_MAX_QUEUED_FORWARDS`` a forward is awaited in the
+    handler again (back-pressure on the incoming leg), still in order."""
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARDS", 1)
+    nodes = _build_chain(["a", "b", "c"])
+    gate = asyncio.Event()
+
+    async def _send(**kwargs):
+        await gate.wait()
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    nodes["b"].fed.send_event = _send  # type: ignore[method-assign]
+    handler = nodes["b"].handler
+    await asyncio.wait_for(
+        handler._on_routed(
+            _make_envelope(route_id="rid-1", path=["a", "b", "c", "d"], position=0)
+        ),
+        timeout=1.0,
+    )
+    second = asyncio.create_task(
+        handler._on_routed(
+            _make_envelope(route_id="rid-2", path=["a", "b", "c", "d"], position=0)
+        )
+    )
+    await _settle()
+    assert not second.done()
+    gate.set()
+    await asyncio.wait_for(second, timeout=1.0)
+    await handler.stop()
+
+
+async def test_stop_ends_the_forwards_still_waiting():
+    nodes = _build_chain(["a", "b", "c"])
+
+    async def _never(**kwargs):
+        await asyncio.Event().wait()
+
+    nodes["b"].fed.send_event = _never  # type: ignore[method-assign]
+    handler = nodes["b"].handler
+    await asyncio.wait_for(
+        handler._on_routed(
+            _make_envelope(route_id="rid-x", path=["a", "b", "c", "d"], position=0)
+        ),
+        timeout=1.0,
+    )
+    await _settle()
+    await asyncio.wait_for(handler.stop(), timeout=5.0)
+    assert not handler._forwards

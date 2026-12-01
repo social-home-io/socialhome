@@ -187,6 +187,22 @@ _SEEN_NACKS_TTL_S: float = _PENDING_ROUTED_TTL_S
 #: purpose — a single attempt per route_id has nothing to de-synchronise.
 _DEFERRED_RETRANSMIT_DELAY_S: float = 5.0
 
+#: Relay forwards (a ``SPACE_ROUTED`` leg or a ``SPACE_ROUTE_STALE`` nack
+#: passed on toward the next hop) waiting at once off the request path
+#: (F5). A relay used to await its forward inside the handler of the leg
+#: that brought it — an HTTPS-inbox POST answers only once its handler
+#: returns — so two households relaying toward each other each held a POST
+#: open on the other's handler: every inbox involved stalled until the
+#: senders' 10 s timeouts. The forward now runs as its own task, in order
+#: per next hop. Past this many the handler awaits its forward again
+#: (back-pressure on the incoming leg, the behaviour before), still in order.
+_MAX_QUEUED_FORWARDS: int = 256
+
+#: How long :meth:`SpaceRoutedHandler.stop` lets the forwards still waiting
+#: finish (each send is bounded by the transport's own timeout) before it
+#: cancels the rest.
+_FORWARD_STOP_GRACE_S: float = 2.0
+
 #: Hard ceiling on the number of hops in a SPACE_ROUTED ``path``. Route
 #: discovery (``route_discovery.RouteDiscoveryService``) produces paths of at
 #: most ``max_hops`` (default 3) intermediate hops + the target, i.e. ≤ 4
@@ -405,6 +421,8 @@ class SpaceRoutedHandler:
         "_eph_ttl_s",
         "_federation",
         "_federation_repo",
+        "_forward_tail",
+        "_forwards",
         "_held_large_bytes",
         "_host_hop",
         "_large_retransmit_lock",
@@ -495,6 +513,10 @@ class SpaceRoutedHandler:
         self._route_service: RouteDiscoveryService | None = None
         #: See :meth:`attach_lost_inner_listener`.
         self._lost_inner_listeners: dict[FederationEventType, LostInnerListener] = {}
+        #: F5 — the relay forwards still to go (:meth:`_relay_onward`), and
+        #: per next hop the last one queued, which the next one waits for.
+        self._forwards: set[asyncio.Task[None]] = set()
+        self._forward_tail: dict[str, asyncio.Task[None]] = {}
 
     # ── Attach ─────────────────────────────────────────────────────────
 
@@ -535,8 +557,10 @@ class SpaceRoutedHandler:
         ``_stop: asyncio.Event`` lifecycle scheduler loops follow (template:
         ``infrastructure/replay_cache_scheduler.py``). App cleanup awaits it
         before closing the transport a waking task would otherwise try to
-        send through.
+        send through. Relay forwards still waiting get
+        :data:`_FORWARD_STOP_GRACE_S` to finish first.
         """
+        await self._stop_forwards()
         tasks = [t for t in self._deferred_retransmits.values() if not t.done()]
         if not tasks:
             self._deferred_retransmits.clear()
@@ -554,6 +578,96 @@ class SpaceRoutedHandler:
             "SPACE_ROUTED: cancelled %d pending deferred retransmit(s) on stop",
             len(tasks),
         )
+
+    async def _stop_forwards(self) -> None:
+        """Let the relay forwards still waiting finish for a moment, then
+        cancel the rest (a household stopping mid-forward, as before)."""
+        pending = {t for t in self._forwards if not t.done()}
+        if pending:
+            _done, late = await asyncio.wait(pending, timeout=_FORWARD_STOP_GRACE_S)
+            for task in late:
+                task.cancel()
+            if late:
+                await asyncio.gather(*late, return_exceptions=True)
+                log.warning(
+                    "SPACE_ROUTED: %d relay forward(s) cancelled on stop",
+                    len(late),
+                )
+        self._forwards.clear()
+        self._forward_tail.clear()
+
+    # ── Relay forwards (F5) ────────────────────────────────────────────
+
+    async def _relay_onward(
+        self,
+        *,
+        next_hop: str,
+        event_type: FederationEventType,
+        payload: dict,
+        space_id: str | None,
+        label: str,
+        report_undelivered: bool,
+    ) -> None:
+        """Pass a leg on to *next_hop* off the request path, in order per
+        next hop (:data:`_MAX_QUEUED_FORWARDS`): the handler of the leg that
+        brought it returns at once, so its sender's POST is answered without
+        waiting on the next household's handler."""
+        previous = self._forward_tail.get(next_hop)
+        task = asyncio.create_task(
+            self._send_onward(
+                previous,
+                next_hop=next_hop,
+                event_type=event_type,
+                payload=payload,
+                space_id=space_id,
+                label=label,
+                report_undelivered=report_undelivered,
+            ),
+            name=f"fed-routed-forward[{next_hop}]",
+        )
+        self._forwards.add(task)
+        self._forward_tail[next_hop] = task
+        task.add_done_callback(functools.partial(self._forward_done, next_hop))
+        if len(self._forwards) > _MAX_QUEUED_FORWARDS:
+            # Over the budget: this leg waits for its forward, as before.
+            await asyncio.shield(task)
+
+    def _forward_done(self, next_hop: str, task: asyncio.Task[None]) -> None:
+        self._forwards.discard(task)
+        if self._forward_tail.get(next_hop) is task:
+            del self._forward_tail[next_hop]
+
+    async def _send_onward(
+        self,
+        previous: asyncio.Task[None] | None,
+        *,
+        next_hop: str,
+        event_type: FederationEventType,
+        payload: dict,
+        space_id: str | None,
+        label: str,
+        report_undelivered: bool,
+    ) -> None:
+        if previous is not None:
+            # Its outcome is its own; we only keep the order.
+            await asyncio.wait({previous})
+        try:
+            result = await self._federation.send_event(
+                to_instance_id=next_hop,
+                event_type=event_type,
+                payload=payload,
+                space_id=space_id,
+            )
+        except Exception:
+            log.warning("%s: forward to %s failed", label, next_hop, exc_info=True)
+            return
+        if report_undelivered and not result.ok:
+            log.warning(
+                "%s: forward to %s not delivered (%s)",
+                label,
+                next_hop,
+                result.error or "delivery failed",
+            )
 
     def attach_to(self, federation_service: FederationService) -> None:
         registry = federation_service._event_registry
@@ -1224,26 +1338,21 @@ class SpaceRoutedHandler:
         # the endpoint that holds the matching ephemeral private half
         # can read the inner payload.
         forward_to = path[next_index + 1]
-        try:
-            await self._federation.send_event(
-                to_instance_id=forward_to,
-                event_type=FederationEventType.SPACE_ROUTED,
-                payload={
-                    "route_id": route_id,
-                    "path": list(path),
-                    "position": next_index,
-                    "direction": direction,
-                    "inner_event_type": inner_type_raw,
-                    "sealed": sealed_raw,
-                },
-                space_id=event.space_id,
-            )
-        except Exception:
-            log.warning(
-                "SPACE_ROUTED forward to %s failed",
-                forward_to,
-                exc_info=True,
-            )
+        await self._relay_onward(
+            next_hop=forward_to,
+            event_type=FederationEventType.SPACE_ROUTED,
+            payload={
+                "route_id": route_id,
+                "path": list(path),
+                "position": next_index,
+                "direction": direction,
+                "inner_event_type": inner_type_raw,
+                "sealed": sealed_raw,
+            },
+            space_id=event.space_id,
+            label="SPACE_ROUTED",
+            report_undelivered=False,
+        )
 
     # ── Internal: unwrap + dispatch ────────────────────────────────────
 
@@ -1990,35 +2099,22 @@ class SpaceRoutedHandler:
                 next_hop,
             )
             return
-        try:
-            result = await self._federation.send_event(
-                to_instance_id=next_hop,
-                event_type=FederationEventType.SPACE_ROUTE_STALE,
-                payload={
-                    "route_id": route_id,
-                    "path": list(path),
-                    "position": position - 1,
-                    "target_identity_pk": target_identity_pk,
-                    "stale_eph_pk": stale_eph_pk,
-                    "sig": sig,
-                    "sig_suite": sig_suite,
-                },
-            )
-        except Exception:
-            log.warning(
-                "SPACE_ROUTE_STALE route_id=%s: forward to %s failed",
-                route_id[:8],
-                next_hop,
-                exc_info=True,
-            )
-            return
-        if not result.ok:
-            log.warning(
-                "SPACE_ROUTE_STALE route_id=%s: forward to %s not delivered (%s)",
-                route_id[:8],
-                next_hop,
-                result.error or "delivery failed",
-            )
+        await self._relay_onward(
+            next_hop=next_hop,
+            event_type=FederationEventType.SPACE_ROUTE_STALE,
+            payload={
+                "route_id": route_id,
+                "path": list(path),
+                "position": position - 1,
+                "target_identity_pk": target_identity_pk,
+                "stale_eph_pk": stale_eph_pk,
+                "sig": sig,
+                "sig_suite": sig_suite,
+            },
+            space_id=None,
+            label=f"SPACE_ROUTE_STALE route_id={route_id[:8]}",
+            report_undelivered=True,
+        )
 
     async def _on_route_stale_at_origin(
         self,
