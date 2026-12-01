@@ -531,8 +531,13 @@ class InMemoryOutboxRepo:
     async def purge_terminal(self, cutoff_iso: str, *, limit: int = 5000) -> int:
         return 0
 
-    async def count_pending_for(self, instance_id: str) -> int:
-        return 0
+    async def count_pending_for(self, instance_id: str, *, except_types=()) -> int:
+        return sum(
+            1
+            for e in self.enqueued
+            if e["instance_id"] == instance_id
+            and FederationEventType(e["event_type"]).value not in except_types
+        )
 
     async def count_failed_for(self, instance_id: str) -> int:
         return 0
@@ -7106,6 +7111,25 @@ async def test_drop_queued_drops_only_that_households_envelopes_of_those_types()
         ("peer-b", FederationEventType.SPACE_POST_CREATED),
         ("peer-c", FederationEventType.USER_UPDATED),
     ]
+
+
+async def test_has_queued_for_answers_per_household():
+    """A seat with an envelope still queued must not be purged with it."""
+    outbox = InMemoryOutboxRepo()
+    svc, _ = _make_service(outbox_repo=outbox)
+    await outbox.enqueue(
+        instance_id="peer-b",
+        event_type=FederationEventType.SPACE_INSTANCE_LEFT,
+        payload_json="{}",
+    )
+    await outbox.enqueue(
+        instance_id="peer-c",
+        event_type=FederationEventType.INSTANCE_CAPABILITIES_UPDATED,
+        payload_json="{}",
+    )
+    assert await svc.has_queued_for("peer-b") is True
+    # The start-up capabilities announce keeps no seat alive.
+    assert await svc.has_queued_for("peer-c") is False
 
 
 async def test_drop_queued_with_key_prefix_drops_only_that_households_keyed_rows():

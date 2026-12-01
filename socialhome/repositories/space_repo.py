@@ -259,6 +259,7 @@ class AbstractSpaceRepo(Protocol):
         self, space_id: str, instance_id: str
     ) -> str | None: ...
     async def list_member_instances(self, space_id: str) -> list[str]: ...
+    async def list_spaces_with_instances(self) -> list[str]: ...
 
     # ── Bans ───────────────────────────────────────────────────────────
     async def ban_member(
@@ -2016,6 +2017,13 @@ class SqliteSpaceRepo:
             (space_id,),
         )
         return [r["instance_id"] for r in rows]
+
+    async def list_spaces_with_instances(self) -> list[str]:
+        """Every space that has at least one ``space_instances`` row."""
+        rows = await self._db.fetchall(
+            "SELECT DISTINCT space_id FROM space_instances ORDER BY space_id"
+        )
+        return [r["space_id"] for r in rows]
 
     async def instance_in_any_space(self, instance_id: str) -> bool:
         """Whether *instance_id* still shares any space with us at all.

@@ -65,6 +65,10 @@ from socialhome.federation.owner_bound_id import (
     SPACE_TASK_LIST_KIND,
     mint_owner_bound_id,
 )
+from socialhome.federation.pending_parent_buffer import (
+    DEFAULT_MAX_PER_SENDER,
+    PendingParentBuffer,
+)
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.repositories.bazaar_repo import OfferStateError
 from socialhome.services.federation_inbound import SpaceContentInboundHandlers
@@ -2924,7 +2928,10 @@ class _FakeGalleryRepo:
     async def create_item_in_space(self, item, *, space_id, bump_count=True):
         if self.fail_create:
             raise RuntimeError("fk-violation simulated")
-        if not self._album_in(item.album_id, space_id):
+        # As the SQL: the album must be a row of this space (held, live).
+        if await self.get_album(item.album_id) is None or not self._album_in(
+            item.album_id, space_id
+        ):
             return False
         self.created.append(item)
         self.items_by_id[item.id] = item
@@ -3290,6 +3297,187 @@ async def test_an_album_then_an_item_by_a_remote_member_both_land(
         _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
     )
     assert [i.uploaded_by for i in gallery.created] == ["u-remote"]
+
+
+def _album_wait_handlers(bus, repos):
+    """Gallery handlers wired to a real parent-wait buffer, whose replay
+    re-runs the held event through its handler (as
+    ``FederationService.replay_held`` dispatches it)."""
+    gallery = _FakeGalleryRepo()
+    buffer = PendingParentBuffer()
+    buffer.attach_bus(bus)
+    replayed: list[str] = []
+
+    class _Fed(_FakeFederationService):
+        async def replay_held(self, event, *, reason):
+            replayed.append(reason)
+            await h._on_gallery_item_saved(event)
+
+    h = SpaceContentInboundHandlers(
+        bus=bus,
+        authorship=repos["auth"],
+        post_repo=repos["post"],
+        page_repo=repos["page"],
+        sticky_repo=repos["sticky"],
+        task_repo=repos["task"],
+        calendar_repo=repos["calendar"],
+        gallery_repo=gallery,
+        pending_parents=buffer,
+        legacy_album_deletes=LegacyAlbumDeletes(),
+    )
+    h.attach_to(_Fed())
+    return h, gallery, buffer, replayed
+
+
+async def test_a_gallery_item_ahead_of_its_album_waits_for_it(bus, repos):
+    """F7: the album's create went to the sender's outbox, its item came
+    first — the item is held, and lands once the album does."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+    item = {"id": "gi-late", "album_id": "alb-late", "uploaded_by": "u-remote"}
+    await h._on_gallery_item_saved(
+        _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
+    )
+    assert gallery.created == [] and len(buffer) == 1
+    await h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id="alb-late"),
+            space_id="sp-1",
+        )
+    )
+    assert replayed == ["album alb-late landed"]
+    assert [i.id for i in gallery.created] == ["gi-late"] and len(buffer) == 0
+
+
+async def test_a_delete_of_a_held_item_waits_with_it(bus, repos):
+    """Fable F7 I1: the uploader deletes the photo while its create waits
+    for the album. The delete (which names the album) waits too and
+    replays after the create, so the photo does not come back."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+    real = h._on_gallery_item_saved
+
+    async def _replay(event, *, reason):
+        replayed.append(reason)
+        if event.event_type is FederationEventType.SPACE_GALLERY_ITEM_DELETED:
+            await h._on_gallery_item_deleted(event)
+        else:
+            await real(event)
+
+    h._federation.replay_held = _replay
+    item = {"id": "gi-late", "album_id": "alb-late", "uploaded_by": "u-remote"}
+    await h._on_gallery_item_saved(
+        _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
+    )
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-late"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 2
+    await h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id="alb-late"),
+            space_id="sp-1",
+        )
+    )
+    assert len(replayed) == 2 and len(buffer) == 0
+    assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+
+
+async def test_an_album_of_another_space_releases_nothing(bus, repos):
+    """The hold is keyed on the gated space: the same album id landing in
+    another space replays nothing."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+    item = {"id": "gi-late", "album_id": "alb-late", "uploaded_by": "u-remote"}
+    await h._on_gallery_item_saved(
+        _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
+    )
+    await h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id="alb-late"),
+            space_id="sp-b",
+        )
+    )
+    assert replayed == [] and gallery.created == [] and len(buffer) == 1
+
+
+async def test_an_item_for_a_deleted_or_foreign_album_is_never_held(
+    bus, repos, caplog, monkeypatch
+):
+    """Only an absent album is waited for: one deleted here (a tombstone or
+    a remembered legacy delete), or held in another space, is a refusal as
+    before — and nothing is kept, nor any of its files looked at."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+
+    async def _no_files(self, *_a, **_kw):
+        raise AssertionError("files looked at for a refused item")
+
+    monkeypatch.setattr(SpaceContentInboundHandlers, "_localize_media", _no_files)
+    gallery.tombstoned_albums["alb-new"] = ("sp-1", "u-owner")
+    gallery.album_space["alb-b"] = "sp-b"
+    h._legacy_album_deletes.record("sp-1", "alb-late")
+    with caplog.at_level("WARNING"):
+        for album_id in ("alb-new", "alb-b", "alb-late"):
+            await h._on_gallery_item_saved(
+                _event(
+                    FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+                    {"id": f"gi-{album_id}", "album_id": album_id, "uploaded_by": "u"},
+                    space_id="sp-1",
+                )
+            )
+    assert gallery.created == [] and len(buffer) == 0
+    assert "gallery album alb-new is not in space sp-1" in caplog.text
+    assert "gallery album alb-b is not in space sp-1" in caplog.text
+    assert "gallery album alb-late is not in space sp-1" in caplog.text
+
+
+async def test_a_flood_of_items_for_a_missing_album_stays_bounded(
+    bus, repos, monkeypatch
+):
+    """A sender naming albums that never come cannot grow memory past its
+    share of the buffer, and nothing reaches the database or the media
+    store before the album lands."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    localized: list[str] = []
+    real = SpaceContentInboundHandlers._localize_media
+
+    async def _spy(self, event, space_id, item_id, urls, **kw):
+        localized.append(item_id)
+        return await real(self, event, space_id, item_id, urls, **kw)
+
+    monkeypatch.setattr(SpaceContentInboundHandlers, "_localize_media", _spy)
+    for n in range(DEFAULT_MAX_PER_SENDER + 50):
+        gallery.missing.add(f"alb-x{n}")
+        await h._on_gallery_item_saved(
+            _event(
+                FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+                {"id": f"gi-{n}", "album_id": f"alb-x{n}", "uploaded_by": "u"},
+                space_id="sp-1",
+            )
+        )
+    assert len(buffer) == DEFAULT_MAX_PER_SENDER
+    assert gallery.created == [] and localized == []
+
+
+async def test_an_item_ahead_of_its_album_without_a_buffer_is_refused(
+    gallery_handlers, caplog
+):
+    """No buffer wired (or it is full): refused and logged, as before."""
+    handlers, gallery = gallery_handlers
+    with caplog.at_level("WARNING"):
+        await handlers._on_gallery_item_saved(
+            _event(
+                FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+                {"id": "gi-1", "album_id": "alb-late", "uploaded_by": "u"},
+                space_id="sp-1",
+            )
+        )
+    assert gallery.created == []
+    assert "gallery album alb-late is not in space sp-1" in caplog.text
 
 
 async def test_gallery_album_created_needs_an_owner_and_a_name(gallery_handlers):

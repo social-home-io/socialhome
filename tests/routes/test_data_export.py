@@ -78,3 +78,10 @@ async def test_export_user_non_admin_403(client):
 async def test_export_user_unauth_401_or_403(client):
     r = await client.get("/api/users/anything/export")
     assert r.status in (401, 403)
+
+
+async def test_export_of_another_households_person_404(client):
+    r = await client.get(
+        "/api/users/remote-person-id/export", headers=_auth(client._tok)
+    )
+    assert r.status == 404

@@ -1887,3 +1887,29 @@ async def test_pending_targets_for_space_is_bounded(env):
     for i in range(5):
         await _enqueue_ref(env, "peer-a", f"m-{i}", pid=f"p-{i}")
     assert len(await _targets(env, limit=3)) == 3
+
+
+async def test_count_pending_for_leaves_out_the_types_asked(env):
+    for et in (
+        FederationEventType.SPACE_INSTANCE_LEFT,
+        FederationEventType.INSTANCE_CAPABILITIES_UPDATED,
+    ):
+        await env.outbox_repo.enqueue(
+            instance_id="peer", event_type=et, payload_json="{}"
+        )
+    caps = FederationEventType.INSTANCE_CAPABILITIES_UPDATED.value
+    left = FederationEventType.SPACE_INSTANCE_LEFT.value
+    assert await env.outbox_repo.count_pending_for("peer") == 2
+    assert (
+        await env.outbox_repo.count_pending_for("peer", except_types=frozenset()) == 2
+    )
+    assert (
+        await env.outbox_repo.count_pending_for("peer", except_types=frozenset({caps}))
+        == 1
+    )
+    assert (
+        await env.outbox_repo.count_pending_for(
+            "peer", except_types=frozenset({caps, left})
+        )
+        == 0
+    )

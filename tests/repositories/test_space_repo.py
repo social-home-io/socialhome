@@ -657,6 +657,16 @@ async def test_add_and_list_space_instances(env):
     assert set(instances) == {"inst-remote-1", "inst-remote-2"}
 
 
+async def test_list_spaces_with_instances_names_each_space_once(env):
+    await env.repo.save(_space("sp-b"))
+    await env.repo.save(_space("sp-a"))
+    await env.repo.save(_space("sp-none"))
+    await env.repo.add_space_instance("sp-b", "inst-1")
+    await env.repo.add_space_instance("sp-b", "inst-2")
+    await env.repo.add_space_instance("sp-a", "inst-1")
+    assert await env.repo.list_spaces_with_instances() == ["sp-a", "sp-b"]
+
+
 # ── Bans ───────────────────────────────────────────────────────────────────
 
 

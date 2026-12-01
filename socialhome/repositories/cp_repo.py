@@ -127,12 +127,12 @@ class AbstractCpRepo(Protocol):
         self,
         minor_user_id: str,
     ) -> list[dict]: ...
-    async def remove_minor_from_blocked_user_spaces(
+    async def list_spaces_shared_with(
         self,
         *,
         minor_user_id: str,
         blocked_user_id: str,
-    ) -> None: ...
+    ) -> list[str]: ...
 
     # Audit log
     async def append_audit(
@@ -377,17 +377,22 @@ class SqliteCpRepo:
             for r in rows
         ]
 
-    async def remove_minor_from_blocked_user_spaces(
+    async def list_spaces_shared_with(
         self,
         *,
         minor_user_id: str,
         blocked_user_id: str,
-    ) -> None:
-        await self._db.enqueue(
-            "DELETE FROM space_members WHERE user_id=? AND space_id IN "
-            "(SELECT space_id FROM space_members WHERE user_id=?)",
+    ) -> list[str]:
+        """Every space the minor sits in together with the blocked person
+        (§CP.F2) — the caller ends each seat through the leave path."""
+        rows = await self._db.fetchall(
+            "SELECT DISTINCT m.space_id FROM space_members m"
+            " WHERE m.user_id=? AND m.space_id IN"
+            " (SELECT space_id FROM space_members WHERE user_id=?)"
+            " ORDER BY m.space_id",
             (minor_user_id, blocked_user_id),
         )
+        return [r["space_id"] for r in rows]
 
     # ── audit log ──────────────────────────────────────────────────────
 

@@ -180,7 +180,15 @@ safely.
 `SPACE_GALLERY_ITEM_UPDATED` (v_79), `SPACE_GALLERY_ITEM_DELETED`. An item names its album by id, and a
 receiver files it only into an album it already holds **for that space**
 (`AbstractGalleryRepo.create_item_in_space`) — so the album has to arrive
-first. Until v_33 albums reached another household only in the §25.6
+first. An item that overtakes its album (the album's create still in the
+sender's outbox for a household that was offline) is **held**, not
+dropped: in the same parent-wait buffer as comments and polls
+(`PendingParentBuffer`, kind `album` — in memory, bounded per sender and
+overall, 10 min; nothing is stored or fetched while it waits), then
+replayed through the §24.11 gates and the handler once the album lands
+(live, or created by a §25.6 stream). An
+album held here for another space, or deleted here, is a refusal, never a
+wait. Until v_33 albums reached another household only in the §25.6
 initial sync: an album created after the other households joined existed
 on its creator's household alone, and every item uploaded into it was
 refused everywhere else (the picture bytes arrived over the media outbox,
@@ -3927,8 +3935,23 @@ version), the content keys and the sync pages. One rule
 people sit in that has not ended) decides it all: the release, whether a
 roster entry makes a row (a late or replayed entry for a space we left makes
 none, so the rejoin's first row is a real one), and which spaces the sync
-scheduler asks for — so rows a household kept
-from before this change cost nothing.
+scheduler asks for. Spaces left before the release existed kept their
+rows (still fan-out targets, still justifying their households' seats —
+the owner's `SPACE_SESSION_CLEANUP` was refused then, since the stale rows
+said the space was still shared): at every start
+`SpaceService.sweep_unjoined_spaces` runs the same release for each space
+that has rows, then ends every confirmed §D2b seat no space we are a
+member household of still needs — judged by membership (its acting hosts,
+its `space_instances` rows and its roster seats), never by the rows alone,
+since a backup restore brings seats and rosters back without them — and
+nothing is queued on (a queued leave keeps its seat until it is out; the
+start-up capabilities announce does not count). That also ends the seats of
+spaces whose rows migration 0160 dropped. With no person here yet (the boot
+between a Recovery Kit restore and the backup's import) it judges no seat.
+Each space and seat fails on its own. No notice is sent; each side ends its own. A runtime pass, not a migration:
+the seats hold live keys, connections and outboxes only
+`PeerUnpairService.purge` can end, and a SQL copy of
+`member_household_here` beside it would be a second rule to keep in step.
 
 ```mermaid
 sequenceDiagram
@@ -4189,11 +4212,17 @@ mesh. ROUTE_FOUND responses ride back along the cached caller chain
 A household handles a peer's DataChannel frames one at a time, in order —
 over a DataChannel that is the only ordering a sender gets. A ROUTE_FOUND
 often comes back on the same channel as the frame whose handler asked for
-the route, so a handler that waits for it would wait behind itself. The one
-handler that does this today — the RTC ANSWER (or other link signal) to a
-member reached only over the mesh (v_98, `send_link_signal`) — hands the
-channel's turn back before that send (`federation/inbound_turn.py`): the
-receive loop reads on while the send finishes as its own task. Every other
+the route, so a handler that waits for it would wait behind itself. The
+handlers that do this — each audited so that nothing after the send depends
+on the frames behind it — hand the channel's turn back before that send
+(`federation/inbound_turn.py`), only toward a household reached over the
+mesh (no row): the RTC ANSWER (or other link signal) to a member reached
+only over the mesh (v_98, `send_link_signal`), and the §25.6 sync replies
+to such a household — the `SPACE_SYNC_COMPLETE` after a stream's sentinel
+and the relay BEGIN after `SPACE_SYNC_DIRECT_FAILED`. The refusal of a
+BEGIN keeps its turn: other handlers of that event run after it, and any
+household can provoke a refusal. The receive loop
+reads on while the send finishes as its own task. Every other
 handler keeps its turn to the end. At most four handlers per channel run on
 like this; past that the next one keeps its turn (and its discovery may
 time out, as before). Nothing changes on the wire.

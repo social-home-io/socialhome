@@ -6,7 +6,8 @@ Two inbound buffers park a write that arrived before the state it needs:
   a space write (or DM) waiting for the author's roster seat (or user row);
 * :class:`~socialhome.federation.pending_parent_buffer.PendingParentBuffer`
   — a comment, reaction, edit or delete waiting for the post (or the parent
-  comment) it references.
+  comment) it references, a poll definition, vote or close waiting for its
+  post or poll, and a gallery item waiting for its album.
 
 Both are fed by remote households, so both must be cheap to flood: capped in
 entries, entries per sending household, entries per key and bytes (optionally
