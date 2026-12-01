@@ -12483,30 +12483,29 @@ async def test_the_startup_sweep_ends_no_seat_before_any_person_is_back(stack):
     purger.purge.assert_not_awaited()
 
 
-async def test_the_startup_sweep_after_a_recovery_kit_alone_ends_its_seats(stack):
+async def test_the_startup_sweep_after_a_recovery_kit_alone_keeps_its_seats(stack):
     """A Recovery Kit alone brings back the seats and the ``spaces`` rows,
-    never the people, rosters or ``space_instances``. Once a person exists
-    those seats end: nothing could use them — the sync scheduler asks only
-    for spaces our people sit in, the host answers our BEGIN ``not_seated``,
-    no one may mint an invite for a space we own without a seat in it, and
-    a rejoin by a new invite seats afresh (the host's kept seat has the
-    same static-static keys)."""
+    never the people, rosters or ``space_instances`` that justify them. The
+    other side keeps its seat (the sweep sends no notice), so ending ours
+    would cut it off: its next redeem of an invite of ours goes over its
+    seat and dies at our pipeline, and a redeem of ours re-seats us with
+    the roles reversed. So nothing judges the seats after a Kit alone."""
     space, people, fed, purger = await _joined_stub(stack)
     for person in people:
         await stack.space_repo.delete_member(space.id, person.user_id)
     for household in ("host-h", "peer-c"):
         await stack.space_repo.remove_space_instance(space.id, household)
     await stack.provision_user("hosty")
-    ours = await stack.space_svc.create_space(owner_username="hosty", name="O")
-    await stack.db.enqueue("DELETE FROM space_members WHERE space_id=?", (ours.id,))
     _seat_list(stack, fed, purger, ["host-h", "peer-c", "peer-x"])
+    assert await stack.space_svc.sweep_unjoined_spaces(judge_seats=False) == 0
+    purger.purge.assert_not_awaited()
+    # Judged, the same seats would all end.
     await stack.space_svc.sweep_unjoined_spaces()
     assert sorted(c.args[0] for c in purger.purge.await_args_list) == [
         "host-h",
         "peer-c",
         "peer-x",
     ]
-    fed.send_event.assert_not_awaited()
 
 
 async def test_the_startup_sweep_keeps_a_plainly_archived_space(stack):

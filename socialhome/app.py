@@ -434,7 +434,10 @@ from .services.push_service import PushService, load_or_create_vapid
 from .services.push_withdraw_service import PushWithdrawService
 from .services.realtime_service import RealtimeService
 from .services.recovery_kit_service import RecoveryKitService
-from .services.recovery_reconnect_service import RecoveryReconnectService
+from .services.recovery_reconnect_service import (
+    RecoveryReconnectService,
+    restored_from_kit_alone,
+)
 from .services.relay_policy import RelayPolicy
 from .services.report_scope import ReportScope
 from .services.report_service import ReportService
@@ -5806,8 +5809,12 @@ def create_app(config: Config | None = None) -> web.Application:
         # their household rows and the seats those justified. Idempotent;
         # fail-soft. Before any transport starts, so no join races it;
         # mailboxes a purged seat needed go at the mailbox sweep's tick.
+        # After a Recovery Kit alone it judges no seat (it would cut the
+        # households that kept theirs off).
         try:
-            await real_space_service.sweep_unjoined_spaces()
+            await real_space_service.sweep_unjoined_spaces(
+                judge_seats=not await restored_from_kit_alone(repos.instance_config)
+            )
         except Exception:
             log.exception("spaces: unjoined space sweep failed at startup")
         member_directory.attach_seat_ender(

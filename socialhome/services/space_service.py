@@ -1996,7 +1996,7 @@ class SpaceService(
             await self.revoke_space_session_if_orphaned(instance_id, notify=False)
         return bool(households)
 
-    async def sweep_unjoined_spaces(self) -> int:
+    async def sweep_unjoined_spaces(self, *, judge_seats: bool = True) -> int:
         """Startup (idempotent): the release for spaces our people left
         before :meth:`release_unjoined_space` existed (#1449). Such a space
         kept every household row, so its households stayed fan-out targets
@@ -2026,7 +2026,14 @@ class SpaceService(
                 "spaces: released %d space(s) no person of ours is in any more",
                 released,
             )
-        if self._federation_repo is None or self._federation is None:
+        if not judge_seats or self._federation_repo is None or self._federation is None:
+            # ``judge_seats=False`` after a Recovery Kit alone: the seats came
+            # back without the people, rosters and rows that justify them,
+            # and the other side keeps its half (no notice is sent) — ending
+            # ours would cut it off: its next redeem of an invite of ours
+            # goes over its seat and dies here, and a redeem of ours
+            # re-seats us with the roles reversed. Leaves, kicks and
+            # dissolves still end such a seat (see docs/protocol/spaces.md).
             return released
         # Every confirmed peer; only a space-session seat can end here
         # (``revoke_space_session_if_orphaned`` leaves any other alone).
@@ -2037,9 +2044,6 @@ class SpaceService(
             # No person here yet — the boot between a Recovery Kit restore
             # (seats come back) and the data backup's import (the spaces
             # and rosters that justify them come back): nothing to judge by.
-            # After a Recovery Kit alone the first boot with a person ends
-            # them: nothing rebuilds the rosters from them, and a rejoin by
-            # a new invite link re-seats (see docs/protocol/spaces.md).
             return released
         justified = await self._households_our_spaces_need()
         for seat in seats:
