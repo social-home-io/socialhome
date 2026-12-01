@@ -8797,9 +8797,12 @@ async def test_a_lan_address_is_never_announced_with_a_reply_key(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_queue_event_carries_the_routing_space_id():
-    """F5: a relay leg handed to the outbox keeps its routing ``space_id``
-    (a v_89 host hop checks the route against it)."""
+async def test_a_relayed_leg_is_queued_as_a_payload_ref_row():
+    """F5 (Fable N1): a relay's leg handed to the outbox is a payload-ref row,
+    sealed only when it goes — like a failed live send — so the outbox can
+    send a large leg to a GFS-seated hop as a binary frame
+    (``relay_outbox_frame`` needs ``payload_id``), and its routing
+    ``space_id`` is kept with the payload."""
     km = _make_kek_manager()
     fed_repo = InMemoryFederationRepo()
     outbox_repo = InMemoryOutboxRepo()
@@ -8808,14 +8811,40 @@ async def test_queue_event_carries_the_routing_space_id():
     svc, _own_kp = _make_service(
         federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
     )
-    await svc.queue_event(
-        to_instance_id=inst.id,
+    woken: list[bool] = []
+    svc._outbox_wake = lambda: woken.append(True)
+    assert await svc.queue_relayed(
+        inst.id,
         event_type=FederationEventType.SPACE_ROUTED,
         payload={"route_id": "r"},
         space_id="sp-1",
     )
     (row,) = outbox_repo.enqueued
-    assert json.loads(row["payload_json"])["space_id"] == "sp-1"
+    assert row["payload_json"] == "" and row["payload_id"] is not None
+    assert outbox_repo.payloads[row["payload_id"]].space_id == "sp-1"
+    assert woken == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_relayed_leg_to_a_household_without_a_live_row_is_not_queued():
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _session_key = _make_remote_instance(km)
+    await fed_repo.save_instance(
+        dataclasses.replace(inst, status=PairingStatus.UNPAIRING)
+    )
+    svc, _own_kp = _make_service(
+        federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
+    )
+    for target in (inst.id, "nobody"):
+        assert not await svc.queue_relayed(
+            target,
+            event_type=FederationEventType.SPACE_ROUTED,
+            payload={"route_id": "r"},
+            space_id=None,
+        )
+    assert outbox_repo.enqueued == []
 
 
 def test_the_slow_inbox_warning_survives_a_routed_payload_that_is_no_dict(

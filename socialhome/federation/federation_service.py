@@ -2974,6 +2974,37 @@ class FederationService:
             and await self._outbox_repo.has_pending_row(instance.id)
         )
 
+    async def queue_relayed(
+        self,
+        to_instance_id: str,
+        *,
+        event_type: FederationEventType,
+        payload: dict,
+        space_id: str | None,
+    ) -> bool:
+        """Hand a relay's forward (F5: past its in-memory budget, or left
+        at stop) to the outbox as a payload-ref row — sealed only when it
+        goes, like a failed live send, so a large leg to a GFS-seated hop
+        still leaves as a binary frame and a session-key change meanwhile
+        costs nothing. ``False`` when the hop holds no (live) row or the
+        outbox refused the row."""
+        if await self._federation_repo.get_instance(to_instance_id) is None:
+            return False
+        try:
+            row_id = await self._outbox_repo.enqueue(
+                instance_id=to_instance_id,
+                event_type=event_type,
+                payload_json="",
+                payload_ref=self._outbox_payload(event_type, space_id, payload),
+            )
+        except RelayedRowDropped:
+            return False
+        if row_id is None:
+            return False
+        if self._outbox_wake is not None:
+            self._outbox_wake()
+        return True
+
     async def _queue_behind(
         self,
         to_instance_id: str,
@@ -3563,10 +3594,8 @@ class FederationService:
         event_type: FederationEventType,
         payload: dict,
         expires_at: str | None = None,
-        space_id: str | None = None,
     ) -> str | None:
-        """Seal an event for *to_instance_id* and hand it to the outbox only
-        (``space_id``: the envelope's routing field, e.g. a relayed leg).
+        """Seal an event for *to_instance_id* and hand it to the outbox only.
 
         No delivery attempt is made here — the outbox processor sends it on
         its next tick and retries with backoff. Unlike :meth:`send_event`
@@ -3589,7 +3618,7 @@ class FederationService:
             instance,
             event_type=event_type,
             payload=payload,
-            space_id=space_id,
+            space_id=None,
         )
         if envelope_dict is None:
             return None

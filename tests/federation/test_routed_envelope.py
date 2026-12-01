@@ -4636,14 +4636,14 @@ async def test_forwards_to_one_next_hop_leave_in_the_order_they_came():
 
 
 def _recording_queue(node: _Node) -> list[dict]:
-    """Give *node*'s fake a ``queue_event`` (the outbox) that records."""
+    """Give *node*'s fake a ``queue_relayed`` (the outbox) that records."""
     queued: list[dict] = []
 
-    async def _queue_event(**kwargs):
-        queued.append(kwargs)
-        return f"q-{len(queued)}"
+    async def _queue_relayed(to_instance_id, **kwargs):
+        queued.append({"to_instance_id": to_instance_id, **kwargs})
+        return True
 
-    node.fed.queue_event = _queue_event  # type: ignore[attr-defined]
+    node.fed.queue_relayed = _queue_relayed  # type: ignore[attr-defined]
     return queued
 
 
@@ -4738,7 +4738,8 @@ async def test_stop_hands_the_forwards_still_waiting_to_the_outbox(monkeypatch):
     await _relay(handler, "rid-2")
     await _settle()
     await asyncio.wait_for(handler.stop(), timeout=5.0)
-    assert sorted(q["payload"]["route_id"] for q in queued) == ["rid-1", "rid-2"]
+    # In the order they came (Fable N2), whatever order the waits end in.
+    assert [q["payload"]["route_id"] for q in queued] == ["rid-1", "rid-2"]
     assert handler._forwards == {} and handler._forward_bytes == [0]
 
 
@@ -4757,10 +4758,10 @@ async def test_a_leg_the_outbox_cannot_take_is_a_warning(monkeypatch, caplog):
     monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARD_BYTES", 1)
     nodes = _build_chain(["a", "b", "c"])
 
-    async def _no_row(**kwargs):
-        return None
+    async def _no_row(to_instance_id, **kwargs):
+        return False
 
-    nodes["b"].fed.queue_event = _no_row  # type: ignore[attr-defined]
+    nodes["b"].fed.queue_relayed = _no_row  # type: ignore[attr-defined]
     with caplog.at_level(
         logging.WARNING, logger="socialhome.federation.routed_envelope"
     ):

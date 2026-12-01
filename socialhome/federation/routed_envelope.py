@@ -622,7 +622,11 @@ class SpaceRoutedHandler:
         pending = [t for t in self._forwards if not t.done()]
         if pending:
             _done, late = await asyncio.wait(pending, timeout=_FORWARD_STOP_GRACE_S)
-            legs = [self._forwards[t] for t in late if t in self._forwards]
+            # In the order they came (``late`` is a set). A cancelled send
+            # the hop had already taken goes again under a new msg_id:
+            # harmless, a forward leg is taken once per route_id
+            # (``_seen_routes``) and a reply leg's key is one-shot.
+            legs = [leg for t, leg in self._forwards.items() if t in late]
             for task in late:
                 task.cancel()
             if late:
@@ -726,8 +730,8 @@ class SpaceRoutedHandler:
     async def _queue_leg(self, leg: _RelayLeg) -> None:
         """Hand *leg* to the outbox, which sends it with its back-off."""
         try:
-            queued = await self._federation.queue_event(
-                to_instance_id=leg.next_hop,
+            queued = await self._federation.queue_relayed(
+                leg.next_hop,
                 event_type=leg.event_type,
                 payload=leg.payload,
                 space_id=leg.space_id,
@@ -740,9 +744,9 @@ class SpaceRoutedHandler:
                 exc_info=True,
             )
             return
-        if queued is None:
+        if not queued:
             log.warning(
-                "%s: forward to %s not queued (no such household)",
+                "%s: forward to %s not queued (no such household, or refused)",
                 leg.label,
                 leg.next_hop,
             )

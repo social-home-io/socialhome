@@ -830,13 +830,18 @@ loss of unrelated envelopes (an `UNPAIR`, a replayed highlight).
 **A relay answers before it passes a leg on.** A household relaying a
 `SPACE_ROUTED` leg (or a `SPACE_ROUTE_STALE` nack walking back) returns from
 its handler as soon as the leg is validated and queued; the forward runs as
-its own task, in order per next hop (`SpaceRoutedHandler._relay_onward`). An
+its own task, in order per next hop while held in memory
+(`SpaceRoutedHandler._relay_onward`; a leg sent through the outbox may be
+overtaken — routed legs are independent per `route_id`, and parallel inline
+forwards were never ordered either). An
 HTTPS-inbox POST answers only once its handler returns, so a relay that
 awaited its forward held the sender's POST open on the next household's
 handler — two relays forwarding toward each other waited on each other until
 the senders' 10 s timeouts (F5). What is held in memory is bounded per next
 hop (64 legs, 4 MiB) and overall (16 MiB); a leg past a bound goes to the
-relay's durable outbox instead (`FederationService.queue_event`), so the
+relay's durable outbox instead (`FederationService.queue_relayed`, a
+payload-ref row sealed when it goes, so a large leg to a GFS-seated hop still
+leaves as a binary frame), so the
 handler never waits and a dead hop holds only its share. A failed forward
 lands in the outbox as before. `stop()` gives queued forwards 2 s and hands
 the rest to the outbox — each was answered to its sender already. Only a
