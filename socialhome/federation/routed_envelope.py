@@ -62,7 +62,8 @@ every ``send_routed`` leaves a :class:`_PendingRouted` record (target,
 the identity pk pinned at discovery, the eph we sealed under, the inner
 event's wire bytes) for the route-cache window
 (:data:`_PENDING_ROUTED_TTL_S` — NOT the shorter ephemeral TTL; see the
-constant). A nack is honoured only if
+constant — or, when the first leg was only queued,
+:data:`_QUEUED_PENDING_ROUTED_TTL_S`). A nack is honoured only if
 it names a route_id we sent, ends at that record's target, carries the
 pinned identity pk, names exactly the eph we sealed under for that
 route_id, and verifies under the pinned key. The eph binding is what
@@ -99,6 +100,8 @@ from ..crypto import derive_instance_id
 from ..domain.errors import WrongTypeError
 from ..domain.federation import (
     DELIVERY_ERROR_DROPPED,
+    DELIVERY_ERROR_QUEUED,
+    DELIVERY_ERROR_RELAY_THROTTLED,
     DeliveryResult,
     FederationEvent,
     FederationEventType,
@@ -168,11 +171,27 @@ _DEFAULT_EPH_TTL_S: float = 60.0
 #: ``ROUTE_CACHE_TTL_S`` is itself derived from the target eph TTL.
 _PENDING_ROUTED_TTL_S: float = ROUTE_CACHE_TTL_S
 
-#: TTL on ``_seen_nacks`` (per-hop nack dedup). Kept ≥ the pending window so
-#: the two stay coherent: a replay after the record was popped is a no-op
-#: anyway, but a dedup slot expiring while its record still lived would let
-#: a replayed nack reach the origin branch a second time.
-_SEEN_NACKS_TTL_S: float = _PENDING_ROUTED_TTL_S
+#: The pending window of a send whose first leg was only QUEUED, not
+#: delivered live: the GFS relay's ``202`` (accepted — the blob may wait at
+#: the GFS up to a day and nobody is told when it lands, see
+#: ``DeliveryResult.via``), a relay throttle or a 429, or any failure our
+#: outbox took the envelope for (it queues on 429 even for
+#: ``send_event(queue=False)``). Such a copy can reach the target hours
+#: later, long after the ephemeral it was sealed under expired; the target's
+#: nack must still find the record, or the item is lost without a word. The
+#: GFS queue's skew window (:data:`RELAY_TIMESTAMP_SKEW_SECONDS`, a day plus
+#: the live skew) is the longest such a copy can still be accepted anywhere,
+#: and it also covers our own outbox's retry ladder (``BACKOFF_SECONDS``,
+#: ~9.7 h before a row fails). Bounded like every record by
+#: :data:`_MAX_PENDING_ROUTED` and the large-inner budget.
+_QUEUED_PENDING_ROUTED_TTL_S: float = float(RELAY_TIMESTAMP_SKEW_SECONDS)
+
+#: TTL on ``_seen_nacks`` (per-hop nack dedup). Kept ≥ the longest pending
+#: window (a queued first leg's) so the two stay coherent: a replay after
+#: the record was popped is a no-op anyway, but a dedup slot expiring while
+#: its record still lived would let a replayed nack reach the origin branch
+#: a second time. Capped by count like every other dict here.
+_SEEN_NACKS_TTL_S: float = _QUEUED_PENDING_ROUTED_TTL_S
 
 #: Margin before the ONE deferred retransmit after a nack's rediscovery
 #: found no route. The nack's trigger scenario is "the target just
@@ -307,6 +326,20 @@ def one_hop_frame(
     }
 
 
+def _first_leg_queued(result: DeliveryResult) -> bool:
+    """Whether a leg was QUEUED rather than delivered live — accepted by the
+    GFS relay (its ``202`` says nothing about delivery), or parked in our
+    outbox (a throttle, a 429, any queued failure). Such a copy may land
+    long after the target's ephemeral expired
+    (:data:`_QUEUED_PENDING_ROUTED_TTL_S`)."""
+    if result.via == "gfs_relay":
+        return True
+    return result.status_code == 429 or result.error in (
+        DELIVERY_ERROR_QUEUED,
+        DELIVERY_ERROR_RELAY_THROTTLED,
+    )
+
+
 def _is_route_id(route_id: str) -> bool:
     """A route id short and plain enough to claim durably (Fable round 2
     M2: never an arbitrary string kept for a day). ``send_routed`` mints
@@ -367,7 +400,9 @@ LostInnerListener = Callable[[str, dict], Awaitable[None]]
 #: are what bound memory; the :data:`_PENDING_ROUTED_TTL_S` window only sets
 #: how long an entry lives) while comfortably covering the sends a household
 #: makes inside one pending window (270 s). Eviction is oldest-expiry-first
-#: via :func:`cap_by_expiry`, same as every other dict in this handler.
+#: via :func:`cap_by_expiry`, same as every other dict in this handler — so
+#: a queued send's record (:data:`_QUEUED_PENDING_ROUTED_TTL_S`), whose
+#: copy may still be on its way, outlasts the ordinary ones under the cap.
 _MAX_PENDING_ROUTED: int = 2000
 
 
@@ -949,9 +984,21 @@ class SpaceRoutedHandler:
         if not queue_first_leg and result.error == DELIVERY_ERROR_DROPPED:
             # Never left and never will (not queued): nothing to nack.
             self._forget_unsent(route_id, demoted)
+        elif _first_leg_queued(result):
+            # Queued, not delivered: the copy may reach the target hours
+            # from now, sealed to a key it dropped meanwhile — keep the
+            # record for the queue's life so that nack is still honoured.
+            self._extend_pending(route_id, now + _QUEUED_PENDING_ROUTED_TTL_S)
         if first_leg is not None:
             first_leg.append(result)
         return route_id
+
+    def _extend_pending(self, route_id: str, expires_at: float) -> None:
+        """Keep *route_id*'s pending record (if one was retained) until
+        *expires_at*."""
+        record = self._pending_routed.get(route_id)
+        if record is not None and record.expires_at < expires_at:
+            self._pending_routed[route_id] = replace(record, expires_at=expires_at)
 
     def _forget_unsent(self, route_id: str, demoted: dict[str, bytes]) -> None:
         """A send that never left: the caller's retry goes out under a new

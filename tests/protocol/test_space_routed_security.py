@@ -59,7 +59,11 @@ import pytest
 from cryptography.exceptions import InvalidTag
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
-from socialhome.domain.federation import FederationEvent, FederationEventType
+from socialhome.domain.federation import (
+    DeliveryResult,
+    FederationEvent,
+    FederationEventType,
+)
 from socialhome.federation import routed_crypto
 from socialhome.federation.route_discovery import (
     ROUTE_CACHE_SAFETY_MARGIN_S,
@@ -263,7 +267,7 @@ class _RecordingFed:
         self.sent.append(
             {"to": to_instance_id, "event_type": event_type, "payload": payload}
         )
-        return SimpleNamespace(ok=True, instance_id=to_instance_id)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
 
 def _relay_between(origin_id: str, target_id: str):

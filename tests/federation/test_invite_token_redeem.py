@@ -37,6 +37,7 @@ from socialhome.crypto import (
 )
 from socialhome.domain.events import SpaceMemberJoined, SpaceRemoteSeatLive
 from socialhome.domain.federation import (
+    DeliveryResult,
     FederationEvent,
     FederationEventType,
     InstanceSource,
@@ -421,7 +422,7 @@ class _FakeFederationService:
 
         # Returning a SimpleNamespace mimics DeliveryResult enough for
         # the coordinator's needs — it never inspects the return value.
-        return SimpleNamespace(ok=True, instance_id=to_instance_id)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
     async def peer_supports(self, instance_id, *, min_version):
         return self._peer_min_version >= min_version
@@ -483,7 +484,7 @@ class _LinkedFederationService(_FakeFederationService):
             }
         )
         if self.peer is None:
-            return SimpleNamespace(ok=False, instance_id=to_instance_id)
+            return DeliveryResult(ok=False, instance_id=to_instance_id)
         ev = FederationEvent(
             msg_id="m-" + event_type.value,
             event_type=event_type,
@@ -499,7 +500,7 @@ class _LinkedFederationService(_FakeFederationService):
         handlers = peer_reg.bindings.get(event_type, [])
         for handler in handlers:
             await handler(ev)
-        return SimpleNamespace(ok=True, instance_id=to_instance_id)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
 
 # ── Coordinator factory ───────────────────────────────────────────────

@@ -43,6 +43,8 @@ from socialhome.crypto import (
     generate_identity_keypair,
 )
 from socialhome.domain.federation import (
+    DELIVERY_ERROR_QUEUED,
+    DELIVERY_ERROR_RELAY_THROTTLED,
     DeliveryResult,
     FederationEvent,
     FederationEventType,
@@ -50,11 +52,13 @@ from socialhome.domain.federation import (
     PairingStatus,
 )
 from socialhome.domain.federation_capabilities import FederationCapability
+from socialhome.domain.federation_retention import BACKOFF_SECONDS
 from socialhome.domain.media_chunking import ADVERTISED_MAX_MESSAGE_BYTES
 from socialhome.domain.relay_media_frame import RELAY_MEDIA_MAX_PLAINTEXT_BYTES
 from socialhome.federation import routed_crypto
 from socialhome.federation import routed_envelope as routed_envelope_mod
 from socialhome.federation.encoder import FederationEncoder
+from socialhome.federation.inbound_validator import RELAY_TIMESTAMP_SKEW_SECONDS
 from socialhome.federation.route_discovery import (
     ROUTE_CACHE_TTL_S,
     RouteDiscoveryService,
@@ -184,7 +188,7 @@ class _LinkedFederationService:
             # An unwired peer means "don't deliver in this test", not
             # "delivery failed": the transport accepted the envelope.
             # Tests that want ``ok=False`` patch ``send_event`` directly.
-            return SimpleNamespace(ok=True, instance_id=to_instance_id, error=None)
+            return DeliveryResult(ok=True, instance_id=to_instance_id)
         ev = FederationEvent(
             msg_id=f"m-{len(self.sent)}",
             event_type=event_type,
@@ -202,7 +206,7 @@ class _LinkedFederationService:
                 await dest._on_routed(ev)
 
         asyncio.create_task(_deliver())
-        return SimpleNamespace(ok=True, instance_id=to_instance_id, error=None)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
 
 @dataclass
@@ -4535,7 +4539,7 @@ class _InboxLikeFederationService(_LinkedFederationService):
                         payload=payload,
                     )
                 )
-        return SimpleNamespace(ok=True, instance_id=to_instance_id, error=None)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
 
 async def test_two_relays_forwarding_toward_each_other_do_not_wait_on_each_other():
@@ -4767,3 +4771,138 @@ async def test_a_leg_the_outbox_cannot_take_is_a_warning(monkeypatch, caplog):
     ):
         await _relay(nodes["b"].handler, "rid-gone")
     assert any("not queued" in r.message for r in caplog.records)
+
+
+# ── A first leg that was only queued keeps its record for the queue's life ──
+
+
+async def _send_with_first_leg(
+    a: _Node, path: list[str], result: DeliveryResult
+) -> tuple[str, str, float]:
+    """``send_routed`` under a dead key whose first leg answers *result*
+    (the transport double is restored for the retransmit). Returns
+    ``(route_id, dead_pub, t0)``."""
+    calls: list[dict[str, Any]] = []
+
+    async def _first_leg(**kw: Any) -> DeliveryResult:
+        calls.append(kw)
+        a.fed.sent.append(
+            {
+                "to": kw["to_instance_id"],
+                "event_type": kw["event_type"],
+                "payload": kw["payload"],
+                "queue": kw.get("queue", True),
+            }
+        )
+        return result
+
+    t0 = time.monotonic()
+    with patch.object(a.fed, "send_event", _first_leg):
+        route_id, dead_pub, _ = await _send_under_dead_key(
+            a, path, pin=path_pin(a, path)
+        )
+    assert len(calls) == 1
+    return route_id, dead_pub, t0
+
+
+def path_pin(a: _Node, path: list[str]) -> str:
+    rs = a.handler._route_service
+    assert isinstance(rs, _FakeRouteService)
+    return rs.pins[path[-1]]
+
+
+_QUEUED_FIRST_LEGS = [
+    pytest.param(
+        DeliveryResult(instance_id="b", ok=True, via="gfs_relay"), id="gfs_relay_202"
+    ),
+    pytest.param(
+        DeliveryResult(
+            instance_id="b",
+            ok=False,
+            status_code=429,
+            error=DELIVERY_ERROR_RELAY_THROTTLED,
+            via="gfs_relay",
+        ),
+        id="relay_throttled",
+    ),
+    pytest.param(
+        DeliveryResult(
+            instance_id="b",
+            ok=False,
+            status_code=429,
+            error=DELIVERY_ERROR_QUEUED,
+        ),
+        id="inbox_429_queued",
+    ),
+    pytest.param(
+        DeliveryResult(
+            instance_id="b",
+            ok=False,
+            status_code=503,
+            error=DELIVERY_ERROR_QUEUED,
+        ),
+        id="queued_in_outbox",
+    ),
+]
+
+
+@pytest.mark.parametrize("first_leg", _QUEUED_FIRST_LEGS)
+async def test_queued_first_leg_keeps_its_record_for_the_queue_lifetime(
+    first_leg: DeliveryResult, caplog
+):
+    """A first leg that was only queued (at the GFS, or in our outbox) can
+    reach the target hours later, after its ephemeral expired. The target's
+    nack must still find the record: it lives as long as the queue, and the
+    nack at t0+1h invalidates the route and retransmits once."""
+    a, b, c, rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    rs.discovery = (list(path), _mint_target_eph(c))
+    route_id, dead_pub, t0 = await _send_with_first_leg(a, path, first_leg)
+    pending = a.handler._pending_routed[route_id]
+    assert pending.expires_at == pytest.approx(
+        t0 + routed_envelope_mod._QUEUED_PENDING_ROUTED_TTL_S, abs=0.5
+    )
+    late = 3600.0
+    assert late > _PENDING_ROUTED_TTL_S
+    nack = _origin_nack(target=c, path=path, route_id=route_id, stale_pub=dead_pub)
+    with (
+        patch.object(
+            routed_envelope_mod, "time", SimpleNamespace(monotonic=lambda: t0 + late)
+        ),
+        caplog.at_level(logging.DEBUG, logger=_RS_LOGGER),
+    ):
+        await _deliver_to_origin(a, nack)
+    assert rs.invalidated == [c.instance_id]
+    assert len(_routed_sends(a)) == 2, "the original + one retransmit"
+    assert route_id not in a.handler._pending_routed
+    assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+async def test_live_first_leg_keeps_the_normal_pending_window():
+    """A first leg delivered live (no queue anywhere) keeps the route-cache
+    window — and a nack an hour later is dropped as before."""
+    a, b, c, rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    rs.discovery = (list(path), _mint_target_eph(c))
+    live = DeliveryResult(instance_id=b.instance_id, ok=True, via="https")
+    route_id, dead_pub, t0 = await _send_with_first_leg(a, path, live)
+    pending = a.handler._pending_routed[route_id]
+    assert pending.expires_at == pytest.approx(t0 + _PENDING_ROUTED_TTL_S, abs=0.5)
+    nack = _origin_nack(target=c, path=path, route_id=route_id, stale_pub=dead_pub)
+    with patch.object(
+        routed_envelope_mod, "time", SimpleNamespace(monotonic=lambda: t0 + 3600.0)
+    ):
+        await _deliver_to_origin(a, nack)
+    assert rs.invalidated == []
+    assert len(_routed_sends(a)) == 1
+
+
+def test_queued_pending_window_covers_the_relay_queue_and_the_outbox_ladder():
+    """The extended window covers the GFS queue (and its skew) and our own
+    outbox's whole retry ladder; the nack dedup outlives every record."""
+    queued = routed_envelope_mod._QUEUED_PENDING_ROUTED_TTL_S
+    assert queued == RELAY_TIMESTAMP_SKEW_SECONDS
+    assert queued >= sum(BACKOFF_SECONDS)
+    assert _SEEN_NACKS_TTL_S >= queued

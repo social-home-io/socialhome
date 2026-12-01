@@ -26,6 +26,7 @@ from socialhome.domain.federation import (
     DELIVERY_ERROR_QUEUED,
     RTC_SIGNAL_EVENT_TYPES,
     SPACE_SESSION_ALLOWED_EVENT_TYPES,
+    DeliveryResult,
     FederationEvent,
     FederationEventType,
     InstanceSource,
@@ -69,7 +70,7 @@ def _carry_space_id(node: _Node) -> None:
         )
         dest = fed.peers.get(to_instance_id)
         if dest is None or event_type is not FederationEventType.SPACE_ROUTED:
-            return SimpleNamespace(ok=True, instance_id=to_instance_id)
+            return DeliveryResult(ok=True, instance_id=to_instance_id)
         ev = FederationEvent(
             msg_id=f"m-{len(fed.sent)}",
             event_type=event_type,
@@ -80,7 +81,7 @@ def _carry_space_id(node: _Node) -> None:
             space_id=space_id,
         )
         asyncio.create_task(dest._on_routed(ev))
-        return SimpleNamespace(ok=True, instance_id=to_instance_id)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
     fed.send_event = send_event  # type: ignore[method-assign]
 

@@ -4561,8 +4561,14 @@ already run. The origin then applies, in order, each a fail-closed drop:
    still be sealing under a stale key. Not the 60 s ephemeral window — a
    relay's outbox retry ladder can deliver a stale-sealed envelope to a
    rebooted target well after that, and its nack must still land on a
-   live record. A nack for a send we never made, or one past the window,
-   is a no-op;
+   live record. A send whose first leg was only **queued** — the GFS
+   relay's `202` (accepted, maybe held up to a day, never reported
+   later), a relay throttle or 429, or any failure our outbox took it
+   for — keeps its record for the queue's life instead
+   (`RELAY_TIMESTAMP_SKEW_SECONDS`, a day plus the live skew; it also
+   covers our outbox's ~9.7 h retry ladder), since that copy can reach
+   the target hours after its key expired. A nack for a send we never
+   made, or one past the window, is a no-op;
 2. `path[-1]` is that record's target;
 3. `target_identity_pk` equals the identity pk the origin **pinned at
    discovery** (`RouteDiscoveryService.cached_target_identity_pk`) — a
@@ -4667,7 +4673,7 @@ healed by the member's next §25.6 sync (on its restart and at least every
 
 | Case | How often | Heal |
 |---|---|---|
-| The target was away longer than the origin's pending window (270 s) | every longer outage | its catch-up sync on restart |
+| The target was away longer than the origin's pending window (270 s; a day when the first leg was only queued) | every longer outage | its catch-up sync on restart |
 | The record was demoted under the 16 MiB budget (newer large sends) | > ~32 frame-sized sends within 270 s | sync; the newest of a page's saves is the one kept |
 | The retransmit itself was nacked (the target restarted twice) | rare | sync |
 | The one deferred attempt still found no route | the target stayed unreachable > ~35 s after its nack | sync |
