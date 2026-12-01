@@ -77,7 +77,15 @@ plaintext per §25.8.21). The receiver's inbound handler tries to
 on `event_id`), the RSVP is buffered in `pending_federated_rsvps` and
 flushed when the event lands. `SPACE_RSVP_DELETED` follows the same
 shape and buffers as `status="removed"` so an out-of-order delete is
-honoured at flush time rather than resurrected.
+honoured at flush time rather than resurrected. The buffer keys a date as
+one UTC instant, so a withdrawal spelt otherwise (milliseconds, another
+offset, `Z`) still clears or replaces the answer it withdraws; the flush
+stores a series' answer under the series' own spelling of that date
+(`series_answer_key`). The flush never lets an older buffered answer or
+withdrawal replace a newer stored one of the same person and date (say a
+sync stored it first): stamps compare as instants, a naive stamp is UTC,
+and a buffered stamp that is missing or unparsable loses to a stamped
+stored answer. A live answer is applied as it comes, without that check.
 
 The buffer is bounded by an hourly sweep
 (`SpaceCalendarReminderScheduler` → `gc_pending_rsvps`) that drops rows
