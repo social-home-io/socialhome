@@ -50,6 +50,7 @@ Coverage:
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 
@@ -324,6 +325,8 @@ async def test_forged_route_stale_passes_relay_but_fails_origin_verify():
     await relay._on_route_stale(
         _nack_event(forged, from_instance=target_id, to_instance=fed.own_instance_id)
     )
+    # The relay passes it on off the request path (F5).
+    await asyncio.gather(*relay._forwards)
     # Relay forwarded it, opaque and verbatim (only position moved).
     assert len(fed.sent) == 1
     assert fed.sent[0]["to"] == origin_id

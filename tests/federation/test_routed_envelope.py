@@ -4636,9 +4636,9 @@ async def test_forwards_to_one_next_hop_leave_in_the_order_they_came():
 
 
 async def test_past_the_forward_budget_the_leg_that_brought_it_waits(monkeypatch):
-    """Bounded: past ``_MAX_QUEUED_FORWARDS`` a forward is awaited in the
-    handler again (back-pressure on the incoming leg), still in order."""
-    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARDS", 1)
+    """Bounded: past ``_MAX_QUEUED_FORWARDS_PER_HOP`` the handler waits
+    until its forward is done (back-pressure on the incoming leg)."""
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARDS_PER_HOP", 1)
     nodes = _build_chain(["a", "b", "c"])
     gate = asyncio.Event()
 
@@ -4684,4 +4684,94 @@ async def test_stop_ends_the_forwards_still_waiting():
     )
     await _settle()
     await asyncio.wait_for(handler.stop(), timeout=5.0)
+    assert not handler._forwards
+
+
+async def test_a_stuck_next_hop_does_not_make_legs_to_another_hop_wait(monkeypatch):
+    """The budget is per next hop: a hop that never answers fills only its
+    own queue."""
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARDS_PER_HOP", 1)
+    nodes = _build_chain(["a", "b", "c", "x"])
+    gate = asyncio.Event()
+    to_x: list[str] = []
+
+    async def _send(**kwargs):
+        if kwargs["to_instance_id"] == "x":
+            to_x.append(kwargs["payload"]["route_id"])
+            await gate.wait()
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    nodes["b"].fed.send_event = _send  # type: ignore[method-assign]
+    handler = nodes["b"].handler
+    await asyncio.wait_for(
+        handler._on_routed(
+            _make_envelope(route_id="rid-x1", path=["a", "b", "x", "d"], position=0)
+        ),
+        timeout=1.0,
+    )
+    stuck = asyncio.create_task(
+        handler._on_routed(
+            _make_envelope(route_id="rid-x2", path=["a", "b", "x", "d"], position=0)
+        )
+    )
+    await _settle()
+    assert not stuck.done()  # x's budget is spent: this leg waits
+    await asyncio.wait_for(
+        handler._on_routed(
+            _make_envelope(route_id="rid-c", path=["a", "b", "c", "d"], position=0)
+        ),
+        timeout=1.0,
+    )
+    gate.set()
+    await asyncio.wait_for(stuck, timeout=1.0)
+    assert to_x == ["rid-x1", "rid-x2"]
+    await handler.stop()
+
+
+async def test_past_the_byte_budget_the_leg_waits(monkeypatch):
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARD_BYTES", 1)
+    nodes = _build_chain(["a", "b", "c"])
+    gate = asyncio.Event()
+
+    async def _send(**kwargs):
+        await gate.wait()
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    nodes["b"].fed.send_event = _send  # type: ignore[method-assign]
+    leg = asyncio.create_task(
+        nodes["b"].handler._on_routed(
+            _make_envelope(route_id="rid-big", path=["a", "b", "c", "d"], position=0)
+        )
+    )
+    await _settle()
+    assert not leg.done()
+    gate.set()
+    await asyncio.wait_for(leg, timeout=1.0)
+    assert nodes["b"].handler._forward_bytes == [0]
+    assert nodes["b"].handler._forward_load == {}
+    await nodes["b"].handler.stop()
+
+
+async def test_after_stop_a_leg_waits_for_its_forward_in_the_handler():
+    nodes = _build_chain(["a", "b", "c"])
+    sent: list[str] = []
+
+    async def _send(**kwargs):
+        await asyncio.sleep(0.01)
+        sent.append(kwargs["payload"]["route_id"])
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    nodes["b"].fed.send_event = _send  # type: ignore[method-assign]
+    handler = nodes["b"].handler
+    await handler.stop()
+    await handler._on_routed(
+        _make_envelope(route_id="rid-late", path=["a", "b", "c", "d"], position=0)
+    )
+    assert sent == ["rid-late"]
     assert not handler._forwards

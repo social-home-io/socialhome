@@ -194,9 +194,22 @@ _DEFERRED_RETRANSMIT_DELAY_S: float = 5.0
 #: returns — so two households relaying toward each other each held a POST
 #: open on the other's handler: every inbox involved stalled until the
 #: senders' 10 s timeouts. The forward now runs as its own task, in order
-#: per next hop. Past this many the handler awaits its forward again
-#: (back-pressure on the incoming leg, the behaviour before), still in order.
-_MAX_QUEUED_FORWARDS: int = 256
+#: per next hop, under a budget per next hop (this many, and
+#: :data:`_MAX_QUEUED_FORWARD_BYTES_PER_HOP`) and one over all of them
+#: (:data:`_MAX_QUEUED_FORWARD_BYTES`). Past a budget the handler waits until
+#: its own forward is done — back-pressure on the incoming leg, behind that
+#: hop's queue — so a dead hop slows only the legs bound for it (and, past
+#: the overall byte budget, everyone: the memory bound wins).
+_MAX_QUEUED_FORWARDS_PER_HOP: int = 64
+
+#: Bytes of forwards queued toward one next hop at once (see above). A leg
+#: is at most one hop's 1 MiB.
+_MAX_QUEUED_FORWARD_BYTES_PER_HOP: int = 4 * 1024 * 1024
+
+#: Bytes of forwards queued at once, over every next hop — the relay's
+#: memory bound (a household runs on a Raspberry Pi; cf.
+#: :data:`_MAX_RETAINED_LARGE_BYTES`).
+_MAX_QUEUED_FORWARD_BYTES: int = 16 * 1024 * 1024
 
 #: How long :meth:`SpaceRoutedHandler.stop` lets the forwards still waiting
 #: finish (each send is bounded by the transport's own timeout) before it
@@ -421,8 +434,11 @@ class SpaceRoutedHandler:
         "_eph_ttl_s",
         "_federation",
         "_federation_repo",
+        "_forward_bytes",
+        "_forward_load",
         "_forward_tail",
         "_forwards",
+        "_forwards_stopped",
         "_held_large_bytes",
         "_host_hop",
         "_large_retransmit_lock",
@@ -517,6 +533,12 @@ class SpaceRoutedHandler:
         #: per next hop the last one queued, which the next one waits for.
         self._forwards: set[asyncio.Task[None]] = set()
         self._forward_tail: dict[str, asyncio.Task[None]] = {}
+        #: Per next hop ``[forwards, bytes]`` queued; and the bytes over all
+        #: of them (a one-item list, mutable from the done callbacks).
+        self._forward_load: dict[str, list[int]] = {}
+        self._forward_bytes: list[int] = [0]
+        #: Set by :meth:`stop`: a later leg waits for its forward inline.
+        self._forwards_stopped = asyncio.Event()
 
     # ── Attach ─────────────────────────────────────────────────────────
 
@@ -581,7 +603,9 @@ class SpaceRoutedHandler:
 
     async def _stop_forwards(self) -> None:
         """Let the relay forwards still waiting finish for a moment, then
-        cancel the rest (a household stopping mid-forward, as before)."""
+        cancel the rest (a household stopping mid-forward, as before). A
+        leg arriving after this waits for its own forward in the handler."""
+        self._forwards_stopped.set()
         pending = {t for t in self._forwards if not t.done()}
         if pending:
             _done, late = await asyncio.wait(pending, timeout=_FORWARD_STOP_GRACE_S)
@@ -595,6 +619,8 @@ class SpaceRoutedHandler:
                 )
         self._forwards.clear()
         self._forward_tail.clear()
+        self._forward_load.clear()
+        self._forward_bytes[0] = 0
 
     # ── Relay forwards (F5) ────────────────────────────────────────────
 
@@ -609,9 +635,31 @@ class SpaceRoutedHandler:
         report_undelivered: bool,
     ) -> None:
         """Pass a leg on to *next_hop* off the request path, in order per
-        next hop (:data:`_MAX_QUEUED_FORWARDS`): the handler of the leg that
-        brought it returns at once, so its sender's POST is answered without
-        waiting on the next household's handler."""
+        next hop (:data:`_MAX_QUEUED_FORWARDS_PER_HOP`): the handler of the
+        leg that brought it returns at once, so its sender's POST is
+        answered without waiting on the next household's handler."""
+        if self._forwards_stopped.is_set():
+            # Stopping: nothing is left behind untracked.
+            await self._send_onward(
+                None,
+                next_hop=next_hop,
+                event_type=event_type,
+                payload=payload,
+                space_id=space_id,
+                label=label,
+                report_undelivered=report_undelivered,
+            )
+            return
+        size = len(orjson.dumps(payload))
+        load = self._forward_load.setdefault(next_hop, [0, 0])
+        load[0] += 1
+        load[1] += size
+        self._forward_bytes[0] += size
+        over_budget = (
+            load[0] > _MAX_QUEUED_FORWARDS_PER_HOP
+            or load[1] > _MAX_QUEUED_FORWARD_BYTES_PER_HOP
+            or self._forward_bytes[0] > _MAX_QUEUED_FORWARD_BYTES
+        )
         previous = self._forward_tail.get(next_hop)
         task = asyncio.create_task(
             self._send_onward(
@@ -627,13 +675,23 @@ class SpaceRoutedHandler:
         )
         self._forwards.add(task)
         self._forward_tail[next_hop] = task
-        task.add_done_callback(functools.partial(self._forward_done, next_hop))
-        if len(self._forwards) > _MAX_QUEUED_FORWARDS:
-            # Over the budget: this leg waits for its forward, as before.
-            await asyncio.shield(task)
+        task.add_done_callback(functools.partial(self._forward_done, next_hop, size))
+        if over_budget:
+            # Over a budget: this leg waits until its forward is done. Never
+            # the forward's own cancellation (stop()) into this handler.
+            await asyncio.wait({task})
 
-    def _forward_done(self, next_hop: str, task: asyncio.Task[None]) -> None:
+    def _forward_done(self, next_hop: str, size: int, task: asyncio.Task[None]) -> None:
+        if task not in self._forwards:
+            return  # stop() has reset the books already
         self._forwards.discard(task)
+        self._forward_bytes[0] -= size
+        load = self._forward_load.get(next_hop)
+        if load is not None:
+            load[0] -= 1
+            load[1] -= size
+            if load[0] <= 0:
+                del self._forward_load[next_hop]
         if self._forward_tail.get(next_hop) is task:
             del self._forward_tail[next_hop]
 
