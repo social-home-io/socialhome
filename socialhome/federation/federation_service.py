@@ -338,6 +338,12 @@ UNPAIR_SEND_RACE_S: float = 300.0
 #: as the host's answer (v_92 trigger 10).
 _BEGIN_REFUSALS = frozenset({"too_many_sessions", "node_capacity", "rate_limited"})
 
+#: ``SPACE_SYNC_DIRECT_FAILED`` reason a requester answers an OFFER for a sync
+#: it holds no request for (asked before a restart, or given up) — it ends
+#: the provider's session, which would otherwise hold one of the requester's
+#: session slots until the provider's 30-min reaper.
+SYNC_NOT_REQUESTED = "not_requested"
+
 #: Maximum allowed clock skew for inbound envelopes (§24.11 §5).
 _TIMESTAMP_SKEW_SECONDS = 300
 
@@ -7447,13 +7453,14 @@ class FederationService:
                     sync_id,
                     event.from_instance,
                 )
-                return
-            log.warning(
-                "sync %s: unsolicited SPACE_SYNC_OFFER from %s — we never "
-                "requested this sync; dropping",
-                sync_id,
-                event.from_instance,
-            )
+            else:
+                log.warning(
+                    "sync %s: unsolicited SPACE_SYNC_OFFER from %s — we never "
+                    "requested this sync; dropping",
+                    sync_id,
+                    event.from_instance,
+                )
+            await self._release_unanswered_offer(sync_id, event.from_instance, space_id)
             return
         if pending.provider_instance_id != event.from_instance:
             log.warning(
@@ -7519,6 +7526,36 @@ class FederationService:
                 self._watch_requester_rtc(record, event.from_instance),
                 name=f"space-sync-watch-{sync_id}",
             )
+
+    async def _release_unanswered_offer(
+        self, sync_id: str, provider_instance_id: str, space_id: str
+    ) -> None:
+        """Tell a provider we will not answer its ``SPACE_SYNC_OFFER``.
+
+        Its session for us is held from the BEGIN on — one of the
+        :data:`~.sync_manager.MAX_ACTIVE_SESSIONS_PER_INSTANCE` it allows
+        our household — and without an answer only its 30-min reaper frees
+        it. BEGINs we queued while it was down, redelivered by our outbox
+        after we restarted, are answered with OFFERs no process of ours can
+        take, and three of those refused our next BEGINs (a rejoin's sync)
+        ``too_many_sessions`` for that long. The
+        ``SPACE_SYNC_DIRECT_FAILED`` the ICE watcher sends on a timeout ends
+        the session on the provider (a party to it), on every version.
+        Only to a paired household (an OFFER never comes over the mesh) and
+        never from the outbox: the session lives in the provider's memory,
+        so a late answer means nothing."""
+        if not await self.is_confirmed_peer(provider_instance_id):
+            return
+        try:
+            await self.send_event(
+                to_instance_id=provider_instance_id,
+                event_type=FederationEventType.SPACE_SYNC_DIRECT_FAILED,
+                payload={"sync_id": sync_id, "reason": SYNC_NOT_REQUESTED},
+                space_id=space_id,
+                queue=False,
+            )
+        except Exception:
+            log.exception("sync %s: failed to release the provider's session", sync_id)
 
     async def _watch_requester_rtc(
         self,
