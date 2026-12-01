@@ -127,7 +127,7 @@ export function deleteSpaceEvent(spaceId: string, ev: CalendarEvent) {
       ? t('event.deleted_series', { title: ev.summary })
       : t('event.deleted_named', { title: ev.summary }),
     commit: async ({ keepalive }) => {
-      const path = `/api/spaces/${spaceId}/calendar/events/${id}`
+      const path = `/api/spaces/${spaceId}/calendar/events/${encodeURIComponent(id)}`
       try {
         const res = await (keepalive
           ? api.delete<unknown>(path, { keepalive: true })

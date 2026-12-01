@@ -8,7 +8,7 @@ const { apiMock } = vi.hoisted(() => ({
 vi.mock('@/api', () => ({ api: apiMock }))
 vi.mock('@/components/Toast', () => ({ showToast: vi.fn() }))
 
-import { ReminderPicker } from './ReminderPicker'
+import { ReminderPicker, resetReminders } from './ReminderPicker'
 
 beforeEach(() => {
   apiMock.get.mockReset()
@@ -132,5 +132,77 @@ describe('ReminderPicker', () => {
     await waitFor(() => expect(apiMock.get).toHaveBeenCalledTimes(2))
     await Promise.resolve()
     expect(hour.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('encodes a free-string event id so it cannot leave the reminders path', async () => {
+    // A peer's legacy space event id is a free string: unencoded, a
+    // ``../`` id would steer the request to another API path.
+    const evil = '../../spaces/X/leave?x='
+    const enc = encodeURIComponent(evil)
+    apiMock.get.mockResolvedValue({
+      reminders: [
+        { event_id: evil, user_id: 'me', occurrence_at: '', minutes_before: 60, fire_at: '', sent_at: null },
+      ],
+    })
+    apiMock.post.mockResolvedValueOnce({})
+    apiMock.delete.mockResolvedValueOnce(undefined)
+    const { findByRole } = render(<ReminderPicker eventId={evil} />)
+    await waitFor(() => expect(apiMock.get).toHaveBeenCalledWith(
+      `/api/calendars/events/${enc}/reminders`, {},
+    ))
+    const hour = await findByRole('button', { name: '1 hour before' })
+    await waitFor(() => expect(hour.getAttribute('aria-pressed')).toBe('true'))
+    fireEvent.click(await findByRole('button', { name: '15 min before' }))
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledWith(
+      `/api/calendars/events/${enc}/reminders`,
+      { minutes_before: 15, occurrence_at: undefined },
+    ))
+    await waitFor(() => expect(apiMock.get).toHaveBeenCalledTimes(2))
+    fireEvent.click(hour)
+    await waitFor(() => expect(apiMock.delete).toHaveBeenCalledWith(
+      `/api/calendars/events/${enc}/reminders?minutes_before=60`,
+    ))
+    for (const call of [...apiMock.get.mock.calls, ...apiMock.post.mock.calls, ...apiMock.delete.mock.calls]) {
+      expect(call[0]).not.toContain('../')
+    }
+  })
+
+  it('forgets the signed-out person\'s reminders on logout', async () => {
+    apiMock.get.mockResolvedValueOnce({
+      reminders: [
+        { event_id: 'ev-logout', user_id: 'me', occurrence_at: '', minutes_before: 60, fire_at: '', sent_at: null },
+      ],
+    })
+    const first = render(<ReminderPicker eventId="ev-logout" />)
+    const hour = await first.findByRole('button', { name: '1 hour before' })
+    await waitFor(() => expect(hour.getAttribute('aria-pressed')).toBe('true'))
+    first.unmount()
+    resetReminders()
+    // The next account's read never answers: nothing of the last
+    // person's may show meanwhile.
+    apiMock.get.mockReturnValueOnce(new Promise(() => {}))
+    const next = render(<ReminderPicker eventId="ev-logout" />)
+    const chip = await next.findByRole('button', { name: '1 hour before' })
+    expect(chip.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('a read still in flight at logout does not restore the old rows', async () => {
+    let answer!: (v: unknown) => void
+    apiMock.get.mockReturnValueOnce(new Promise((r) => { answer = r }))
+    const first = render(<ReminderPicker eventId="ev-inflight" />)
+    await first.findByRole('button', { name: '1 hour before' })
+    first.unmount()
+    resetReminders()
+    answer({
+      reminders: [
+        { event_id: 'ev-inflight', user_id: 'me', occurrence_at: '', minutes_before: 60, fire_at: '', sent_at: null },
+      ],
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    apiMock.get.mockReturnValueOnce(new Promise(() => {}))
+    const next = render(<ReminderPicker eventId="ev-inflight" />)
+    const chip = await next.findByRole('button', { name: '1 hour before' })
+    expect(chip.getAttribute('aria-pressed')).toBe('false')
   })
 })

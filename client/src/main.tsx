@@ -32,6 +32,7 @@ import { wireAppsWs } from './store/apps'
 import { wireMyStatusWs } from './store/myStatus'
 import { resetMomentPublic } from './store/momentPublic'
 import { resetFollows } from './store/follows'
+import { resetReminders } from './components/ReminderPicker'
 
 // Wire WebSocket event handlers to local stores BEFORE connecting so
 // no events get lost between connect() and the subscribe() calls.
@@ -65,13 +66,14 @@ setUnauthorizedHandler(logout)
 // Signing out forgets the household's shopping list (items, stores,
 // pending Undo deletes), task lists, sticky count, the person's public
 // Momentum state (GFS registrations, a moment put aside) and who they
-// follow, so the next account never sees them.
+// follow, and their event reminders, so the next account never sees them.
 onLogout(resetShopping)
 onLogout(resetTasks)
 onLogout(resetStickies)
 onLogout(resetModerationMine)
 onLogout(resetMomentPublic)
 onLogout(resetFollows)
+onLogout(resetReminders)
 
 ws.connect()
 

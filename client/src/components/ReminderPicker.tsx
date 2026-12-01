@@ -49,16 +49,28 @@ function key(eventId: string, occurrenceAt: string | null | undefined) {
 }
 
 const remindersByEvent = signal<Record<string, EventReminder[]>>({})
+/** Bumped on logout so a read still in flight can't refill the cache. */
+let generation = 0
+
+/** Forget the signed-out person's reminders (wired via ``onLogout`` in
+ *  ``main.tsx``): the cache is keyed by event only, so the next account
+ *  in this tab would otherwise see them as pressed chips. */
+export function resetReminders(): void {
+  generation += 1
+  remindersByEvent.value = {}
+}
 
 async function refresh(eventId: string, occurrenceAt?: string | null) {
   const k = key(eventId, occurrenceAt)
+  const gen = generation
   try {
     const params: Record<string, string> = {}
     if (occurrenceAt) params.occurrence_at = occurrenceAt
     const res = await api.get<{ reminders: EventReminder[] }>(
-      `/api/calendars/events/${eventId}/reminders`,
+      `/api/calendars/events/${encodeURIComponent(eventId)}/reminders`,
       params,
     )
+    if (gen !== generation) return
     remindersByEvent.value = {
       ...remindersByEvent.value,
       [k]: res.reminders ?? [],
@@ -66,7 +78,7 @@ async function refresh(eventId: string, occurrenceAt?: string | null) {
   } catch {
     // Keep what we last knew: blanking it would show a set reminder as
     // unset, so its next tap would re-add instead of remove.
-    if (!(k in remindersByEvent.value)) {
+    if (gen === generation && !(k in remindersByEvent.value)) {
       remindersByEvent.value = { ...remindersByEvent.value, [k]: [] }
     }
   }
@@ -107,10 +119,10 @@ export function ReminderPicker({ eventId, occurrenceAt, startsAt }: ReminderPick
         const params = new URLSearchParams({ minutes_before: String(minutes) })
         if (occurrenceAt) params.set('occurrence_at', occurrenceAt)
         await api.delete(
-          `/api/calendars/events/${eventId}/reminders?${params.toString()}`,
+          `/api/calendars/events/${encodeURIComponent(eventId)}/reminders?${params.toString()}`,
         )
       } else {
-        await api.post(`/api/calendars/events/${eventId}/reminders`, {
+        await api.post(`/api/calendars/events/${encodeURIComponent(eventId)}/reminders`, {
           minutes_before: minutes,
           occurrence_at: occurrenceAt ?? undefined,
         })

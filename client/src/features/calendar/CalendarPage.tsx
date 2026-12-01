@@ -113,7 +113,7 @@ async function loadEvents() {
   const { start, end } = rangeFor(viewOnScreen(viewMode.value, wideNow()))
   try {
     const responses = await Promise.all(ids.map(id =>
-      api.get(`/api/calendars/${id}/events`, { start, end })
+      api.get(`/api/calendars/${encodeURIComponent(id)}/events`, { start, end })
         .catch(() => [] as CalendarEvent[]) as Promise<CalendarEvent[]>,
     ))
     // Merge rows that the composer fanned out across multiple
@@ -332,7 +332,7 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
   const handleDelete = async (eventId: string) => {
     if (!await confirmDialog(t('calendar.page.delete_confirm'), { destructive: true })) return
     try {
-      await api.delete(`/api/calendars/events/${eventId}`)
+      await api.delete(`/api/calendars/events/${encodeURIComponent(eventId)}`)
       showToast(t('calendar.page.deleted'), 'success')
       await loadEvents()
     } catch (err: unknown) {
