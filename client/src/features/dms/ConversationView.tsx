@@ -1947,6 +1947,9 @@ export function ConversationView({
       const errMsg = (err as Error)?.message ?? String(err)
       const isPairingError = errMsg.includes('MEDIA_REQUIRES_DIRECT_PAIRING')
         || errMsg.toLowerCase().includes('directly-paired')
+      // The DM rule (§CP.F3) refused a protected account: retrying won't
+      // help, the translated reason says what will.
+      const needsGuardian = (err as { code?: string })?.code === 'DM_NEEDS_GUARDIAN'
       messages.value = messages.value.map(m =>
         m.id === tempId
           ? {
@@ -1954,16 +1957,18 @@ export function ConversationView({
               send_failed: true,
               send_failed_reason: isPairingError
                 ? t('dms.media_direct_only')
-                : t('dms.send_failed_retry'),
+                : needsGuardian ? errMsg : t('dms.send_failed_retry'),
             }
           : m,
       )
       showToast(
         isPairingError
           ? t('dms.media_direct_only_short')
-          : body.type === 'location'
-            ? t('dms.location.send_failed', { error: errMsg })
-            : t('dms.send_failed', { error: errMsg }),
+          : needsGuardian
+            ? errMsg
+            : body.type === 'location'
+              ? t('dms.location.send_failed', { error: errMsg })
+              : t('dms.send_failed', { error: errMsg }),
         'error',
       )
     }

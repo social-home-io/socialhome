@@ -45,7 +45,12 @@ from ..domain.conversation import (
     mute_until_for,
 )
 from ..domain.dm_location import normalise_location_content
-from ..domain.errors import CodedError, InvalidMediaRefError, NotFoundError
+from ..domain.errors import (
+    CodedError,
+    DmNeedsGuardianError,
+    InvalidMediaRefError,
+    NotFoundError,
+)
 from ..domain.events import (
     DmConversationCreated,
     DmMessageCreated,
@@ -384,6 +389,7 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         if remote.user_id == creator.user_id:
             raise DmSelfError()
         await self._guard_block_pair(creator.user_id, remote.user_id)
+        await self._require_may_message(creator.user_id, {remote.instance_id})
 
         existing = await self._convos.list_for_user(creator_username)
         for conv in existing:
@@ -458,6 +464,9 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         local_names = list(dict.fromkeys([creator.username, *local_names]))
         if len(local_names) + len(remote_seats) < 3:
             raise GroupTooSmallError(3)
+        await self._require_may_message(
+            creator.user_id, {s.instance_id for s in remote_seats}
+        )
         await self._guard_group_roster(local_names, remote_seats)
         conv = Conversation(
             id=conv_id,
@@ -564,8 +573,11 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
             seats[(s.instance_id, s.remote_username)] = s
         local = await self._active_local_usernames(conversation_id)
         roster = list(dict.fromkeys([*local, *new_local]))
-        await self._guard_group_roster(roster, list(seats.values()))
         actor = await self._require_user(actor_username)
+        await self._require_may_message(
+            actor.user_id, {s.instance_id for s in seats.values()}
+        )
+        await self._guard_group_roster(roster, list(seats.values()))
         await self._commit_group(
             conv,
             local_usernames=roster,
@@ -731,6 +743,17 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         # §CP.F2 guardian blocks — every seat, local or remote, 1:1 or group.
         # ``withheld`` are the local members this message must not reach.
         withheld = await self._guard_guardian_blocks(conv, sender.user_id)
+        # §CP.F3 the DM rule — every other household in a person-made
+        # conversation. A system chat is not one anyone chose to share
+        # (being in the household or the space is the consent).
+        if not conv.is_system:
+            await self._require_may_message(
+                sender.user_id,
+                {
+                    seat.instance_id
+                    for seat in await self._convos.list_remote_members(conversation_id)
+                },
+            )
         # 1:1 DM block gate (§Privacy) — the peer may be local or on
         # another household (a remote seat): the sender can't message
         # someone they blocked either way. Group DMs ignore personal blocks
@@ -1801,11 +1824,36 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
             u = await self._users.get(uname)
             if u is not None:
                 ids.append(u.user_id)
+        local_ids = list(ids)
         ids.extend(s.user_id for s in remote_seats if s.user_id)
         roster = set(ids)
         for uid in ids:
             if await self._guardian_block_counterparts(uid) & roster:
                 raise RecipientBlockedError(GUARDIAN_BLOCK_GROUP_DETAIL)
+        # §CP.F3: nor may a protected account sit beside a household the
+        # DM rule keeps it from (the group carries its name and messages
+        # there).
+        households = {s.instance_id for s in remote_seats}
+        for uid in local_ids:
+            if not await self._may_message_all(uid, households):
+                raise RecipientBlockedError(GUARDIAN_BLOCK_GROUP_DETAIL)
+
+    async def _may_message_all(self, user_id: str, households: set[str]) -> bool:
+        """The DM rule (§CP.F3) for every household in *households*; one
+        protection read for an account that isn't protected."""
+        if not households or not await self._is_protected(user_id):
+            return True
+        for household in households:
+            if not await self._may_message_household(user_id, household):
+                return False
+        return True
+
+    async def _require_may_message(self, user_id: str, households: set[str]) -> None:
+        """Refuse a protected account's send to a household the DM rule
+        (§CP.F3) doesn't let it message — 403 ``DM_NEEDS_GUARDIAN``, with
+        the one thing that helps: a grown-up pairing the households."""
+        if not await self._may_message_all(user_id, households):
+            raise DmNeedsGuardianError()
 
     async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
         """§CP.F2: the protected account steps out of every group it shares

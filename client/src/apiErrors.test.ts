@@ -11,6 +11,16 @@ describe('apiErrorMessage — known codes', () => {
     })).toBe("You can't start a conversation with yourself. Pick someone else.")
   })
 
+  it('tells a protected account how a refused DM can work (DM rule, §CP.F3)', async () => {
+    expect(apiErrorMessage(403, '/api/conversations/dm', {
+      code: 'DM_NEEDS_GUARDIAN', detail: 'x',
+    })).toBe('Ask a grown-up to pair your household with theirs directly.')
+    await setLocale('de')
+    expect(apiErrorMessage(403, '/api/conversations/c/messages', {
+      code: 'DM_NEEDS_GUARDIAN', detail: 'x',
+    })).toBe('Frag Erwachsene, deinen Haushalt direkt mit ihrem zu koppeln.')
+  })
+
   it('names an oversized or undownloadable app bundle, not a generic failure', () => {
     expect(apiErrorMessage(422, '/api/apps', {
       code: 'APP_BUNDLE_TOO_LARGE', detail: 'The app bundle is over the size limit.',

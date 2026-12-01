@@ -3612,6 +3612,7 @@
   "error.dm_blocked": "Cette personne vous a bloqué : vous ne pouvez pas lui écrire.",
   "error.dm_you_blocked": "Vous avez bloqué cette personne. Débloquez-la dans les paramètres pour continuer la conversation.",
   "error.dm_not_allowed": "Vous ne pouvez pas écrire à cette personne.",
+  "error.dm_needs_guardian": "Demandez à un adulte de jumeler directement votre foyer avec le leur.",
   "error.dm_group_not_allowed": "L'une de ces personnes ne peut pas être ajoutée à ce groupe. Retirez-la et réessayez.",
   "error.group_member.legacy_group": "Ce groupe ne peut pas inclure de personnes d'autres foyers. Créez un nouveau groupe pour les ajouter.",
   "error.group_member.not_paired": "{name} pourra rejoindre le groupe une fois son foyer jumelé au vôtre.",

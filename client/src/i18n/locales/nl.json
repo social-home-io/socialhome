@@ -3612,6 +3612,7 @@
   "error.dm_blocked": "Deze persoon heeft je geblokkeerd, dus je kunt diegene geen bericht sturen.",
   "error.dm_you_blocked": "Je hebt deze persoon geblokkeerd. Deblokkeer diegene in Instellingen om verder te praten.",
   "error.dm_not_allowed": "Je kunt deze persoon geen bericht sturen.",
+  "error.dm_needs_guardian": "Vraag een volwassene om je huishouden rechtstreeks met dat van hen te koppelen.",
   "error.dm_group_not_allowed": "Een van deze mensen kan niet aan deze groep worden toegevoegd. Haal diegene weg en probeer het opnieuw.",
   "error.group_member.legacy_group": "Deze groep kan geen mensen uit andere huishoudens bevatten. Begin een nieuwe groep om ze toe te voegen.",
   "error.group_member.not_paired": "{name} kan meedoen zodra het huishouden met dat van jou gekoppeld is.",

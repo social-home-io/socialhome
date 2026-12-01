@@ -128,7 +128,8 @@ Coded refusals (`socialhome/domain/errors.py` `CodedError` subclasses):
 | `DM_BLOCKED` | 403 | — | The recipient blocked you (a guardian block reads the same) |
 | `DM_YOU_BLOCKED` | 403 | — | You blocked the recipient |
 | `DM_NOT_ALLOWED` | 403 | — | A protected account messaging someone its guardian blocked |
-| `DM_GROUP_NOT_ALLOWED` | 403 | — | A group that a guardian block rules out |
+| `DM_GROUP_NOT_ALLOWED` | 403 | — | A group that a guardian block rules out, or one that would seat a protected account beside a household the DM rule (§CP.F3) keeps it from |
+| `DM_NEEDS_GUARDIAN` | 403 | — | A protected account starting a DM or a group with, adding to a group, or messaging into a conversation with, someone of a household the DM rule (§CP.F3) doesn't let it message (one the §11 trust relay introduced). Household and space chats are exempt |
 | `GROUP_MEMBER_UNSUPPORTED` | 422 | `reason` (`legacy_group` / `not_paired` / `too_old`), `name` | Adding a remote person to a group |
 | `RSVP_PAST` | 422 | — | `POST /api/calendars/events/{id}/rsvp` for an occurrence that has ended |
 | `INVITE_ANSWER_REFUSED` | 403 | — | Answering a personal-calendar invite that isn't yours to answer (not your own copy, you're not invited, it asks for no answers, or a guardian block separates you from the organiser) |
@@ -1345,7 +1346,9 @@ answer), and lifted the moment protection is disabled:
 **The DM rule (§CP.F3)** is the one rule for whether the account may send
 to another household: only one its own household paired with directly —
 a household the §11 trust relay introduced (the pair row's `relay_via`)
-does not count until the two households pair by QR. DMs, game invites,
+does not count until the two households pair by QR. DMs and groups
+(`DM_NEEDS_GUARDIAN`: starting one, adding to one, or sending into one
+where another household is refused), game invites,
 personal-calendar invites (`INVITE_NEEDS_GUARDIAN`) and answers to them
 (`INVITE_ANSWER_NEEDS_GUARDIAN`) all ask it; a personal-calendar invite
 from a household it may not message, or from someone a guardian blocked,
