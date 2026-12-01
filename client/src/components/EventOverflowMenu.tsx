@@ -1,8 +1,8 @@
 /**
  * Tiny "..." overflow menu for calendar event affordances.
  *
- * Used by :class:`EventPostCard` and the calendar event-detail row to
- * tuck low-frequency actions (currently just "Add to my calendar"
+ * Used by :class:`EventPostCard` (space events — the export route serves
+ * no other) to tuck low-frequency actions (currently just "Add to my calendar"
  * via the .ics export) behind a kebab so they don't crowd the
  * primary RSVP / Edit / Delete affordances.
  *
@@ -28,8 +28,7 @@ export interface EventOverflowMenuProps {
   /** When ``false`` the built-in "Add to my calendar" item is
    *  suppressed — the parent surfaces the .ics affordance somewhere
    *  more discoverable (a sibling button on the RSVP row, for
-   *  example). Defaults to ``true`` so existing call sites
-   *  (CalendarPage detail row) keep their behaviour. */
+   *  example). Defaults to ``true``. */
   showIcsItem?: boolean
 }
 
