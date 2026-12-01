@@ -1954,3 +1954,23 @@ async def test_a_refused_buffered_answer_waits_a_day_at_most(env):
         "SELECT user_id FROM pending_federated_rsvps WHERE event_id='age-ev'", ()
     )
     assert [r["user_id"] for r in rows] == ["uid-bob"]
+
+
+async def test_the_buffer_takes_no_date_longer_than_any_instant(env):
+    """Whatever path buffers it (an event not here yet, a date not in the
+    series yet), an ``occurrence_at`` longer than any ISO instant is no
+    date and is not buffered."""
+    for occ in ("x" * 100_000, "2099-07-01T18:00:00+00:00"):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="len-ev",
+            user_id="uid-bob",
+            occurrence_at=occ,
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            space_id="len-s",
+        )
+    rows = await env.db.fetchall(
+        "SELECT occurrence_at FROM pending_federated_rsvps WHERE event_id='len-ev'",
+        (),
+    )
+    assert [r["occurrence_at"] for r in rows] == ["2099-07-01T18:00:00+00:00"]

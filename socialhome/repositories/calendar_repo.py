@@ -131,6 +131,10 @@ def _parse(value: str | None) -> datetime | None:
 #: cannot grow one event's buffer (or its flush's work) without bound.
 _MAX_BUFFERED_PER_PERSON = 16
 
+#: The longest ``occurrence_at`` buffered: an ISO-8601 instant fits well
+#: inside (``2026-06-24T18:00:00.000000+00:00`` is 32).
+_MAX_OCCURRENCE_CHARS = 64
+
 #: How long a buffered answer the event still refuses waits for the rule
 #: edit that would add its date; an overtaken edit arrives within minutes.
 _REFUSED_KEPT_FOR = timedelta(days=1)
@@ -1238,7 +1242,11 @@ class SqliteSpaceCalendarRepo:
         Idempotent: last-write-wins on (event_id, user_id, occurrence_at).
         Status ``"removed"`` represents a DELETE that arrived before its
         event — so when the event lands and we flush, the deletion is
-        honoured (rather than the buffer resurrecting a stale RSVP).
+        honoured (rather than the buffer resurrecting a stale RSVP). Also
+        holds an answer a held series refuses until the rule edit adding
+        its date arrives. Bounded: no ``occurrence_at`` over 64
+        characters, at most ``_MAX_BUFFERED_PER_PERSON`` keys per person
+        and event.
 
         ``space_id`` is the space the §24.11 pipeline gated the sender
         on and is stored with the row, so the buffer cannot launder a
@@ -1251,8 +1259,11 @@ class SqliteSpaceCalendarRepo:
         sending household (§24.11 authorship), so the only household that
         can occupy ``(event, user, occurrence)`` is that user's own.
         """
-        # At most ``_MAX_BUFFERED_PER_PERSON`` buffered answers per person
-        # and event: a new key beyond it is dropped, a held key is updated.
+        # No date is spelt in more than 64 characters; and at most
+        # ``_MAX_BUFFERED_PER_PERSON`` buffered answers per person and
+        # event: a new key beyond it is dropped, a held key is updated.
+        if len(occurrence_at) > _MAX_OCCURRENCE_CHARS:
+            return
         await self._db.enqueue(
             """
             INSERT INTO pending_federated_rsvps(

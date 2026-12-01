@@ -1950,16 +1950,14 @@ class SpaceContentInboundHandlers:
             # adds it may still be on its way, so it waits in the buffer
             # (bounded per person) and is checked again on the next flush —
             # every live or synced update of the event flushes — for a day.
-            # No date is spelt in more than 64 characters.
-            if len(occurrence_at) <= 64:
-                await self._calendar_repo.buffer_pending_rsvp(
-                    event_id=event_id,
-                    user_id=user_id,
-                    occurrence_at=occurrence_at,
-                    status=status,
-                    updated_at=updated_at,
-                    space_id=space_id,
-                )
+            await self._calendar_repo.buffer_pending_rsvp(
+                event_id=event_id,
+                user_id=user_id,
+                occurrence_at=occurrence_at,
+                status=status,
+                updated_at=updated_at,
+                space_id=space_id,
+            )
             return
         if result[1].rrule:
             # Stored: whatever waited under this key is older.
@@ -1971,10 +1969,12 @@ class SpaceContentInboundHandlers:
             )
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
-        """Apply a peer's RSVP removal. Like _on_rsvp_updated, buffers
-        with status='removed' if the event hasn't propagated yet — so a
-        later flush honours the deletion rather than resurrecting the
-        RSVP."""
+        """Apply a peer's RSVP removal. For an event not held here yet it
+        buffers ``removed`` — so the flush when the event lands honours the
+        deletion rather than resurrecting the RSVP. For a held event it
+        removes the answer and clears whatever waited under that key; it
+        buffers nothing (a withdrawal that found nothing has nothing to
+        undo later)."""
         space_id = resolve_space_id(event)
         if not space_id:
             return
