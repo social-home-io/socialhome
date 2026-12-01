@@ -194,12 +194,11 @@ _DEFERRED_RETRANSMIT_DELAY_S: float = 5.0
 #: returns — so two households relaying toward each other each held a POST
 #: open on the other's handler: every inbox involved stalled until the
 #: senders' 10 s timeouts. The forward now runs as its own task, in order
-#: per next hop, under a budget per next hop (this many, and
-#: :data:`_MAX_QUEUED_FORWARD_BYTES_PER_HOP`) and one over all of them
-#: (:data:`_MAX_QUEUED_FORWARD_BYTES`). Past a budget the handler waits until
-#: its own forward is done — back-pressure on the incoming leg, behind that
-#: hop's queue — so a dead hop slows only the legs bound for it (and, past
-#: the overall byte budget, everyone: the memory bound wins).
+#: per next hop, held in memory up to this many per next hop,
+#: :data:`_MAX_QUEUED_FORWARD_BYTES_PER_HOP` per next hop and
+#: :data:`_MAX_QUEUED_FORWARD_BYTES` over all. A leg past a budget goes to the
+#: relay's durable outbox instead (sent with its back-off, never dropped), so
+#: the handler never waits and a dead hop holds no more than its share.
 _MAX_QUEUED_FORWARDS_PER_HOP: int = 64
 
 #: Bytes of forwards queued toward one next hop at once (see above). A leg
@@ -213,7 +212,7 @@ _MAX_QUEUED_FORWARD_BYTES: int = 16 * 1024 * 1024
 
 #: How long :meth:`SpaceRoutedHandler.stop` lets the forwards still waiting
 #: finish (each send is bounded by the transport's own timeout) before it
-#: cancels the rest.
+#: hands the rest to the outbox — each was answered to its sender already.
 _FORWARD_STOP_GRACE_S: float = 2.0
 
 #: Hard ceiling on the number of hops in a SPACE_ROUTED ``path``. Route
@@ -425,6 +424,20 @@ def _inner_head(payload: dict) -> dict[str, str | int | float | bool]:
     }
 
 
+@dataclass(slots=True, frozen=True)
+class _RelayLeg:
+    """One leg a relay passes on (F5). Process-local, never persisted as
+    such (past its budget it goes to the outbox as a sealed envelope)."""
+
+    next_hop: str
+    event_type: FederationEventType
+    payload: dict
+    space_id: str | None
+    label: str
+    report_undelivered: bool
+    size: int
+
+
 class SpaceRoutedHandler:
     """Wraps + unwraps :data:`FederationEventType.SPACE_ROUTED`."""
 
@@ -531,13 +544,13 @@ class SpaceRoutedHandler:
         self._lost_inner_listeners: dict[FederationEventType, LostInnerListener] = {}
         #: F5 — the relay forwards still to go (:meth:`_relay_onward`), and
         #: per next hop the last one queued, which the next one waits for.
-        self._forwards: set[asyncio.Task[None]] = set()
+        self._forwards: dict[asyncio.Task[None], _RelayLeg] = {}
         self._forward_tail: dict[str, asyncio.Task[None]] = {}
-        #: Per next hop ``[forwards, bytes]`` queued; and the bytes over all
-        #: of them (a one-item list, mutable from the done callbacks).
-        self._forward_load: dict[str, list[int]] = {}
+        #: Per next hop ``(forwards, bytes)`` held; and the bytes over all of
+        #: them (a one-item list, mutable from the done callbacks).
+        self._forward_load: dict[str, tuple[int, int]] = {}
         self._forward_bytes: list[int] = [0]
-        #: Set by :meth:`stop`: a later leg waits for its forward inline.
+        #: Set by :meth:`stop`: a later leg goes to the outbox.
         self._forwards_stopped = asyncio.Event()
 
     # ── Attach ─────────────────────────────────────────────────────────
@@ -602,20 +615,24 @@ class SpaceRoutedHandler:
         )
 
     async def _stop_forwards(self) -> None:
-        """Let the relay forwards still waiting finish for a moment, then
-        cancel the rest (a household stopping mid-forward, as before). A
-        leg arriving after this waits for its own forward in the handler."""
+        """Let the relay forwards still waiting finish for a moment; any not
+        done by then goes to the outbox — its sender was answered already,
+        so it must not be lost. A leg arriving later goes there directly."""
         self._forwards_stopped.set()
-        pending = {t for t in self._forwards if not t.done()}
+        pending = [t for t in self._forwards if not t.done()]
         if pending:
             _done, late = await asyncio.wait(pending, timeout=_FORWARD_STOP_GRACE_S)
+            legs = [self._forwards[t] for t in late if t in self._forwards]
             for task in late:
                 task.cancel()
             if late:
                 await asyncio.gather(*late, return_exceptions=True)
-                log.warning(
-                    "SPACE_ROUTED: %d relay forward(s) cancelled on stop",
-                    len(late),
+            for leg in legs:
+                await self._queue_leg(leg)
+            if legs:
+                log.info(
+                    "SPACE_ROUTED: %d relay forward(s) handed to the outbox on stop",
+                    len(legs),
                 )
         self._forwards.clear()
         self._forward_tail.clear()
@@ -634,97 +651,100 @@ class SpaceRoutedHandler:
         label: str,
         report_undelivered: bool,
     ) -> None:
-        """Pass a leg on to *next_hop* off the request path, in order per
-        next hop (:data:`_MAX_QUEUED_FORWARDS_PER_HOP`): the handler of the
-        leg that brought it returns at once, so its sender's POST is
-        answered without waiting on the next household's handler."""
-        if self._forwards_stopped.is_set():
-            # Stopping: nothing is left behind untracked.
-            await self._send_onward(
-                None,
-                next_hop=next_hop,
-                event_type=event_type,
-                payload=payload,
-                space_id=space_id,
-                label=label,
-                report_undelivered=report_undelivered,
-            )
-            return
-        size = len(orjson.dumps(payload))
-        load = self._forward_load.setdefault(next_hop, [0, 0])
-        load[0] += 1
-        load[1] += size
-        self._forward_bytes[0] += size
-        over_budget = (
-            load[0] > _MAX_QUEUED_FORWARDS_PER_HOP
-            or load[1] > _MAX_QUEUED_FORWARD_BYTES_PER_HOP
-            or self._forward_bytes[0] > _MAX_QUEUED_FORWARD_BYTES
+        """Pass a leg on to *next_hop* off the request path: the handler of
+        the leg that brought it returns at once, so its sender's POST is
+        answered without waiting on the next household's handler. In order
+        per next hop while it fits the in-memory budget; past it (or once
+        stopping) the leg goes to the durable outbox."""
+        leg = _RelayLeg(
+            next_hop=next_hop,
+            event_type=event_type,
+            payload=payload,
+            space_id=space_id,
+            label=label,
+            report_undelivered=report_undelivered,
+            size=len(orjson.dumps(payload)),
         )
+        load = self._forward_load.get(next_hop, (0, 0))
+        if (
+            self._forwards_stopped.is_set()
+            or load[0] + 1 > _MAX_QUEUED_FORWARDS_PER_HOP
+            or load[1] + leg.size > _MAX_QUEUED_FORWARD_BYTES_PER_HOP
+            or self._forward_bytes[0] + leg.size > _MAX_QUEUED_FORWARD_BYTES
+        ):
+            await self._queue_leg(leg)
+            return
         previous = self._forward_tail.get(next_hop)
         task = asyncio.create_task(
-            self._send_onward(
-                previous,
-                next_hop=next_hop,
-                event_type=event_type,
-                payload=payload,
-                space_id=space_id,
-                label=label,
-                report_undelivered=report_undelivered,
-            ),
-            name=f"fed-routed-forward[{next_hop}]",
+            self._send_onward(previous, leg), name="fed-routed-forward"
         )
-        self._forwards.add(task)
+        self._forwards[task] = leg
+        self._forward_load[next_hop] = (load[0] + 1, load[1] + leg.size)
+        self._forward_bytes[0] += leg.size
         self._forward_tail[next_hop] = task
-        task.add_done_callback(functools.partial(self._forward_done, next_hop, size))
-        if over_budget:
-            # Over a budget: this leg waits until its forward is done. Never
-            # the forward's own cancellation (stop()) into this handler.
-            await asyncio.wait({task})
+        task.add_done_callback(self._forward_done)
 
-    def _forward_done(self, next_hop: str, size: int, task: asyncio.Task[None]) -> None:
-        if task not in self._forwards:
+    def _forward_done(self, task: asyncio.Task[None]) -> None:
+        leg = self._forwards.pop(task, None)
+        if leg is None:
             return  # stop() has reset the books already
-        self._forwards.discard(task)
-        self._forward_bytes[0] -= size
-        load = self._forward_load.get(next_hop)
-        if load is not None:
-            load[0] -= 1
-            load[1] -= size
-            if load[0] <= 0:
-                del self._forward_load[next_hop]
-        if self._forward_tail.get(next_hop) is task:
-            del self._forward_tail[next_hop]
+        self._forward_bytes[0] -= leg.size
+        count, size = self._forward_load.get(leg.next_hop, (0, 0))
+        if count <= 1:
+            self._forward_load.pop(leg.next_hop, None)
+        else:
+            self._forward_load[leg.next_hop] = (count - 1, size - leg.size)
+        if self._forward_tail.get(leg.next_hop) is task:
+            del self._forward_tail[leg.next_hop]
 
     async def _send_onward(
-        self,
-        previous: asyncio.Task[None] | None,
-        *,
-        next_hop: str,
-        event_type: FederationEventType,
-        payload: dict,
-        space_id: str | None,
-        label: str,
-        report_undelivered: bool,
+        self, previous: asyncio.Task[None] | None, leg: _RelayLeg
     ) -> None:
         if previous is not None:
             # Its outcome is its own; we only keep the order.
             await asyncio.wait({previous})
         try:
             result = await self._federation.send_event(
-                to_instance_id=next_hop,
-                event_type=event_type,
-                payload=payload,
-                space_id=space_id,
+                to_instance_id=leg.next_hop,
+                event_type=leg.event_type,
+                payload=leg.payload,
+                space_id=leg.space_id,
             )
         except Exception:
-            log.warning("%s: forward to %s failed", label, next_hop, exc_info=True)
+            log.warning(
+                "%s: forward to %s failed", leg.label, leg.next_hop, exc_info=True
+            )
             return
-        if report_undelivered and not result.ok:
+        if leg.report_undelivered and not result.ok:
             log.warning(
                 "%s: forward to %s not delivered (%s)",
-                label,
-                next_hop,
+                leg.label,
+                leg.next_hop,
                 result.error or "delivery failed",
+            )
+
+    async def _queue_leg(self, leg: _RelayLeg) -> None:
+        """Hand *leg* to the outbox, which sends it with its back-off."""
+        try:
+            queued = await self._federation.queue_event(
+                to_instance_id=leg.next_hop,
+                event_type=leg.event_type,
+                payload=leg.payload,
+                space_id=leg.space_id,
+            )
+        except Exception:
+            log.warning(
+                "%s: queueing the forward to %s failed",
+                leg.label,
+                leg.next_hop,
+                exc_info=True,
+            )
+            return
+        if queued is None:
+            log.warning(
+                "%s: forward to %s not queued (no such household)",
+                leg.label,
+                leg.next_hop,
             )
 
     def attach_to(self, federation_service: FederationService) -> None:

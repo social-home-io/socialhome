@@ -8794,3 +8794,44 @@ async def test_a_lan_address_is_never_announced_with_a_reply_key(monkeypatch):
     p.svc_b.attach_web_base(_lan)
     fields = await p.svc_b.direct_request_fields(p.a_id)
     assert "reply_key" in fields and "web_address" not in fields
+
+
+@pytest.mark.asyncio
+async def test_queue_event_carries_the_routing_space_id():
+    """F5: a relay leg handed to the outbox keeps its routing ``space_id``
+    (a v_89 host hop checks the route against it)."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _session_key = _make_remote_instance(km)
+    await fed_repo.save_instance(inst)
+    svc, _own_kp = _make_service(
+        federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
+    )
+    await svc.queue_event(
+        to_instance_id=inst.id,
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload={"route_id": "r"},
+        space_id="sp-1",
+    )
+    (row,) = outbox_repo.enqueued
+    assert json.loads(row["payload_json"])["space_id"] == "sp-1"
+
+
+def test_the_slow_inbox_warning_survives_a_routed_payload_that_is_no_dict(
+    monkeypatch, caplog
+):
+    """Fable m6: the WARNING runs in a ``finally`` — it must never raise."""
+    monkeypatch.setattr(federation_service_mod, "INBOX_SLOW_WARN_S", 0.0)
+    ctx = federation_service_mod.InboundContext()
+    ctx.event = FederationEvent(
+        msg_id="m",
+        event_type=FederationEventType.SPACE_ROUTED,
+        from_instance="peer",
+        to_instance="me",
+        timestamp="2026-05-22T00:00:00Z",
+        payload=["not", "a", "dict"],  # type: ignore[arg-type]
+    )
+    with caplog.at_level(logging.WARNING):
+        federation_service_mod._warn_if_slow_inbox(ctx, time.monotonic(), None)
+    assert any("space_routed" in r.getMessage() for r in caplog.records)

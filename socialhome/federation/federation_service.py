@@ -489,7 +489,11 @@ def _warn_if_slow_inbox(
     event_type = _known_event_type(
         event.event_type if event is not None else ctx.envelope.get("event_type")
     )
-    if event is not None and event.event_type is FederationEventType.SPACE_ROUTED:
+    if (
+        event is not None
+        and event.event_type is FederationEventType.SPACE_ROUTED
+        and isinstance(event.payload, dict)
+    ):
         event_type += "/" + _known_event_type(event.payload.get("inner_event_type"))
     sender = getattr(ctx.instance, "from_instance", None) or "?"
     if validated is None:
@@ -3559,8 +3563,10 @@ class FederationService:
         event_type: FederationEventType,
         payload: dict,
         expires_at: str | None = None,
+        space_id: str | None = None,
     ) -> str | None:
-        """Seal an event for *to_instance_id* and hand it to the outbox only.
+        """Seal an event for *to_instance_id* and hand it to the outbox only
+        (``space_id``: the envelope's routing field, e.g. a relayed leg).
 
         No delivery attempt is made here — the outbox processor sends it on
         its next tick and retries with backoff. Unlike :meth:`send_event`
@@ -3583,7 +3589,7 @@ class FederationService:
             instance,
             event_type=event_type,
             payload=payload,
-            space_id=None,
+            space_id=space_id,
         )
         if envelope_dict is None:
             return None
