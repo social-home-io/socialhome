@@ -1377,6 +1377,85 @@ async def test_inbound_inbox_validation():
     assert result == {"status": "ok"}
 
 
+async def _slow_inbox_setup(monkeypatch, *, handler_s: float, threshold_s: float):
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    peer_kp = generate_identity_keypair()
+    session_key = os.urandom(32)
+    inst, _ = _make_remote_instance(km, peer_kp=peer_kp, session_key=session_key)
+    await fed_repo.save_instance(inst)
+    svc, _ = _make_service(federation_repo=fed_repo, key_manager=km)
+    monkeypatch.setattr(federation_service_mod, "INBOX_SLOW_WARN_S", threshold_s)
+
+    async def _handler(_event) -> None:
+        await asyncio.sleep(handler_s)
+
+    svc._event_registry.register(FederationEventType.USER_UPDATED, _handler)
+    raw_body = _make_valid_envelope(
+        svc=svc,
+        peer_kp=peer_kp,
+        session_key=session_key,
+        km=km,
+        peer_inst=inst,
+        payload={"display_name": "secret-content-xyz"},
+    )
+    return svc, inst, raw_body
+
+
+@pytest.mark.asyncio
+async def test_a_slow_inbox_request_is_a_warning_naming_its_type_and_time(
+    monkeypatch, caplog
+):
+    """F5: an inbox request that outlasts the threshold is logged at WARNING
+    with its event type, sender and how long validation and the handlers
+    took — never its content or the inbox id."""
+    svc, inst, raw_body = await _slow_inbox_setup(
+        monkeypatch, handler_s=0.05, threshold_s=0.01
+    )
+    with caplog.at_level(logging.WARNING):
+        await svc.handle_inbound_envelope(
+            inbox_id=inst.local_inbox_id, raw_body=raw_body
+        )
+    slow = [r for r in caplog.records if "slow inbox" in r.getMessage()]
+    assert len(slow) == 1
+    assert slow[0].levelno == logging.WARNING
+    text = slow[0].getMessage()
+    assert "user_updated" in text
+    assert inst.id in text
+    assert "handlers" in text
+    assert "secret-content-xyz" not in text
+    assert inst.local_inbox_id not in text
+
+
+@pytest.mark.asyncio
+async def test_a_fast_inbox_request_logs_nothing(monkeypatch, caplog):
+    svc, inst, raw_body = await _slow_inbox_setup(
+        monkeypatch, handler_s=0.0, threshold_s=5.0
+    )
+    with caplog.at_level(logging.WARNING):
+        await svc.handle_inbound_envelope(
+            inbox_id=inst.local_inbox_id, raw_body=raw_body
+        )
+    assert not [r for r in caplog.records if "slow inbox" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_refused_inbox_request_is_logged_too(monkeypatch, caplog):
+    """A request refused after a slow wait still names what was slow."""
+    svc, inst, raw_body = await _slow_inbox_setup(
+        monkeypatch, handler_s=0.0, threshold_s=0.0
+    )
+    await svc.handle_inbound_envelope(inbox_id=inst.local_inbox_id, raw_body=raw_body)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(ValueError):
+        await svc.handle_inbound_envelope(
+            inbox_id=inst.local_inbox_id, raw_body=raw_body
+        )
+    slow = [r for r in caplog.records if "slow inbox" in r.getMessage()]
+    assert len(slow) == 1
+    assert "user_updated" in slow[0].getMessage()
+
+
 @pytest.mark.asyncio
 async def test_inbound_replay_rejected():
     """The same msg_id twice is rejected as a replay."""

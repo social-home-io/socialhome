@@ -309,6 +309,11 @@ DIRECT_LINK_POLL_S: float = 0.2
 RELAY_THROTTLE_RETRY_S: float = 3.0
 #: v_97 — direct links with seats kept at once (either side opened them).
 MAX_SEAT_LINKS: int = 8
+#: An HTTPS-inbox request whose validation + handlers take longer than this
+#: is logged at WARNING with its event type and the time each half took
+#: (F5). Half the sender's 10 s POST timeout: past it the sender is close to
+#: giving up and retrying an envelope we are still working on.
+INBOX_SLOW_WARN_S: float = 5.0
 
 #: A writer seat's role values (a household holding none only follows).
 _WRITER_ROLE_VALUES: frozenset[str] = frozenset(r.value for r in WRITER_ROLES)
@@ -456,6 +461,51 @@ _FILE_TRAFFIC: frozenset[FederationEventType] = frozenset(
         FederationEventType.SPACE_MEDIA_WANTED,
     }
 )
+
+
+def _known_event_type(value: object) -> str:
+    """*value* when it names a :class:`FederationEventType`, else ``"?"`` —
+    a string off an envelope that may never have verified goes into a log
+    line only when it is one of ours."""
+    if isinstance(value, FederationEventType):
+        return value.value
+    if isinstance(value, str) and value in FederationEventType._value2member_map_:
+        return value
+    return "?"
+
+
+def _warn_if_slow_inbox(
+    ctx: InboundContext, started: float, validated: float | None
+) -> None:
+    """F5: one WARNING for an HTTPS-inbox request slower than
+    :data:`INBOX_SLOW_WARN_S` — its event type (a routed envelope's inner
+    type too, the routing field a relay reads anyway), its sender and how
+    long validation and the handlers took. Never content, never the inbox
+    id."""
+    took = time.monotonic() - started
+    if took < INBOX_SLOW_WARN_S:
+        return
+    event = ctx.event
+    event_type = _known_event_type(
+        event.event_type if event is not None else ctx.envelope.get("event_type")
+    )
+    if event is not None and event.event_type is FederationEventType.SPACE_ROUTED:
+        event_type += "/" + _known_event_type(event.payload.get("inner_event_type"))
+    sender = getattr(ctx.instance, "from_instance", None) or "?"
+    if validated is None:
+        split = "refused or failed in validation"
+    else:
+        split = (
+            f"validation {validated - started:.1f} s, "
+            f"handlers {time.monotonic() - validated:.1f} s"
+        )
+    log.warning(
+        "federation inbox: slow inbox request %s from %s took %.1f s (%s)",
+        event_type,
+        sender,
+        took,
+        split,
+    )
 
 
 class _HostSeen(Protocol):
@@ -6151,13 +6201,19 @@ class FederationService:
 
         pipeline: InboundPipeline = self._inbound_pipeline  # type: ignore[assignment]
         ctx = InboundContext(raw_body=raw_body, inbox_id=inbox_id)
-        result = await pipeline.run(ctx)
+        started = time.monotonic()
+        validated: float | None = None
+        try:
+            result = await pipeline.run(ctx)
+            validated = time.monotonic()
 
-        # Early-response means a step (e.g. idempotency) short-circuited —
-        # always after the signature check and the decrypt (``drop``).
-        if ctx.early_response is None and ctx.event is not None:
-            # Dispatch the validated event.
-            await self._dispatch_event(ctx.event)
+            # Early-response means a step (e.g. idempotency) short-circuited
+            # — always after the signature check and the decrypt (``drop``).
+            if ctx.early_response is None and ctx.event is not None:
+                # Dispatch the validated event.
+                await self._dispatch_event(ctx.event)
+        finally:
+            _warn_if_slow_inbox(ctx, started, validated)
 
         if (
             # Only once the payload opened under the pair key (the decrypt
