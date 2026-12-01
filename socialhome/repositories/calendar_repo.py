@@ -20,6 +20,7 @@ from typing import Protocol, runtime_checkable
 from ..auth import sha256_token_hash
 from ..db import AsyncDatabase
 from ..domain.calendar import (
+    MAX_REMINDERS_PER_OCCURRENCE,
     OCCURRENCE_ID_SEPARATOR,
     Calendar,
     CalendarEvent,
@@ -855,7 +856,7 @@ class AbstractSpaceCalendarRepo(Protocol):
     async def gc_pending_rsvps(self, *, received_before: datetime) -> int: ...
 
     # ── Phase D: reminders ─────────────────────────────────────────────
-    async def upsert_reminder(self, reminder: EventReminder) -> None: ...
+    async def upsert_reminder(self, reminder: EventReminder) -> bool: ...
     async def remove_reminder(
         self,
         *,
@@ -1492,27 +1493,42 @@ class SqliteSpaceCalendarRepo:
 
     # ── Phase D: reminders ─────────────────────────────────────────────
 
-    async def upsert_reminder(self, reminder: EventReminder) -> None:
+    async def upsert_reminder(self, reminder: EventReminder) -> bool:
+        """Store or update one reminder; ``False`` when it is a new offset
+        and the person already holds :data:`MAX_REMINDERS_PER_OCCURRENCE`
+        on this occurrence (nothing written). A held offset is always
+        updated."""
         if reminder.minutes_before < 0:
             raise ValueError("minutes_before must be >= 0")
-        await self._db.enqueue(
+        minutes = int(reminder.minutes_before)
+        key = (reminder.event_id, reminder.user_id, reminder.occurrence_at)
+        n = await self._db.enqueue_rowcount(
             """
             INSERT INTO space_calendar_rsvp_reminders(
                 event_id, user_id, occurrence_at, minutes_before, fire_at, sent_at
-            ) VALUES(?,?,?,?,?,?)
+            )
+            SELECT ?, ?, ?, ?, ?, ?
+             WHERE (SELECT COUNT(*) FROM space_calendar_rsvp_reminders
+                     WHERE event_id=? AND user_id=? AND occurrence_at=?) < ?
+                OR EXISTS (SELECT 1 FROM space_calendar_rsvp_reminders
+                            WHERE event_id=? AND user_id=? AND occurrence_at=?
+                              AND minutes_before=?)
             ON CONFLICT(event_id, user_id, occurrence_at, minutes_before) DO UPDATE SET
                 fire_at=excluded.fire_at,
                 sent_at=excluded.sent_at
             """,
             (
-                reminder.event_id,
-                reminder.user_id,
-                reminder.occurrence_at,
-                int(reminder.minutes_before),
+                *key,
+                minutes,
                 reminder.fire_at,
                 reminder.sent_at,
+                *key,
+                MAX_REMINDERS_PER_OCCURRENCE,
+                *key,
+                minutes,
             ),
         )
+        return n > 0
 
     async def remove_reminder(
         self,

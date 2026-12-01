@@ -9,9 +9,11 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from socialhome.domain.calendar import (
+    MAX_REMINDERS_PER_OCCURRENCE,
     Calendar,
     CalendarEvent,
     CalendarRSVP,
+    EventReminder,
     RSVPStatus,
     series_answer_key,
 )
@@ -579,6 +581,31 @@ async def test_rsvp_buffer_removed_status_drops_live_row(env):
     )
     await env.space_cal_repo.flush_pending_rsvps("ev-rm", space_id=sid)
     assert await env.space_cal_repo.list_rsvps("ev-rm") == []
+
+
+async def test_upsert_reminder_caps_keys_per_person_and_occurrence(env):
+    """A new offset beyond the cap is refused (``False``); a held one is
+    updated; another person or occurrence has its own room."""
+
+    def rem(minutes: int, *, user: str = "uid-alice", occ: str = "o1") -> EventReminder:
+        return EventReminder(
+            event_id="ev-cap",
+            user_id=user,
+            occurrence_at=occ,
+            minutes_before=minutes,
+            fire_at="2030-01-01T00:00:00+00:00",
+        )
+
+    for m in range(MAX_REMINDERS_PER_OCCURRENCE):
+        assert await env.space_cal_repo.upsert_reminder(rem(m)) is True
+    assert await env.space_cal_repo.upsert_reminder(rem(500)) is False
+    assert await env.space_cal_repo.upsert_reminder(rem(2)) is True
+    assert await env.space_cal_repo.upsert_reminder(rem(500, user="uid-bob")) is True
+    assert await env.space_cal_repo.upsert_reminder(rem(500, occ="o2")) is True
+    held = await env.space_cal_repo.list_reminders(
+        event_id="ev-cap", user_id="uid-alice", occurrence_at="o1"
+    )
+    assert len(held) == MAX_REMINDERS_PER_OCCURRENCE
 
 
 async def test_rsvp_buffer_gc_drops_old_rows(env):

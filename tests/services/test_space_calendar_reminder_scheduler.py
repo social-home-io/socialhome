@@ -9,6 +9,10 @@ import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
+from socialhome.domain.calendar import (
+    MAX_REMINDER_MINUTES,
+    MAX_REMINDERS_PER_OCCURRENCE,
+)
 from socialhome.domain.events import EventReminderDue
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.repositories.calendar_repo import SqliteSpaceCalendarRepo
@@ -126,6 +130,58 @@ async def test_negative_minutes_rejected(env):
             user_id="uid-alice",
             minutes_before=-1,
         )
+
+
+async def test_minutes_before_is_at_most_a_year(env):
+    now = datetime(2030, 7, 1, tzinfo=UTC)
+    event = await env.svc.create_event(
+        space_id="sp-rem",
+        summary="Trip",
+        start=now.isoformat(),
+        end=now.isoformat(),
+        created_by="uid-alice",
+    )
+    for bad in (MAX_REMINDER_MINUTES + 1, 10**20):
+        with pytest.raises(ValueError, match="minutes_before"):
+            await env.svc.add_reminder(
+                event_id=event.id, user_id="uid-alice", minutes_before=bad
+            )
+    ok = await env.svc.add_reminder(
+        event_id=event.id, user_id="uid-alice", minutes_before=MAX_REMINDER_MINUTES
+    )
+    assert ok.minutes_before == MAX_REMINDER_MINUTES
+    # Removing an offset no reminder can have is a no-op.
+    await env.svc.remove_reminder(
+        event_id=event.id, user_id="uid-alice", minutes_before=10**20
+    )
+    assert (
+        len(await env.svc.list_reminders(event_id=event.id, user_id="uid-alice")) == 1
+    )
+
+
+async def test_reminders_per_occurrence_are_capped(env):
+    now = datetime(2030, 7, 2, tzinfo=UTC)
+    event = await env.svc.create_event(
+        space_id="sp-rem",
+        summary="Trip",
+        start=now.isoformat(),
+        end=now.isoformat(),
+        created_by="uid-alice",
+    )
+    for m in range(MAX_REMINDERS_PER_OCCURRENCE):
+        await env.svc.add_reminder(
+            event_id=event.id, user_id="uid-alice", minutes_before=m
+        )
+    with pytest.raises(ValueError, match="reminders"):
+        await env.svc.add_reminder(
+            event_id=event.id, user_id="uid-alice", minutes_before=999
+        )
+    # A held offset is still updated.
+    await env.svc.add_reminder(event_id=event.id, user_id="uid-alice", minutes_before=3)
+    rems = await env.svc.list_reminders(event_id=event.id, user_id="uid-alice")
+    assert sorted(r.minutes_before for r in rems) == list(
+        range(MAX_REMINDERS_PER_OCCURRENCE)
+    )
 
 
 async def test_scheduler_fires_due_reminder(env):

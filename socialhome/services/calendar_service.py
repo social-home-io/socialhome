@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 from ..domain.calendar import (
     ANSWER_FOR_INVITE_STATUS,
     INVITE_STATUS_FOR_ANSWER,
+    MAX_REMINDER_MINUTES,
+    MAX_REMINDERS_PER_OCCURRENCE,
     Calendar,
     CalendarEvent,
     CalendarEventCopy,
@@ -2491,9 +2493,16 @@ class SpaceCalendarService(
         ``minutes_before`` is the offset; ``fire_at`` is computed as
         ``occurrence - minutes_before``. The reminder lives in the
         scheduler's queue until either delivered or removed.
+
+        Bounded: ``0 <= minutes_before <=`` :data:`MAX_REMINDER_MINUTES`
+        (a year), and at most :data:`MAX_REMINDERS_PER_OCCURRENCE`
+        reminders per person and occurrence — a new offset beyond it is
+        refused (``ValueError``), a held one is updated.
         """
-        if minutes_before < 0:
-            raise ValueError("minutes_before must be >= 0")
+        if not 0 <= minutes_before <= MAX_REMINDER_MINUTES:
+            raise ValueError(
+                f"minutes_before must be between 0 and {MAX_REMINDER_MINUTES}"
+            )
         result = await self._repo.get_event(event_id)
         if result is None:
             raise NotFoundError(f"event {event_id!r} not found")
@@ -2507,7 +2516,10 @@ class SpaceCalendarService(
             minutes_before=int(minutes_before),
             fire_at=fire_at_dt.isoformat(),
         )
-        await self._repo.upsert_reminder(reminder)
+        if not await self._repo.upsert_reminder(reminder):
+            raise ValueError(
+                f"at most {MAX_REMINDERS_PER_OCCURRENCE} reminders per occurrence"
+            )
         return reminder
 
     async def remove_reminder(
@@ -2518,6 +2530,8 @@ class SpaceCalendarService(
         minutes_before: int,
         occurrence_at: datetime | str | None = None,
     ) -> None:
+        if not 0 <= minutes_before <= MAX_REMINDER_MINUTES:
+            return  # no reminder can have that offset
         result = await self._repo.get_event(event_id)
         if result is None:
             return

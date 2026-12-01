@@ -379,7 +379,8 @@ committed" signal.
 ## Reminders + cancellation/update push (Phase D)
 
 `space_calendar_rsvp_reminders` stores per-(event, user, occurrence,
-offset) reminders. `SpaceCalendarReminderScheduler` polls fire_at on a
+offset) reminders — at most a year before the occurrence and at most 10
+per person and occurrence. `SpaceCalendarReminderScheduler` polls fire_at on a
 30 s cadence and emits `EventReminderDue` events; the notification
 service translates each into a push + an in-app row.
 
