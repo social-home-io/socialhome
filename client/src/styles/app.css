@@ -20698,7 +20698,7 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   font-size: 0.9em;
 }
 
-/* ReminderPicker — chips + active state + custom input. */
+/* ReminderPicker — one row of toggle chips on an opened space event. */
 .sh-reminder-picker {
   border-top: 1px solid var(--sh-border);
   padding-top: var(--sh-space-md);
@@ -20713,36 +20713,6 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   font-size: 0.9em;
   color: var(--sh-text-muted);
 }
-.sh-reminder-list {
-  list-style: none;
-  margin: 0 0 var(--sh-space-sm);
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sh-space-xs);
-}
-.sh-reminder-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3em;
-  padding: 0.25em 0.6em;
-  background: var(--sh-primary-soft, rgba(33, 150, 243, 0.12));
-  color: var(--sh-primary-text);
-  border-radius: 999px;
-  font-size: 0.9em;
-}
-.sh-reminder-remove {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font-size: 1.1em;
-  line-height: 1;
-  padding: 0;
-}
-.sh-reminder-remove:hover {
-  color: var(--sh-danger);
-}
 .sh-reminder-presets {
   display: flex;
   flex-wrap: wrap;
@@ -20752,7 +20722,9 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   border: 1px solid var(--sh-border);
   background: transparent;
   border-radius: 999px;
+  min-height: 36px;
   padding: 0.3em 0.8em;
+  color: var(--sh-text);
   cursor: pointer;
   font-size: 0.9em;
   transition: background 0.12s ease, border-color 0.12s ease;
@@ -20766,21 +20738,6 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   color: var(--sh-primary-text);
   font-weight: 500;
 }
-.sh-reminder-chip--custom {
-  font-style: italic;
-}
-.sh-reminder-custom {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sh-space-xs);
-}
-.sh-reminder-custom-input {
-  width: 5rem;
-  padding: 0.3em 0.5em;
-  border: 1px solid var(--sh-border);
-  border-radius: var(--sh-radius-sm);
-}
-
 /* SubscribeFeed — private iCal link, rendered inside a Modal on the
  * space Calendar tab (so no card chrome of its own). */
 .sh-subscribe-feed {

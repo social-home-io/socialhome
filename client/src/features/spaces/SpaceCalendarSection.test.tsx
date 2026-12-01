@@ -7,10 +7,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const apiGet = vi.fn()
+const apiPost = vi.fn()
 vi.mock('@/api', () => ({
   api: {
     get: (...a: unknown[]) => apiGet(...a),
-    post: vi.fn().mockResolvedValue({}),
+    post: (...a: unknown[]) => apiPost(...a),
     delete: vi.fn().mockResolvedValue({}),
   },
 }))
@@ -49,6 +50,8 @@ async function mount(props: Partial<{ canWrite: boolean; adminOnly: boolean }> =
 beforeEach(() => {
   vi.resetModules()
   apiGet.mockReset()
+  apiPost.mockReset()
+  apiPost.mockResolvedValue({})
   apiGet.mockResolvedValue([{
     id: 'e1', calendar_id: 's1', summary: 'Swimming lesson', description: null,
     start: tomorrow(17), end: tomorrow(18), all_day: false, created_by: 'u2',
@@ -120,5 +123,50 @@ describe('SpaceCalendarSection', () => {
     await tl.waitFor(() => expect(r.getByRole('heading', { name: 'Nothing planned in the next 4 weeks' })).toBeTruthy())
     expect(r.getByRole('button', { name: 'Subscribe from your phone' })).toBeTruthy()
     expect(r.queryByText(/Nothing else/)).toBeNull()
+  })
+
+  it('an opened event offers personal reminders; a preset stores one for that event', async () => {
+    const { tl, r } = await mount({ canWrite: false })
+    tl.fireEvent.click(await tl.waitFor(() => r.getByText('Swimming lesson')))
+    const picker = await tl.waitFor(() => r.getByRole('region', { name: 'Event reminders' }))
+    await tl.waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/calendars/events/e1/reminders', {}))
+    tl.fireEvent.click(tl.within(picker).getByRole('button', { name: '1 hour before' }))
+    await tl.waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/calendars/events/e1/reminders',
+      { minutes_before: 60, occurrence_at: undefined },
+    ))
+  })
+
+  it('a series row sets the reminder on the stored event, for the occurrence shown', async () => {
+    const seriesStart = tomorrow(9)
+    const occStart = new Date(Date.parse(seriesStart) + 7 * 86_400_000).toISOString()
+    apiGet.mockImplementation(async (path: string) => {
+      if (path.endsWith('/reminders')) return { reminders: [] }
+      return [{
+        id: `e2@${occStart}`, calendar_id: 's1', summary: 'Choir', description: null,
+        start: occStart, end: new Date(Date.parse(occStart) + 3_600_000).toISOString(),
+        all_day: false, created_by: 'u2', rrule: 'FREQ=WEEKLY',
+      }]
+    })
+    const { tl, r } = await mount()
+    tl.fireEvent.click(await tl.waitFor(() => r.getByText('Choir')))
+    const picker = await tl.waitFor(() => r.getByRole('region', { name: 'Event reminders' }))
+    tl.fireEvent.click(tl.within(picker).getByRole('button', { name: '1 day before' }))
+    await tl.waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/calendars/events/e2/reminders',
+      { minutes_before: 1440, occurrence_at: occStart },
+    ))
+  })
+
+  it('an event that has started offers no reminders', async () => {
+    const start = new Date(Date.now() - 600_000).toISOString()
+    apiGet.mockResolvedValue([{
+      id: 'e3', calendar_id: 's1', summary: 'Running now', description: null,
+      start, end: new Date(Date.now() + 3_600_000).toISOString(), all_day: false, created_by: 'u2',
+    }])
+    const { tl, r } = await mount()
+    tl.fireEvent.click(await tl.waitFor(() => r.getByText('Running now')))
+    await tl.waitFor(() => expect(r.getByText(/^Starts/)).toBeTruthy())
+    expect(r.queryByRole('region', { name: 'Event reminders' })).toBeNull()
   })
 })
