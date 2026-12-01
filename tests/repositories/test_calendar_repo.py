@@ -2285,3 +2285,69 @@ async def test_the_flush_stamp_guard_edges(env):
         event_id="key-h", user_id="uid-bob", occurrence_at=raw, space_id="key-s"
     )
     assert await _buffered(env, "key-h") == []
+
+
+async def test_a_buffered_stamp_is_stored_as_one_utc_instant(env):
+    """The buffer keeps a stamp as a UTC instant, never the sender's
+    spelling: no unbounded string (a 200 KB stamp was buffered as sent),
+    and one sort order for the flush. A stamp naming no instant is kept
+    as none (``''``)."""
+    for event_id, stamp in (
+        ("stamp-a", "2026-11-20T14:00:00+02:00"),
+        ("stamp-b", "2026-11-20 12:00:00"),
+        ("stamp-c", "2026-11-20T12:00:00+00:00" + "x" * 200_000),
+        ("stamp-d", ""),
+    ):
+        await _buffer(
+            env, "2099-07-01T18:00:00+00:00", "going", stamp, event_id=event_id
+        )
+    rows = await env.db.fetchall(
+        "SELECT event_id, updated_at FROM pending_federated_rsvps"
+        " WHERE event_id LIKE 'stamp-%' ORDER BY event_id",
+        (),
+    )
+    assert [(r["event_id"], r["updated_at"]) for r in rows] == [
+        ("stamp-a", "2026-11-20T12:00:00+00:00"),
+        ("stamp-b", "2026-11-20T12:00:00+00:00"),
+        ("stamp-c", ""),
+        ("stamp-d", ""),
+    ]
+
+
+async def test_an_older_answer_never_outlives_a_newer_withdrawal_spelt_otherwise(env):
+    """A one-off event moved: ``going`` (12:00Z, spelt ``14:00+02:00``)
+    waited under the old start, ``removed`` (13:00Z) under the new one.
+    Both are the event's one answer; the flush applies them oldest instant
+    first, so the withdrawal wins — sorting the raw strings applied
+    ``going`` last and resurrected it."""
+    await _seed_space(env, "key-s")
+    old_start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    new_start = old_start + timedelta(days=1)
+    await _buffer(
+        env,
+        old_start.isoformat(),
+        RSVPStatus.GOING,
+        "2026-11-20T14:00:00+02:00",
+        event_id="key-m",
+    )
+    await _buffer(
+        env,
+        new_start.isoformat(),
+        "removed",
+        "2026-11-20T13:00:00+00:00",
+        event_id="key-m",
+    )
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="key-m",
+            calendar_id="key-s",
+            summary="moved once",
+            start=new_start,
+            end=new_start + timedelta(hours=1),
+            created_by="uid-alice",
+        ),
+        space_id="key-s",
+    )
+    await env.space_cal_repo.flush_pending_rsvps("key-m", space_id="key-s")
+    assert await env.space_cal_repo.list_rsvps("key-m") == []
+    assert await _buffered(env, "key-m") == []

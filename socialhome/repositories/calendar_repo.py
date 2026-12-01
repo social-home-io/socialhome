@@ -141,6 +141,9 @@ _MAX_OCCURRENCE_CHARS = 64
 #: edit that would add its date; an overtaken edit arrives within minutes.
 _REFUSED_KEPT_FOR = timedelta(days=1)
 
+#: Sorts an unstamped (or unparsable) buffered answer before every stamped one.
+_NO_STAMP = datetime.min.replace(tzinfo=UTC)
+
 #: SQLite's default ``SQLITE_MAX_VARIABLE_NUMBER`` is 999 host
 #: parameters per statement; 500 leaves headroom for any extra bound
 #: values a caller adds around the ``IN`` list.
@@ -1294,7 +1297,8 @@ class SqliteSpaceCalendarRepo:
         holds an answer a held series refuses until the rule edit adding
         its date arrives. Bounded: no ``occurrence_at`` over 64
         characters, at most ``_MAX_BUFFERED_PER_PERSON`` keys per person
-        and event.
+        and event, and ``updated_at`` stored as one UTC instant
+        (:func:`stored_stamp`; ``''`` when it names none).
 
         ``space_id`` is the space the §24.11 pipeline gated the sender
         on and is stored with the row, so the buffer cannot launder a
@@ -1313,6 +1317,10 @@ class SqliteSpaceCalendarRepo:
         if len(occurrence_at) > _MAX_OCCURRENCE_CHARS:
             return
         occurrence_at = _buffer_key(occurrence_at)
+        # The stamp is kept as one UTC instant (``''`` when it names none):
+        # bounded in size, and one order for the flush however it was spelt.
+        stamp = stored_stamp(updated_at)
+        updated_at = stamp.astimezone(UTC).isoformat() if stamp is not None else ""
         await self._db.enqueue(
             """
             INSERT INTO pending_federated_rsvps(
@@ -1389,12 +1397,22 @@ class SqliteSpaceCalendarRepo:
         into a space the sender was never gated on. Rows written before
         the ``space_id`` column existed carry NULL and likewise age out.
         """
-        rows = await self._db.fetchall(
-            # Oldest first: two buffered answers of one person resolve to the
-            # same occurrence of a one-off event, and the newer must win.
+        fetched = await self._db.fetchall(
             "SELECT * FROM pending_federated_rsvps WHERE event_id=? AND space_id=?"
-            " ORDER BY updated_at, received_at",
+            " ORDER BY received_at",
             (event_id, space_id),
+        )
+        # Oldest instant first (unstamped first, then by arrival): two
+        # buffered answers of one person can resolve to the same occurrence
+        # of a one-off event, and the newer must win. Compared as instants,
+        # never as strings — a row buffered before stamps were stored as UTC
+        # may carry any offset spelling.
+        rows = sorted(
+            fetched,
+            key=lambda r: (
+                stored_stamp(r["updated_at"]) or _NO_STAMP,
+                str(r["received_at"]),
+            ),
         )
         if not rows:
             return []
