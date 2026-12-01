@@ -465,6 +465,9 @@ class _FakeSpaceCalendarRepo:
         self.rsvps.pop((event_id, user_id, occurrence_at), None)
         return True
 
+    async def drop_pending_rsvp(self, *, event_id, user_id, occurrence_at, space_id):
+        self.buffer.pop((event_id, user_id, occurrence_at), None)
+
     async def buffer_pending_rsvp(
         self,
         *,
@@ -2024,7 +2027,7 @@ async def test_calendar_saved_missing_end_drops(repos, handlers):
 async def test_calendar_deleted(repos, handlers):
     repos["calendar"]._events["e-1"] = (
         "sp-1",
-        SimpleNamespace(created_by="u-author", summary="Picnic"),
+        SimpleNamespace(created_by="u-author", summary="Picnic", rrule=None),
     )
     await handlers._on_calendar_deleted(
         _event(
@@ -2047,7 +2050,7 @@ async def test_calendar_deleted_publishes_space_scoped_bus_event(bus, repos, han
     bus.subscribe(CalendarEventDeleted, _capture)
     repos["calendar"]._events["e-1"] = (
         "sp-1",
-        SimpleNamespace(created_by="u-author", summary="Picnic"),
+        SimpleNamespace(created_by="u-author", summary="Picnic", rrule=None),
     )
     await handlers._on_calendar_deleted(
         _event(
@@ -2141,7 +2144,7 @@ async def test_calendar_inbound_delete_carries_the_still_coming_cohort(
     bus.subscribe(CalendarEventDeleted, _capture)
     repos["calendar"]._events["e-1"] = (
         "sp-1",
-        SimpleNamespace(created_by="u-author", summary="Picnic"),
+        SimpleNamespace(created_by="u-author", summary="Picnic", rrule=None),
     )
     for uid, status in (
         ("u-going", "going"),
@@ -6234,7 +6237,10 @@ def _writes(repos) -> tuple:
 
 def _prime(repos, seed):
     _seed(repos, seed)
-    repos["calendar"]._events["e-1"] = ("sp-1", SimpleNamespace(created_by="u-author"))
+    repos["calendar"]._events["e-1"] = (
+        "sp-1",
+        SimpleNamespace(created_by="u-author", rrule=None),
+    )
     repos["poll"].valid_options.add(("p-1", "o-1"))
     repos["poll"].no_poll.add("p-new")
 

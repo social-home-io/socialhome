@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from socialhome.crypto import generate_identity_keypair
+from socialhome.domain.events import CalendarEventUpdated, SpaceRsvpChanged
 from socialhome.federation.encoder import FederationEncoder
 from socialhome.federation.sync.space.receive_calendar import (
     _calendar_from_record,
     _older,
 )
 from socialhome.federation.sync.space.receiver import SpaceSyncReceiver
+from socialhome.services.space_rsvp_mirror_bridge import SpaceRsvpMirrorBridge
 from tests.federation.sync.space.receiver_fakes import (
     _CalendarRepoStub,
     _FakeCrypto,
@@ -27,6 +30,16 @@ from tests.federation.sync.space.receiver_fakes import (
     _StickyRepoStub,
     _TaskRepoStub,
 )
+from tests.federation.sync.space.test_sync_coverage import (
+    BOB,
+    SPACE,
+    T0,
+    _event,
+    _stream,
+    homes,
+)
+
+__all__ = ["homes"]
 
 
 async def test_calendar(setup):
@@ -301,3 +314,116 @@ def test_older_orders_answers_by_their_stamp():
     assert _older(None, late)  # an unstamped answer loses to a stamped one
     assert not _older(late, None)
     assert not _older(None, None)
+
+
+# ── A move learned only by sync reaches what a live update reaches ───────
+
+
+async def _member_going_with_a_mirror(member) -> list:
+    """BOB (the member household's person) is going, so his personal
+    calendar holds a copy of the event; ``updates`` collects the
+    ``CalendarEventUpdated`` the member's bus publishes."""
+    await member.db.enqueue(
+        "INSERT INTO calendars(id, name, owner_username) VALUES('cal-bob','Bob',?)",
+        (BOB,),
+    )
+    bus = member.receiver._bus
+    SpaceRsvpMirrorBridge(
+        bus=bus,
+        calendar_repo=member.repos.calendar,
+        space_calendar_repo=member.repos.space_cal,
+        user_repo=member.repos.user,
+    ).wire()
+    await bus.publish(
+        SpaceRsvpChanged(
+            event_id="ev-1",
+            space_id=SPACE,
+            user_id=BOB,
+            occurrence_at=(T0 + timedelta(days=3)).isoformat(),
+            status="going",
+        )
+    )
+    updates: list = []
+
+    async def _seen(evt: CalendarEventUpdated) -> None:
+        updates.append(evt)
+
+    bus.subscribe(CalendarEventUpdated, _seen)
+    return updates
+
+
+async def _bobs_copy(member):
+    copies = await member.repos.calendar.list_mirrors_of("ev-1")
+    assert len(copies) == 1
+    return copies[0]
+
+
+async def test_a_move_learned_by_sync_moves_the_personal_copies(homes):
+    """The live update was missed and the move arrives only by §25.6 sync:
+    Bob's personal-calendar copy of the event moves too, and the people
+    coming hear of it, as on the live path (one ``CalendarEventUpdated``
+    with the material changes)."""
+    host, member = homes
+    await _event(host)
+    await _stream(host, member)
+    updates = await _member_going_with_a_mirror(member)
+    assert (await _bobs_copy(member)).start == T0 + timedelta(days=3)
+
+    moved = T0 + timedelta(days=5)
+    held = (await host.repos.space_cal.get_event("ev-1"))[1]
+    await host.repos.space_cal.save_event(
+        replace(held, start=moved, end=moved + timedelta(hours=2)), space_id=SPACE
+    )
+    await _stream(host, member)
+
+    copy = await _bobs_copy(member)
+    assert (copy.start, copy.end) == (moved, moved + timedelta(hours=2))
+    assert [(u.event.id, u.material_changes) for u in updates] == [
+        ("ev-1", ("start", "end"))
+    ]
+
+
+async def test_a_sync_that_changes_nothing_publishes_nothing(homes):
+    """Every full stream carries every event: an event the stream leaves as
+    it was is no update — no notification, no feed or copy rewrite."""
+    host, member = homes
+    await _event(host)
+    await _stream(host, member)
+    updates = await _member_going_with_a_mirror(member)
+
+    await _stream(host, member)
+
+    assert updates == []
+
+
+async def test_an_event_first_learned_by_sync_is_no_update(homes):
+    """An event this household did not hold yet is new here, not edited:
+    no ``CalendarEventUpdated``."""
+    host, member = homes
+    updates: list = []
+
+    async def _seen(evt: CalendarEventUpdated) -> None:
+        updates.append(evt)
+
+    member.receiver._bus.subscribe(CalendarEventUpdated, _seen)
+    await _event(host)
+    await _stream(host, member)
+    assert updates == []
+
+
+async def test_a_cosmetic_change_by_sync_refreshes_but_tells_nobody(homes):
+    """A description edit learned by sync refreshes what shows the event
+    (one update) with no material change, so nobody gets a bell."""
+    host, member = homes
+    await _event(host)
+    await _stream(host, member)
+    updates = await _member_going_with_a_mirror(member)
+    held = (await host.repos.space_cal.get_event("ev-1"))[1]
+    await host.repos.space_cal.save_event(
+        replace(held, description="Bring a blanket"), space_id=SPACE
+    )
+    await _stream(host, member)
+    assert [(u.event.description, u.material_changes) for u in updates] == [
+        ("Bring a blanket", ())
+    ]
+    assert (await _bobs_copy(member)).description == "Bring a blanket"

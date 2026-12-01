@@ -30,6 +30,7 @@ __all__ = [
     "ImageTooLargeError",
     "ImageUnreadableError",
     "InvalidMediaRefError",
+    "InviteAnswerRefusedError",
     "NotFoundError",
     "PayloadTooLargeError",
     "SpaceNotPublishableError",
@@ -190,6 +191,18 @@ class CalendarAttendeesInvalidError(CodedError, ValueError):
 
     def __init__(self, max_attendees: int) -> None:
         super().__init__(params={"max": max_attendees})
+
+
+class InviteAnswerRefusedError(CodedError, PermissionError):
+    """An answer to a personal-calendar invite that the caller can't give:
+    the event is not an invite for them on their own calendar, or its
+    organiser asked for no answers. The answer goes to the organiser in
+    the answerer's name, so household trust (anyone may read or write a
+    member's calendar) never stretches to it."""
+
+    status = 403
+    code = "INVITE_ANSWER_REFUSED"
+    detail = "Only the person invited can answer this invite."
 
 
 class DownloadTooLargeError(CodedError):

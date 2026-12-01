@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
+from ..utils.rrule import expand_rrule
 from ..utils.timezones import is_valid_tz, local_date, zone_of
 from .errors import CalendarAttendeesInvalidError, CodedError
 
@@ -398,6 +400,77 @@ class RSVPStatus:
     #: Answers that still plan to come — or might: the people told when the
     #: event moves or is cancelled. ``DECLINED`` is not among them.
     STILL_COMING = frozenset({GOING, MAYBE, REQUESTED, WAITLIST})
+
+
+#: A personal-calendar invite's answer on the wire
+#: (``PERSONAL_CALENDAR_RSVP_UPDATED``) and in ``calendar_event_rsvps``, by
+#: the answer a person gives in the app — the same three words as a space
+#: event's (:class:`RSVPStatus`), so the app has one set of RSVP buttons.
+INVITE_STATUS_FOR_ANSWER: dict[str, str] = {
+    RSVPStatus.GOING: "accepted",
+    RSVPStatus.MAYBE: "tentative",
+    RSVPStatus.DECLINED: "declined",
+}
+
+#: The answer an invite's stored status reads as in the app.
+ANSWER_FOR_INVITE_STATUS: dict[str, str] = {
+    status: answer for answer, status in INVITE_STATUS_FOR_ANSWER.items()
+}
+
+
+def series_answer_key(event: CalendarEvent, occurrence_at: str) -> str | None:
+    """The spelling of the date of series *event* that *occurrence_at*
+    names — as the range read spells it, so the app's per-date reads find
+    it — or ``None`` when it names no date of the series: off the rule,
+    before the start, past its COUNT / UNTIL or the expansion cap, out of
+    range, or no instant at all (no time, no offset, over 64 characters).
+
+    The series' own start is always one (RFC 5545: DTSTART is the first
+    instance), even when the rule itself would not emit it. Total: a rule
+    or date a peer chose never raises here. Cached, so a sync stream that
+    re-sends the same answers costs one expansion per answer once — keyed
+    on the spelt bounds, since two spellings of one instant are equal
+    datetimes but spell the start differently.
+    """
+    return _series_answer_key(
+        event.start.isoformat(),
+        event.end.isoformat(),
+        event.rrule or "",
+        event.tz,
+        occurrence_at,
+    )
+
+
+@lru_cache(maxsize=4096)
+def _series_answer_key(
+    start_iso: str, end_iso: str, rrule: str, tz: str, occurrence_at: str
+) -> str | None:
+    if len(occurrence_at) > 64 or "T" not in occurrence_at:
+        return None
+    try:
+        start = datetime.fromisoformat(start_iso)
+        end = datetime.fromisoformat(end_iso)
+        occ = datetime.fromisoformat(occurrence_at)
+        if occ.tzinfo is None or occ < start:
+            return None
+        if occ == start:
+            return start_iso
+        for s, _e in expand_rrule(
+            start,
+            end,
+            rrule,
+            # A second either side: the expansion keeps an occurrence only
+            # when it ends after the window opens, and an event may last 0 s.
+            window_start=occ - timedelta(seconds=1),
+            window_end=occ + timedelta(seconds=1),
+            tz=tz,
+        ):
+            if s == occ:
+                return s.isoformat()
+    # KeyError: an unknown zone; TypeError: a start without an offset.
+    except OverflowError, ValueError, KeyError, TypeError:
+        return None
+    return None
 
 
 def material_changes(before: CalendarEvent, after: CalendarEvent) -> tuple[str, ...]:

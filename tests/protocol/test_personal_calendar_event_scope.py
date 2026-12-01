@@ -305,9 +305,8 @@ async def test_the_sending_household_manages_its_own_invite(env):
     assert row["origin"] == "remote_invite"
     assert row["remote_event_id"] == "fresh-01"
     assert row["remote_instance_id"] == PEER
-    assert [(r["user_id"], r["status"]) for r in rsvps if r["event_id"] == row_id] == [
-        (ANNA, "tentative")
-    ]
+    # Nobody answered yet: no answer is stored in Anna's name.
+    assert [r for r in rsvps if r["event_id"] == row_id] == []
 
     await _send(
         app,

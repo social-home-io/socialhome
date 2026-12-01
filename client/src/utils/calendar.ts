@@ -473,3 +473,15 @@ export function resolveCalendarColor(
   if (c.color && !_UNSET_CAL_COLORS.has(c.color.toLowerCase())) return c.color
   return calendarHue(c.id)
 }
+
+/** The stored row id of an event the range read returned. A recurring
+ *  series comes back expanded: each occurrence after the first carries
+ *  the synthetic id ``<series id>@<its start>`` (``OCCURRENCE_ID_SEPARATOR``
+ *  on the server), which no event route knows. Only that exact shape is
+ *  cut, so an id that merely contains ``@`` stays whole. */
+export function storedEventId(e: { id: string; start: string }): string {
+  const suffix = `@${e.start}`
+  return e.id.length > suffix.length && e.id.endsWith(suffix)
+    ? e.id.slice(0, -suffix.length)
+    : e.id
+}

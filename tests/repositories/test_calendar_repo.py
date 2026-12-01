@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -15,6 +15,7 @@ from socialhome.domain.calendar import (
     RSVPStatus,
 )
 from socialhome.repositories.calendar_repo import (
+    _MAX_BUFFERED_PER_PERSON,
     SqliteCalendarRepo,
     SqliteSpaceCalendarRepo,
     _chunks,
@@ -760,18 +761,21 @@ async def test_a_stray_personal_row_is_no_answer_to_a_one_off_event(env):
     assert await env.cal_repo.list_rsvps("evt-1") == []
 
 
-async def test_a_personal_series_keeps_its_per_date_answers(env):
+async def test_a_personal_series_invite_holds_one_answer_per_person(env):
+    """An invite takes one answer per person, a series included: under the
+    series' start, the latest replacing the earlier, whatever date the
+    answer named; a withdrawal naming any date clears it."""
     await _personal_event(env, rrule="FREQ=WEEKLY")
+    week2 = _P_OLD + timedelta(weeks=1)
     await _answer(env, "accepted", _P_OLD, "2099-01-01T10:00:00+00:00")
-    await _answer(env, "declined", _P_NEW, "2099-01-01T10:00:00+00:00")
+    await _answer(env, "declined", week2, "2099-01-01T11:00:00+00:00")
 
     rsvps = await env.cal_repo.list_rsvps("evt-1")
     assert [(r.occurrence_at, r.status) for r in rsvps] == [
-        (_P_OLD.isoformat(), "accepted"),
-        (_P_NEW.isoformat(), "declined"),
+        (_P_OLD.isoformat(), "declined"),
     ]
-    by_new = await env.cal_repo.list_rsvps("evt-1", occurrence_at=_P_NEW.isoformat())
-    assert [r.status for r in by_new] == ["declined"]
+    await env.cal_repo.remove_rsvp("evt-1", "u-bob", occurrence_at=week2.isoformat())
+    assert await env.cal_repo.list_rsvps("evt-1") == []
 
 
 async def test_get_event_by_remote_finds_remote_invite(env):
@@ -1790,3 +1794,183 @@ async def test_a_series_answer_keeps_its_own_occurrence(env):
         await env.space_cal_repo.list_rsvps("cev-s", occurrence_at=start.isoformat())
         == []
     )
+
+
+# ── A series takes answers for its own dates only (M2) ───────────────────
+
+
+async def test_a_space_series_answer_for_a_made_up_date_is_not_stored(env):
+    """Every writer goes through ``upsert_rsvp``: an answer is stored only
+    under a date of the series, spelt as the range read spells it; anything
+    else is refused (``False``)."""
+    await _seed_space(env, "m2-s")
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="m2-ev",
+            calendar_id="m2-s",
+            summary="weekly",
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            rrule="FREQ=WEEKLY",
+        ),
+        space_id="m2-s",
+    )
+
+    def answer(occ: str) -> CalendarRSVP:
+        return CalendarRSVP(
+            event_id="m2-ev",
+            user_id="uid-bob",
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            occurrence_at=occ,
+        )
+
+    for bad in ((start + timedelta(days=2)).isoformat(), "2099-07-08", "x" * 100):
+        assert not await env.space_cal_repo.upsert_rsvp(answer(bad), space_id="m2-s")
+    week2 = start + timedelta(weeks=1)
+    plus2 = timezone(timedelta(hours=2))
+    # Another spelling of a real date is not that date's key: refused, so
+    # one date has one row (the app always sends the range read's key).
+    assert not await env.space_cal_repo.upsert_rsvp(
+        answer(week2.astimezone(plus2).isoformat()), space_id="m2-s"
+    )
+    assert await env.space_cal_repo.upsert_rsvp(
+        answer(week2.isoformat()), space_id="m2-s"
+    )
+    rows = await env.space_cal_repo.list_rsvps("m2-ev")
+    assert [r.occurrence_at for r in rows] == [week2.isoformat()]
+    assert await env.space_cal_repo.remove_rsvp(
+        "m2-ev", "uid-bob", occurrence_at=week2.isoformat(), space_id="m2-s"
+    )
+    assert await env.space_cal_repo.list_rsvps("m2-ev") == []
+
+
+async def test_a_buffered_answer_is_checked_when_its_series_arrives(env):
+    """Late and out of order: an answer that arrived before its event waits
+    in the buffer and is checked against the series when the series lands —
+    a real date is kept, a made-up one dropped."""
+    await _seed_space(env, "m2-b")
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    for user_id, occ in (
+        ("uid-bob", (start + timedelta(weeks=2)).isoformat()),
+        ("uid-carl", (start + timedelta(days=3)).isoformat()),
+    ):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="m2-late",
+            user_id=user_id,
+            occurrence_at=occ,
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            space_id="m2-b",
+        )
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="m2-late",
+            calendar_id="m2-b",
+            summary="weekly",
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            rrule="FREQ=WEEKLY",
+        ),
+        space_id="m2-b",
+    )
+    await env.space_cal_repo.flush_pending_rsvps("m2-late", space_id="m2-b")
+    rows = await env.space_cal_repo.list_rsvps("m2-late")
+    assert [(r.user_id, r.occurrence_at) for r in rows] == [
+        ("uid-bob", (start + timedelta(weeks=2)).isoformat())
+    ]
+
+
+async def test_the_buffer_holds_a_bounded_number_per_person(env):
+    """At most a handful of buffered answers per person and event: a
+    household cannot grow the buffer, or each flush's work, without bound.
+    A key already held still takes a newer answer."""
+    base = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    for i in range(_MAX_BUFFERED_PER_PERSON + 10):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="cap-ev",
+            user_id="uid-bob",
+            occurrence_at=(base + timedelta(weeks=i)).isoformat(),
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            space_id="cap-s",
+        )
+    await env.space_cal_repo.buffer_pending_rsvp(
+        event_id="cap-ev",
+        user_id="uid-bob",
+        occurrence_at=base.isoformat(),
+        status="removed",
+        updated_at="2099-06-02T00:00:00+00:00",
+        space_id="cap-s",
+    )
+    rows = await env.db.fetchall(
+        "SELECT occurrence_at, status FROM pending_federated_rsvps"
+        " WHERE event_id='cap-ev' ORDER BY occurrence_at",
+        (),
+    )
+    assert len(rows) == _MAX_BUFFERED_PER_PERSON
+    assert (rows[0]["occurrence_at"], rows[0]["status"]) == (
+        base.isoformat(),
+        "removed",
+    )
+
+
+async def test_a_refused_buffered_answer_waits_a_day_at_most(env):
+    """An answer the series still refuses stays for the next flush — for a
+    day after it arrived, then it is dropped."""
+    await _seed_space(env, "age-s")
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="age-ev",
+            calendar_id="age-s",
+            summary="weekly",
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            rrule="FREQ=WEEKLY;COUNT=2",
+        ),
+        space_id="age-s",
+    )
+    for user_id in ("uid-bob", "uid-carl"):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="age-ev",
+            user_id=user_id,
+            occurrence_at=(start + timedelta(weeks=3)).isoformat(),
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            space_id="age-s",
+        )
+    await env.db.enqueue(
+        "UPDATE pending_federated_rsvps SET received_at='2000-01-01 00:00:00'"
+        " WHERE user_id='uid-carl'",
+        (),
+    )
+    await env.space_cal_repo.flush_pending_rsvps("age-ev", space_id="age-s")
+    rows = await env.db.fetchall(
+        "SELECT user_id FROM pending_federated_rsvps WHERE event_id='age-ev'", ()
+    )
+    assert [r["user_id"] for r in rows] == ["uid-bob"]
+
+
+async def test_the_buffer_takes_no_date_longer_than_any_instant(env):
+    """Whatever path buffers it (an event not here yet, a date not in the
+    series yet), an ``occurrence_at`` longer than any ISO instant is no
+    date and is not buffered."""
+    for occ in ("x" * 100_000, "2099-07-01T18:00:00+00:00"):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="len-ev",
+            user_id="uid-bob",
+            occurrence_at=occ,
+            status=RSVPStatus.GOING,
+            updated_at="2099-06-01T00:00:00+00:00",
+            space_id="len-s",
+        )
+    rows = await env.db.fetchall(
+        "SELECT occurrence_at FROM pending_federated_rsvps WHERE event_id='len-ev'",
+        (),
+    )
+    assert [r["occurrence_at"] for r in rows] == ["2099-07-01T18:00:00+00:00"]

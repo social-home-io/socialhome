@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -1054,3 +1054,86 @@ async def test_a_retraction_missed_for_over_a_month_still_heals(homes):
     assert await member.repos.space_poll.list_user_votes("post-1", "u-recent") == [
         "opt-b"
     ]
+
+
+async def test_a_hosts_series_answers_keep_to_the_series_dates(homes):
+    """§25.6: of the host's answers to a series, a member stores those under
+    a date of the series (spelt as the range read spells it) — and keeps
+    them on the next stream; one under another spelling, off the rule or at
+    the edge of the calendar is not stored, and never stops the stream: the
+    next event of the same chunk still lands."""
+    host, member = homes
+    seed = T0 + timedelta(days=3)
+    await host.repos.space_cal.save_event(
+        CalendarEvent(
+            id="ev-w",
+            calendar_id=SPACE,
+            summary="Weekly",
+            start=seed,
+            end=seed + timedelta(hours=1),
+            created_by=ANNA,
+            rrule="FREQ=WEEKLY",
+        ),
+        space_id=SPACE,
+    )
+    await _stream(host, member)
+    await _event(host)  # new to the member: comes in the same chunk below
+    week2 = seed + timedelta(weeks=1)
+    records = await collect_batches(record_batches(host.exporters["calendar"], SPACE))
+    (rec,) = [r for r in records if r["id"] == "ev-w"]
+
+    def answer(user_id: str, occ: str) -> dict:
+        return {
+            "user_id": user_id,
+            "occurrence_at": occ,
+            "status": "going",
+            "updated_at": "2026-11-02T10:00:00+00:00",
+        }
+
+    rec["rsvps"] = [
+        answer("u-z", "9999-12-31T23:59:59+00:00"),
+        answer(CARL, week2.isoformat()),
+        answer(CARL, week2.astimezone(timezone(timedelta(hours=2))).isoformat()),
+        answer(ANNA, (seed + timedelta(days=1)).isoformat()),
+    ]
+    rec["rsvps_at"] = "2026-11-03T10:00:00+00:00"
+    others = [r for r in records if r["id"] != "ev-w"]
+    for _ in range(2):
+        await member.receiver._apply("calendar", SPACE, [rec, *others], provider=HOST)
+    rows = await member.repos.space_cal.list_rsvps("ev-w")
+    assert [(r.user_id, r.occurrence_at) for r in rows] == [(CARL, week2.isoformat())]
+    assert await member.repos.space_cal.get_event("ev-1") is not None
+
+
+async def test_a_rule_edit_learned_by_sync_lands_the_answers_that_waited(homes):
+    """An answer buffered for a date the series does not have yet lands
+    when the rule edit adding it arrives by §25.6 sync, as after a live
+    update."""
+    host, member = homes
+    seed = T0 + timedelta(days=3)
+    weekly = CalendarEvent(
+        id="ev-w",
+        calendar_id=SPACE,
+        summary="Weekly",
+        start=seed,
+        end=seed + timedelta(hours=1),
+        created_by=ANNA,
+        rrule="FREQ=WEEKLY;COUNT=2",
+    )
+    await host.repos.space_cal.save_event(weekly, space_id=SPACE)
+    await _stream(host, member)
+    week3 = (seed + timedelta(weeks=3)).isoformat()
+    await member.repos.space_cal.buffer_pending_rsvp(
+        event_id="ev-w",
+        user_id=CARL,
+        occurrence_at=week3,
+        status="going",
+        updated_at="2026-11-02T10:00:00+00:00",
+        space_id=SPACE,
+    )
+    await host.repos.space_cal.save_event(
+        replace(weekly, rrule="FREQ=WEEKLY;COUNT=4"), space_id=SPACE
+    )
+    await _stream(host, member)
+    rows = await member.repos.space_cal.list_rsvps("ev-w")
+    assert [(r.user_id, r.occurrence_at) for r in rows] == [(CARL, week3)]

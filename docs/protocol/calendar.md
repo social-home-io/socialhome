@@ -106,13 +106,50 @@ seats from zero.
 A recurring series is not re-keyed: its answers name dates of their own,
 and moving the series is a new set of dates; an answer for a date the
 series no longer has stays unseen (as before). Only the rows under the
-old start of an event that is one-off before and after the edit move (a
-stray row of the same person under the new date gives way to the live
-answer), and nothing else is deleted: any writer may edit an
+old start of an event that is one-off before and after the edit move.
+A row already under the date it moves onto can only be a stray (an
+older move's, or a dropped series rule's answer for that date), so it is
+cleared first — it never becomes anybody's answer (migration 0164, the
+same rule in the personal-invite trigger) — and nothing else is deleted:
+any writer may edit an
 event, so an edit that drops a series' rule (or puts it back) must not
 fold or lose its per-date answers. A row of a one-off event under any
 other date is no answer to it — no read counts, exports, syncs or acts
 on it — and comes back only if the event becomes a series again.
+
+### An answer to a series names one of its dates
+
+**A space series.** An RSVP to a recurring space event names one of the
+series' own dates — its start, or a date its rule emits within the
+expansion cap — spelt as the range read spells it (`domain/calendar.py`
+`series_answer_key`, which never raises on a rule or date a peer chose).
+`SqliteSpaceCalendarRepo.upsert_rsvp` refuses anything else, so every
+writer is held to it: a local answer (the service
+resolves it first and answers 422), a live `SPACE_RSVP_UPDATED`, a
+buffered one, and a §25.6 sync record — and a refusal is no error on any
+of them. Withdrawals, reads and the sync's clean-up keep using the stored
+key as it is.
+
+Out of order: an answer for a date a rule edit adds can overtake that
+edit. The receiving household then buffers it (`pending_federated_rsvps`)
+instead of dropping it; every later live or synced update of the event
+flushes the buffer, so it lands once the date exists. A later live answer
+or withdrawal for the same date clears what waited there, so the edit
+never lands an answer that was taken back (a withdrawal that finds
+nothing leaves nothing behind). The buffer holds at most 16
+answers per person and event, and an answer the event still refuses is
+kept for a day after it arrived, then dropped — no household can grow it,
+or each flush's work, without bound. An answer for a date a later edit
+removed is not stored when it arrives late: it names no date the series
+still has.
+
+**A personal invite** takes one answer per person, a series included:
+`SqliteCalendarRepo.upsert_rsvp` keys every answer to an invite to its
+start (series or not) and then drops whatever else that person held for
+it (an answer under a start the event has since moved from, or a date a
+peer named), and a withdrawal clears the person's answer whatever date it
+names. So no household can pile rows under its invitee, and a moved
+series keeps one answer.
 
 ### Personal-calendar RSVPs answer one invite
 
@@ -129,6 +166,34 @@ when all of these hold, and otherwise drops it with a WARNING:
 - `user_id`'s home household (`remote_users.instance_id`) is the
   envelope's `from_instance` — so a household never answers for a local
   member or for another household's invitee.
+
+The invitee answers in the app on their own copy of the invite
+(`POST` / `DELETE /api/calendars/events/{id}/rsvp`, the same route and
+the same going / maybe / can't-make-it buttons as a space event; stored
+and sent as `accepted` / `tentative` / `declined`). Only that invitee may
+answer — household trust lets a member read another's calendar, never
+answer for them — and nothing is stored on receipt of the invite, so an
+unanswered invite reads as unanswered on both households (`0163` dropped
+the old receipt default). The organiser's household reads who answered
+what with `GET /api/calendars/events/{id}/rsvps`. Answers go only between
+the two households (direct, or over the encrypted relay as any envelope);
+no other household and no GFS reads them.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant V as Invitee (HFS B)
+    participant B as HFS B
+    participant A as HFS A (organiser)
+    participant O as Organiser
+    A->>B: PERSONAL_CALENDAR_EVENT_CREATED (attendee_user_ids)
+    B->>B: store the invitee's copy (origin=remote_invite), no answer
+    V->>B: POST /api/calendars/events/{copy id}/rsvp (status=going)
+    B->>B: invitee's own copy? store accepted
+    B->>A: PERSONAL_CALENDAR_RSVP_UPDATED (event_id, user_id, status)
+    A->>A: invited + from their household? store
+    O->>A: GET /api/calendars/events/{id}/rsvps
+```
 
 No extra table records the invitation: the attendee list plus each
 remote user's home instance already prove it
@@ -320,9 +385,20 @@ Remote users RSVPing on our hosted spaces do NOT get a mirror written
 locally; their own instance handles the mirror when it processes the
 matching `SPACE_RSVP_UPDATED`.
 
+An edit reaches the mirrors on whichever path the household learns it:
+a local edit, a live `SPACE_CALENDAR_EVENT_UPDATED`, or a §25.6 sync
+record. The sync receiver publishes the same `CalendarEventUpdated`
+(with the material changes against the row it held) when a record
+really changed a held event — read back after the write, so a full
+stream that re-sends what is held publishes nothing, and a live update
+arriving after the sync finds nothing changed (nobody is told twice).
+So a move learned only by sync also moves the mirrors, the feed card and
+open calendars, and tells the people coming, as a live update does.
+
 Implementation: `socialhome/services/space_rsvp_mirror_bridge.py` —
 subscribes to `SpaceRsvpChanged`, `CalendarEventUpdated`,
-`CalendarEventDeleted` on the in-process event bus.
+`CalendarEventDeleted` on the in-process event bus;
+`federation/sync/space/receive_calendar.py` (`_announce_update`).
 
 ## Recurring events
 
@@ -422,7 +498,7 @@ event (or that recipient's part of it) with a WARNING when:
 - on create/update, that existing mirror is not on one of the
   recipient's own personal calendars.
 
-Only local users get a mirror (and the default `tentative` RSVP): an
+Only local users get a mirror (no answer is stored on receipt): an
 attendee id that isn't in this household's `users` table — the
 sender's own users, a third household's users, unknown ids — produces
 no row. The attendee-less delete fallback looks the mirror up by

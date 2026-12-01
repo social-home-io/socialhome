@@ -1941,15 +1941,40 @@ class SpaceContentInboundHandlers:
             ),
             space_id=space_id,
         ):
-            log_cross_space_refusal(
-                event, space_id=space_id, what="RSVP for event", row_id=event_id
+            if result[0] != space_id:
+                log_cross_space_refusal(
+                    event, space_id=space_id, what="RSVP for event", row_id=event_id
+                )
+                return
+            # Held here, but no date of the series (yet): the rule edit that
+            # adds it may still be on its way, so it waits in the buffer
+            # (bounded per person) and is checked again on the next flush —
+            # every live or synced update of the event flushes — for a day.
+            await self._calendar_repo.buffer_pending_rsvp(
+                event_id=event_id,
+                user_id=user_id,
+                occurrence_at=occurrence_at,
+                status=status,
+                updated_at=updated_at,
+                space_id=space_id,
+            )
+            return
+        if result[1].rrule:
+            # Stored: whatever waited under this key is older.
+            await self._calendar_repo.drop_pending_rsvp(
+                event_id=event_id,
+                user_id=user_id,
+                occurrence_at=occurrence_at,
+                space_id=space_id,
             )
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
-        """Apply a peer's RSVP removal. Like _on_rsvp_updated, buffers
-        with status='removed' if the event hasn't propagated yet — so a
-        later flush honours the deletion rather than resurrecting the
-        RSVP."""
+        """Apply a peer's RSVP removal. For an event not held here yet it
+        buffers ``removed`` — so the flush when the event lands honours the
+        deletion rather than resurrecting the RSVP. For a held event it
+        removes the answer and clears whatever waited under that key; it
+        buffers nothing (a withdrawal that found nothing has nothing to
+        undo later)."""
         space_id = resolve_space_id(event)
         if not space_id:
             return
@@ -1979,15 +2004,27 @@ class SpaceContentInboundHandlers:
             except AttributeError:
                 log.debug("calendar_repo lacks buffer_pending_rsvp")
             return
-        if not await self._calendar_repo.remove_rsvp(
+        removed = await self._calendar_repo.remove_rsvp(
             event_id,
             user_id,
             occurrence_at=occurrence_at,
             space_id=space_id,
-        ):
+        )
+        if not removed and result[0] != space_id:
             log_cross_space_refusal(
                 event, space_id=space_id, what="RSVP for event", row_id=event_id
             )
+            return
+        # An answer for this key may be waiting in the buffer for the rule
+        # edit that adds its date: the withdrawal is newer, so it never
+        # lands. (Nothing is buffered for a withdrawal itself here — one
+        # that found no answer has nothing to undo later.)
+        await self._calendar_repo.drop_pending_rsvp(
+            event_id=event_id,
+            user_id=user_id,
+            occurrence_at=occurrence_at,
+            space_id=space_id,
+        )
 
     # ─── Polls ──────────────────────────────────────────────────────────
 

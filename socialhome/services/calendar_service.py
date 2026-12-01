@@ -21,6 +21,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from ..domain.calendar import (
+    ANSWER_FOR_INVITE_STATUS,
+    INVITE_STATUS_FOR_ANSWER,
     Calendar,
     CalendarEvent,
     CalendarEventCopy,
@@ -34,10 +36,11 @@ from ..domain.calendar import (
     clean_attendees,
     clean_location,
     material_changes,
+    series_answer_key,
     validate_capacity,
 )
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import NotFoundError, WrongTypeError
+from ..domain.errors import InviteAnswerRefusedError, NotFoundError, WrongTypeError
 from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
@@ -77,7 +80,7 @@ from ..media_signer import strip_signature_query
 from ..repositories.calendar_repo import AbstractCalendarRepo, AbstractSpaceCalendarRepo
 from ..repositories.space_repo import AbstractSpaceRepo
 from ..utils.datetime import as_utc
-from ..utils.rrule import clean_rrule, expand_rrule
+from ..utils.rrule import clean_rrule
 from ..utils.timezones import is_valid_tz, parse_all_day_bound, parse_event_bound
 from .bus_publisher import BusPublisherMixin
 from .content_access import ContentAccessMixin
@@ -290,11 +293,12 @@ _DEFAULT_CALENDAR_PALETTE: tuple[str, ...] = (
 )
 
 
-class CalendarService(_CoverGuard, BusPublisherMixin):
+class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
     """Personal calendar operations."""
 
     __slots__ = (
         "_bus",
+        "_child_protection",
         "_fed_repo",
         "_federation",
         "_household",
@@ -314,6 +318,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         self._federation = None
         self._fed_repo: AbstractFederationRepo | None = None
         self._user_repo: AbstractUserRepo | None = None
+        self._child_protection = None
 
     def attach_household_features(self, svc) -> None:
         """Wire :class:`PreferencesService` for toggle enforcement (§18)."""
@@ -1086,6 +1091,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         organising instance via PERSONAL_CALENDAR_RSVP_UPDATED so the
         organiser's UI reflects the response.
         """
+        await self._require_calendar_enabled()
         if status not in ("accepted", "declined", "tentative"):
             raise ValueError(
                 "RSVP status must be one of accepted/declined/tentative",
@@ -1098,6 +1104,8 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 "RSVPs only apply to inbound invites — local events have "
                 "no organiser to reply to",
             )
+        await self._require_invitee(existing, user_id)
+        _refuse_if_ended(existing)
         now_iso = datetime.now(UTC).isoformat()
         await self._repo.upsert_rsvp(
             CalendarRSVP(
@@ -1116,6 +1124,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         )
 
     async def clear_rsvp(self, *, event_id: str, user_id: str) -> None:
+        await self._require_calendar_enabled()
         existing = await self._repo.get_event(event_id)
         if existing is None:
             return
@@ -1123,6 +1132,8 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
             raise ValueError(
                 "RSVPs only apply to inbound invites",
             )
+        await self._require_invitee(existing, user_id)
+        _refuse_if_ended(existing)
         await self._repo.remove_rsvp(
             event_id,
             user_id,
@@ -1134,6 +1145,61 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
             status=None,
             updated_at=datetime.now(UTC).isoformat(),
         )
+
+    # ── Invite answers in the app's words (going / maybe / declined) ────
+
+    async def answer_invite(self, *, event_id: str, user_id: str, answer: str) -> None:
+        """:meth:`set_rsvp` with the app's answer (the space RSVP words),
+        stored and sent as the invite's own status."""
+        status = INVITE_STATUS_FOR_ANSWER.get(answer)
+        if status is None:
+            raise ValueError("Answer going, maybe or declined.")
+        await self.set_rsvp(event_id=event_id, user_id=user_id, status=status)
+
+    async def withdraw_invite_answer(self, *, event_id: str, user_id: str) -> None:
+        """:meth:`clear_rsvp`, but an unknown event is a 404."""
+        await self.get_event(event_id)
+        await self.clear_rsvp(event_id=event_id, user_id=user_id)
+
+    async def invite_answers(self, event_id: str) -> list[CalendarRSVP]:
+        """Who answered a personal event, in the app's words: on the
+        organiser's household every invitee's answer, on an invitee's copy
+        their own. Readable like the event itself (household trust)."""
+        await self._require_calendar_enabled()
+        await self.get_event(event_id)
+        return [
+            replace(r, status=ANSWER_FOR_INVITE_STATUS[r.status])
+            for r in await self._repo.list_rsvps(event_id)
+            if r.status in ANSWER_FOR_INVITE_STATUS
+        ]
+
+    async def _require_invitee(self, invite: CalendarEvent, user_id: str) -> None:
+        """Refuse an answer ``user_id`` can't give to ``invite``.
+
+        The answer reaches the organiser in ``user_id``'s name, so it is
+        theirs alone to give: the invite asks for answers, names them, and
+        is their own copy (each invitee's copy sits on their own calendar,
+        :mod:`~socialhome.services.federation_inbound.personal_calendar`).
+        Household trust — any member may read or write another's calendar
+        (§23.60) — stops here. Fails closed without a user directory. An
+        answer is a message to the organiser, so a guardian block between
+        the two refuses it as it refuses a DM (§CP.F2).
+        """
+        refused = (
+            not invite.rsvp_enabled
+            or user_id not in invite.attendees
+            or await self._guardian_blocked(user_id, invite.created_by)
+        )
+        if not refused:
+            user = (
+                await self._user_repo.get_by_user_id(user_id)
+                if self._user_repo is not None
+                else None
+            )
+            cal = await self._repo.get_calendar(invite.calendar_id)
+            refused = user is None or cal is None or cal.owner_username != user.username
+        if refused:
+            raise InviteAnswerRefusedError()
 
     # ── Federation helpers ──────────────────────────────────────────────
 
@@ -1238,6 +1304,14 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 evt_type,
                 event.remote_instance_id,
             )
+
+
+def _refuse_if_ended(invite: CalendarEvent) -> None:
+    """An answer to an ended one-off invite is history: refused like a
+    space event's (``RSVP_PAST``). A series takes one answer for the whole
+    series, so it stays open."""
+    if not invite.rrule and invite.end < datetime.now(UTC):
+        raise RsvpPastError()
 
 
 def _personal_event_payload(event: CalendarEvent, calendar: Calendar) -> dict:
@@ -2563,9 +2637,9 @@ class SpaceCalendarService(
         * Non-recurring + omitted → ``event.start``.
         * Non-recurring + given matching ``event.start`` → accepted.
         * Recurring + omitted → :class:`ValueError`.
-        * Recurring + given → must match one of the rrule's expanded
-          occurrences within a 1-year window from the seed; otherwise
-          :class:`ValueError`.
+        * Recurring + given → must be one of the series' dates
+          (:func:`series_answer_key`: its start or a date the rule emits
+          within the expansion cap); otherwise :class:`ValueError`.
         """
         is_recurring = bool(event.rrule)
         if occurrence_at is None:
@@ -2587,28 +2661,15 @@ class SpaceCalendarService(
             # The same instant in the event's own spelling: the key its
             # answers and reminders are stored and moved under (0161).
             return event.start
-        # Recurring — check the rrule actually emits this occurrence.
-        window_end = max(
-            occ_dt + timedelta(seconds=1),
-            event.start + timedelta(days=365 * 5),
-        )
-        starts = {
-            s
-            for s, _ in expand_rrule(
-                event.start,
-                event.end,
-                event.rrule,
-                window_start=event.start,
-                window_end=window_end,
-                tz=event.tz,
-            )
-        }
-        if occ_dt not in starts:
+        # Recurring — one of the series' own dates, keyed as the range read
+        # spells it (the rule every writer of an answer goes through).
+        key = series_answer_key(event, occ_dt.isoformat())
+        if key is None:
             raise ValueError(
                 f"occurrence_at {occ_dt.isoformat()} is not a valid occurrence "
                 f"of event {event.id}",
             )
-        return occ_dt
+        return datetime.fromisoformat(key)
 
     async def _publish_federation_event_saved(
         self,

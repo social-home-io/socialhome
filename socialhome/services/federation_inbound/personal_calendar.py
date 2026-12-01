@@ -277,21 +277,9 @@ class PersonalCalendarInboundHandlers:
                     tz=event_tz,
                     client_event_uuid=client_event_uuid,
                 )
+            # No answer is stored on receipt: the invitee gives one
+            # (``CalendarService.set_rsvp``, which tells the organiser).
             await self._calendar_repo.save_event(mirrored)
-            # On first receipt, default the recipient's RSVP to
-            # ``tentative`` so the organiser's view shows the invite
-            # was delivered (the user can change it to accepted /
-            # declined later — that fires PERSONAL_CALENDAR_RSVP_UPDATED).
-            if existing is None and p.get("rsvp_enabled", False):
-                await self._calendar_repo.upsert_rsvp(
-                    CalendarRSVP(
-                        event_id=mirrored.id,
-                        user_id=recipient_user_id,
-                        status="tentative",
-                        updated_at=datetime.now(UTC).isoformat(),
-                        occurrence_at=start.isoformat(),
-                    )
-                )
 
     async def _on_event_deleted(self, event: FederationEvent) -> None:
         p = event.payload
@@ -348,6 +336,8 @@ class PersonalCalendarInboundHandlers:
 
         * the event exists here and is organised here (not an inbound
           ``remote_invite`` mirror — replies flow organiser-ward only);
+        * it asks for answers (``rsvp_enabled``) — the invitee's copy is
+          theirs to edit, so the organiser's own event decides;
         * ``user_id`` is on the event's ``attendees`` — the same list the
           outbound fan-out (``CalendarService._publish_federation_event``)
           routed the invite from;
@@ -366,6 +356,8 @@ class PersonalCalendarInboundHandlers:
         reason: str | None = None
         if existing.origin == "remote_invite":
             reason = "event is not organised here"
+        elif not existing.rsvp_enabled:
+            reason = "event asks for no answers"
         elif user_id not in existing.attendees:
             reason = "user was not invited"
         elif await self._user_repo.get_instance_for_user(user_id) != (

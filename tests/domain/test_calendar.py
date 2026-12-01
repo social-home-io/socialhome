@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
@@ -24,6 +24,7 @@ from socialhome.domain.calendar import (
     clean_location,
     is_occurrence_id,
     material_changes,
+    series_answer_key,
 )
 from socialhome.domain.errors import CalendarAttendeesInvalidError
 
@@ -381,3 +382,111 @@ def test_calendar_event_to_wire_dict_is_the_whole_event():
         "announce_in_feed": False,
         "capacity": None,
     }
+
+
+# ── series_answer_key: an answer to a series names one of its dates ──────
+
+
+def _series(rrule: str, *, tz: str = "Europe/Berlin") -> CalendarEvent:
+    start = datetime(2099, 6, 10, 16, 0, tzinfo=UTC)  # a Wednesday, 18:00 Berlin
+    return CalendarEvent(
+        id="ev-s",
+        calendar_id="cal",
+        summary="Choir",
+        start=start,
+        end=start + timedelta(hours=2),
+        created_by="u-a",
+        rrule=rrule,
+        tz=tz,
+    )
+
+
+def test_a_series_date_is_keyed_as_the_range_read_spells_it():
+    ev = _series("FREQ=WEEKLY")
+    week3 = ev.start + timedelta(weeks=3)
+    assert series_answer_key(ev, week3.isoformat()) == week3.isoformat()
+    # The same instant in another offset is the same date, one key.
+    other = week3.astimezone(timezone(timedelta(hours=-7))).isoformat()
+    assert series_answer_key(ev, other) == week3.isoformat()
+
+
+def test_the_series_start_is_always_one_of_its_dates():
+    """RFC 5545: DTSTART is the first instance — here a Wednesday start
+    on a Monday rule, which the expansion itself never emits. A personal
+    invite's one answer for the whole series is keyed there."""
+    ev = _series("FREQ=WEEKLY;BYDAY=MO")
+    assert series_answer_key(ev, ev.start.isoformat()) == ev.start.isoformat()
+
+
+def test_a_date_the_series_does_not_have_is_no_key():
+    ev = _series("FREQ=WEEKLY;COUNT=3")
+    for occ in (
+        ev.start + timedelta(days=1),  # off the rule
+        ev.start + timedelta(weeks=1, minutes=1),  # off the time
+        ev.start - timedelta(weeks=1),  # before the series
+        ev.start + timedelta(weeks=3),  # after its COUNT
+    ):
+        assert series_answer_key(ev, occ.isoformat()) is None
+
+
+def test_a_dst_shift_keeps_the_wall_clock_date():
+    """Weekly 18:00 Berlin: after the October change the date is 17:00Z."""
+    ev = _series("FREQ=WEEKLY")
+    winter = datetime(2099, 11, 4, 17, 0, tzinfo=UTC)
+    assert series_answer_key(ev, winter.isoformat()) == winter.isoformat()
+    assert series_answer_key(ev, winter.replace(hour=16).isoformat()) is None
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "soon", "2099-06-17", "2099-06-17T16:00:00", "x" * 5000]
+)
+def test_what_is_no_instant_is_no_key(bad):
+    """A date without a time, a time without an offset, or no date at all
+    names no instant of the series."""
+    assert series_answer_key(_series("FREQ=DAILY"), bad) is None
+
+
+@pytest.mark.parametrize(
+    ("rrule", "occ"),
+    [
+        ("FREQ=WEEKLY", "9999-12-31T23:59:59+00:00"),
+        ("FREQ=WEEKLY", "0001-01-01T00:00:00+00:00"),
+        ("FREQ=WEEKLY", "9999-12-31T23:59:59-14:00"),
+        ("FREQ=YEARLY;INTERVAL=10000", "2100-06-10T16:00:00+00:00"),
+        ("FREQ=DAILY;INTERVAL=9999999", "2100-06-10T16:00:00+00:00"),
+        ("FREQ=DAILY;INTERVAL=99999999999", "2100-06-10T16:00:00+00:00"),
+    ],
+)
+def test_a_peers_rule_or_date_never_raises(rrule, occ):
+    """Answers and rules come from other households: a date or a rule at
+    the edge of the calendar is no date of the series, never an error that
+    stops a sync stream or a flush."""
+    assert series_answer_key(_series(rrule), occ) is None
+
+
+def test_an_unknown_zone_is_no_date():
+    assert (
+        series_answer_key(
+            _series("FREQ=DAILY", tz="Mars/Olympus"), "2099-06-11T16:00:00+00:00"
+        )
+        is None
+    )
+
+
+def test_two_spellings_of_one_start_each_keep_their_own_key():
+    """The cache must not hand one event's spelling of its start to another
+    event whose start is the same instant spelt in another offset (round-2
+    review: a twin event in any space could make the first date refused)."""
+    utc = _series("FREQ=WEEKLY")
+    plus2 = CalendarEvent(
+        id="ev-twin",
+        calendar_id="cal",
+        summary="Twin",
+        start=utc.start.astimezone(timezone(timedelta(hours=2))),
+        end=utc.end.astimezone(timezone(timedelta(hours=2))),
+        created_by="u-b",
+        rrule="FREQ=WEEKLY",
+        tz=utc.tz,
+    )
+    assert series_answer_key(plus2, utc.start.isoformat()) == plus2.start.isoformat()
+    assert series_answer_key(utc, utc.start.isoformat()) == utc.start.isoformat()

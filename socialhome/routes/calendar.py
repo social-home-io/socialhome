@@ -67,6 +67,10 @@ def _event_dict(event, *, copies: Sequence[CalendarEventCopy] = ()) -> dict:
         "description": event.description,
         "attendees": list(event.attendees),
         "created_by": event.created_by,
+        # ``remote_invite``: this household's copy of another household's
+        # invite — the invitee answers it (``…/rsvp``). Space events have
+        # no origin; they read ``local``.
+        "origin": getattr(event, "origin", "local"),
         "rrule": event.rrule,
         "capacity": getattr(event, "capacity", None),
         "rsvp_enabled": getattr(event, "rsvp_enabled", False),
@@ -755,6 +759,12 @@ class CalendarEventRsvpView(BaseView):
     POST, query string on DELETE) and must match a real occurrence
     under the event's RRULE. For non-recurring events it may be
     omitted; the service defaults to ``event.start``.
+
+    A personal-calendar event answers the same way: the invitee answers
+    their copy of another household's invite (``origin='remote_invite'``)
+    with the same three words, and the answer goes to the organiser as
+    ``PERSONAL_CALENDAR_RSVP_*`` (:meth:`CalendarService.set_rsvp`). One
+    answer per invite — ``occurrence_at`` is not read.
     """
 
     async def post(self) -> web.Response:
@@ -764,6 +774,11 @@ class CalendarEventRsvpView(BaseView):
         status = str(body.get("status") or "")
         occurrence_at = body.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
+        if await space_cal_svc.resolve_space_id(event_id) is None:
+            await self.svc(calendar_service_key).answer_invite(
+                event_id=event_id, user_id=ctx.user_id, answer=status
+            )
+            return web.json_response({"ok": True, "status": status})
 
         space_id, _event, _member = await event_access(
             self, event_id, ctx.user_id, write=True, action=_RSVP_ACTION
@@ -793,6 +808,11 @@ class CalendarEventRsvpView(BaseView):
         event_id = self.match("id")
         occurrence_at = self.request.query.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
+        if await space_cal_svc.resolve_space_id(event_id) is None:
+            await self.svc(calendar_service_key).withdraw_invite_answer(
+                event_id=event_id, user_id=ctx.user_id
+            )
+            return web.json_response({"ok": True})
 
         space_id, _event, _member = await event_access(
             self, event_id, ctx.user_id, write=True, action=_RSVP_ACTION
@@ -1098,6 +1118,10 @@ class CalendarEventRsvpsView(BaseView):
     of a recurring event. Without it, returns RSVPs across all
     occurrences (each row carries its own ``occurrence_at`` so callers
     can group client-side).
+
+    A personal-calendar event reads like the event itself (household
+    trust, §23.60): on the organiser's household every invitee's answer,
+    on an invitee's copy their own — in the app's words.
     """
 
     async def get(self) -> web.Response:
@@ -1105,13 +1129,16 @@ class CalendarEventRsvpsView(BaseView):
         event_id = self.match("id")
         occurrence_at = self.request.query.get("occurrence_at")
         space_cal_svc = self.svc(K.space_cal_service_key)
-        # Who RSVP'd is space content — members of the event's own
-        # space only (same gate as the event read).
-        await event_access(self, event_id, ctx.user_id)
-        rsvps = await space_cal_svc.list_rsvps(
-            event_id,
-            occurrence_at=occurrence_at,
-        )
+        if await space_cal_svc.resolve_space_id(event_id) is None:
+            rsvps = await self.svc(calendar_service_key).invite_answers(event_id)
+        else:
+            # Who RSVP'd is space content — members of the event's own
+            # space only (same gate as the event read).
+            await event_access(self, event_id, ctx.user_id)
+            rsvps = await space_cal_svc.list_rsvps(
+                event_id,
+                occurrence_at=occurrence_at,
+            )
         return web.json_response(
             {
                 "rsvps": [

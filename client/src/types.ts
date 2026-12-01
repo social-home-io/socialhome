@@ -917,6 +917,10 @@ export interface CalendarEvent {
   all_day: boolean
   attendees?: string[]
   created_by: string
+  /** ``remote_invite``: this household's copy of another household's
+   *  invite, which its invitee answers. ``local`` (or absent, older
+   *  servers) otherwise. */
+  origin?: 'local' | 'remote_invite'
   /** RFC 5545 RRULE string for recurring events. ``null`` for one-off events. */
   rrule?: string | null
   /** Phase C: optional per-occurrence "going" capacity. ``null`` = no

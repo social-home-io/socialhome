@@ -158,8 +158,9 @@ async def test_inbound_invite_mirrors_into_recipient_calendar(env):
     assert ev.remote_instance_id == "i_remote"
     assert ev.calendar_id == "cal-anna"
     assert ev.summary == "BBQ at the Smiths'"
-    # First-receipt + rsvp_enabled → tentative auto-RSVP.
-    assert any(r.status == "tentative" for r in cal_repo.rsvps.values())
+    # No answer until the invitee gives one: a stored default would show
+    # them an answer they never gave, and the organiser never hears it.
+    assert cal_repo.rsvps == {}
 
 
 async def test_inbound_invite_idempotent_under_redelivery(env):
@@ -268,6 +269,7 @@ async def test_inbound_rsvp_writes_to_local_event(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -324,6 +326,7 @@ async def test_inbound_rsvp_rejects_bad_status(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -356,6 +359,7 @@ async def test_inbound_rsvp_deleted_clears_row(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp_upd(
         _envelope(
@@ -563,6 +567,7 @@ async def test_inbound_rsvp_updated_defaults_occurrence_to_event_start(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -729,6 +734,7 @@ def _organiser_event(cal_repo, *, attendees=("u-bob",), origin="local"):
         created_by="u-anna",
         attendees=attendees,
         origin=origin,
+        rsvp_enabled=True,
     )
     return now
 
@@ -1008,7 +1014,7 @@ async def test_inbound_delete_refused_on_foreign_row(env, caplog, overrides):
 
 
 async def test_inbound_invite_for_remote_attendee_creates_nothing(env):
-    """Only local users get a mirror (and the default tentative RSVP)."""
+    """Only local users get a mirror."""
     fed, cal_repo, _ = env
     handler = fed._event_registry.handlers[
         FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED

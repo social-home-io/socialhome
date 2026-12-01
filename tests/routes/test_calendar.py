@@ -1,5 +1,6 @@
 """Tests for socialhome.routes.calendar."""
 
+import json
 import uuid as _uuid
 from datetime import UTC, datetime, timedelta
 
@@ -1639,3 +1640,166 @@ async def test_space_list_accepts_date_only_window(client):
     )
     assert r.status == 200
     assert len(await r.json()) == 3
+
+
+# ─── Answers to a personal-calendar invite (§23.60) ───────────────────────
+
+
+async def _seed_invite_copy(client, *, cal_id: str, attendees: list[str], row_id: str):
+    """An invitee's copy of another household's invite, as the inbound
+    handler stores it (``origin='remote_invite'``, answers asked for)."""
+    now = datetime.now(UTC) + timedelta(days=2)
+    await client._db.enqueue(
+        "INSERT INTO calendar_events(id, calendar_id, summary, start_dt, end_dt,"
+        " created_by, attendees_json, rsvp_enabled, origin, remote_event_id,"
+        " remote_instance_id, tz)"
+        " VALUES(?,?,?,?,?,?,?,1,'remote_invite','org-evt-1','peer-x','UTC')",
+        (
+            row_id,
+            cal_id,
+            "Garden party",
+            now.isoformat(),
+            (now + timedelta(hours=2)).isoformat(),
+            "u-bob-remote",
+            json.dumps(attendees),
+        ),
+    )
+    return row_id
+
+
+async def _stored_answers(client, event_id: str) -> list[tuple[str, str]]:
+    rows = await client._db.fetchall(
+        "SELECT user_id, status FROM calendar_event_rsvps WHERE event_id=?"
+        " ORDER BY user_id",
+        (event_id,),
+    )
+    return [(r["user_id"], r["status"]) for r in rows]
+
+
+async def test_an_invitee_answers_and_withdraws_on_their_own_invite(client):
+    """The invitee answers going / maybe / can't make it with the same
+    words as a space event; the copy stores the invite's own status, the
+    read gives the answer back, and withdrawing clears it."""
+    cal = await _seed_member_calendar(client, username="admin", cal_id="cal-adm")
+    eid = await _seed_invite_copy(
+        client, cal_id=cal, attendees=[client._uid], row_id="ri-adm"
+    )
+    r = await client.get(f"/api/calendars/events/{eid}", headers=_auth(client._tok))
+    assert (await r.json())["origin"] == "remote_invite"
+
+    for answer, stored in (
+        ("going", "accepted"),
+        ("maybe", "tentative"),
+        ("declined", "declined"),
+    ):
+        r = await client.post(
+            f"/api/calendars/events/{eid}/rsvp",
+            json={"status": answer},
+            headers=_auth(client._tok),
+        )
+        assert r.status == 200, await r.text()
+        assert await _stored_answers(client, eid) == [(client._uid, stored)]
+        r = await client.get(
+            f"/api/calendars/events/{eid}/rsvps", headers=_auth(client._tok)
+        )
+        assert r.status == 200
+        assert [(x["user_id"], x["status"]) for x in (await r.json())["rsvps"]] == [
+            (client._uid, answer)
+        ]
+
+    r = await client.delete(
+        f"/api/calendars/events/{eid}/rsvp", headers=_auth(client._tok)
+    )
+    assert r.status == 200, await r.text()
+    assert await _stored_answers(client, eid) == []
+
+
+async def test_an_invite_answer_takes_only_the_three_answers(client):
+    cal = await _seed_member_calendar(client, username="admin", cal_id="cal-adm")
+    eid = await _seed_invite_copy(
+        client, cal_id=cal, attendees=[client._uid], row_id="ri-adm"
+    )
+    for bad in ("accepted", "requested", "waitlist", ""):
+        r = await client.post(
+            f"/api/calendars/events/{eid}/rsvp",
+            json={"status": bad},
+            headers=_auth(client._tok),
+        )
+        assert r.status == 422, bad
+    assert await _stored_answers(client, eid) == []
+
+
+async def test_a_household_member_cannot_answer_anothers_invite(client):
+    """Household trust lets the caller read Nolan's calendar, never answer
+    Nolan's invite: 403, nothing stored — the answer would reach the
+    organiser in Nolan's name."""
+    cal = await _seed_member_calendar(client, username="nolan", cal_id="cal-nol")
+    eid = await _seed_invite_copy(
+        client, cal_id=cal, attendees=["uid-nolan"], row_id="ri-nol"
+    )
+    r = await client.post(
+        f"/api/calendars/events/{eid}/rsvp",
+        json={"status": "going"},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 403
+    assert (await r.json())["error"]["code"] == "INVITE_ANSWER_REFUSED"
+    r = await client.delete(
+        f"/api/calendars/events/{eid}/rsvp", headers=_auth(client._tok)
+    )
+    assert r.status == 403
+    assert await _stored_answers(client, eid) == []
+
+
+async def test_the_organiser_reads_who_answered_what(client):
+    """On the organiser's household the event holds every invitee's
+    answer (from ``PERSONAL_CALENDAR_RSVP_*``); the read gives each in
+    the app's words. The organiser has nothing to answer (422)."""
+    cal = await _seed_member_calendar(client, username="admin", cal_id="cal-adm")
+    now = datetime.now(UTC) + timedelta(days=2)
+    start = now.isoformat()
+    await client._db.enqueue(
+        "INSERT INTO calendar_events(id, calendar_id, summary, start_dt, end_dt,"
+        " created_by, attendees_json, rsvp_enabled, tz)"
+        " VALUES('ev-own',?,'Picnic',?,?,?,?,1,'UTC')",
+        (
+            cal,
+            start,
+            (now + timedelta(hours=1)).isoformat(),
+            client._uid,
+            json.dumps(["u-bob", "u-cat", "u-dan"]),
+        ),
+    )
+    for uid, status in (("u-bob", "accepted"), ("u-cat", "declined")):
+        await client._db.enqueue(
+            "INSERT INTO calendar_event_rsvps(event_id, user_id, occurrence_at,"
+            " status, updated_at) VALUES('ev-own',?,?,?,?)",
+            (uid, start, status, start),
+        )
+    r = await client.get(
+        "/api/calendars/events/ev-own/rsvps", headers=_auth(client._tok)
+    )
+    assert r.status == 200
+    assert sorted((x["user_id"], x["status"]) for x in (await r.json())["rsvps"]) == [
+        ("u-bob", "going"),
+        ("u-cat", "declined"),
+    ]
+
+    r = await client.post(
+        "/api/calendars/events/ev-own/rsvp",
+        json={"status": "going"},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 422
+
+
+async def test_answers_of_an_unknown_event_are_404(client):
+    for method, url in (
+        ("GET", "/api/calendars/events/nope/rsvps"),
+        ("POST", "/api/calendars/events/nope/rsvp"),
+        ("DELETE", "/api/calendars/events/nope/rsvp"),
+    ):
+        r = await client.request(
+            method, url, json={"status": "going"}, headers=_auth(client._tok)
+        )
+        assert r.status == 404, (method, url)

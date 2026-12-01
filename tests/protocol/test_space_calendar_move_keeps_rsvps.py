@@ -149,3 +149,154 @@ async def test_a_late_answer_for_somebody_else_is_still_refused(env):
             app, FET.SPACE_RSVP_UPDATED, _rsvp("u-wait", "going"), sender=sender
         )
     assert (await _answers(db))["u-wait"] == (MOVED, "waitlist")
+
+
+# ── A series takes answers for its own dates (M2) ────────────────────────
+
+SERIES = "ev-weekly"
+WEEK3 = "2026-06-24T18:00:00+00:00"  # added by the COUNT=2 → COUNT=4 edit
+
+
+async def _series_answers(db) -> list[tuple[str, str]]:
+    rows = await db.fetchall(
+        "SELECT user_id, occurrence_at FROM space_calendar_rsvps WHERE event_id=?"
+        " ORDER BY user_id, occurrence_at",
+        (SERIES,),
+    )
+    return [(r["user_id"], r["occurrence_at"]) for r in rows]
+
+
+def _series_rsvp(occurrence_at: str) -> dict:
+    return {
+        "event_id": SERIES,
+        "user_id": "u-o",
+        "status": "going",
+        "occurrence_at": occurrence_at,
+        "updated_at": _NOW,
+    }
+
+
+async def test_a_series_answer_waits_for_the_rule_edit_that_adds_its_date(env):
+    """Out of order: u-o answers a date the organiser's rule edit just added,
+    and the answer overtakes the edit. It is not stored yet (no such date
+    here) but waits in the buffer, and lands when the edit arrives. A date
+    the series never has is never stored, whoever sends it."""
+    app, db = env
+    await db.enqueue(
+        "INSERT INTO space_calendar_events(id, space_id, summary, start_dt, end_dt,"
+        " rrule, created_by) VALUES(?, ?, 'Choir', ?, ?, 'FREQ=WEEKLY;COUNT=2', ?)",
+        (SERIES, SP, _OCC, _CAL["end"], ACTOR),
+    )
+    for occ in (WEEK3, "2026-06-12T18:00:00+00:00", "9999-12-31T23:59:59+00:00"):
+        await _deliver(app, FET.SPACE_RSVP_UPDATED, _series_rsvp(occ), sender=OTHER)
+    assert await _series_answers(db) == []
+
+    await _deliver(
+        app,
+        FET.SPACE_CALENDAR_EVENT_UPDATED,
+        {
+            "id": SERIES,
+            "summary": "Choir",
+            "created_by": ACTOR,
+            "actor_user_id": ACTOR,
+            **_CAL,
+            "rrule": "FREQ=WEEKLY;COUNT=4",
+        },
+        sender=AUTHOR,
+    )
+    assert await _series_answers(db) == [("u-o", WEEK3)]
+
+
+async def test_a_withdrawal_overtaking_the_rule_edit_keeps_the_answer_out(env):
+    """u-o answers a newly added date, then withdraws, and both overtake the
+    rule edit: the withdrawal takes the buffered answer's place, so the
+    edit lands no answer u-o took back."""
+    app, db = env
+    await db.enqueue(
+        "INSERT INTO space_calendar_events(id, space_id, summary, start_dt, end_dt,"
+        " rrule, created_by) VALUES(?, ?, 'Choir', ?, ?, 'FREQ=WEEKLY;COUNT=2', ?)",
+        (SERIES, SP, _OCC, _CAL["end"], ACTOR),
+    )
+    await _deliver(app, FET.SPACE_RSVP_UPDATED, _series_rsvp(WEEK3), sender=OTHER)
+    await _deliver(
+        app,
+        FET.SPACE_RSVP_DELETED,
+        {
+            "event_id": SERIES,
+            "user_id": "u-o",
+            "occurrence_at": WEEK3,
+            "updated_at": "2026-06-01T11:00:00+00:00",
+        },
+        sender=OTHER,
+    )
+    await _deliver(
+        app,
+        FET.SPACE_CALENDAR_EVENT_UPDATED,
+        {
+            "id": SERIES,
+            "summary": "Choir",
+            "created_by": ACTOR,
+            "actor_user_id": ACTOR,
+            **_CAL,
+            "rrule": "FREQ=WEEKLY;COUNT=4",
+        },
+        sender=AUTHOR,
+    )
+    assert await _series_answers(db) == []
+
+
+async def test_a_withdrawal_that_found_nothing_never_undoes_a_later_answer(env):
+    """A withdrawal that finds no answer (a double tap, a second device)
+    leaves nothing behind: the answer u-o gives after it stays through the
+    next update of the event, on a one-off event and on a series date."""
+    app, db = env
+    await db.enqueue(
+        "INSERT INTO space_calendar_events(id, space_id, summary, start_dt, end_dt,"
+        " rrule, created_by) VALUES(?, ?, 'Choir', ?, ?, 'FREQ=WEEKLY;COUNT=4', ?)",
+        (SERIES, SP, _OCC, _CAL["end"], ACTOR),
+    )
+    for event_id, occ in ((EV, _OCC), (SERIES, WEEK3)):
+        await _deliver(
+            app,
+            FET.SPACE_RSVP_DELETED,
+            {
+                "event_id": event_id,
+                "user_id": "u-o",
+                "occurrence_at": occ,
+                "updated_at": "2026-06-01T09:00:00+00:00",
+            },
+            sender=OTHER,
+        )
+        await _deliver(
+            app,
+            FET.SPACE_RSVP_UPDATED,
+            {
+                "event_id": event_id,
+                "user_id": "u-o",
+                "status": "declined",
+                "occurrence_at": occ,
+                "updated_at": "2026-06-01T10:00:00+00:00",
+            },
+            sender=OTHER,
+        )
+    await _deliver(
+        app,
+        FET.SPACE_CALENDAR_EVENT_UPDATED,
+        {**_move(), "start": _OCC, "end": _CAL["end"], "summary": "Workshop 2"},
+        sender=AUTHOR,
+    )
+    await _deliver(
+        app,
+        FET.SPACE_CALENDAR_EVENT_UPDATED,
+        {
+            "id": SERIES,
+            "summary": "Choir, renamed",
+            "created_by": ACTOR,
+            "actor_user_id": ACTOR,
+            **_CAL,
+            "rrule": "FREQ=WEEKLY;COUNT=4",
+        },
+        sender=AUTHOR,
+    )
+    assert (await _answers(db))["u-o"] == (_OCC, "declined")
+    assert await _series_answers(db) == [("u-o", WEEK3)]

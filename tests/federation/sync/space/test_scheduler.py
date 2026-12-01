@@ -2450,14 +2450,21 @@ async def test_each_helper_is_asked_from_its_own_peoples_newest_row(
     """A helper replays only its own people's rows, so its resume starts at
     the newest row this household holds from ITS people (minus the fixed
     overlap) — read from the database, never from an ask to another
-    helper. Rotating A → B asks B from B's own point."""
+    helper. Rotating A → B asks B from B's own point. The rows are dated
+    relative to now: a fixed date falls behind the ``RESUME_MAX_AGE_S``
+    floor as the calendar moves on."""
+    newest_a = (datetime.now(UTC) - timedelta(hours=3)).replace(microsecond=0)
+    newest_b = (datetime.now(UTC) - timedelta(days=5)).replace(microsecond=0)
     sched, _contact, resume = _helper_sched(
         bus,
         queue,
         sync_manager,
         helpers=["mod-b", "admin-a"],
         own_instance_id="member-a",  # starts on admin-a
-        newest={"admin-a": "2026-11-09 10:00:00", "mod-b": "2026-11-01 08:00:00"},
+        newest={
+            "admin-a": newest_a.strftime("%Y-%m-%d %H:%M:%S"),
+            "mod-b": newest_b.strftime("%Y-%m-%d %H:%M:%S"),
+        },
     )
     for _ in range(2):
         await _round(sched)
@@ -2466,8 +2473,8 @@ async def test_each_helper_is_asked_from_its_own_peoples_newest_row(
     assert [
         (r["instance_id"], datetime.fromisoformat(r["since"])) for r in resume.requests
     ] == [
-        ("admin-a", datetime(2026, 11, 9, 10, tzinfo=UTC) - overlap),
-        ("mod-b", datetime(2026, 11, 1, 8, tzinfo=UTC) - overlap),
+        ("admin-a", newest_a - overlap),
+        ("mod-b", newest_b - overlap),
     ]
     assert scheduler_mod.HELPER_OVERLAP_S == 5 * 60
 
