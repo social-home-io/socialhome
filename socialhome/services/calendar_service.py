@@ -54,6 +54,7 @@ from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
     CalendarEventUpdated,
+    CalendarInviteAnswersChanged,
     SpaceMemberLeft,
     SpaceRsvpChanged,
     UserProvisioned,
@@ -1132,7 +1133,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         await self._require_invitee(existing, user_id)
         _refuse_if_ended(existing)
         now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        if await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -1140,7 +1141,8 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 updated_at=now_iso,
                 occurrence_at=existing.start.isoformat(),
             )
-        )
+        ):
+            await self._answers_changed(existing)
         await self._publish_rsvp(
             event=existing,
             user_id=user_id,
@@ -1159,11 +1161,12 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             )
         await self._require_invitee(existing, user_id)
         _refuse_if_ended(existing)
-        await self._repo.remove_rsvp(
+        if await self._repo.remove_rsvp(
             event_id,
             user_id,
             occurrence_at=existing.start.isoformat(),
-        )
+        ):
+            await self._answers_changed(existing)
         await self._publish_rsvp(
             event=existing,
             user_id=user_id,
@@ -1289,6 +1292,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 await self._emit(
                     CalendarEventDeleted(event_id=invite.id, summary=invite.summary)
                 )
+
+    async def _answers_changed(self, event: CalendarEvent) -> None:
+        """The household's open views of ``event`` refetch its answers
+        (``calendar.rsvp_updated``, ids only, this household alone)."""
+        await self._emit(
+            CalendarInviteAnswersChanged(
+                event_id=event.id, calendar_id=event.calendar_id
+            )
+        )
 
     # ── Federation helpers ──────────────────────────────────────────────
 

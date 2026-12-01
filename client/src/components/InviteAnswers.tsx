@@ -10,7 +10,8 @@
  *   and can withdraw the answer. The answer goes to the organiser's
  *   household only.
  * * **The organiser's household** — on its own event that asked for
- *   answers — sees who answered what, and who hasn't yet.
+ *   answers — sees who answered what, and who hasn't yet, live: an answer
+ *   stored or withdrawn re-reads the list (``calendar.rsvp_updated``).
  *
  * Names of invitees come from the paired-household people list
  * (``/api/calendars/invitees``), the same one the invite was picked from.
@@ -30,6 +31,7 @@ import { currentUser } from '@/store/auth'
 import { findInvitee, loadCalendarInvitees } from '@/store/calendarInvitees'
 import type { CalendarEvent } from '@/types'
 import { storedEventId } from '@/utils/calendar'
+import { ws } from '@/ws'
 
 type Answer = 'going' | 'maybe' | 'declined'
 
@@ -68,20 +70,41 @@ export function InviteAnswers({ event, mode, ended }: Props) {
     setFailed(false)
     setRefused(null)
     if (mode === 'review') void loadCalendarInvitees()
-    api.get(`/api/calendars/events/${encodeURIComponent(id)}/rsvps`)
-      .then((body) => {
-        if (!live) return
-        const read = body as {
-          rsvps?: Array<{ user_id: string; status: Answer }>
-          can_answer?: boolean
-          answer_refused?: string | null
-        } | null
-        const rows = read?.rsvps ?? []
-        setAnswers(Object.fromEntries(rows.map(r => [r.user_id, r.status])))
-        setRefused(read?.can_answer === false ? (read.answer_refused ?? 'INVITE_ANSWER_REFUSED') : null)
-      })
-      .catch(() => { if (live) setFailed(true) })
-    return () => { live = false }
+    // Only the newest read lands (a re-read can overtake an earlier one).
+    let latest = 0
+    let loaded = false
+    const read = () => {
+      const n = ++latest
+      api.get(`/api/calendars/events/${encodeURIComponent(id)}/rsvps`)
+        .then((body) => {
+          if (!live || n !== latest) return
+          const reply = body as {
+            rsvps?: Array<{ user_id: string; status: Answer }>
+            can_answer?: boolean
+            answer_refused?: string | null
+          } | null
+          const rows = reply?.rsvps ?? []
+          loaded = true
+          setAnswers(Object.fromEntries(rows.map(r => [r.user_id, r.status])))
+          setRefused(reply?.can_answer === false ? (reply.answer_refused ?? 'INVITE_ANSWER_REFUSED') : null)
+        })
+        // A failed re-read keeps the list it showed; the next frame or a
+        // reopen reads again.
+        .catch(() => { if (live && n === latest && !loaded) setFailed(true) })
+    }
+    read()
+    // The organiser's open view stays live: an answer stored or withdrawn
+    // on this household sends ``calendar.rsvp_updated`` naming the event
+    // (ids only), and the list re-reads without a loading flash.
+    const off = mode === 'review'
+      ? ws.on('calendar.rsvp_updated', (e) => {
+          if ((e.data as { event_id?: string } | null)?.event_id === id) read()
+        })
+      : undefined
+    return () => {
+      live = false
+      off?.()
+    }
   }, [id, mode, attempt])
 
   // A failed load is not "nobody answered": say so, and offer a retry.

@@ -188,7 +188,11 @@ answer — household trust lets a member read another's calendar, never
 answer for them — and nothing is stored on receipt of the invite, so an
 unanswered invite reads as unanswered on both households (`0163` dropped
 the old receipt default). The organiser's household reads who answered
-what with `GET /api/calendars/events/{id}/rsvps`. Answers go only between
+what with `GET /api/calendars/events/{id}/rsvps`; an open view of it
+stays live — when an answer is stored or withdrawn the household gets a
+`calendar.rsvp_updated` WebSocket frame naming only the event and its
+calendar, and the view refetches (only a real change sends one; the frame
+never leaves the household). Answers go only between
 the two households (direct, or over the encrypted relay as any envelope);
 no other household and no GFS reads them.
 
@@ -205,6 +209,7 @@ sequenceDiagram
     B->>B: invitee's own copy? store accepted
     B->>A: PERSONAL_CALENDAR_RSVP_UPDATED (event_id, user_id, status)
     A->>A: invited + from their household? store
+    A-->>O: WS calendar.rsvp_updated (event_id, calendar_id)
     O->>A: GET /api/calendars/events/{id}/rsvps
 ```
 

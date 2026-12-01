@@ -21,6 +21,7 @@ from socialhome.domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
     CalendarEventUpdated,
+    CalendarInviteAnswersChanged,
     CommentAdded,
     ConnectionReachable,
     ConnectionUnreachable,
@@ -791,6 +792,21 @@ async def test_calendar_created_updated_deleted_fan(env):
     assert any("calendar.created" in m for m in types)
     assert any("calendar.updated" in m for m in types)
     assert any("calendar.deleted" in m for m in types)
+
+
+async def test_invite_answers_changed_pushes_ids_only_to_the_household(env):
+    """A personal invite's answers changed: the household's open views get
+    the existing ``calendar.rsvp_updated`` frame naming the event and its
+    calendar only — no names, no statuses, no counts — and refetch."""
+    _svc, bus, ws = env
+    sock = _FakeWS()
+    await ws.register("u1", sock)
+    await bus.publish(
+        CalendarInviteAnswersChanged(event_id="e1", calendar_id="cal-anna")
+    )
+    assert [json.loads(m) for m in sock.sent] == [
+        {"type": "calendar.rsvp_updated", "event_id": "e1", "calendar_id": "cal-anna"}
+    ]
 
 
 async def test_space_calendar_event_fans_to_members_only(env):

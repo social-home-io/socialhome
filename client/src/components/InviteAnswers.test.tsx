@@ -11,6 +11,20 @@ vi.mock('@/api', () => ({
 const toast = vi.hoisted(() => vi.fn())
 vi.mock('@/components/Toast', () => ({ showToast: toast }))
 vi.mock('@/store/auth', () => ({ currentUser: { value: { user_id: 'u1' } } }))
+// The live socket: handlers by frame type, so a test can deliver a frame.
+const wsHandlers = vi.hoisted(() => new Map<string, Set<(e: { data: unknown }) => void>>())
+vi.mock('@/ws', () => ({
+  ws: {
+    on: (type: string, fn: (e: { data: unknown }) => void) => {
+      if (!wsHandlers.has(type)) wsHandlers.set(type, new Set())
+      wsHandlers.get(type)!.add(fn)
+      return () => { wsHandlers.get(type)?.delete(fn) }
+    },
+  },
+}))
+const deliver = (type: string, data: unknown) => {
+  for (const fn of [...(wsHandlers.get(type) ?? [])]) fn({ data })
+}
 
 import { api } from '@/api'
 import { InviteAnswers } from './InviteAnswers'
@@ -122,6 +136,64 @@ describe('InviteAnswers — a failed load', () => {
     await waitFor(() => {
       expect(u.getByRole('button', { name: /Going/ }).getAttribute('aria-pressed')).toBe('false')
     })
+  })
+})
+
+describe("InviteAnswers — the organiser's open view stays live", () => {
+  beforeEach(() => {
+    vi.mocked(api.get).mockReset()
+    wsHandlers.clear()
+  })
+
+  const own = { ...event, id: 'ev/own 1', origin: 'local' as const, attendees: ['u-bob'] }
+  const rsvpsCalls = () =>
+    vi.mocked(api.get).mock.calls.filter(([url]) => String(url).endsWith('/rsvps'))
+
+  it('re-reads the answers when a calendar.rsvp_updated frame names its event', async () => {
+    let rows: Array<{ user_id: string; status: string }> = []
+    vi.mocked(api.get).mockImplementation(async (url: string) =>
+      url.endsWith('/rsvps') ? { rsvps: rows } : { instances: [] })
+    const u = render(<InviteAnswers event={own} mode="review" ended={false} />)
+    await waitFor(() => expect(u.getByText('No answer yet')).toBeTruthy())
+    expect(rsvpsCalls()).toHaveLength(1)
+
+    // Another event's frame is not ours.
+    deliver('calendar.rsvp_updated', { event_id: 'ev-other', calendar_id: 'cal-1' })
+    expect(rsvpsCalls()).toHaveLength(1)
+
+    rows = [{ user_id: 'u-bob', status: 'going' }]
+    deliver('calendar.rsvp_updated', { event_id: 'ev/own 1', calendar_id: 'cal-1' })
+    // The list stays on screen while it re-reads (no "Loading..." flash).
+    expect(u.queryByText('Loading...')).toBeNull()
+    await waitFor(() => expect(u.getByText('Going')).toBeTruthy())
+    expect(rsvpsCalls()).toHaveLength(2)
+    expect(rsvpsCalls()[1][0]).toBe('/api/calendars/events/ev%2Fown%201/rsvps')
+  })
+
+  it('a failed re-read keeps the list it showed', async () => {
+    vi.mocked(api.get).mockImplementation(async (url: string) =>
+      url.endsWith('/rsvps') ? { rsvps: [{ user_id: 'u-bob', status: 'maybe' }] } : { instances: [] })
+    const u = render(<InviteAnswers event={own} mode="review" ended={false} />)
+    await waitFor(() => expect(u.getByText('Maybe')).toBeTruthy())
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      if (url.endsWith('/rsvps')) throw new Error('Offline')
+      return { instances: [] }
+    })
+    deliver('calendar.rsvp_updated', { event_id: 'ev/own 1', calendar_id: 'cal-1' })
+    await waitFor(() => expect(rsvpsCalls()).toHaveLength(2))
+    await new Promise(r => setTimeout(r, 0))
+    expect(u.getByText('Maybe')).toBeTruthy()
+    expect(u.queryByText("Couldn't load the answers.")).toBeNull()
+  })
+
+  it('stops listening once closed', async () => {
+    vi.mocked(api.get).mockImplementation(async (url: string) =>
+      url.endsWith('/rsvps') ? { rsvps: [] } : { instances: [] })
+    const u = render(<InviteAnswers event={own} mode="review" ended={false} />)
+    await waitFor(() => expect(u.getByText('No answer yet')).toBeTruthy())
+    expect(wsHandlers.get('calendar.rsvp_updated')?.size).toBe(1)
+    u.unmount()
+    await waitFor(() => expect(wsHandlers.get('calendar.rsvp_updated')?.size ?? 0).toBe(0))
   })
 })
 

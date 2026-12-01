@@ -36,6 +36,7 @@ from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
     CalendarEventUpdated,
+    CalendarInviteAnswersChanged,
     CommentAdded,
     CommentDeleted,
     CommentUpdated,
@@ -355,6 +356,9 @@ class RealtimeService:
         self._bus.subscribe(CalendarEventCreated, self._on_calendar_created)
         self._bus.subscribe(CalendarEventUpdated, self._on_calendar_updated)
         self._bus.subscribe(CalendarEventDeleted, self._on_calendar_deleted)
+        self._bus.subscribe(
+            CalendarInviteAnswersChanged, self._on_invite_answers_changed
+        )
         self._bus.subscribe(ConnectionReachable, self._on_connection_reachable)
         self._bus.subscribe(ConnectionUnreachable, self._on_connection_unreachable)
         self._bus.subscribe(PeerUnpaired, self._on_peer_unpaired)
@@ -1406,6 +1410,22 @@ class RealtimeService:
             await self._broadcast_space(event.space_id, frame)
         else:
             await self._broadcast_household(frame)
+
+    async def _on_invite_answers_changed(
+        self, event: CalendarInviteAnswersChanged
+    ) -> None:
+        """A personal invite's answers changed on this household: its open
+        views refetch them. The space path's ``calendar.rsvp_updated``
+        frame, here without counts — ids only, no names, no statuses — and
+        to this household alone (a personal calendar is the household's,
+        like :meth:`_broadcast_calendar_event`'s non-space branch)."""
+        await self._broadcast_household(
+            {
+                "type": "calendar.rsvp_updated",
+                "event_id": event.event_id,
+                "calendar_id": event.calendar_id,
+            }
+        )
 
     async def _broadcast_calendar_event(self, frame: dict, *, calendar_id: str) -> None:
         """Route a calendar WS frame by scope.

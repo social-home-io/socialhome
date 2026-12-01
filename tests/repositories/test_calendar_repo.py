@@ -734,6 +734,45 @@ async def test_personal_calendar_rsvp_remove(env):
     assert await env.cal_repo.list_rsvps("evt-1") == []
 
 
+async def test_personal_calendar_rsvp_writes_say_whether_anything_changed(env):
+    """The organiser's open view is told only when an answer really
+    changed: a re-delivered answer (same status, same stamp) and a
+    withdrawal of nothing report ``False``."""
+    await env.cal_repo.save_calendar(
+        Calendar(id="c1", name="Anna", color="#abc", owner_username="alice")
+    )
+    now = datetime.now(UTC)
+    await env.cal_repo.save_event(
+        CalendarEvent(
+            id="evt-1",
+            calendar_id="c1",
+            summary="P",
+            start=now,
+            end=now,
+            created_by="uid-alice",
+        )
+    )
+
+    def answer(status: str, stamp: str) -> CalendarRSVP:
+        return CalendarRSVP(
+            event_id="evt-1",
+            user_id="u-bob",
+            status=status,
+            updated_at=stamp,
+            occurrence_at=now.isoformat(),
+        )
+
+    assert await env.cal_repo.upsert_rsvp(answer("accepted", "2099-01-01T00:00:00"))
+    assert not await env.cal_repo.upsert_rsvp(answer("accepted", "2099-01-01T00:00:00"))
+    assert await env.cal_repo.upsert_rsvp(answer("declined", "2099-01-01T00:00:00"))
+    assert await env.cal_repo.remove_rsvp("evt-1", "u-bob")
+    assert not await env.cal_repo.remove_rsvp("evt-1", "u-bob")
+    # No row for an event this household doesn't hold.
+    assert not await env.cal_repo.upsert_rsvp(
+        replace(answer("accepted", "2099-01-01T00:00:00"), event_id="ghost")
+    )
+
+
 async def test_personal_calendar_rsvp_upsert_rejects_empty_occurrence(env):
     """Service guarantees a non-empty occurrence_at — repo enforces
     so a buggy caller can't sneak past the PK constraint."""

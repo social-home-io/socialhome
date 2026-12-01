@@ -28,6 +28,7 @@ from socialhome.domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
     CalendarEventUpdated,
+    CalendarInviteAnswersChanged,
 )
 from socialhome.domain.federation import FederationEventType
 from socialhome.domain.space import (
@@ -42,6 +43,7 @@ from socialhome.federation.owner_bound_id import (
     OwnerBinding,
     check_owner_bound_id,
 )
+from socialhome.infrastructure.event_bus import EventBus
 from socialhome.repositories.calendar_repo import (
     SqliteCalendarRepo,
     SqliteSpaceCalendarRepo,
@@ -640,6 +642,31 @@ async def test_set_rsvp_writes_row_and_publishes_back(federated_cal_env):
         and row[2]["status"] == "accepted"
         for row in e.sent
     )
+
+
+async def test_an_answer_or_withdrawal_tells_open_views_only_on_a_change(
+    federated_cal_env,
+):
+    """Storing or withdrawing an answer publishes one
+    :class:`CalendarInviteAnswersChanged` (event + calendar id, no names,
+    no statuses) so an open view refetches; withdrawing nothing doesn't."""
+    e = federated_cal_env
+    e.cal_svc._bus = EventBus()
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    e.cal_svc._bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    invite = await _seed_remote_invite(e)
+    await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
+    assert seen == []
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="accepted")
+    await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
+    assert [(x.event_id, x.calendar_id) for x in seen] == [
+        (invite.id, invite.calendar_id),
+        (invite.id, invite.calendar_id),
+    ]
 
 
 async def test_set_rsvp_rejects_invalid_status(federated_cal_env):

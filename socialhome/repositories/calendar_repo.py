@@ -247,14 +247,15 @@ class AbstractCalendarRepo(Protocol):
     # Personal-calendar RSVPs (cross-household invites only). Local
     # household members never RSVP — invitee scope is enforced at the
     # service layer.
-    async def upsert_rsvp(self, rsvp: CalendarRSVP) -> None: ...
+    # Both say whether a row changed (an open view is told only then).
+    async def upsert_rsvp(self, rsvp: CalendarRSVP) -> bool: ...
     async def remove_rsvp(
         self,
         event_id: str,
         user_id: str,
         *,
         occurrence_at: str | None = None,
-    ) -> None: ...
+    ) -> bool: ...
     async def list_rsvps(
         self,
         event_id: str,
@@ -483,7 +484,7 @@ class SqliteCalendarRepo:
 
     # ── Personal-calendar RSVPs ───────────────────────────────────────
 
-    async def upsert_rsvp(self, rsvp: CalendarRSVP) -> None:
+    async def upsert_rsvp(self, rsvp: CalendarRSVP) -> bool:
         """Store a person's answer to an invite. An invite takes one answer
         per person, a series included: under the event's start (whatever
         occurrence the answer named, so one sent before a move and
@@ -494,10 +495,13 @@ class SqliteCalendarRepo:
 
         Written first, the other rows dropped second: an interruption
         between the two leaves a stray (read past by ``_ANSWERS_EVENT`` and
-        cleared on the next answer), never no answer at all."""
+        cleared on the next answer), never no answer at all.
+
+        ``True`` when a row changed — a re-delivered answer (same status,
+        same stamp) rewrites nothing and is ``False``."""
         if not rsvp.occurrence_at:
             raise ValueError("CalendarRSVP.occurrence_at must be set")
-        await self._db.enqueue(
+        written = await self._db.enqueue_rowcount(
             """
             INSERT INTO calendar_event_rsvps(
                 event_id, user_id, occurrence_at, status, updated_at
@@ -508,10 +512,12 @@ class SqliteCalendarRepo:
             ON CONFLICT(event_id, user_id, occurrence_at) DO UPDATE SET
                 status=excluded.status,
                 updated_at=excluded.updated_at
+             WHERE calendar_event_rsvps.status IS NOT excluded.status
+                OR calendar_event_rsvps.updated_at IS NOT excluded.updated_at
             """,
             (rsvp.user_id, rsvp.status, rsvp.updated_at, rsvp.event_id),
         )
-        await self._db.enqueue(
+        dropped = await self._db.enqueue_rowcount(
             """
             DELETE FROM calendar_event_rsvps
              WHERE event_id=? AND user_id=?
@@ -521,6 +527,7 @@ class SqliteCalendarRepo:
             """,
             (rsvp.event_id, rsvp.user_id, rsvp.event_id),
         )
+        return written + dropped > 0
 
     async def remove_rsvp(
         self,
@@ -528,15 +535,16 @@ class SqliteCalendarRepo:
         user_id: str,
         *,
         occurrence_at: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Withdraw a person's answer to an invite — their one answer,
         whatever occurrence the withdrawal names (a late one naming the
-        start before a move included)."""
+        start before a move included). ``True`` when one was removed."""
         del occurrence_at  # one answer per person: the named date can't matter
-        await self._db.enqueue(
+        n = await self._db.enqueue_rowcount(
             "DELETE FROM calendar_event_rsvps WHERE event_id=? AND user_id=?",
             (event_id, user_id),
         )
+        return n > 0
 
     async def list_rsvps(
         self,

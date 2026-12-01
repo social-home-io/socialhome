@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ...domain.calendar import CalendarEvent, CalendarRSVP
-from ...domain.events import CalendarEventDeleted
+from ...domain.events import CalendarEventDeleted, CalendarInviteAnswersChanged
 from ...domain.federation import FederationEventType
 from ...infrastructure.event_bus import EventBus
 from ...utils.datetime import parse_iso8601_optional
@@ -440,7 +440,7 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
             return
         if not occurrence_at:
             occurrence_at = existing.start.isoformat()
-        await self._calendar_repo.upsert_rsvp(
+        if await self._calendar_repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=local_event_id,
                 user_id=user_id,
@@ -448,7 +448,8 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
                 updated_at=updated_at,
                 occurrence_at=occurrence_at,
             )
-        )
+        ):
+            await self._answers_changed(existing)
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
         p = event.payload
@@ -460,10 +461,20 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
         existing = await self._authorised_rsvp_event(event, local_event_id, user_id)
         if existing is None:
             return
-        await self._calendar_repo.remove_rsvp(
+        if await self._calendar_repo.remove_rsvp(
             local_event_id,
             user_id,
             occurrence_at=str(occurrence_at) if occurrence_at else None,
+        ):
+            await self._answers_changed(existing)
+
+    async def _answers_changed(self, event: CalendarEvent) -> None:
+        """The organiser's open view refetches its answers (ids only; the
+        frame goes to this household alone, never to another one)."""
+        await self._bus.publish(
+            CalendarInviteAnswersChanged(
+                event_id=event.id, calendar_id=event.calendar_id
+            )
         )
 
 

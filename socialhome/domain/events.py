@@ -848,6 +848,19 @@ class CalendarEventDeleted(DomainEvent):
 
 
 @dataclass(slots=True, frozen=True)
+class CalendarInviteAnswersChanged(DomainEvent):
+    """An answer to a personal-calendar invite (§23.60) was stored or
+    removed on this household — the organiser's event or an invitee's own
+    copy. Carries ids only (no names, no statuses): the household's open
+    views refetch the answers (``calendar.rsvp_updated``). Published only
+    when something changed."""
+
+    event_id: str
+    calendar_id: str
+    occurred_at: datetime = field(default_factory=_now)
+
+
+@dataclass(slots=True, frozen=True)
 class SpaceRsvpChanged(DomainEvent):
     """A user's RSVP on a space calendar event was set, changed, or
     cleared (§23.7). Carries the new effective status; ``None`` means
