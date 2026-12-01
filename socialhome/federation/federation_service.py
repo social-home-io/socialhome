@@ -463,6 +463,12 @@ _FILE_TRAFFIC: frozenset[FederationEventType] = frozenset(
 )
 
 
+#: The legs of a mesh route (a relay's forward, a nack walking back).
+_ROUTED_LEG_TYPES: frozenset[FederationEventType] = frozenset(
+    {FederationEventType.SPACE_ROUTED, FederationEventType.SPACE_ROUTE_STALE}
+)
+
+
 def _known_event_type(value: object) -> str:
     """*value* when it names a :class:`FederationEventType`, else ``"?"`` —
     a string off an envelope that may never have verified goes into a log
@@ -3567,6 +3573,9 @@ class FederationService:
             or entry.payload_id is None
             or instance.source is not InstanceSource.SPACE_SESSION
             or instance.relay_via
+            # A relayed leg is a route already: the host refuses it as a
+            # hop's inner event, and the row would count as delivered.
+            or entry.event_type in _ROUTED_LEG_TYPES
         ):
             return None
         stored, payload_json = await self._outbox_payload_json(entry.payload_id)

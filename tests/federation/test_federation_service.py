@@ -8864,3 +8864,48 @@ def test_the_slow_inbox_warning_survives_a_routed_payload_that_is_no_dict(
     with caplog.at_level(logging.WARNING):
         federation_service_mod._warn_if_slow_inbox(ctx, time.monotonic(), None)
     assert any("space_routed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event_type",
+    [FederationEventType.SPACE_ROUTED, FederationEventType.SPACE_ROUTE_STALE],
+)
+async def test_a_queued_routed_leg_never_goes_through_the_host_hop(event_type):
+    """Fable round-3 M1: a relayed leg queued for a directory-seated member
+    whose mailbox is out of reach was wrapped into a host hop, which the
+    host refuses ("not seat vocabulary") — and the row counted as delivered.
+    A leg is already a route: the host hop does not apply (``None``), so
+    the caller keeps its own outcome and retries."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _session_key = _make_remote_instance(km)
+    inst = dataclasses.replace(
+        inst, source=InstanceSource.SPACE_SESSION, relay_via=None
+    )
+    await fed_repo.save_instance(inst)
+    svc, _own_kp = _make_service(
+        federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
+    )
+    hop = MagicMock()
+    hop.send = AsyncMock(side_effect=AssertionError("no host hop for a leg"))
+    svc._host_hop = hop
+    assert await svc.queue_relayed(
+        inst.id, event_type=event_type, payload={"route_id": "r"}, space_id="sp-1"
+    )
+    (row,) = outbox_repo.enqueued
+    entry = OutboxEntry(
+        id=row["id"],
+        instance_id=inst.id,
+        event_type=event_type,
+        payload_json="",
+        status="pending",
+        attempts=3,
+        next_attempt_at="2026-01-01T00:00:00+00:00",
+        created_at="2026-01-01T00:00:00+00:00",
+        payload_id=row["payload_id"],
+        space_id="sp-1",
+    )
+    assert await svc.host_hop_outbox_entry(entry, inst) is None
+    hop.send.assert_not_called()
