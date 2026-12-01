@@ -811,6 +811,11 @@ class RemoteSchedulePollFinalized(DomainEvent):
 class CalendarEventCreated(DomainEvent):
     event: CalendarEvent
     occurred_at: datetime = field(default_factory=_now)
+    #: The event was first learned by §25.6 sync (catching up), not created
+    #: or delivered live: it gets this household's feed card and refreshes
+    #: open calendars, but rings no bell and fires no HA event — as a post
+    #: learned by sync (``SpacePostSynced``) notifies nobody.
+    synced: bool = False
 
 
 @dataclass(slots=True, frozen=True)

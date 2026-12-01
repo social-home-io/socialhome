@@ -298,6 +298,20 @@ Recurring events get **one** post per series, not per occurrence — the
 feed card is the entry point and members RSVP per occurrence via the
 existing endpoint.
 
+**An event first learned by §25.6 sync gets the card too.** Sync carries
+no cards (sync pages and resume skip them; every household mints its
+own), so the sync receiver (`receive_calendar.py`, `_announce_new`)
+publishes `CalendarEventCreated(synced=True)` when a record stores an
+event this household did not hold — read back after the write, so an
+occurrence-shaped id (`<series>@<start>`) is never announced. The bridge
+writes this household's card as for a live create; open calendars get
+the `calendar.created` frame; the notification service and the HA bridge
+skip a `synced` create — **no bell, no HA event**, as for a post learned
+by sync. A one-off event that has already ended gets no card (a joiner
+catching up on the past); a series always counts as upcoming. Live and
+sync in either order give one card (the bridge's `linked_event_id`
+guard; a held event is never re-announced as new).
+
 `space_posts.linked_event_id` is a plain TEXT column with a partial
 index (`idx_space_posts_linked_event`); no FK because an `ON DELETE SET
 NULL` cascade would race the bridge's own soft-delete handler.

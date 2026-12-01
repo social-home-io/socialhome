@@ -376,6 +376,14 @@ async def test_personal_event_without_user_lookup_fails_closed(event_type):
     assert adapter.calls == []
 
 
+async def test_calendar_event_first_learned_by_sync_fires_nothing(env):
+    """An event this household catches up on by §25.6 sync is nothing its
+    people just did: no ``socialhome.calendar_event_created``."""
+    bus, adapter = env
+    await bus.publish(CalendarEventCreated(event=_cal(ANNA.user_id), synced=True))
+    assert adapter.calls == []
+
+
 # ─── Classification guard ────────────────────────────────────────────────
 
 

@@ -283,6 +283,8 @@ class HaBridgeService:
         )
 
     async def _on_calendar_event_created(self, event: CalendarEventCreated) -> None:
+        if event.synced:
+            return  # caught up by §25.6 sync: nothing anyone just did
         cal = event.event
         await self._fire_personal(
             "socialhome.calendar_event_created",

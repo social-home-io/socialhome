@@ -18,7 +18,11 @@ from ....domain.calendar import (
     is_occurrence_id,
     material_changes,
 )
-from ....domain.events import CalendarEventDeleted, CalendarEventUpdated
+from ....domain.events import (
+    CalendarEventCreated,
+    CalendarEventDeleted,
+    CalendarEventUpdated,
+)
 from ....domain.federation import FederationEvent
 from ....domain.media_constraints import space_media_ref
 from ....domain.space_item import stored_stamp
@@ -116,6 +120,8 @@ class CalendarMixin(ReceiverBase):
                 await self._persist_rsvps(event, r, space_id)
             if held_here is not None:
                 await self._announce_update(held_here, space_id)
+            elif held_event is None:
+                await self._announce_new(event.id, space_id)
             # As after a live update: answers that waited for this event, or
             # for a date its rule now has, land.
             await self._space_calendar_repo.flush_pending_rsvps(
@@ -143,6 +149,32 @@ class CalendarMixin(ReceiverBase):
                 event=after[1], material_changes=material_changes(before, after[1])
             )
         )
+
+    async def _announce_new(self, event_id: str, space_id: str) -> None:
+        """Tell this household of an event it first learned by sync, as a
+        live ``SPACE_CALENDAR_EVENT_CREATED`` does — so it gets this
+        household's own feed card (every household mints its own; sync
+        carries none but the host's) and open calendars show it. Members
+        are equal on every path, whichever provider or page brought it.
+
+        ``synced`` keeps it quiet: no bell, no HA event, as for a post
+        learned by sync. A one-off event that already ended gets nothing
+        (a joiner catching up on the past wants no new cards); a series
+        always counts as upcoming.
+
+        Read back after the write, so only a row really stored here is
+        announced — an occurrence-shaped id never is (refused by
+        ``_calendar_from_record`` and the 0089 trigger). The feed bridge's
+        ``linked_event_id`` guard keeps a later live create from carding
+        it twice."""
+        stored = await self._space_calendar_repo.get_event(event_id)
+        if stored is None or stored[0] != space_id:
+            return
+        event = stored[1]
+        ends = parse_moment(event.end)
+        if not event.rrule and ends is not None and ends < datetime.now(UTC):
+            return
+        await self._bus.publish(CalendarEventCreated(event=event, synced=True))
 
     async def _persist_schedules(
         self, space_id: str, records: list[dict[str, Any]], *, provider: str

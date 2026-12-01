@@ -5283,7 +5283,12 @@ class NotificationService(ProtectionGateMixin):
         regardless of whose calendar the event lived on, which spammed
         users about events they had nothing to do with. The user
         report that drove the rewrite is on file in the PR notes.
+
+        An event first learned by §25.6 sync (``synced``) rings no bell —
+        catching up is no news, as for a post learned by sync.
         """
+        if event.synced:
+            return
         cal_event = event.event
         # Personal-calendar branch — only fires if the calendar row
         # exists in ``calendars`` (i.e. the event lives on a personal
