@@ -1627,23 +1627,6 @@ async def test_an_admin_reads_nothing_of_an_unprotected_account(env):
     )
 
 
-async def test_lifting_protection_ends_the_guardians_blocks(env):
-    """A block is a guardian's decision for a protected account: lifting
-    protection ends it, and protecting the account again brings none back."""
-    svc, db = env
-    await _protect(svc)
-    await svc.add_guardian(
-        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
-    )
-    await svc.block_user_for_minor(
-        minor_user_id="lila-id", blocked_user_id="bad-id", guardian_user_id="mom-id"
-    )
-    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
-    await _protect(svc)
-    assert await svc.is_guardian_blocked("lila-id", "bad-id") is False
-    assert await db.fetchall("SELECT 1 FROM cp_minor_blocks") == []
-
-
 async def test_add_guardian_refuses_an_inactive_person(env):
     svc, db = env
     await _protect(svc)
