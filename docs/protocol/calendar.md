@@ -207,8 +207,9 @@ household: the DM rule (§CP.F3 — only a household its own household
 paired with directly, never one the §11 trust relay introduced, which
 the pair row marks with `relay_via`). An invite answer is a message to
 the organiser's household, so it asks the same helper
-(`ProtectionGateMixin._may_message_household`) rather than a rule of its
-own (owner decision 2026-12-01):
+(`ProtectionGateMixin._may_message_household`, with the guardian block
+in `_may_exchange`) rather than a rule of its own (owner decision
+2026-12-01):
 
 - **Answering.** A protected invitee answers, or withdraws an answer to,
   an invite only from a household it may message; otherwise
@@ -217,14 +218,21 @@ own (owner decision 2026-12-01):
   (`INVITE_ANSWER_REFUSED`). `GET …/rsvps` says the same up front
   (`can_answer`, `answer_refused`), so the app shows the buttons off with
   the reason.
-- **Receiving an invite.** A new invite does not land on a protected
+- **Inviting.** The invite is itself a send: a protected organiser
+  invites nobody of a household it may not message, nor someone a
+  guardian blocked (`403 INVITE_NEEDS_GUARDIAN`). An event stored before
+  the organiser was protected sends its later changes only to the
+  attendees the rule still allows; a deletion still goes to everyone.
+- **Receiving an invite.** An invite does not land on a protected
   account's calendar when it comes from a household the account may not
   message, or from an organiser a guardian blocked. A copy held from
-  before (the account was protected later) keeps following its
-  organiser's edits and deletion, so it never shows a stale time; it just
-  can't be answered. A guardian block takes that organiser's held invites
-  off the account's calendar at once (`CalendarService.on_guardian_block`,
-  the general §CP.F2 hook).
+  before (the account was protected later) stays, unanswerable, until
+  its organiser changes it: a change the rule refuses removes the copy,
+  so no new content from that household ever lands; a deletion still
+  removes it. A guardian block takes that organiser's held invites off
+  the account's calendar at once, and so does turning protection on for
+  blocks set earlier (`CalendarService.on_guardian_block` /
+  `on_account_protected`, the general §CP hooks).
 - **The organiser's side.** An answer is not stored when the organiser
   is a protected account that may not message the answering household,
   or a guardian block separates organiser and answerer. A withdrawal only

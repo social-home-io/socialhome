@@ -22,6 +22,7 @@ from socialhome.domain.errors import (
     InvalidMediaRefError,
     InviteAnswerNeedsGuardianError,
     InviteAnswerRefusedError,
+    InviteNeedsGuardianError,
 )
 from socialhome.domain.events import (
     CalendarEventCreated,
@@ -4135,6 +4136,97 @@ async def test_a_guardian_block_removes_the_blocked_organisers_invites(
     assert await e.cal_repo.get_event(lina_copy.id) is not None
     # Nothing goes to the blocked organiser's household.
     assert e.sent == []
+
+
+async def _invite_bob(e, *, attendees=("u-bob-remote",)):
+    cal = await e.cal_svc.create_calendar(name="Anna", owner_username="anna")
+    start = datetime.now(UTC) + timedelta(days=2)
+    return await e.cal_svc.create_event(
+        calendar_id=cal.id,
+        summary="Sleepover",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=9)).isoformat(),
+        created_by="uid-anna",
+        attendees=list(attendees),
+        rsvp_enabled=True,
+    )
+
+
+async def test_a_protected_organiser_invites_only_whom_the_rule_allows(
+    federated_cal_env,
+):
+    """Fable review H1: the invite itself is a send — a protected organiser
+    invites nobody of a household it may not message, nor someone a
+    guardian blocked (403 ``INVITE_NEEDS_GUARDIAN``); nothing is sent."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    cp = _Protection(protected={"uid-anna"})
+    e.cal_svc.attach_child_protection(cp)
+    e.sent.clear()
+    with pytest.raises(InviteNeedsGuardianError) as exc:
+        await _invite_bob(e)
+    assert exc.value.status == 403
+    assert e.sent == []
+
+    cp.may_message = {("uid-anna", "i_org")}
+    cp.blocks = {frozenset({"uid-anna", "u-bob-remote"})}
+    with pytest.raises(InviteNeedsGuardianError):
+        await _invite_bob(e)
+    assert e.sent == []
+
+    cp.blocks = set()
+    await _invite_bob(e)
+    assert [s[0] for s in e.sent] == ["i_org"]
+
+
+async def test_a_stored_event_reaches_only_whom_the_rule_still_allows(
+    federated_cal_env,
+):
+    """An event stored before its organiser was protected: an edit goes
+    to nobody the rule now refuses; its deletion still goes out."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    event = await _invite_bob(e)
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.update_event(event.id, summary="Changed")
+    assert e.sent == []
+    await e.cal_svc.delete_event(event.id)
+    assert [s[1] for s in e.sent] == [
+        FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+    ]
+
+
+async def test_turning_protection_on_removes_invites_of_people_already_blocked(
+    federated_cal_env,
+):
+    """Fable review M1: a block set while the account was unprotected
+    starts counting when protection comes on — that organiser's invites
+    leave the calendar then."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)  # organised by u-bob-remote
+
+    class _Blocked(_Protection):
+        async def guardian_block_counterparts(self, user_id) -> frozenset[str]:
+            return frozenset({"u-bob-remote"}) if user_id == "uid-anna" else frozenset()
+
+    e.cal_svc.attach_child_protection(_Blocked(protected={"uid-anna"}))
+    await e.cal_svc.on_account_protected("uid-anna")
+    assert await e.cal_repo.get_event(invite.id) is None
 
 
 async def test_space_event_answers_are_not_under_the_dm_rule(space_cal_env):

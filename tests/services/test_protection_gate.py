@@ -161,3 +161,17 @@ async def test_may_message_household_is_the_dm_rule_and_open_unwired():
     assert not await svc._may_message_household("kid", "far")
     assert await svc._may_message_household("kid", "near")
     assert await svc._may_message_household("adult", "far")
+
+
+class _ExchangeCp(_DmCp, _BlockCp):
+    pass
+
+
+async def test_may_exchange_is_the_dm_rule_plus_the_guardian_block():
+    """Personal-calendar invites and answers ask one rule both ways."""
+    svc = _Svc()
+    assert await svc._may_exchange("kid", "bob", "far")
+    svc.attach_child_protection(_ExchangeCp({"kid"}))
+    assert not await svc._may_exchange("kid", "ann", "far")  # DM rule
+    assert not await svc._may_exchange("kid", "bob", "near")  # guardian block
+    assert await svc._may_exchange("kid", "ann", "near")

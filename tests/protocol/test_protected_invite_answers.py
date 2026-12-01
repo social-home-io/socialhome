@@ -10,8 +10,8 @@ inbound handlers. Owner decision 2026-12-01:
 
     One rule decides whether a protected account may send to a household
     — the DM rule (§CP.F3: only households its own household paired with
-    directly, never one the §11 trust relay introduced). An invite answer
-    is such a send, so it asks the same rule; an invite from a household
+    directly, never one the §11 trust relay introduced). An invite and an
+    invite answer are such sends, so they ask the same rule; an invite from a household
     the account may not message, or from an organiser a guardian blocked
     (§CP.F2), does not land on its calendar; and the organiser's household
     stores no answer the rule refuses. Nothing is sent back on a refusal —
@@ -35,7 +35,10 @@ from socialhome.app_keys import (
     federation_service_key,
 )
 from socialhome.config import Config
-from socialhome.domain.errors import InviteAnswerNeedsGuardianError
+from socialhome.domain.errors import (
+    InviteAnswerNeedsGuardianError,
+    InviteNeedsGuardianError,
+)
 from socialhome.domain.federation import FederationEvent, FederationEventType
 
 pytestmark = pytest.mark.security
@@ -325,3 +328,45 @@ async def test_a_protected_organiser_stores_no_answer_from_a_trust_relay_househo
     )
     await kiki.receive(FET.PERSONAL_CALENDAR_RSVP_UPDATED, answer, sender=ORG)
     assert await kiki.rsvps() == [("u-anna", "accepted")]
+
+
+async def test_a_protected_organiser_cannot_invite_a_trust_relay_household(
+    trust_relay,
+):
+    """Fable review H1: the invite is itself a send. Kiki can't invite
+    Anna, whose household the trust relay introduced: 403, nothing sent,
+    nothing lands at Anna's."""
+    anna, kiki = trust_relay
+    cal = (await kiki.cal.list_calendars("kiki"))[0]
+    with pytest.raises(InviteNeedsGuardianError):
+        await kiki.cal.create_event(
+            calendar_id=cal.id,
+            summary="call me at 555",
+            start=START.isoformat(),
+            end=(START + timedelta(hours=1)).isoformat(),
+            created_by="u-kiki",
+            attendees=["u-anna"],
+            rsvp_enabled=True,
+        )
+    assert kiki.sent == []
+    await _deliver(kiki, anna, sender=KID)
+    assert await anna.invites() == []
+
+
+async def test_a_held_copy_takes_no_new_content_from_a_trust_relay_household(
+    trust_relay,
+):
+    """Fable review M2: a copy held from before protection is no channel —
+    Anna's next change to it removes it from Kiki's calendar."""
+    anna, kiki = trust_relay
+    await _held_copy(anna, kiki)
+    (event_id,) = [
+        r["id"]
+        for r in await anna.db.fetchall(
+            "SELECT id FROM calendar_events WHERE origin='local'", ()
+        )
+    ]
+    await anna.cal.update_event(event_id, summary="Meet me alone")
+    await _deliver(anna, kiki, sender=ORG)
+    assert await kiki.invites() == []
+    assert kiki.sent == []

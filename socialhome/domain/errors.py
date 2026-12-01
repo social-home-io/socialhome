@@ -32,6 +32,7 @@ __all__ = [
     "InvalidMediaRefError",
     "InviteAnswerNeedsGuardianError",
     "InviteAnswerRefusedError",
+    "InviteNeedsGuardianError",
     "NotFoundError",
     "PayloadTooLargeError",
     "SpaceNotPublishableError",
@@ -214,7 +215,17 @@ class InviteAnswerNeedsGuardianError(CodedError, PermissionError):
 
     status = 403
     code = "INVITE_ANSWER_NEEDS_GUARDIAN"
-    detail = "Your guardian needs to allow messages to this household first."
+    detail = "Ask a grown-up to pair your household with this one directly."
+
+
+class InviteNeedsGuardianError(CodedError, PermissionError):
+    """A protected account inviting someone to a personal-calendar event
+    whom the one sending rule keeps it from: a household it may not message
+    (§CP.F3) or a person a guardian blocked (§CP.F2)."""
+
+    status = 403
+    code = "INVITE_NEEDS_GUARDIAN"
+    detail = "Ask a grown-up before you invite this person."
 
 
 class DownloadTooLargeError(CodedError):

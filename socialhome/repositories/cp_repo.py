@@ -184,7 +184,8 @@ class AbstractCpRepo(Protocol):
     async def get_user_protection(self, user_id: str) -> dict | None: ...
     async def list_protection_status(self) -> list[dict]: ...
 
-    # DM gate (§CP.F3)
+    # DM gate (§CP.F3): ``{status, source, relay_via}`` — ``relay_via`` is
+    # the introducer of a §11 trust-relay pair (``None`` for a QR pair).
     async def get_remote_instance_status(
         self,
         instance_id: str,

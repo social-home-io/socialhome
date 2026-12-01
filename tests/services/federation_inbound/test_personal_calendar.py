@@ -1169,11 +1169,23 @@ async def test_an_invite_from_a_guardian_blocked_organiser_never_lands(env):
     assert cal_repo.events == {}
 
 
-async def test_a_copy_held_before_protection_keeps_following_its_organiser(env):
-    """The rule gates what lands; a copy already held (from before the
-    account was protected) still moves and is still deleted with its
-    event, so it never shows a stale time. Its answer buttons are off
-    (``CalendarService.invite_answer_refusal``)."""
+@pytest.mark.parametrize(
+    "cp",
+    [
+        # The household is one she may not message (protected later).
+        _Protection(protected={"u-anna"}),
+        # A guardian block the block hook didn't get to.
+        _Protection(
+            protected={"u-anna"},
+            may_message={("u-anna", "i_remote")},
+            blocks={("u-anna", "u-bob")},
+        ),
+    ],
+)
+async def test_a_change_the_rule_refuses_removes_the_held_copy(env, caplog, cp):
+    """Fable review M1/M2: a copy held from before is not a standing
+    channel — new content from a household the rule refuses never lands.
+    The organiser's next change removes the copy instead of rewriting it."""
     fed, cal_repo, _ = env
     create = fed._event_registry.handlers[
         FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED
@@ -1183,12 +1195,23 @@ async def test_a_copy_held_before_protection_keeps_following_its_organiser(env):
             FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED, _invite_payload()
         )
     )
+    assert len(cal_repo.events) == 1
+    handlers = _gated(env, cp)
+    moved = {**_invite_payload(), "summary": "Meet me alone"}
+    with caplog.at_level("WARNING"):
+        await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_UPDATED](
+            _envelope(FederationEventType.PERSONAL_CALENDAR_EVENT_UPDATED, moved)
+        )
+    assert cal_repo.events == {}
+    assert "refusing" in caplog.text
+
+
+async def test_a_held_copy_still_goes_with_its_deleted_event(env):
+    fed, cal_repo, _ = env
+    await fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED
+    ](_envelope(FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED, _invite_payload()))
     handlers = _gated(env, _Protection(protected={"u-anna"}))
-    moved = {**_invite_payload(), "summary": "BBQ moved"}
-    await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_UPDATED](
-        _envelope(FederationEventType.PERSONAL_CALENDAR_EVENT_UPDATED, moved)
-    )
-    assert [e.summary for e in cal_repo.events.values()] == ["BBQ moved"]
     await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED](
         _envelope(
             FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED,

@@ -133,23 +133,6 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
             detail,
         )
 
-    async def _may_exchange(
-        self, local_user_id: str, remote_user_id: str, household: str
-    ) -> bool:
-        """Whether an invite or an answer may pass between
-        ``local_user_id`` and ``remote_user_id`` of ``household``.
-
-        Owner 2026-12-01: one rule decides whether a protected account may
-        send to a household — the DM rule (§CP.F3,
-        :meth:`_may_message_household`, the same helper the invitee's own
-        answer asks in ``CalendarService._require_invitee``) — and it
-        holds on the way in too, with the guardian block (§CP.F2). Nothing
-        is sent back on a refusal: another household never learns who is
-        protected."""
-        return await self._may_message_household(
-            local_user_id, household
-        ) and not await self._guardian_blocked(local_user_id, remote_user_id)
-
     async def _recipient_calendar_ids(self, recipient_user_id: str) -> set[str]:
         """Ids of the personal calendars a LOCAL recipient owns (empty otherwise)."""
         user = await self._user_repo.get_by_user_id(recipient_user_id)
@@ -236,14 +219,20 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
                         f"row={row_id} recipient={recipient_user_id}",
                     )
                     continue
-            # A new invite lands only where the recipient could answer it.
-            # A copy already held (from before the account was protected)
-            # keeps following its organiser, so it never shows a stale
-            # time; its answers stay refused, and a guardian block takes it
-            # off the calendar (``CalendarService.on_guardian_block``).
-            if existing is None and not await self._may_exchange(
+            # Owner 2026-12-01: an invite lands only where the recipient
+            # could answer it — the DM rule for a protected account, and no
+            # guardian block (``ProtectionGateMixin._may_exchange``, the
+            # helper the answer and the organiser's own send ask too). A
+            # copy held from before (the account was protected later)
+            # stays until its organiser changes it: a change the rule
+            # refuses removes it, so no new content from that household
+            # ever lands. Nothing is sent back — another household never
+            # learns who is protected.
+            if not await self._may_exchange(
                 recipient_user_id, organizer_user_id, event.from_instance
             ):
+                if existing is not None:
+                    await self._calendar_repo.delete_event(existing.id)
                 self._refuse(
                     event,
                     "the recipient may not exchange with the organiser",

@@ -44,6 +44,7 @@ from ..domain.errors import (
     CodedError,
     InviteAnswerNeedsGuardianError,
     InviteAnswerRefusedError,
+    InviteNeedsGuardianError,
     NotFoundError,
     WrongTypeError,
 )
@@ -395,8 +396,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
     async def _validate_attendees(
         self,
         attendees: list[str] | tuple[str, ...] | None,
+        *,
+        organiser: str,
     ) -> tuple[tuple[str, ...], dict[str, str]]:
         """Reject local user_ids; return (cleaned, instance_for_user).
+
+        An invite is a message from ``organiser`` to each attendee, so a
+        protected organiser invites only people the one sending rule lets
+        it reach (:meth:`_may_exchange`: the DM rule, no guardian block) —
+        refused here with 403 ``INVITE_NEEDS_GUARDIAN``; nothing is sent.
 
         Personal-calendar invites are reserved for confirmed paired-
         instance users. Coordinating with a household member is done by
@@ -443,6 +451,8 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 raise ValueError(
                     f"attendee {uid!r} is not on a confirmed paired instance",
                 )
+            if not await self._may_exchange(organiser, uid, home):
+                raise InviteNeedsGuardianError()
             instance_for_user[uid] = home
         return items, instance_for_user
 
@@ -717,7 +727,9 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         if end_dt < start_dt:
             raise ValueError("event end must not be before start")
 
-        attendee_tuple, instance_for_user = await self._validate_attendees(attendees)
+        attendee_tuple, instance_for_user = await self._validate_attendees(
+            attendees, organiser=created_by
+        )
 
         group_uuid = _clean_client_event_uuid(client_event_uuid)
 
@@ -1012,7 +1024,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             new_location = clean_location(location)
         if attendees is not None:
             attendee_tuple, instance_for_user = await self._validate_attendees(
-                attendees,
+                attendees, organiser=existing.created_by
             )
         else:
             attendee_tuple = existing.attendees
@@ -1226,9 +1238,13 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             refused = user is None or cal is None or cal.owner_username != user.username
         if refused:
             raise InviteAnswerRefusedError()
-        if not await self._may_message_household(
-            user_id, invite.remote_instance_id or ""
-        ):
+        # A copy that names no household (the inbound handler never
+        # stores one) fails closed for a protected account: the DM rule
+        # reads an empty target as a local message.
+        household = invite.remote_instance_id
+        if (
+            not household and await self._is_protected(user_id)
+        ) or not await self._may_message_household(user_id, household or ""):
             raise InviteAnswerNeedsGuardianError()
 
     async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
@@ -1237,15 +1253,35 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         from them never lands
         (:mod:`~socialhome.services.federation_inbound.personal_calendar`).
         Nothing is sent: the blocked household is never told."""
-        if self._user_repo is None or not await self._is_protected(minor_user_id):
+        if not await self._is_protected(minor_user_id):
+            return
+        await self._drop_invites_from(minor_user_id, {blocked_user_id})
+
+    async def on_account_protected(self, user_id: str) -> None:
+        """§CP.F2: blocks a guardian set while the account was unprotected
+        start counting now — their organisers' invites leave too."""
+        await self._drop_invites_from(
+            user_id, await self._guardian_block_counterparts(user_id)
+        )
+
+    async def _drop_invites_from(
+        self, minor_user_id: str, organisers: set[str] | frozenset[str]
+    ) -> None:
+        """Remove the invites ``organisers`` sent ``minor_user_id``."""
+        if self._user_repo is None or not organisers:
             return
         minor = await self._user_repo.get_by_user_id(minor_user_id)
         if minor is None:
             return
-        for invite in await self._repo.list_invites_from(
-            owner_username=minor.username, organiser_user_id=blocked_user_id
-        ):
-            await self._repo.delete_event(invite.id)
+        for organiser in sorted(organisers):
+            for invite in await self._repo.list_invites_from(
+                owner_username=minor.username, organiser_user_id=organiser
+            ):
+                await self._repo.delete_event(invite.id)
+                # Open calendars drop it now, not on the next reload.
+                await self._emit(
+                    CalendarEventDeleted(event_id=invite.id, summary=invite.summary)
+                )
 
     # ── Federation helpers ──────────────────────────────────────────────
 
@@ -1293,6 +1329,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         # the same peer share a single delivery.
         targets: dict[str, list[str]] = {}
         for uid, inst_id in instance_for_user.items():
+            # An event stored before its organiser was protected (or a
+            # block was set) keeps its attendees, but a change reaches only
+            # those the one sending rule still allows; a deletion only
+            # removes, so it goes to everyone.
+            if (
+                event_type is not FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+                and not await self._may_exchange(event.created_by, uid, inst_id)
+            ):
+                continue
             targets.setdefault(inst_id, []).append(uid)
         payload_base = _personal_event_payload(event, calendar)
         for inst_id, uids in targets.items():

@@ -107,6 +107,18 @@ class ProtectionGateMixin:
             sender_user_id=user_id, target_instance_id=instance_id
         )
 
+    async def _may_exchange(
+        self, local_user_id: str, remote_user_id: str, household: str
+    ) -> bool:
+        """Whether something personal (a calendar invite, its answer) may
+        pass between *local_user_id* and *remote_user_id* of *household*:
+        the DM rule (§CP.F3, :meth:`_may_message_household`) for a protected
+        local account, and no guardian block between the two (§CP.F2).
+        Owner 2026-12-01: one rule for sending holds on the way in too."""
+        return await self._may_message_household(
+            local_user_id, household
+        ) and not await self._guardian_blocked(local_user_id, remote_user_id)
+
     async def _guardian_block_counterparts(self, user_id: str) -> frozenset[str]:
         """Everyone a guardian block separates from *user_id*."""
         if self._child_protection is None:

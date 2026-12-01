@@ -140,7 +140,7 @@ describe('InviteAnswers — a protected account (the DM rule)', () => {
     })
     const u = render(<InviteAnswers event={event} mode="answer" ended={false} />)
     const reason = await u.findByText(
-      'Your guardian needs to allow messages to this household first.',
+      'Ask a grown-up to pair your household with this one directly.',
     )
     for (const name of [/Going/, /Maybe/, /Can't make it/]) {
       const button = u.getByRole('button', { name }) as HTMLButtonElement
@@ -160,7 +160,7 @@ describe('InviteAnswers — a protected account (the DM rule)', () => {
     await waitFor(() => {
       expect((u.getByRole('button', { name: /Going/ }) as HTMLButtonElement).disabled).toBe(false)
     })
-    expect(u.queryByText(/guardian/)).toBeNull()
+    expect(u.queryByText(/grown-up/)).toBeNull()
     expect(u.getByRole('group').getAttribute('aria-describedby')).toBeNull()
   })
 })

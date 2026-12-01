@@ -133,6 +133,7 @@ Coded refusals (`socialhome/domain/errors.py` `CodedError` subclasses):
 | `RSVP_PAST` | 422 | — | `POST /api/calendars/events/{id}/rsvp` for an occurrence that has ended |
 | `INVITE_ANSWER_REFUSED` | 403 | — | Answering a personal-calendar invite that isn't yours to answer (not your own copy, you're not invited, it asks for no answers, or a guardian block separates you from the organiser) |
 | `INVITE_ANSWER_NEEDS_GUARDIAN` | 403 | — | A protected account answering (or withdrawing an answer to) a personal-calendar invite from a household the DM rule (§CP.F3) doesn't let it message |
+| `INVITE_NEEDS_GUARDIAN` | 403 | — | A protected account inviting someone to a personal-calendar event (create, or a new attendee list on update) from a household the DM rule doesn't let it message, or someone a guardian blocked (§CP.F2) |
 | `POLL_CLOSED` | 409 | — | Voting on — or retracting a vote from — a closed poll, or one past its `closes_at` |
 | `POLL_EXISTS` | 409 | — | Attaching a poll or a schedule poll to a post that already has one (neither is ever edited) |
 | `HIGHLIGHT_AUDIENCE_MISMATCH` | 409 | `audience_kind`, `audience_count` (today's highlight) | `POST /api/highlights/frames` naming another audience than today's highlight — a day's frames share one audience, so the frame is refused rather than shown to today's people (change it for every frame with `PATCH /api/highlights/{id}/audience`) |
@@ -1344,9 +1345,9 @@ answer), and lifted the moment protection is disabled:
 **The DM rule (§CP.F3)** is the one rule for whether the account may send
 to another household: only one its own household paired with directly —
 a household the §11 trust relay introduced (the pair row's `relay_via`)
-does not count until the two households pair by QR. DMs, game invites and
-answers to personal-calendar invites (`INVITE_ANSWER_NEEDS_GUARDIAN`) all
-ask it; a personal-calendar invite from a household it may not message,
+does not count until the two households pair by QR. DMs, game invites,
+personal-calendar invites (`INVITE_NEEDS_GUARDIAN`) and answers to them
+(`INVITE_ANSWER_NEEDS_GUARDIAN`) all ask it; a personal-calendar invite from a household it may not message,
 or from someone a guardian blocked, does not land on its calendar. Space
 events are not under it (the account is in a space only through a path
 its guardian controls).
