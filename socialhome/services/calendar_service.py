@@ -819,7 +819,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         instance_for_user: dict[str, str],
         fields: dict,
         keep_app_fields: bool = False,
-        actor_user_id: str | None = None,
+        actor_user_id: str,
     ) -> CalendarEvent:
         """Apply a create payload onto an existing fan-out sibling.
 
@@ -949,10 +949,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         location: object = _UNSET,
         tz: str | None = None,
         client_event_uuid: str | None = None,
-        actor_user_id: str | None = None,
+        actor_user_id: str,
     ) -> CalendarEvent:
         """Partial-update an existing event. Only fields the caller
         supplies are overwritten; the rest retain their current values.
+
+        ``actor_user_id`` (the editor) is required: the change goes to the
+        event's attendees, so the editor is sending too and the
+        protected-editor check (:meth:`_require_actor_may_send`) always
+        runs — no caller can skip it by leaving the editor out.
 
         ``client_event_uuid`` promotes a legacy event into a shared
         group; never clears an existing group id (``None`` = no change).
@@ -1018,9 +1023,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             assert cover_url is None or isinstance(cover_url, str)
             new_cover = _updated_cover_url(cover_url, existing.cover_url)
             if new_cover != existing.cover_url:
-                new_cover = await self._openable_cover(
-                    new_cover, user_id=actor_user_id or existing.created_by
-                )
+                new_cover = await self._openable_cover(new_cover, user_id=actor_user_id)
         if location is _UNSET:
             new_location = existing.location
         else:
@@ -1291,16 +1294,14 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
     # ── Federation helpers ──────────────────────────────────────────────
 
     async def _require_actor_may_send(
-        self, actor_user_id: str | None, instance_for_user: dict[str, str]
+        self, actor_user_id: str, instance_for_user: dict[str, str]
     ) -> None:
         """Household trust lets a member edit another member's event, but
         the change then goes to its attendees: the editor is sending too,
         so a protected editor may change it only while the one sending rule
         (:meth:`_may_exchange`) lets them reach every attendee it goes to
         (Fable review N1). Refused with 403 ``INVITE_NEEDS_GUARDIAN``
-        before anything is stored."""
-        if not actor_user_id:
-            return
+        before anything is stored. Every caller names the editor."""
         for uid, home in instance_for_user.items():
             if not await self._may_exchange(actor_user_id, uid, home):
                 raise InviteNeedsGuardianError()
