@@ -256,9 +256,10 @@ remote user's home instance already prove it
 ### A protected account's invites follow the DM rule
 
 One rule decides whether a protected account (§CP) may send to a
-household: the DM rule (§CP.F3 — only a confirmed paired household the
-account is not hidden from by the admin's per-pair visibility,
-`peer_user_visibility`; owner rule 2026-12-02: "Protected accounts can
+household: the DM rule (§CP.F3 — only a confirmed paired household
+allowed to see her by the admin's per-pair visibility,
+`peer_user_visibility` (a protected account: only after an admin allows
+it); owner rule 2026-12-02: "Protected accounts can
 get DMs from connected households that are allowed to see them". How the
 pair came about, QR or the §11 trust relay, does not matter). An invite
 answer is a message to
@@ -283,6 +284,10 @@ in `_may_exchange`) rather than a rule of its own (owner decision
   organiser's own edit of an event stored before she was protected is
   refused until she drops the attendees the rule refuses, while another
   (unprotected) member's edit reaches only the attendees still allowed.
+  The event names its calendar and that calendar's owner, so the rule
+  holds for the owner too: an (adult) member's invite from a protected
+  account's calendar goes to nobody she may not reach (`403
+  INVITE_NEEDS_GUARDIAN`), and an edit of such a stored event skips them.
   A deletion goes to everyone, and carries the event id only, never its
   content.
 - **Receiving an invite.** An invite does not land on a protected

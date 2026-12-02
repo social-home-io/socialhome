@@ -164,10 +164,10 @@ either, and that 1:1 drops out of their list.
 
 A protected account exchanges DMs only with connected households that are
 allowed to see it (owner rule 2026-12-02): a confirmed pair
-(`remote_instances`, `source='manual'`) the household admin has not hidden
-the account from (`peer_user_visibility`, `PATCH
-/api/pairing/connections/{instance_id}/visible-users` — the household's
-consent). How the pair came about (QR or the §11 trust relay) does not
+(`remote_instances`, `source='manual'`) allowed to see her — a protected
+account only after an admin allows it there (`peer_user_visibility`,
+`PATCH /api/pairing/connections/{instance_id}/visible-users` — the
+household's consent; with no switch set she is hidden). How the pair came about (QR or the §11 trust relay) does not
 matter; a mesh-only or a space-session household, an unpaired one or one
 the account is hidden from is refused. Like a
 guardian block it never leaves the household. On the way out the account

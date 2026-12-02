@@ -831,7 +831,9 @@ the roster snapshot (`USERS_SYNC`), the admin's toggle and the DM rule
 (`SqliteCpRepo.get_remote_instance_status`, its SQL twin).
 
 **Semantic: hide = remove.** A hide flips three things in one
-admin click:
+admin click (every hide sends `USER_REMOVED` again — it is idempotent, so
+re-sending a hide retries it, and an explicit hide of a protected account
+hidden by default tells the household too):
 
 1. The peer is told to forget the user — `USER_REMOVED` fires and
    the peer's inbound handler marks the row
@@ -854,12 +856,25 @@ re-sending the hide retries it), through the same hook an unpair runs
 newly paired household, or one re-paired after an unpair (which deletes
 the pair's rows), gets neither her profile nor her messages until an
 admin allows her there; allowing writes the explicit row and sends her
-profile (`USER_UPDATED`). Turning protection on sends `USER_REMOVED` to
-every confirmed household without a row for her (she was visible there
-only as an adult); turning it off sends those households her profile
-again. Existing pairs need no migration: where no row exists the new
-default applies, and the next roster snapshot (`complete: true`) drops
-her on the receiver.
+profile (`USER_UPDATED`). Turning protection on first drops every allow
+she had as an adult (her `visible=1` rows — an allow given to an adult
+isn't a decision about a child), so she is removed from every household
+an admin has not allowed her on since: each gets `USER_REMOVED` and
+runs the hide cascade below (her moments, highlights and DMs there are
+purged), and she steps out of every group, game table and call seating
+it. Re-saving an account that is already protected keeps its allows.
+Turning protection off sends those households her profile again. Existing
+pairs need no migration: where no row exists the new default applies, the
+next roster snapshot (`complete: true`) drops her on the receiver, and
+every start re-runs the (idempotent) step-out for each protected account
+(`ChildProtectionService.reconcile_on_startup`).
+
+**Shared spaces are their own consent.** The per-pair switch governs what
+goes to a household as such — her profile, presence, DMs, calls, moments,
+highlights, personal-calendar and space invites. A space roster and the
+posts in a space she shares with that household are not governed by it:
+joining a space is its own decision (with its own child-protection rules,
+§CP.R), and its members see her there as any member.
 
 Un-hide fires `USER_UPDATED`, which un-sets `deprovisioned_at` on
 the peer's `remote_users` row. The user re-appears, but the
@@ -874,8 +889,7 @@ blocked peer's process:
 
 - `USER_UPDATED`, `USERS_SYNC` (profile catch-up)
 - `USER_ONLINE`, `USER_IDLE`, `USER_OFFLINE` (session presence)
-- `DM_MESSAGE`, `DM_MESSAGE_DELETED`, `DM_MESSAGE_REACTION`,
-  `DM_MEDIA_BLOB`, `DM_USER_TYPING`
+- `DM_MESSAGE`, `DM_MESSAGE_REACTION`, `DM_MEDIA_BLOB`, `DM_USER_TYPING`
 - `DM_RELAY` (at the originating node only — forwarding hops
   handle opaque ciphertext and cannot gate)
 - `DM_HISTORY_CHUNK` (filtered at the conversation level:
@@ -884,13 +898,19 @@ blocked peer's process:
   `DM_HISTORY_COMPLETE` envelope still fires so the requester's
   state machine terminates cleanly)
 - `HIGHLIGHT_CREATED`, `HIGHLIGHT_FRAME_APPENDED`,
-  `HIGHLIGHT_DELETED`, `HIGHLIGHT_FRAME_DELETED`,
   `HIGHLIGHT_FRAME_VIEWED`, `HIGHLIGHT_FRAME_REACTED`,
   `HIGHLIGHT_FRAME_REACTION_REMOVED`
-- `MOMENT_CREATED`, `MOMENT_DELETED`, `MOMENT_REACTED`,
+- `MOMENT_CREATED`, `MOMENT_REACTED`,
   `MOMENT_REACTION_REMOVED`, `MOMENT_REACTIONS_COUNTED` (v_69 — the
   author's totals, sent and relayed under the same per-pair gate as the
   moment)
+
+Deletes are **not** gated: `DM_MESSAGE_DELETED`, `HIGHLIGHT_DELETED`,
+`HIGHLIGHT_FRAME_DELETED` and `MOMENT_DELETED` carry ids only and follow
+the row wherever it may have gone — content sent before a hide (or before
+the account was protected and so hidden by default) must not linger
+there or in a moment's hop-2/3 copies. A guardian block (§CP.F2) holds
+back no delete either.
 
 `MOMENT_REACTION_ROUTED` (v_67) is not on the list: it is only ever sent
 toward an origin household this one is **not** paired with (so there is no
