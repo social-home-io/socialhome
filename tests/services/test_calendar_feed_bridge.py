@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -259,6 +259,27 @@ async def test_a_card_learned_by_sync_is_dated_no_later_than_its_event(env):
     assert cards["ev-series"] == began
     for eid in ("ev-soon", "ev-live-past"):
         assert now <= cards[eid] <= datetime.now(UTC), eid
+
+
+async def test_a_synced_card_of_an_event_starting_before_utc_year_one(env):
+    """A start before year 1 in UTC (``0001-01-01T00:00:00+01:00``) can't
+    be spelt in UTC: the synced card is dated now, not lost to an error."""
+    start = datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1)))
+    ev = CalendarEvent(
+        id="ev-year-one",
+        calendar_id="sp-feed",
+        summary="Year one",
+        start=start,
+        end=start + timedelta(hours=1),
+        created_by="uid-alice",
+        announce_in_feed=True,
+        rrule="FREQ=YEARLY",
+    )
+    await env.cal_repo.save_event(ev, space_id="sp-feed")
+    before = datetime.now(UTC)
+    await env.bus.publish(CalendarEventCreated(event=ev, synced=True))
+    (card,) = await env.post_repo.list_feed("sp-feed")
+    assert card.created_at >= before
 
 
 async def test_get_by_linked_event_id_returns_none_for_no_match(env):

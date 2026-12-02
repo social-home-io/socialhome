@@ -10,7 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from socialhome.domain.calendar import CalendarRSVP, RsvpWrite, answer_supersedes
+from socialhome.domain.calendar import (
+    CalendarEvent,
+    CalendarRSVP,
+    RsvpWrite,
+    answer_supersedes,
+)
 from socialhome.domain.events import (
     BazaarBidPlaced,
     BazaarBidWithdrawn,
@@ -2264,8 +2269,6 @@ async def test_calendar_inbound_delete_carries_the_still_coming_cohort(
 
 async def test_rsvp_updated_applies_when_event_present(repos, handlers):
     """RSVP arriving after the event lands → applied directly."""
-    from socialhome.domain.calendar import CalendarEvent
-
     seed = datetime(2026, 4, 18, 10, 0, tzinfo=UTC)
     repos["calendar"]._events["e-known"] = (
         "sp-1",
@@ -2300,8 +2303,6 @@ async def test_a_delayed_older_rsvp_never_overwrites_a_newer_one(repos, handlers
     """Answers apply by their sender's stamp, not by arrival: an older
     answer (or withdrawal) that arrives after a newer one changes nothing,
     and is not buffered to come back later."""
-    from socialhome.domain.calendar import CalendarEvent
-
     seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
     repos["calendar"]._events["e-lww"] = (
         "sp-1",
@@ -2351,8 +2352,6 @@ async def test_an_organisers_settling_write_cannot_pin_an_answer_ahead(repos, ha
     by its stamp — a stamp ahead of our clock is capped at now (and kept
     after the request it settles), so the member's own later answer still
     wins. Only the member's own household gets the clock-skew allowance."""
-    from socialhome.domain.calendar import CalendarEvent
-
     seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
     repos["calendar"]._events["e-cap"] = (
         "sp-1",
@@ -8692,3 +8691,97 @@ async def test_a_bazaar_listing_named_by_a_non_string_is_dropped(bazaar_handlers
         )
     # Only the honest string id (the last one) lands.
     assert [x.post_id for x in bazaar.saved] == ["bzr-1"]
+
+
+async def _settle(repos, handlers, *, user_id, held_at, sent_at, status="going"):
+    """The organiser's household (u-org) settles ``user_id``'s request
+    held here stamped ``held_at``, its write stamped ``sent_at``."""
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-set"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-set",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-org",
+            capacity=3,
+        ),
+    )
+    key = ("e-set", user_id, seed.isoformat())
+    repos["calendar"].rsvps[key] = CalendarRSVP(
+        event_id="e-set",
+        user_id=user_id,
+        status="requested",
+        updated_at=held_at,
+        occurrence_at=seed.isoformat(),
+    )
+    auth = repos["auth"]
+    own = auth.acts_for
+
+    async def organiser_only(event, space_id, uid, *, any_role=False):
+        await own(event, space_id, uid, any_role=any_role)
+        return uid == "u-org"
+
+    auth.acts_for = organiser_only
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-set",
+                "user_id": user_id,
+                "occurrence_at": seed.isoformat(),
+                "status": status,
+                "updated_at": sent_at,
+            },
+            space_id="sp-1",
+        )
+    )
+    auth.acts_for = own
+    return repos["calendar"].rsvps[key]
+
+
+async def test_a_delayed_settling_write_never_beats_a_newer_answer(repos, handlers):
+    """Fable F2: a settle sent before the member's newer answer (here a
+    fresh request) is older than it, and stays older — its stamp is never
+    raised above what was sent."""
+    now = datetime.now(UTC)
+    got = await _settle(
+        repos,
+        handlers,
+        user_id="u-2",
+        held_at=(now - timedelta(seconds=5)).isoformat(),
+        sent_at=(now - timedelta(seconds=60)).isoformat(),
+    )
+    assert got.status == "requested"
+
+
+async def test_a_settle_of_a_request_stamped_ahead_still_applies(repos, handlers):
+    """The requester's clock runs ahead of ours: the organiser stamped the
+    approval just after the request, and it applies here though both are
+    ahead of our clock."""
+    ahead = datetime.now(UTC) + timedelta(seconds=200)
+    got = await _settle(
+        repos,
+        handlers,
+        user_id="u-2",
+        held_at=ahead.isoformat(),
+        sent_at=(ahead + timedelta(microseconds=1)).isoformat(),
+    )
+    assert got.status == "going"
+
+
+async def test_a_settle_of_our_own_persons_answer_keeps_its_stamp(repos, handlers):
+    """Fable F1: on the member's own household the settle keeps its stamp
+    as sent — that copy is the floor the member's next answer is stamped
+    after, so the next answer wins on the settler's household too."""
+    sent = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
+    got = await _settle(
+        repos,
+        handlers,
+        user_id="u-seller",  # one of this household's people (the fake)
+        held_at=datetime.now(UTC).isoformat(),
+        sent_at=sent,
+    )
+    assert (got.status, got.updated_at) == ("going", sent)

@@ -155,7 +155,7 @@ class CalendarFeedBridge:
             # card then — this one is never minted.) Live, and for an event
             # still to come, it is now. The record carries no creation time
             # of its own (``calendar_record``).
-            created_at=min(now, event.start.astimezone(UTC)) if evt.synced else now,
+            created_at=_card_date(event.start, now) if evt.synced else now,
             content=event.summary,
             linked_event_id=event.id,
         )
@@ -240,3 +240,12 @@ class CalendarFeedBridge:
         except AttributeError:
             return None
         return row
+
+
+def _card_date(start: datetime, now: datetime) -> datetime:
+    """A synced card's date: no later than its event's start, in UTC. A
+    start that UTC can't spell (before year 1) dates it now."""
+    try:
+        return min(now, start.astimezone(UTC))
+    except OverflowError, ValueError:
+        return now
