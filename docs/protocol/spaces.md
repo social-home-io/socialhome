@@ -4708,6 +4708,7 @@ healed by the member's next §25.6 sync (on its restart and at least every
 | The target was away longer than the origin's pending window (270 s; a day when the first leg was only queued, or a relay further on reported `hop_queued` (v_99)) | every longer outage | its catch-up sync on restart |
 | A relay's onward leg was queued (its outbox, or a GFS `202`) and reached the target after its key expired, and some hop between that relay and the origin is below v_99 (or the target is below v_99, or the relay budget is full — 64 records per first hop, 256 in all — or the inner is over 64 KiB) | a relay hop that is down for longer than the pending window, on a path with an older hop | no `hop_queued` reached the origin, so its record kept only the 270 s window and the target's nack finds none; healed by §25.6 sync. From v_99 on an all-v_99 path the relay's `hop_queued` keeps the record for the queue's life and the late nack re-routes and retransmits |
 | A relay's flagged leg waited in its memory longer than 270 s behind a hanging next hop before it was queued | a next hop that hangs (not refuses) for minutes | the origin's record is already gone, so the relay sends no `hop_queued` (it would find nothing) and the target's late nack finds none; healed by §25.6 sync |
+| A relay's queued transit leg (its `routed-relay:` outbox row) was evicted by a later relayed row at the per-peer cap after its `hop_queued` went out | a relay whose next hop stays down while over 1000 rows queue for it | no `hop_down` follows, so the origin keeps its record for the queued window and nothing comes back; healed by §25.6 sync |
 | A flagged leg went past the relay's in-memory budget into its outbox, and later hits `relay_too_large` / `unknown_instance` when the outbox sends it | a relay under load whose next hop then goes away | lost without a nack (as before hop nacks); content healed by §25.6 sync |
 | The record was demoted under the 16 MiB budget (newer large sends) | > ~32 frame-sized sends within 270 s | sync; the newest of a page's saves is the one kept |
 | The retransmit itself was nacked (the target restarted twice) | rare | sync |
@@ -4971,7 +4972,7 @@ sequenceDiagram
 ```
 
 **Older peers.** An older relay strips the flag (so no hop behind it
-sends a hop nack), an older target ignores the flag and `retry_of`, and
+sends a hop nack), an older target ignores the flag and is sent no `retry_of`, and
 an older hop handed a hop nack drops it as malformed (no `sig`) — the
 behaviour before. The flag only ever reaches relays that understand it.
 `hop_queued` (v_99) goes only to a hop whose row says v_99; below it the
@@ -4992,7 +4993,7 @@ nack ends at that hop and the origin keeps the 270 s window, as before.
 | `sealed.ciphertext`  | yes (bytes) | undecipherable without the matching priv half  |
 | **inner payload**    | **no**      | only the target can derive the seal key        |
 | `hop_nack`           | yes         | opt-in routing flag: "tell me if a hop further on is down" |
-| `sealed.retry_of`    | yes (bytes) | a retransmit's original `route_id`, ciphertext under the origin→target key — a relay cannot read, forge or move it; to a v_99 target it is also bound into the body's AAD, so stripping it leaves a body that does not open |
+| `sealed.retry_of`    | yes (bytes) | a retransmit's original `route_id`, sent only to a v_99 target: ciphertext under the origin→target key, also bound into the body's AAD — a relay cannot read, forge or move it, and stripping it leaves a body that does not open |
 | `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` (or, a relay's hop-down nack, `reason` instead of the key and signature) — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
 | `SPACE_ROUTE_STALE.reason = "hop_queued"` (v_99) | yes | tells the upstream relays (and the origin) that `path[position+1]` was not reachable live at that moment (the leg was queued, or went only via the GFS) — transport state, no content |
 
