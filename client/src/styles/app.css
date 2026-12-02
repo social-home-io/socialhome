@@ -21729,6 +21729,15 @@ span.sh-hlv__who { cursor: default; }
   box-shadow: inset 0 0 0 3px #F08A4B;
 }
 .sh-hlv__reply { display: flex; align-items: center; gap: 8px; }
+/* A protected viewer the author's household can't see: the reason in
+ * place of the reply field (reactions stay). */
+.sh-hlv__refused {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: var(--sh-font-size-sm);
+  line-height: 1.4;
+  text-align: center;
+}
 /* Beats the global field rule (``input:not([type=…])…``, 0-3-1). */
 .sh-hlv .sh-hlv__reply input.sh-hlv__replyin {
   flex: 1;
