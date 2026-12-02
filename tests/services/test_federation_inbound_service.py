@@ -6200,15 +6200,21 @@ async def test_a_remote_post_delete_frees_the_posts_picture_and_row(
     assert not (media_dir / copy).exists()
 
 
-async def test_a_remote_comment_delete_frees_the_comments_picture(
-    db, bus, two_spaces, tmp_path
-):
+async def _remote_comment_delete(db, bus, tmp_path, name: str, *, described: bool):
     inbound, media_dir = await _media_inbound(db, bus, tmp_path)
-    (media_dir / "pic.webp").write_bytes(b"x")
+    (media_dir / name).write_bytes(b"x")
     await db.enqueue(
         "UPDATE space_post_comments SET type='image', media_url=? WHERE id='cmt-b'",
-        ("api/media/pic.webp",),
+        (f"api/media/{name}",),
     )
+    if described:
+        await db.enqueue(
+            "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+            " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+            " 'f.webp', 'sp-b', ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1',"
+            " 'cmt-b', 'o')",
+            (name, "d" * 64),
+        )
     await inbound._on_space_comment_deleted(
         _event(
             FederationEventType.SPACE_COMMENT_DELETED,
@@ -6217,4 +6223,26 @@ async def test_a_remote_comment_delete_frees_the_comments_picture(
         )
     )
     assert (await _comment_row(db, "cmt-b"))["deleted"] == 1
-    assert not (media_dir / "pic.webp").exists()
+    return media_dir / name
+
+
+async def test_a_remote_comment_delete_frees_the_comments_gfs_copy(
+    db, bus, two_spaces, tmp_path
+):
+    pic = await _remote_comment_delete(
+        db, bus, tmp_path, "sg-" + "b8" * 20 + ".webp", described=True
+    )
+    assert not pic.exists()
+    assert await db.fetchall("SELECT 1 FROM space_media_refs") == []
+
+
+async def test_a_remote_comment_delete_never_frees_a_name_its_sender_chose(
+    db, bus, two_spaces, tmp_path
+):
+    """A comment keeps its sender's name for its picture, so a member could
+    name a file in flight here (a blob whose row has not landed) and delete
+    the comment to have it removed: that file stays for the orphan sweep."""
+    pic = await _remote_comment_delete(
+        db, bus, tmp_path, "sd-" + "c9" * 20 + ".webp", described=False
+    )
+    assert pic.exists()

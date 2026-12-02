@@ -1115,7 +1115,10 @@ delete path and the space purge: a post, comment or calendar event deleted
 here (a retention expiry included), by a remote or relayed (`SPACE_ITEM`) delete, or by a §25.6
 tombstone frees its files — and their `space_media_refs` rows — at once
 (`unlink_space_item_media`: only its space files and this space's GFS
-copies), not at the next orphan sweep.
+copies), not at the next orphan sweep. A comment's picture keeps the name
+its sender chose, which any member could point at a file still in flight
+here, so a comment delete frees only the GFS copies its descriptor rows
+prove; its other files go with the orphan sweep, past its grace.
 
 ### The §25.6 catch-up stream
 

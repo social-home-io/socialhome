@@ -42,6 +42,15 @@ log = logging.getLogger(__name__)
 #: Above this many files in one call, read the whole reference set once.
 BATCH_REFERENCE_THRESHOLD: int = 8
 
+#: Item types whose received files keep the name their sender chose (a
+#: comment's picture without a hash, ``comment_media_ref``) instead of a
+#: name bound to the sending household. Any member can name such a file —
+#: one still in flight here, its row not landed yet — so a delete of one of
+#: these items frees only its GFS copies, which this space's
+#: ``space_media_refs`` rows prove are its own; the rest is the orphan
+#: sweep's, past its grace.
+SENDER_NAMED_RESOURCES: frozenset[str] = frozenset({"comments"})
+
 
 def media_basename(media_url: str | None) -> str | None:
     """Resolve a stored ``api/media/<file>`` URL to its bare filename.
@@ -156,8 +165,9 @@ async def unlink_space_item_media(
     the delete's events, so a mirrored gallery copy is gone first). Of the
     files the item's registry fields name, it may free its space files —
     never a name another receiving path owns (a DM or moment file, junk a
-    legacy synced row kept) — and the GFS reader copies (``sg-``) this
-    space's ``space_media_refs`` name. :func:`unlink_unreferenced` then
+    legacy synced row kept; nor any file of a :data:`SENDER_NAMED_RESOURCES`
+    item) — and the GFS reader copies (``sg-``) this space's
+    ``space_media_refs`` name. :func:`unlink_unreferenced` then
     frees those nothing else names, their descriptor rows first.
     Returns the number of files removed; never raises.
     """
@@ -172,5 +182,10 @@ async def unlink_space_item_media(
         # reclaims them (and their rows) later.
         log.warning("media cleanup: space copy lookup failed", exc_info=True)
         copies = set()
-    media = [u for u in urls if space_media_ref(u) or media_basename(u) in copies]
+    own_names = resource not in SENDER_NAMED_RESOURCES
+    media = [
+        u
+        for u in urls
+        if media_basename(u) in copies or (own_names and space_media_ref(u))
+    ]
     return await unlink_unreferenced(media_dir, refs, media)

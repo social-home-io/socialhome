@@ -740,16 +740,24 @@ async def test_a_streamed_post_and_comment_delete_frees_their_pictures(houses):
         " WHERE id=?",
         (p.id,),
     )
+    # A comment's picture goes as the GFS copy its descriptor row names.
+    k_pic = "sg-" + "f2" * 20 + ".webp"
     await c[db_key].enqueue(
-        "UPDATE space_post_comments SET type='image',"
-        " media_url='api/media/k-pic.webp' WHERE id=?",
-        (k_gone.id,),
+        "UPDATE space_post_comments SET type='image', media_url=? WHERE id=?",
+        (f"api/media/{k_pic}", k_gone.id),
+    )
+    await c[db_key].enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+        " 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1', ?, 'o')",
+        (k_pic, SPACE, "a" * 64, k_gone.id),
     )
     media = c[space_sync_receiver_key]._media_dir
     media.mkdir(parents=True, exist_ok=True)
-    for name in ("p-pic.webp", "k-pic.webp"):
+    for name in ("p-pic.webp", k_pic):
         (media / name).write_bytes(b"x")
     await _sync(h, c, provider=HOST)
     assert not (media / "p-pic.webp").exists()
-    assert not (media / "k-pic.webp").exists()
+    assert not (media / k_pic).exists()
+    assert await c[db_key].fetchall("SELECT 1 FROM space_media_refs") == []
     assert await _live(c, q.id)

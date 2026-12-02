@@ -1086,6 +1086,10 @@ async def _with_media(env, tmp_dir, *, post_media: bool) -> tuple[str, object]:
             ("api/media/pic.webp", env["post_id"]),
         )
         return "", pic
+    # A comment's picture is freed only as a GFS copy this space's
+    # descriptor rows name (its sender chose any other name).
+    copy = media_dir / ("sg-" + "d1" * 20 + ".webp")
+    pic.rename(copy)
     cid = _cid()
     await env["posts"].add_comment(
         Comment(
@@ -1094,11 +1098,17 @@ async def _with_media(env, tmp_dir, *, post_media: bool) -> tuple[str, object]:
             author=AUTHOR,
             type=CommentType.IMAGE,
             created_at=T0,
-            media_url="api/media/pic.webp",
+            media_url=f"api/media/{copy.name}",
         ),
         space_id=SPACE,
     )
-    return cid, pic
+    await env["db"].enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+        " 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1', ?, 'o')",
+        (copy.name, SPACE, "e" * 64, cid),
+    )
+    return cid, copy
 
 
 async def test_a_member_post_delete_frees_the_posts_picture(env, tmp_dir):

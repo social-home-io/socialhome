@@ -1654,8 +1654,8 @@ async def test_a_quiet_comments_check_reads_the_change_stamps(env, stats, delete
 
 async def test_expire_posts_soft_deletes_old_unexempt_posts_and_returns_them(env):
     """The retention prune: posts past the cutoff go as a soft_delete does
-    (content and media cleared), returned as held before; an exempt type,
-    a fresh post and another space's post stay."""
+    (content and media cleared), returned as held before; an exempt type
+    and a fresh post stay."""
     old = datetime.now(UTC) - timedelta(days=10)
     await env.repo.save(
         env.space_id,
