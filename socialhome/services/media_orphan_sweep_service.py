@@ -71,10 +71,6 @@ PARTIAL_GRACE_SECONDS: int = 3 * 24 * 60 * 60
 #: At most this many abandoned chunk sets are removed per pass.
 PARTIAL_SWEEP_LIMIT: int = 200
 
-#: At most this many ``space_media_refs`` rows are checked per pass (each
-#: is re-checked against the schema right before its delete).
-REF_SWEEP_LIMIT: int = 500
-
 #: Transient DM artifacts that aren't referenced by a ``media_url`` column.
 #: ``dm_gc`` owns these; the sweep must leave them alone.
 _SKIP_RE = TRANSIENT_DM_MEDIA_RE
@@ -101,6 +97,10 @@ class MediaOrphanSweepService:
     async def sweep_once(self, *, now: float | None = None) -> int:
         """Delete orphaned media files; return the count removed."""
         now = time.time() if now is None else now
+        referenced = await self._refs.referenced_basenames()
+        # Descriptor rows first, so nothing fetches a file back between the
+        # two passes.
+        referenced = await self._forget_orphan_space_media_refs(referenced, now)
         try:
             entries = await aiofiles.os.listdir(self._media_dir)
         except FileNotFoundError:
@@ -109,7 +109,6 @@ class MediaOrphanSweepService:
             log.warning("media-sweep: listdir failed: %s", exc)
             return 0
 
-        referenced = await self._refs.referenced_basenames()
         removed = 0
         for name in entries:
             if name in referenced or _SKIP_RE.search(name):
@@ -131,34 +130,37 @@ class MediaOrphanSweepService:
                 log.debug("media-sweep: could not remove %s: %s", path, exc)
         if removed:
             log.info("media-sweep: removed %d orphaned media file(s)", removed)
-        await self._forget_orphan_space_media_refs(referenced, now)
         return removed
 
     async def _forget_orphan_space_media_refs(
         self, referenced: set[str], now: float
-    ) -> None:
+    ) -> set[str]:
         """Drop the ``space_media_refs`` rows older than the grace window
         that no row names — the backstop of :func:`~socialhome.media.
         cleanup.unlink_unreferenced`'s drop, for deletes that never call it.
-        A row with a fresh reference (an item stored after *referenced* was
-        read) survives the per-row re-check; at most :data:`REF_SWEEP_LIMIT`
-        per pass. Never raises."""
+        The reference set is read again right before the delete, so a row
+        an item started to show meanwhile stays. Returns the freshest
+        reference set. Never raises."""
         cutoff = datetime.fromtimestamp(now - self._grace, UTC).strftime(
             "%Y-%m-%d %H:%M:%S"
         )
         try:
             stale = await self._refs.stale_space_media_ref_names(cutoff)
-            candidates = [n for n in stale if n not in referenced][:REF_SWEEP_LIMIT]
-            orphans = [n for n in candidates if not await self._refs.is_referenced(n)]
+            candidates = [n for n in stale if n not in referenced]
+            if not candidates:
+                return referenced
+            referenced = await self._refs.referenced_basenames()
+            orphans = [n for n in candidates if n not in referenced]
             await self._refs.forget_space_media_refs(orphans)
         except Exception:
             log.warning("media-sweep: space media refs not swept", exc_info=True)
-            return
+            return referenced
         if orphans:
             log.info(
                 "media-sweep: dropped %d space media ref(s) nothing names",
                 len(orphans),
             )
+        return referenced
 
     async def sweep_transcode_src_once(self, *, now: float | None = None) -> int:
         """Delete leaked async-transcode source blobs; return count removed.

@@ -7,6 +7,7 @@ from socialhome.domain.space_media_fields import space_media_columns
 from socialhome.domain.space_media_ref import space_page_media_name
 from socialhome.repositories import media_reference_repo as mrr
 from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
+from socialhome.repositories.page_repo import encode_side_body
 
 pytestmark = pytest.mark.asyncio
 
@@ -990,10 +991,11 @@ async def test_a_live_pages_files_history_and_open_sides_are_live(db):
         ), name
 
 
-_SIDE = (
-    '{"content": "![s](api/media/side.webp) '
-    '[x](https://evil.example/api/media/notours.webp)",'
-    ' "cover_image_url": "api/media/sidecover.webp"}'
+# The stored shape (``encode_side_body``): the cover under ``cover``.
+_SIDE = encode_side_body(
+    "T",
+    "![s](api/media/side.webp) [x](https://evil.example/api/media/notours.webp)",
+    cover_image_url="api/media/sidecover.webp",
 )
 
 
@@ -1015,6 +1017,21 @@ async def test_a_conflict_sides_names_are_read_with_the_strict_pattern(db):
     assert not await repo.is_referenced("notours.webp")
     names = await repo.referenced_basenames()
     assert "side.webp" in names and "notours.webp" not in names
+    assert "sidecover.webp" in names
+
+
+async def test_a_legacy_conflict_side_cover_key_is_still_read(db):
+    """A side body written with the ``cover_image_url`` key still keeps its
+    cover referenced."""
+    await _seed_parents(db)
+    await _host_here(db)
+    await db.enqueue(
+        "INSERT INTO space_page_snapshots(page_id, space_id, snapshot_at, body,"
+        " snapshot_by, side, conflict) VALUES('pg', 'sp1', '2026-01-01', ?,"
+        " 'u1', 'theirs', 1)",
+        ('{"content": "", "cover_image_url": "api/media/oldcover.webp"}',),
+    )
+    assert await SqliteMediaReferenceRepo(db).is_referenced("oldcover.webp")
 
 
 async def test_content_names_of_an_item(db):

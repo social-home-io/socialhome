@@ -549,7 +549,7 @@ def _names_in_payload(raw: object) -> set[str]:
 
 def _names_in_side(raw: object) -> set[str]:
     """The files an open conflict side of a page shows: its body is the
-    side's JSON (``content`` markdown, ``cover_image_url``), read with the
+    side's JSON (``content`` markdown, ``cover``), read with the
     page-body pattern (the shared strict :data:`LOCAL_MEDIA_REF_RE`) — never
     a loose scan of the encoded text."""
     if not isinstance(raw, str) or not raw:
@@ -561,10 +561,13 @@ def _names_in_side(raw: object) -> set[str]:
     if not isinstance(side, dict):
         return set()
     names = _names_in_markdown(side.get("content"))
-    cover = side.get("cover_image_url")
-    name = media_basename(cover if isinstance(cover, str) else None)
-    if name and name not in (".", ".."):
-        names.add(name)
+    # ``encode_side_body`` stores the cover under ``cover``; an older body
+    # may carry ``cover_image_url``.
+    for key in ("cover", "cover_image_url"):
+        cover = side.get(key)
+        name = media_basename(cover if isinstance(cover, str) else None)
+        if name and name not in (".", ".."):
+            names.add(name)
     return names
 
 

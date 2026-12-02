@@ -1,15 +1,17 @@
 """Tests for the media orphan sweep — the safety-critical 'keep' rules."""
 
 import os
+import pathlib
 import time
 
 import pytest
 
 from socialhome.domain.file_hashes import space_content_media_name
+from socialhome.domain.space_media_ref import space_page_media_name
 from socialhome.media.cleanup import unlink_unreferenced
 from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
+from socialhome.repositories.page_repo import encode_side_body
 from socialhome.services import dm_media_sync_service as dm
-from socialhome.services import media_orphan_sweep_service as sweep_mod
 from socialhome.services import space_media_sync_service as space
 from socialhome.services.media_orphan_sweep_service import (
     GRACE_SECONDS,
@@ -402,35 +404,68 @@ async def test_sweep_drops_descriptor_rows_nothing_names(db, tmp_path):
     assert await _refs_left(db) == {shown, young}
 
 
-async def test_sweep_rechecks_each_row_before_dropping_it(db, tmp_path, monkeypatch):
+async def test_sweep_rechecks_the_references_before_dropping_rows(db, tmp_path):
     """A row whose file an item started to show after the reference set
-    was read is kept (the per-row check right before the delete), and at
-    most ``REF_SWEEP_LIMIT`` rows are checked per pass."""
-    shown = "sg-" + "a1" * 20 + ".webp"
-    raced = "sg-" + "00" * 20 + ".webp"  # checked first (oldest, then by name)
-    others = ["sg-" + f"{i:02d}" * 20 + ".webp" for i in range(1, 4)]
-    await _sweep_space(db, shown=shown)
-    for name in (raced, *others):
+    was first read is kept: the set is read again right before the
+    delete."""
+    raced = "sg-" + "00" * 20 + ".webp"
+    orphan = "sg-" + "01" * 20 + ".webp"
+    await _sweep_space(db, shown="sg-" + "a1" * 20 + ".webp")
+    for name in (raced, orphan):
         await _ref(db, name, age_s=2 * GRACE_SECONDS)
+    reads = 0
 
     class _Racing(SqliteMediaReferenceRepo):
         __slots__ = ()
 
         async def referenced_basenames(self) -> set[str]:
+            nonlocal reads
             out = await super().referenced_basenames()
-            # The new item lands right after the read.
-            await db.enqueue(
-                "INSERT INTO space_posts(id, space_id, author, type, content,"
-                " image_urls_json) VALUES('p-2', 'sp-1', 'u', 'image', '', ?)",
-                (f'["api/media/{raced}"]',),
-            )
+            reads += 1
+            if reads == 1:
+                # The new item lands right after the first read.
+                await db.enqueue(
+                    "INSERT INTO space_posts(id, space_id, author, type, content,"
+                    " image_urls_json) VALUES('p-2', 'sp-1', 'u', 'image', '', ?)",
+                    (f'["api/media/{raced}"]',),
+                )
             return out
 
-    refs = _Racing(db)
-    monkeypatch.setattr(sweep_mod, "REF_SWEEP_LIMIT", 3)
-    svc = MediaOrphanSweepService(media_dir=tmp_path, reference_repo=refs)
+    svc = MediaOrphanSweepService(media_dir=tmp_path, reference_repo=_Racing(db))
     await svc.sweep_once()
-    left = await _refs_left(db)
-    assert raced in left
-    # Three rows checked this pass: the raced one kept, two of the others gone.
-    assert len(left & set(others)) == 1
+    assert await _refs_left(db) == {raced}
+
+
+async def test_sweep_drops_rows_before_files_and_without_a_media_dir(db):
+    """The rows go even when there is no media dir to sweep."""
+    orphan = "sg-" + "01" * 20 + ".webp"
+    await _sweep_space(db, shown="sg-" + "a1" * 20 + ".webp")
+    await _ref(db, orphan, age_s=2 * GRACE_SECONDS)
+    svc = MediaOrphanSweepService(
+        media_dir=pathlib.Path("/nonexistent-sh-media"),
+        reference_repo=SqliteMediaReferenceRepo(db),
+    )
+    assert await svc.sweep_once() == 0
+    assert await _refs_left(db) == set()
+
+
+async def test_sweep_keeps_a_conflict_side_covers_page_copy(db, tmp_path):
+    """An open conflict side's cover (``encode_side_body`` stores it under
+    ``cover``) keeps its page-scoped (``sp-``) row: a member reached only
+    through a GFS still fetches it on view."""
+    await _sweep_space(db, shown="sg-" + "a1" * 20 + ".webp")
+    await db.enqueue(
+        "INSERT INTO space_page_snapshots(page_id, space_id, snapshot_at, body,"
+        " snapshot_by, side, conflict) VALUES('pg', 'sp-1', '2026-01-01', ?,"
+        " 'u', 'theirs', 1)",
+        (encode_side_body("T", "", cover_image_url="api/media/sidecover.webp"),),
+    )
+    kept = space_page_media_name("sp-1", "sidecover.webp")
+    gone = space_page_media_name("sp-1", "gone.webp")
+    await _ref(db, kept, age_s=2 * GRACE_SECONDS)
+    await _ref(db, gone, age_s=2 * GRACE_SECONDS)
+    svc = MediaOrphanSweepService(
+        media_dir=tmp_path, reference_repo=SqliteMediaReferenceRepo(db)
+    )
+    await svc.sweep_once()
+    assert await _refs_left(db) == {kept}
