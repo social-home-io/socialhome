@@ -168,7 +168,7 @@ class HaBootstrap:
                 # the cascade-preserving repo rename; never inserts a dupe.
                 await self._user_service.apply_ha_username(external_id, username)
                 await self._db.enqueue(
-                    # A protected account is not an admin (migration 0166).
+                    # A protected account is not an admin (migration 0167).
                     "UPDATE users SET is_admin=CASE WHEN child_protection_enabled"
                     " = 1 THEN is_admin ELSE 1 END, state='active',"
                     " deleted_at=NULL, grace_until=NULL, source='ha'"
@@ -225,7 +225,7 @@ class HaBootstrap:
             # and stamp source='ha' + the latest external_id so the row
             # tracks any HA-side rotation.
             await self._db.enqueue(
-                # A protected account is not an admin (migration 0166).
+                # A protected account is not an admin (migration 0167).
                 "UPDATE users SET is_admin=CASE WHEN child_protection_enabled"
                 " = 1 THEN is_admin ELSE 1 END, state='active',"
                 " deleted_at=NULL, grace_until=NULL, source='ha',"

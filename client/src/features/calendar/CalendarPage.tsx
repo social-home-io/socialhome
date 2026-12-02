@@ -16,6 +16,7 @@ import { CalendarImport, openCalendarImport } from '@/components/CalendarImport'
 import { CalendarGrid } from '@/components/CalendarGrid'
 import { CalendarUpcoming } from '@/components/CalendarUpcoming'
 import type { RowDecor } from '@/components/CalendarEventRow'
+import { EventOverflowMenu } from '@/components/EventOverflowMenu'
 import { LocationLink } from '@/components/LocationLink'
 import { SegmentedSwitch } from '@/components/SegmentedSwitch'
 import { InviteAnswers } from '@/components/InviteAnswers'
@@ -507,10 +508,11 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
   }
 
   /** What an opened row shows: where, the note, the times, the invite's
-   *  answers, and Edit / Delete. No reminder picker and no ⋯ "Add to my
-   *  calendar": their ``/api/calendars/events/{id}/…`` routes serve space
-   *  events only. A household event reminds its calendar's owner 10 min
-   *  ahead on its own (``CalendarReminderScheduler``). */
+   *  answers, and Edit / Delete / ⋯ ("Add to my calendar" saves the one
+   *  event as .ics — a later occurrence of a series saves the series). No
+   *  reminder picker: per-person reminders are a space-event feature; a
+   *  household event reminds its calendar's owner 10 min ahead on its own
+   *  (``CalendarReminderScheduler``). */
   const detail = (e: CalendarEvent) => {
     // Answers belong to an invite that asked for them (§23.60): the
     // invitee answers on their own copy of another household's invite
@@ -548,6 +550,7 @@ function CalendarAgenda({ timetable }: { timetable: boolean }) {
         <div class="sh-event-admin sh-row">
           <Button variant="secondary" onClick={() => handleEdit(e)}>{t('event.edit')}</Button>
           <Button variant="danger" onClick={() => handleDelete(e.id)}>{t('event.delete')}</Button>
+          <EventOverflowMenu eventId={e.id} />
         </div>
       </>
     )

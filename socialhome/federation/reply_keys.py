@@ -8,7 +8,7 @@ order are those of #1439; only the key the answer is sealed under has two
 sources:
 
 * a household we hold a row for (paired, or seated through a GFS): the
-  pair's session key, as ever;
+  pair's session key;
 * a member household we hold **no** row for (reached only over the mesh):
   a **reply key** the reader made for this request. The reader's request
   carries a fresh X25519 public key (``reply_key``: ``{suite, pk, inbox}``,
@@ -16,6 +16,12 @@ sources:
   under HKDF(ECDH(holder ephemeral, reader key)), naming the request
   (``reply_to``), its own ephemeral key and its identity key in the
   answer's plaintext routing fields. Forward secrecy per request.
+
+The two sources are final (owner decision 2026-12-02): seats keep the pair
+key — their row holds nothing a reply key would let us delete, and their
+direct legs have forward secrecy from DTLS (link) and TLS (web address);
+the GFS relay leg is left out of the reply-key lookup on purpose. Reply
+keys exist only where no row does.
 
 The reader resolves such an answer — on the HTTPS inbox by the ``inbox``
 id it announced (its web address is ``<base>/<inbox>``), on a link by the
@@ -178,6 +184,12 @@ class _Pending:
     suite: str
     #: Whether an answer under this key was taken (logged once).
     answered: bool = False
+    #: The last answer key derived under this entry: the holder's
+    #: ``reply_eph_pk`` it was derived with and the key, wrapped as a row's
+    #: is. One per entry, so the X25519 + HKDF runs once per request, not
+    #: per frame; a different ephemeral never matches and derives anew.
+    cached_eph: str = ""
+    cached_wrapped: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -247,15 +259,17 @@ class ReplyKeys:
         if envelope.get(REPLY_SUITE_FIELD) != pending.suite:
             # Every answer names its suite; never a default (round 2 M4).
             return None
+        eph = str(envelope.get(REPLY_EPH_FIELD) or "")
         try:
             identity = bytes.fromhex(str(envelope.get(IDENTITY_PK_FIELD) or ""))
             if derive_instance_id(identity) != sender:
                 return None
-            key = derive_reply_key(
-                my_priv_b64=pending.priv,
-                peer_pub_b64=str(envelope.get(REPLY_EPH_FIELD) or ""),
-                inbox=inbox,
-            )
+            if not eph or eph != pending.cached_eph:
+                key = derive_reply_key(
+                    my_priv_b64=pending.priv, peer_pub_b64=eph, inbox=inbox
+                )
+                pending.cached_wrapped = self._key_manager.encrypt(key)
+                pending.cached_eph = eph
         except ValueError, TypeError:
             return None
         if not pending.answered:
@@ -267,7 +281,7 @@ class ReplyKeys:
             )
         return transient_row(
             instance_id=pending.holder,
-            wrapped_key=self._key_manager.encrypt(key),
+            wrapped_key=pending.cached_wrapped,
             inbox=inbox,
             identity_pk_hex=identity.hex(),
             sig_suite="ed25519",

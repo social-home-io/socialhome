@@ -43,7 +43,7 @@ def active_user_sql(alias: str = "") -> str:
 
 ACTIVE_USER_SQL = active_user_sql()
 
-#: The message of migration 0166's ``users_keep_a_usable_admin`` abort.
+#: The message of migration 0167's ``users_keep_a_usable_admin`` abort.
 _LAST_ADMIN_ABORT = "the last usable admin stays"
 
 
@@ -393,7 +393,7 @@ class SqliteUserRepo:
         )
 
     async def _write_keeping_an_admin(self, sql: str, params: tuple) -> None:
-        """A write migration 0166 may refuse for taking away the last
+        """A write migration 0167 may refuse for taking away the last
         usable admin — surfaced as :class:`LastAdminError` (409), the same
         answer the service's own check gives, whichever of two concurrent
         changes lands second."""

@@ -84,9 +84,11 @@ async def unlink_unreferenced(
     """Delete each file in ``media_urls`` that no DB row still references.
 
     Call it *after* the owning row is gone (or its media columns cleared),
-    so the only references left are other rows'. Without a reference repo
-    nothing is deleted — a file that might still be in use is kept, and
-    the orphan sweep reclaims it once nothing points at it. Returns the
+    so the only references left are other rows'. A freed name's
+    ``space_media_refs`` row (where a GFS space file lives) is dropped too,
+    file or not. Without a reference repo nothing is deleted — a file that
+    might still be in use is kept, and the orphan sweep reclaims it once
+    nothing points at it. Returns the
     number of files removed; never raises.
     """
     if media_dir is None or refs is None:
@@ -116,6 +118,18 @@ async def unlink_unreferenced(
             "media cleanup: reference check failed; keeping files", exc_info=True
         )
         return 0
+    if unused:
+        try:
+            # A freed GFS space file's descriptor (``space_media_refs``)
+            # goes with it, and first — so nothing fetches the file back
+            # between the two. One rule for every delete path; a row that
+            # could not be dropped is the orphan sweep's.
+            await refs.forget_space_media_refs(unused)
+        except Exception:
+            log.warning(
+                "media cleanup: space media refs of freed files not dropped",
+                exc_info=True,
+            )
     removed = 0
     for name in unused:
         if await unlink_media(media_dir, name):

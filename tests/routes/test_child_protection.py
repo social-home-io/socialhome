@@ -129,7 +129,7 @@ async def _admin_named(
     client, username: str, uid: str, *, state="active", protected=False
 ):
     """An admin with a token. ``protected`` builds a row that is both — only
-    a legacy row (from before migration 0166) can be: it is inserted so."""
+    a legacy row (from before migration 0167) can be: it is inserted so."""
     await client._db.enqueue(
         "INSERT INTO users(username, user_id, display_name, is_admin, state,"
         " child_protection_enabled, is_minor, declared_age)"

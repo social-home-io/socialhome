@@ -117,7 +117,7 @@ class HaOwnerError(CodedError):
 
 
 class AdminCannotBeProtectedError(CodedError, ValueError):
-    """A protected account is not an admin (migration 0166)."""
+    """A protected account is not an admin (migration 0167)."""
 
     status = 422
     code = "UNPROCESSABLE"

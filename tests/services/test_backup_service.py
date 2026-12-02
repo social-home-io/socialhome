@@ -913,8 +913,8 @@ async def _flags(db, uid: str) -> tuple:
 
 
 async def test_a_restored_protected_admin_is_demoted_beside_another_admin(empty):
-    """A pre-0166 archive can't bring back a protected admin (the rule
-    migration 0166 repairs, applied to the restored rows)."""
+    """A pre-0167 archive can't bring back a protected admin (the rule
+    migration 0167 repairs, applied to the restored rows)."""
     db, svc = empty
     await svc.restore_from_bytes(
         # A real archive row carries every column (``SELECT *``).

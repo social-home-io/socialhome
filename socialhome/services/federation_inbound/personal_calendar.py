@@ -18,13 +18,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from ...domain.calendar import CalendarEvent, CalendarRSVP
+from ...domain.calendar import CalendarEvent, CalendarRSVP, answer_stamp
 from ...domain.events import CalendarEventDeleted, CalendarInviteAnswersChanged
 from ...domain.federation import FederationEventType
-from ...domain.space_item import stored_stamp_iso
 from ...infrastructure.event_bus import EventBus
 from ...utils.datetime import parse_iso8601_optional
 from ...utils.timezones import coerce_tz
@@ -310,6 +308,25 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
             # No answer is stored on receipt: the invitee gives one
             # (``CalendarService.set_rsvp``, which tells the organiser).
             await self._calendar_repo.save_event(mirrored)
+            # A guardian block set while the invite was in flight: its drop
+            # of the organiser's invites may have run between the check
+            # above and this save. Asked again after the save, whichever
+            # runs last, no copy the rule refuses stays.
+            if not await self._may_exchange(
+                recipient_user_id, organizer_user_id, event.from_instance
+            ):
+                log.warning(
+                    "%s from %s: a guardian block landed meanwhile — invite"
+                    " copy taken back (event=%s recipient=%s)",
+                    event.event_type,
+                    event.from_instance,
+                    remote_event_id,
+                    recipient_user_id,
+                )
+                await self._calendar_repo.delete_event(mirrored.id)
+                await self._bus.publish(
+                    CalendarEventDeleted(event_id=mirrored.id, summary=mirrored.summary)
+                )
 
     async def _on_event_deleted(self, event: FederationEvent) -> None:
         p = event.payload
@@ -414,10 +431,9 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
         occurrence_at = str(p.get("occurrence_at") or "")
         # One UTC instant, never the sender's spelling: bounded in size, and
         # a re-spelt instant is no change (no second frame). A stamp naming
-        # no instant counts as missing — stamped on arrival.
-        updated_at = (
-            stored_stamp_iso(p.get("updated_at")) or datetime.now(UTC).isoformat()
-        )
+        # no instant is the arrival (``answer_stamp``). The repo applies it
+        # only over an older answer.
+        updated_at = answer_stamp(p.get("updated_at"))
         if not local_event_id or not user_id or not status:
             return
         if status not in ("accepted", "declined", "tentative"):
@@ -455,6 +471,22 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
                 occurrence_at=occurrence_at,
             )
         ):
+            # A guardian block set while this answer was in flight: its drop
+            # of the answerer's answers may have run between the check above
+            # and this write. Asked again after the write, whichever runs
+            # last, no answer the rule refuses stays.
+            if not await self._may_exchange(
+                existing.created_by, user_id, event.from_instance
+            ):
+                log.warning(
+                    "%s from %s: a guardian block landed meanwhile — answer"
+                    " taken back (event=%s user=%s)",
+                    event.event_type,
+                    event.from_instance,
+                    local_event_id,
+                    user_id,
+                )
+                await self._calendar_repo.remove_rsvp(local_event_id, user_id)
             await self._answers_changed(existing)
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
@@ -467,10 +499,13 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
         existing = await self._authorised_rsvp_event(event, local_event_id, user_id)
         if existing is None:
             return
+        # Only an answer the withdrawal is not older than goes
+        # (``answer_supersedes``): a delayed withdrawal leaves a newer one.
         if await self._calendar_repo.remove_rsvp(
             local_event_id,
             user_id,
             occurrence_at=str(occurrence_at) if occurrence_at else None,
+            updated_at=str(p.get("updated_at") or ""),
         ):
             await self._answers_changed(existing)
 

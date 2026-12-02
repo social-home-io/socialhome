@@ -19,6 +19,14 @@ pass, run by the scheduler alongside the top-level sweep each tick:
 :meth:`sweep_transcode_src_once` for the transcode stash and
 :meth:`sweep_partial_once` for chunk sets that never completed.
 
+The same pass drops the ``space_media_refs`` rows (where a GFS space file
+lives) that no row names any more and that are older than the grace window
+(:meth:`MediaOrphanSweepService._forget_orphan_space_media_refs`): a delete
+that leaves its files to this sweep (a remote post, comment or event
+delete) leaves its descriptors too, and a leftover row would have the
+host's archive scan fetch the deleted item's file back from the GFS. Its
+first pass also repairs the rows deletes leaked before.
+
 Fail-soft: any per-file error is logged and skipped so one bad file never
 aborts the pass.
 """
@@ -29,6 +37,7 @@ import logging
 import pathlib
 import stat
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import aiofiles.os
@@ -88,6 +97,10 @@ class MediaOrphanSweepService:
     async def sweep_once(self, *, now: float | None = None) -> int:
         """Delete orphaned media files; return the count removed."""
         now = time.time() if now is None else now
+        referenced = await self._refs.referenced_basenames()
+        # Descriptor rows first, so nothing fetches a file back between the
+        # two passes.
+        referenced = await self._forget_orphan_space_media_refs(referenced, now)
         try:
             entries = await aiofiles.os.listdir(self._media_dir)
         except FileNotFoundError:
@@ -96,7 +109,6 @@ class MediaOrphanSweepService:
             log.warning("media-sweep: listdir failed: %s", exc)
             return 0
 
-        referenced = await self._refs.referenced_basenames()
         removed = 0
         for name in entries:
             if name in referenced or _SKIP_RE.search(name):
@@ -119,6 +131,41 @@ class MediaOrphanSweepService:
         if removed:
             log.info("media-sweep: removed %d orphaned media file(s)", removed)
         return removed
+
+    async def _forget_orphan_space_media_refs(
+        self, referenced: set[str], now: float
+    ) -> set[str]:
+        """Drop the ``space_media_refs`` rows older than the grace window
+        that no row names — the backstop of :func:`~socialhome.media.
+        cleanup.unlink_unreferenced`'s drop, for deletes that never call it.
+        The reference set is read again right before the delete, so a row
+        an item started to show meanwhile stays. Returns the freshest
+        reference set. Never raises.
+
+        A dropped row is gone for good (unlike a swept file, which its row
+        could fetch again): any new column or item type that shows a
+        described file must join the reference registry
+        (``media_reference_repo``) in the same change."""
+        cutoff = datetime.fromtimestamp(now - self._grace, UTC).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        try:
+            stale = await self._refs.stale_space_media_ref_names(cutoff)
+            candidates = [n for n in stale if n not in referenced]
+            if not candidates:
+                return referenced
+            referenced = await self._refs.referenced_basenames()
+            orphans = [n for n in candidates if n not in referenced]
+            await self._refs.forget_space_media_refs(orphans)
+        except Exception:
+            log.warning("media-sweep: space media refs not swept", exc_info=True)
+            return referenced
+        if orphans:
+            log.info(
+                "media-sweep: dropped %d space media ref(s) nothing names",
+                len(orphans),
+            )
+        return referenced
 
     async def sweep_transcode_src_once(self, *, now: float | None = None) -> int:
         """Delete leaked async-transcode source blobs; return count removed.

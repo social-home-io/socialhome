@@ -110,7 +110,8 @@ all content. A household no longer puts the v1 shapes (`post`, `post_edit`,
 `comment`, … — `POST_SHAPED_ITEM_TYPES`, `GENERIC_ITEM_TYPES`) on a GFS
 space's channel from memory; a v_96 seat gets the legacy event instead (the
 same rule as every item: households below v_97 and the 14-day window). The
-v1 receive path stays for items from v_96 authors; v_98 removes it. A
+v1 receive path stays for items from v_96 authors until a minimum-version
+floor exists (none today). A
 follower's `reader` cert is checked before sealing (the space's follower
 switches, `reader_cert_permits`): what receivers would refuse is shown to
 its author, never sent. The v_60 author profile still rides the v1 path.
@@ -543,8 +544,8 @@ last pin, so nothing repeats there.
   `replans` / `delivered` columns were added in place before any release).
   One additive GFS migration (0034). The GFS's space media cache needs no
   migration for pieces (`pieces` in its signed `space_media` block).
-- v_98 (a later release, after one window) deletes the legacy fan-out and
-  the v1 receive path.
+- The legacy fan-out and the v1 receive path stay until a minimum-version
+  floor exists (none today); no version number removes them.
 
 ## Cost
 

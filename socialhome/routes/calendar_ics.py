@@ -88,17 +88,28 @@ def _ics_response(
 class CalendarEventIcsView(BaseView):
     """``GET /api/calendars/events/{id}/export.ics`` — one event as VCALENDAR.
 
-    Member-only. Used for the "Add to my calendar" button on the event
-    detail page; rendering one VEVENT lets the user import the event
-    into their native calendar.
+    The "Add to my calendar" item: one VEVENT the user imports into their
+    native calendar. Who may save an event is who may read it
+    (``GET /api/calendars/events/{id}``): a space event its space's
+    members (the shared id-only gate), a household event the household
+    (§23.60 household trust) — a later occurrence of a household series
+    saves the series. Unknown ids are 404 on both.
     """
 
     async def get(self) -> web.Response:
         ctx = self.user
         event_id = self.match("id")
         space_cal_svc = self.svc(K.space_cal_service_key)
-        # Shared id-only gate: unknown event or non-member → 404, then
-        # the space's ``calendar`` feature.
+        if await space_cal_svc.resolve_space_id(event_id) is None:
+            event = await self.svc(K.calendar_service_key).get_event_or_series(event_id)
+            # No per-person reminders on a household event: no VALARMs.
+            return _ics_response(
+                serialize_event(event),
+                request=self.request,
+                filename=ics_filename(event.summary),
+            )
+        # Shared id-only gate: non-member → 404, then the space's
+        # ``calendar`` feature.
         _space_id, event, _member = await event_access(self, event_id, ctx.user_id)
         # Pull this user's reminders so VALARMs land in the export.
         reminders = await space_cal_svc.list_reminders(

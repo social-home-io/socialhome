@@ -193,6 +193,18 @@ class UploadOutcome(StrEnum):
     RESTORED = "restored"
 
 
+class SpaceItemInsert(StrEnum):
+    """What a federated insert of a space gallery item did
+    (``create_item_in_space``). Only ``INSERTED`` landed a new row — the
+    one answer that announces the item; ``HELD_ALREADY`` is a redelivered
+    id (an idempotent no-op); ``REFUSED`` names an album outside the
+    space."""
+
+    INSERTED = "inserted"
+    HELD_ALREADY = "held_already"
+    REFUSED = "refused"
+
+
 @dataclass(slots=True, frozen=True)
 class GalleryUpload:
     """The result of :meth:`GalleryService.upload_item`: the item the

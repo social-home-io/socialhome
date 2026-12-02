@@ -252,9 +252,12 @@ _MAX_SENT_AT_DIGITS: int = 12
 #: AAD bound to this ``route_id`` (:func:`_retry_of_aad`) — a relay sees
 #: ciphertext only and cannot forge or move it. The target claims both
 #: route ids before it dispatches, so whichever copy arrives second is
-#: dropped (``SpaceRoutedHandler``). Not part of the body's AAD or the
-#: origin signature: an older target ignores it and opens the body as
-#: before. Rides under the blob's ``kem_suite`` like the body.
+#: dropped (``SpaceRoutedHandler``). Rides under the blob's ``kem_suite``
+#: like the body. v_99 (``MIN_FOR_ROUTED_RETRY_BOUND``): sent only to a
+#: target at v_99 and always also bound into the body's AAD, so a relay on
+#: both paths that strips the box leaves a body that no longer opens (else
+#: the target would take the item twice). A target below v_99 or of unknown
+#: version gets no box (it never shipped in a release before v_99).
 ROUTED_RETRY_OF_FIELD: str = "retry_of"
 
 
@@ -284,6 +287,7 @@ def _aad(
     ack: bool = False,
     body_suite: str | None = None,
     sent_at: int | None = None,
+    retry_of: str | None = None,
 ) -> bytes:
     """Additional-authenticated-data binding the ciphertext to its
     routing context.
@@ -305,6 +309,9 @@ def _aad(
     if sent_at is not None:
         # v_98 — when the origin sealed it (the replay fix).
         suffix += b"|sent_at=" + str(sent_at).encode("ascii")
+    if retry_of is not None:
+        # v_99 — the route this retransmit repeats (a stripped box fails).
+        suffix += b"|retry_of=" + retry_of.encode("utf-8")
     return (
         b"socialhome/space_routed/v1|"
         + route_id.encode("utf-8")
@@ -363,7 +370,11 @@ def seal_inner_body(
     suite rides in the sealed blob (``event_body_suite``) and in the AAD; a
     JSON one names none, the shape every older target reads. Raises
     :class:`UnsupportedEventBodySuite` for a suite this build does not
-    know."""
+    know.
+
+    *retry_of* names the route this retransmit repeats (v_99, only for a
+    target at v_99): sealed in its own box (:data:`ROUTED_RETRY_OF_FIELD`)
+    and always bound into the body's AAD, so the body opens only with it."""
     if body_suite not in SUPPORTED_EVENT_BODY_SUITES:
         raise UnsupportedEventBodySuite(f"unknown event_body_suite: {body_suite!r}")
     named = None if body_suite == EVENT_BODY_SUITE_JSON else body_suite
@@ -376,7 +387,13 @@ def seal_inner_body(
     ct = AESGCM(send_key).encrypt(
         nonce,
         body,
-        _aad(route_id, inner_event_type, body_suite=named, sent_at=sent_at),
+        _aad(
+            route_id,
+            inner_event_type,
+            body_suite=named,
+            sent_at=sent_at,
+            retry_of=retry_of,
+        ),
     )
     sealed = {
         "kem_suite": KEM_SUITE_X25519,
@@ -443,6 +460,7 @@ def unseal_inner_body(
     target_eph_priv_b64: str,
     route_id: str,
     inner_event_type: str,
+    retry_of: str | None = None,
 ) -> tuple[str, bytes]:
     """Target side of :func:`seal_inner_body`: ``(body_suite, body)``.
 
@@ -451,7 +469,12 @@ def unseal_inner_body(
     raises :class:`UnsupportedEventBodySuite`, never a default — and is
     bound into the AAD, so a stripped or renamed suite fails the tag
     (:class:`cryptography.exceptions.InvalidTag`). Raises
-    :class:`ValueError` on wire-format problems."""
+    :class:`ValueError` on wire-format problems.
+
+    *retry_of* — the value :func:`unseal_retry_of` opened from the blob's
+    box (``None`` when it has none). The body is opened with exactly that
+    value in its AAD (v_99) — no unbound fallback: a box stripped from a
+    send, or one grafted beside a body sealed without it, does not open."""
     _require_known_suite(sealed)
     named = sealed.get(EVENT_BODY_SUITE_FIELD)
     if named is not None and (
@@ -478,7 +501,13 @@ def unseal_inner_body(
     body = AESGCM(recv_key).decrypt(
         b64url_decode(nonce_b64),
         b64url_decode(ct_b64),
-        _aad(route_id, inner_event_type, body_suite=named, sent_at=sent_at),
+        _aad(
+            route_id,
+            inner_event_type,
+            body_suite=named,
+            sent_at=sent_at,
+            retry_of=retry_of,
+        ),
     )
     return (named or EVENT_BODY_SUITE_JSON), body
 

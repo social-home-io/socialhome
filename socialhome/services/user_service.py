@@ -227,7 +227,7 @@ class UserService(ProtectionGateMixin):
             # the HAOS owner bootstrap sets its owner's flag itself).
             admin = is_admin
             if admin and existing.child_protection_enabled:
-                # A protected account is not an admin (migration 0166).
+                # A protected account is not an admin (migration 0167).
                 log.warning(
                     "user %s is protected: reactivated without admin rights",
                     username,
@@ -347,7 +347,7 @@ class UserService(ProtectionGateMixin):
         if user is None:
             raise NotFoundError(f"user {username!r} not found")
         if is_admin and user.child_protection_enabled:
-            # A protected account is not an admin (migration 0166): an admin
+            # A protected account is not an admin (migration 0167): an admin
             # it became, or one it promoted, could lift its protection.
             raise ValueError("A protected account can't be an admin")
         if not is_admin:

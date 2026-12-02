@@ -1,4 +1,4 @@
--- 0166 — a guardian link names an active guardian, and a protected
+-- 0167 — a guardian link names an active guardian, and a protected
 -- account is not an admin (§CP.A1 / §CP.A2).
 --
 -- ``add_guardian`` refuses an inactive guardian (#1466, 422), but
@@ -47,7 +47,7 @@
 --     follows on the account's next profile update.
 --   * any row still both (an inactive one) is demoted.
 -- ``BackupService`` applies the same rule to a restored archive, so a
--- pre-0166 backup can't bring the state back. The BEFORE UPDATE trigger
+-- pre-0167 backup can't bring the state back. The BEFORE UPDATE trigger
 -- still lets a row that is both keep its other writes (the user upsert
 -- rewrites ``is_admin`` on every save); after the repair none is left, and
 -- ``AuthContext.from_user`` / the §CP gates refuse one regardless. No
@@ -96,7 +96,7 @@ DELETE FROM cp_guardians
 
 -- Whether the household has a usable admin, decided once: the lift below
 -- makes rows usable, which must not change the answer for the next row.
-CREATE TEMP TABLE m0166_no_usable_admin AS
+CREATE TEMP TABLE m0167_no_usable_admin AS
 SELECT NOT EXISTS (
     SELECT 1 FROM users
      WHERE is_admin = 1 AND child_protection_enabled = 0
@@ -106,22 +106,22 @@ SELECT NOT EXISTS (
 -- admins), as a guardian action would be.
 INSERT INTO guardian_audit_log(id, guardian_id, minor_id, action, detail)
 SELECT lower(hex(randomblob(16))), 'system', user_id, 'protection_lifted',
-       '{"reason": "migration 0166: a protected account is not an admin, and this was the household''s only admin"}'
+       '{"reason": "migration 0167: a protected account is not an admin, and this was the household''s only admin"}'
   FROM users
  WHERE is_admin = 1 AND child_protection_enabled = 1
    AND state = 'active' AND deleted_at IS NULL
-   AND (SELECT none_left FROM m0166_no_usable_admin) = 1;
+   AND (SELECT none_left FROM m0167_no_usable_admin) = 1;
 
 UPDATE users
    SET child_protection_enabled = 0, is_minor = 0, declared_age = NULL
  WHERE is_admin = 1 AND child_protection_enabled = 1
    AND state = 'active' AND deleted_at IS NULL
-   AND (SELECT none_left FROM m0166_no_usable_admin) = 1;
+   AND (SELECT none_left FROM m0167_no_usable_admin) = 1;
 
 UPDATE users SET is_admin = 0
  WHERE is_admin = 1 AND child_protection_enabled = 1;
 
-DROP TABLE m0166_no_usable_admin;
+DROP TABLE m0167_no_usable_admin;
 
 CREATE TRIGGER users_inactive_ends_guardianships
 AFTER UPDATE OF state ON users

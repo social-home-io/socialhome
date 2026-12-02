@@ -77,7 +77,7 @@ async def test_across_a_guardian_block_the_name_only(client):
     sid = await _space_with_profile(client)
     await add_spare_admin(client._db)
     await client._db.enqueue(
-        # A protected account is not an admin (migration 0166).
+        # A protected account is not an admin (migration 0167).
         "UPDATE users SET child_protection_enabled=1, is_admin=0 WHERE user_id=?",
         (client._uid,),
     )

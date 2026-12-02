@@ -228,7 +228,7 @@ class SqliteCpRepo:
             )
         except sqlite3.IntegrityError as exc:
             # Only a race reaches here (the service refuses an admin
-            # first): migration 0166's refusals, as coded answers.
+            # first): migration 0167's refusals, as coded answers.
             if "last usable admin" in str(exc):
                 raise LastAdminError() from exc
             if "not an admin" in str(exc):

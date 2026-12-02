@@ -32,7 +32,7 @@ resets dropped — bringing them back is a fresh sign-in, and it revokes any
 token again — their open `/api/ws`
 sockets are closed (code 1008, also for a socket that opened as the
 deprovision landed), and their calendar feed links stop resolving. A
-protected account is never an admin: migration 0166 repaired the rows that
+protected account is never an admin: migration 0167 repaired the rows that
 were both, and a session of a protected account carries no admin rights on
 any route.
 
@@ -232,7 +232,7 @@ Admins also have:
 |---|---|---|
 | GET | `/api/users` | List all users on this HFS. Someone a guardian block (§CP.F2) separates from the caller, either way round, shows by name only: `status` reads as unset and `picture_hash` / `picture_url` / `bio` / `last_seen_at` as `null` (the directory itself keeps everyone). `preferences_json` is on the caller's own row only (`GET /api/me` carries it too). |
 | GET | `/api/users/{user_id}` | Fetch a user profile. |
-| PATCH | `/api/users/{user_id}` | Admin-only update (or self). `{is_admin: true}` for a protected account is `422` — a protected account is not an admin (migration 0166). |
+| PATCH | `/api/users/{user_id}` | Admin-only update (or self). `{is_admin: true}` for a protected account is `422` — a protected account is not an admin (migration 0167). |
 | GET | `/api/users/{user_id}/picture` | Fetch another user's avatar. 404 `NOT_FOUND` for a caller a guardian block (§CP.F2) separates from that user, either way — the same answer as no picture. |
 | GET | `/api/users/{user_id}/export` | Admin-only export of another user's data. Never the private gallery albums (D7) the admin can't see: those albums, the photos in them (and favourites of them) and the notification rows that name them are left out; nor the person's drafts, live location, private nicknames, reading marks or highlights (`GET /api/me/export` keeps all of one's own). `404` for an id that is not a person of this household. No export carries a KEK-wrapped key or a push endpoint. |
 
@@ -780,7 +780,7 @@ as the household ones above, minus `/day`: collection (`GET` / `POST`),
 | GET | `/api/calendars/events/{id}/reminders` | List own reminders (Phase D). Optional `?occurrence_at=<iso>` filter. |
 | POST | `/api/calendars/events/{id}/reminders` | Add a reminder for the calling user. Body: `{"minutes_before": <int>, "occurrence_at"?: "<iso>"}`. `minutes_before` is 0–525600 (at most a year before); a person holds at most 10 reminders per occurrence — a new offset beyond that, or an offset out of range, gets `422`; re-posting a held offset updates it. |
 | DELETE | `/api/calendars/events/{id}/reminders` | Remove a reminder. Required `?minutes_before=<int>` and optional `?occurrence_at=<iso>`. An offset out of range removes nothing (`200`). |
-| GET | `/api/calendars/events/{id}/export.ics` | iCal export of one event (Phase F). Member-only, with the caller's own auth (Bearer, or the ingress headers under haos): the SPA fetches it through its `api` client and saves the Blob — a plain link carries no Bearer and gets `401`. Served as an attachment named after the event (`Content-Disposition`, `<title>.ics`), `Cache-Control: private, no-cache` (the caller's own reminders ride in it; the ETag still answers 304). Includes the caller's reminders as VALARM blocks. |
+| GET | `/api/calendars/events/{id}/export.ics` | iCal export of one event (Phase F) — the "Add to my calendar" item. Who may save an event is who may read it (`GET /api/calendars/events/{id}`): a space event its space's members (the id-only gate below), a household event any household user (§23.60 household trust; no VALARMs — household events have no per-person reminders). For a later occurrence of a household series (`<series id>@<start>`, as a range read lists it) the series is saved, `RRULE` and all; an unknown id is `404`. With the caller's own auth (Bearer, or the ingress headers under haos): the SPA fetches it through its `api` client and saves the Blob — a plain link carries no Bearer and gets `401`. Served as an attachment named after the event (`Content-Disposition`, `<title>.ics`), `Cache-Control: private, no-cache` (the caller's own reminders ride in it; the ETag still answers 304). A space event includes the caller's reminders as VALARM blocks. |
 | GET | `/api/spaces/{id}/calendar/export.ics` | Subscribable iCal feed for the next 90 days. Auth via `?token=<feed-token>` (no Bearer required — public path). Honours `If-None-Match` for conditional GET. The token's user must still hold a seat — not a banned user's leftover seat — else `401 no longer a member`. |
 | POST | `/api/spaces/{id}/calendar/feed-token` | Mint / regenerate a per-(user, space) feed token, replacing any earlier one. 403 `ACCOUNT_PROTECTED` / `calendar_feeds` for a protected account, whose earlier feed tokens also stop serving (401) until protection is lifted. Returns `201 {token, url, external_url}`: `url` is the relative feed path, `external_url` the absolute link on the deployment's public origin (`PlatformAdapter.get_public_base_url()`), or `null` when there is none (e.g. an add-on reachable only through ingress) — calendar apps poll from outside the SPA, so the ingress-prefixed `document.baseURI` is never a usable base. The raw token is shown only in this response (only its hash is stored). |
 | DELETE | `/api/spaces/{id}/calendar/feed-token` | Revoke the current feed token. Future fetches return 401. |
@@ -1489,7 +1489,7 @@ guardian link of the account (migration 0165), and each former guardian
 gets `cp.guardian_removed`; turning protection on again starts with no
 guardian (guardian blocks are kept and count again, as before). Removing
 a guardian from the household (deprovisioning) ends their links too
-(migration 0166); bringing them back restores none. The guardian-or-admin reads
+(migration 0167); bringing them back restores none. The guardian-or-admin reads
 (`/api/cp/minors/{minor_id}/conversations`, `dm-contacts`, `spaces`,
 `blocks`, `audit-log`, `membership-audit`) answer `403` for an account
 that is not protected — an admin included. The admin bypass is an

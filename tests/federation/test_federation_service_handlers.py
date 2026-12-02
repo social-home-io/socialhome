@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -3307,9 +3308,50 @@ async def test_a_routed_forward_leg_is_claimed_once_durably(svc):
     (25 h, persisted), not in a per-process dict."""
     svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
     svc._federation_repo.insert_replay_id = AsyncMock()
-    assert await svc.claim_routed("route-1")
-    assert not await svc.claim_routed("route-1")
-    svc._federation_repo.insert_replay_id.assert_awaited_once_with("routed:route-1")
+    assert await svc.claim_routed("origin-a", "route-1")
+    assert not await svc.claim_routed("origin-a", "route-1")
+    svc._federation_repo.insert_replay_id.assert_awaited_once_with(
+        "routed:origin-a:route-1"
+    )
+
+
+async def test_v99_a_route_id_claim_is_per_origin(svc):
+    """A household that learned a route id as a relay and sent its own
+    SPACE_ROUTED under it first does not suppress the real origin's."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert await svc.claim_routed("relay-x", "route-1")
+    assert await svc.claim_routed("origin-a", "route-1")
+
+
+async def test_v99_a_legacy_claim_is_honoured_read_only(svc):
+    """TRIPWIRE (v_99): a route taken before the upgrade restart sits in the
+    replay cache under ``routed:<route_id>``; it is refused, and the legacy
+    key is never written again (or a pre-claim would return). Drop the
+    legacy read 25 h (the replay window) after v_99 ships."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._replay_cache.load([("routed:route-old", datetime.now(UTC).isoformat())])
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert not await svc.claim_routed("origin-a", "route-old")
+    svc._federation_repo.insert_replay_id.assert_not_awaited()
+    assert await svc.claim_routed("origin-a", "route-new")
+    assert not svc._replay_cache.contains("routed:route-new")
+
+
+async def test_v99_a_legacy_claim_also_blocks_a_retransmit_naming_it(svc):
+    """TRIPWIRE (v_99): the original was taken before the upgrade restart
+    (legacy key ``routed:<route_id>``); its retransmit arrives after it under
+    a new route id naming it in ``retry_of``. The target claims the new id,
+    then ``retry_of`` — which the legacy key refuses, so the item is not
+    taken twice over the upgrade. Drop with the legacy read."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._replay_cache.load([("routed:route-old", datetime.now(UTC).isoformat())])
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert await svc.claim_routed("origin-a", "route-retry")
+    assert not await svc.claim_routed("origin-a", "route-old")
+    svc._federation_repo.insert_replay_id.assert_awaited_once_with(
+        "routed:origin-a:route-retry"
+    )
 
 
 def test_the_routed_claim_namespace_is_reserved():

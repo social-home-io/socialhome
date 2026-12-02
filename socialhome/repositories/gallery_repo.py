@@ -20,6 +20,7 @@ from ..domain.gallery import (
     ItemCursor,
     ItemSort,
     LockedTrashAlbum,
+    SpaceItemInsert,
 )
 from ..domain.gallery_search import GallerySearchSpec
 from ..domain.household_dashboard import DashboardPhoto, FrameAlbumChoice
@@ -249,7 +250,7 @@ class AbstractGalleryRepo(Protocol):
         *,
         space_id: str,
         bump_count: bool = True,
-    ) -> bool: ...
+    ) -> SpaceItemInsert: ...
     async def delete_item_in_space(
         self, item_id: str, *, space_id: str, deleted_by: str = ""
     ) -> bool: ...
@@ -1246,22 +1247,24 @@ class SqliteGalleryRepo:
         *,
         space_id: str,
         bump_count: bool = True,
-    ) -> bool:
+    ) -> SpaceItemInsert:
         """Insert ``item`` into an album of ``space_id`` (federation, §24.11).
 
         ``item.album_id`` comes from the untrusted payload, so the album's
         space is checked in the same transaction as the insert: an album
         of another space — or a household album (``space_id IS NULL``) —
-        is refused with ``False``. A redelivered id is an idempotent
-        no-op (``True``, count untouched); an id already used by an item
-        elsewhere is never overwritten. ``item_count`` is bumped only when
+        is ``REFUSED``. A redelivered id is an idempotent no-op
+        (``HELD_ALREADY``, count untouched); an id already used by an item
+        elsewhere is never overwritten. Only ``INSERTED`` landed a row, so
+        callers announce the item on that answer alone — no read before
+        the insert. ``item_count`` is bumped only when
         a row was actually inserted — and not at all with
         ``bump_count=False`` (the §25.6 sync ships the album's count on
         the album record itself).
         """
         params = self._item_params(item)
 
-        def _run(conn) -> bool:
+        def _run(conn) -> SpaceItemInsert:
             if (
                 conn.execute(
                     "SELECT 1 FROM gallery_albums WHERE id=? AND space_id=?"
@@ -1270,7 +1273,7 @@ class SqliteGalleryRepo:
                 ).fetchone()
                 is None
             ):
-                return False
+                return SpaceItemInsert.REFUSED
             cur = conn.execute(
                 """
                 INSERT INTO gallery_items(
@@ -1283,15 +1286,17 @@ class SqliteGalleryRepo:
                 """,
                 params,
             )
-            if cur.rowcount and bump_count:
+            if not cur.rowcount:
+                return SpaceItemInsert.HELD_ALREADY
+            if bump_count:
                 conn.execute(
                     "UPDATE gallery_albums SET item_count = item_count + 1 "
                     "WHERE id=? AND space_id=?",
                     (item.album_id, space_id),
                 )
-            return True
+            return SpaceItemInsert.INSERTED
 
-        return bool(await self._db.transact(_run))
+        return SpaceItemInsert(await self._db.transact(_run))
 
     async def delete_item_in_space(
         self, item_id: str, *, space_id: str, deleted_by: str = ""

@@ -692,8 +692,8 @@ class BackupService:
 
 
 def _apply_user_rules(conn: sqlite3.Connection) -> None:
-    """Bring restored ``users`` rows to the rules migration 0166 repairs, so
-    a pre-0166 archive can't restore what the live schema refuses: one
+    """Bring restored ``users`` rows to the rules migration 0167 repairs, so
+    a pre-0167 archive can't restore what the live schema refuses: one
     definition of active (no ``state='active'`` row still marked deleted),
     and no protected admin — demoted where another usable admin exists,
     otherwise its protection lifted (as ``disable_protection`` does)."""

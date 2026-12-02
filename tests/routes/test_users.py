@@ -324,7 +324,7 @@ async def test_a_protected_account_cannot_be_made_an_admin_422(client):
 
 
 async def test_a_legacy_protected_admin_has_no_admin_route(client):
-    """A row that was both before the rule (migration 0166 repairs none, and
+    """A row that was both before the rule (migration 0167 repairs none, and
     lets no row newly become both — so it is inserted that way) reaches no
     admin route: the session carries no admin rights."""
     bob_id, db = await _bob(client)

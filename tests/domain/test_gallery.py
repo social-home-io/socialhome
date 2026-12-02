@@ -24,6 +24,7 @@ from socialhome.domain.gallery import (
     GallerySeen,
     GallerySettings,
     GalleryUpload,
+    SpaceItemInsert,
     StashedUpload,
     UploadLimits,
     UploadOutcome,
@@ -196,3 +197,13 @@ def test_a_day_taken_is_kept_or_cleared():
     assert valid_taken_day("2026-07-12") == "2026-07-12"
     assert valid_taken_day(None) is None
     assert valid_taken_day("") is None
+
+
+def test_a_space_item_insert_names_what_it_did():
+    """``create_item_in_space`` answers which of the three it did; only
+    ``INSERTED`` landed a row (and announces the item)."""
+    assert {v.value for v in SpaceItemInsert} == {
+        "inserted",
+        "held_already",
+        "refused",
+    }

@@ -1,4 +1,4 @@
-"""Migration 0166 — a guardian link names an active guardian. Deprovisioning
+"""Migration 0167 — a guardian link names an active guardian. Deprovisioning
 a guardian (``users.state`` leaving ``'active'``, on every path that writes
 it) ends their links, reactivating them brings none back, links already held
 by an inactive guardian are dropped, and a new link to one is refused."""
@@ -12,7 +12,7 @@ import pytest
 from tests.db.connections import connect
 from tests.migration_chain import apply_through
 
-_VERSION = 166
+_VERSION = 167
 
 
 def _fresh(tmp_path) -> sqlite3.Connection:
@@ -125,7 +125,7 @@ def test_a_link_to_an_inactive_guardian_is_refused(tmp_path):
     assert _links(c) == [("kid", "dad")]
 
 
-def test_before_0166_a_deprovisioned_guardian_kept_the_link(tmp_path):
+def test_before_0167_a_deprovisioned_guardian_kept_the_link(tmp_path):
     """The bug, pinned on the previous schema."""
     c = _fresh(tmp_path)
     apply_through(c, _VERSION - 1)
@@ -152,7 +152,7 @@ def test_a_protected_account_cannot_become_an_admin(tmp_path):
 
 
 def _legacy_admin(c, uid: str) -> None:
-    """A protected admin as a released build allowed (before 0166)."""
+    """A protected admin as a released build allowed (before 0167)."""
     c.execute("UPDATE users SET is_admin=1 WHERE user_id=?", (uid,))
 
 

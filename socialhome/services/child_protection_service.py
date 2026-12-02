@@ -205,7 +205,7 @@ class ChildProtectionService:
             # phantom user is now a minor. Fail loudly instead.
             raise UserNotFoundError(minor_username)
         if subject.is_admin:
-            # A protected account is not an admin (migration 0166): it could
+            # A protected account is not an admin (migration 0167): it could
             # lift its own protection. The last admin can't be demoted, so a
             # household never protects its way out of having one.
             raise ChildProtectionError(

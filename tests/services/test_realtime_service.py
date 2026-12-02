@@ -154,6 +154,16 @@ class _FakeSpaceRepo:
         return object() if space_id in self._members else None
 
 
+class _FakeCalendarRepo:
+    """The household's own calendars (``calendars`` table) by id."""
+
+    def __init__(self, calendar_ids=()):
+        self._ids = set(calendar_ids)
+
+    async def get_calendar(self, calendar_id):
+        return object() if calendar_id in self._ids else None
+
+
 class _FakeMediaTranscodeRepo:
     """Records ``status_for`` calls and returns a canned status map."""
 
@@ -186,7 +196,13 @@ async def env():
     ws = WebSocketManager()
     user_repo = _FakeUserRepo([_user("u1"), _user("u2")])
     space_repo = _FakeSpaceRepo({"sp-1": ["u1", "u2", "u3"]})
-    svc = RealtimeService(bus, ws, user_repo=user_repo, space_repo=space_repo)
+    svc = RealtimeService(
+        bus,
+        ws,
+        user_repo=user_repo,
+        space_repo=space_repo,
+        calendar_repo=_FakeCalendarRepo({"c1", "cal-anna"}),
+    )
     svc.wire()
     return svc, bus, ws
 
@@ -832,6 +848,54 @@ async def test_space_calendar_event_fans_to_members_only(env):
     assert any("calendar.created" in m for m in member.sent)
     assert any("calendar.deleted" in m for m in member.sent)
     assert nonmember.sent == []
+
+
+async def test_calendar_frame_for_an_unknown_calendar_reaches_nobody(env):
+    """A calendar id that is neither a space this household holds nor one
+    of its own calendars — a space it is not in, a removed one, a payload's
+    stray id — has no audience: the frame reaches nobody. It never falls
+    back to the whole household, where a local non-member of the space
+    would get the space's event."""
+    _svc, bus, ws = env
+    nonmember = _FakeWS()
+    await ws.register("u1", nonmember)
+    e = CalendarEvent(
+        id="e1",
+        calendar_id="sp-not-held",
+        summary="A space's event",
+        created_by="me",
+        start=datetime(2026, 4, 15, tzinfo=UTC),
+        end=datetime(2026, 4, 15, 1, tzinfo=UTC),
+    )
+    await bus.publish(CalendarEventCreated(event=e))
+    await bus.publish(CalendarEventUpdated(event=e))
+    assert nonmember.sent == []
+
+
+async def test_calendar_frames_without_a_calendar_repo_reach_nobody():
+    """No calendar repo wired (a test stack): no calendar id is known to be
+    the household's, so a non-space event frame goes nowhere — fail closed,
+    never to the whole household."""
+    bus = EventBus()
+    ws = WebSocketManager()
+    RealtimeService(
+        bus,
+        ws,
+        user_repo=_FakeUserRepo([_user("u1")]),
+        space_repo=_FakeSpaceRepo({}),
+    ).wire()
+    sock = _FakeWS()
+    await ws.register("u1", sock)
+    e = CalendarEvent(
+        id="e1",
+        calendar_id="c1",
+        summary="X",
+        created_by="me",
+        start=datetime(2026, 4, 15, tzinfo=UTC),
+        end=datetime(2026, 4, 15, 1, tzinfo=UTC),
+    )
+    await bus.publish(CalendarEventCreated(event=e))
+    assert sock.sent == []
 
 
 async def test_connection_reachable_unreachable_fan_to_household(env):

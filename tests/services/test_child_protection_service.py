@@ -1360,7 +1360,7 @@ async def test_a_non_admin_non_guardian_cannot_remove_a_block(env):
 
 async def _protected_admin(svc, db) -> None:
     """``boss`` is a household admin under protection — a legacy row: since
-    migration 0166 no row becomes both, so it is inserted that way."""
+    migration 0167 no row becomes both, so it is inserted that way."""
     await db.enqueue(
         "INSERT INTO users(username, user_id, display_name, is_admin,"
         " child_protection_enabled, is_minor, declared_age)"
@@ -1712,7 +1712,7 @@ async def test_reenabling_protection_restores_no_guardian(env):
 
 async def test_deprovisioning_a_guardian_ends_their_guardianship(env):
     """A guardian who leaves the household stops being anyone's guardian
-    (migration 0166), and coming back restores nothing until an admin
+    (migration 0167), and coming back restores nothing until an admin
     assigns them again."""
     svc, db = env
     users = UserService(

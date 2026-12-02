@@ -471,7 +471,7 @@ class StandaloneAdapter(PlatformAdapter):
                               identity_anchor, handle)
             VALUES(?, ?, ?, 1, ?, ?)
             ON CONFLICT(username) DO UPDATE SET
-                -- A protected account is not an admin (migration 0166).
+                -- A protected account is not an admin (migration 0167).
                 is_admin=CASE WHEN users.child_protection_enabled = 1
                               THEN users.is_admin ELSE 1 END
             """,

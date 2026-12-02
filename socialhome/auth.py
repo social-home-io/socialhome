@@ -135,7 +135,7 @@ class AuthContext:
         return cls(
             user_id=user.user_id,
             username=user.username,
-            # A protected account is not an admin (migration 0166 keeps a new
+            # A protected account is not an admin (migration 0167 keeps a new
             # row from being both; a legacy one gets no admin rights here).
             is_admin=user.is_admin and not user.child_protection_enabled,
             auth_method=auth_method,

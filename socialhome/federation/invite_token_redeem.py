@@ -1319,6 +1319,7 @@ class SpaceInviteTokenRedeemCoordinator:
             try:
                 if routed_route_id is not None and self._routed_handler is not None:
                     await self._routed_handler.send_routed_reply(
+                        origin=event.from_instance,
                         route_id=routed_route_id,
                         inner_event_type=(
                             FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK
@@ -2959,6 +2960,7 @@ class SpaceInviteTokenRedeemCoordinator:
         try:
             if routed_route_id is not None and self._routed_handler is not None:
                 await self._routed_handler.send_routed_reply(
+                    origin=to_instance_id,
                     route_id=routed_route_id,
                     inner_event_type=(
                         FederationEventType.SPACE_INVITE_TOKEN_REDEEM_DENY

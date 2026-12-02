@@ -1,4 +1,4 @@
-"""Test helper: a household keeps a usable admin (migration 0166).
+"""Test helper: a household keeps a usable admin (migration 0167).
 
 ``users_keep_a_usable_admin`` refuses the change that takes the last usable
 admin away (demoted, deprovisioned, marked deleted). A test that turns its
