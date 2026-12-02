@@ -287,6 +287,11 @@ SKIPPED_TABLES: frozenset[str] = frozenset(
 #: object — JSON has no bytes type — and turned back into bytes on restore.
 _BYTES_KEY = "$b64"
 
+_NOT_EMPTY = (
+    "refusing to restore: target database already has users; "
+    "wipe the data dir first to restore"
+)
+
 #: instance_config key recording when a backup was last restored (v_44).
 BACKUP_RESTORED_AT_KEY = "backup.restored_at"
 
@@ -497,6 +502,10 @@ class BackupService:
         restored_at = datetime.now(UTC).isoformat()
 
         def _run(conn: sqlite3.Connection) -> None:
+            # Again inside the transaction: two imports that both passed the
+            # first check must not merge into one household.
+            if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None:
+                raise BackupRestoreNotEmpty(_NOT_EMPTY)
             for table, rows in tables:
                 self._import_table(conn, table, rows, restored_at)
             # v_44 — the restored ``spaces`` rows may name an authority key
@@ -515,8 +524,10 @@ class BackupService:
         # trust rows): a restore that stops part-way — an error, a crash —
         # leaves the household as empty and unmarked as before, so it can
         # be retried and nothing reads half the rows as a restored backup.
-        # A refused row is still skipped on its own (a failed statement
-        # leaves the transaction open).
+        # A refused or unbindable row is still skipped on its own (a
+        # failed statement leaves the transaction open); any other SQLite
+        # error rolls the whole import back. Reads wait while this runs —
+        # acceptable, as a restore only goes into an empty household.
         await self._db.transact(_run)
 
     def _read_restore_tar(
@@ -594,10 +605,7 @@ class BackupService:
     async def _guard_db_is_empty(self) -> None:
         row = await self._db.fetchone("SELECT COUNT(*) AS n FROM users")
         if row and int(row["n"]) > 0:
-            raise BackupRestoreNotEmpty(
-                "refusing to restore: target database already has users; "
-                "wipe the data dir first to restore",
-            )
+            raise BackupRestoreNotEmpty(_NOT_EMPTY)
 
     @staticmethod
     def _import_table(
@@ -634,7 +642,18 @@ class BackupService:
                 try:
                     clean = _restored_row(table, row, blob_cols, cleared, now_iso)
                     conn.execute(sql, tuple(clean.get(c) for c in cols))
-                except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+                except (
+                    # The row itself: refused by a constraint or trigger, or
+                    # a cell SQLite can't bind or hold. A transient error
+                    # (I/O, disk full, locked) is none of these: it rolls
+                    # the whole import back instead of losing a row.
+                    sqlite3.IntegrityError,
+                    sqlite3.ProgrammingError,
+                    sqlite3.DataError,
+                    ValueError,
+                    TypeError,
+                    OverflowError,
+                ) as exc:
                     failed.append((row, exc))
             # A reply before the comment it answers (a self-reference) goes
             # in on the next pass; stop once a pass adds nothing.

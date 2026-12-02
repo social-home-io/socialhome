@@ -1357,6 +1357,51 @@ async def test_a_non_admin_non_guardian_cannot_remove_a_block(env):
     assert await svc.is_guardian_blocked("lila-id", "u-x")
 
 
+async def _protected_admin(svc, db) -> None:
+    """``boss`` is a household admin under protection."""
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('boss', 'boss-id', 'Boss', 1)",
+    )
+    await _protect(svc, "boss", age=16)
+
+
+async def test_a_protected_admin_cannot_remove_their_own_block(env):
+    svc, db = env
+    await _protected_admin(svc, db)
+    await svc.add_guardian(
+        minor_user_id="boss-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.block_user_for_minor(
+        minor_user_id="boss-id", blocked_user_id="u-x", guardian_user_id="mom-id"
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="boss-id", blocked_user_id="u-x", guardian_user_id="boss-id"
+        )
+    assert await svc.is_guardian_blocked("boss-id", "u-x")
+
+
+async def test_a_protected_admin_has_no_admin_reach_over_another_child(env):
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await _protected_admin(svc, db)
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="boss-id"
+        )
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="boss-id"
+        )
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+    # An unprotected admin still can.
+    await svc.unblock_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+    )
+    assert not await svc.is_guardian_blocked("lila-id", "u-x")
+
+
 async def test_an_admin_still_cannot_add_a_block(env):
     """Adding a block restricts the child: guardians decide (an admin
     assigns a guardian first)."""

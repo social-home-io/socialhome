@@ -10,7 +10,7 @@ Guardian operations are scoped to the caller's assigned minors.
 * ``GET    /api/cp/minors``                                     — admin: list minors I'm a guardian of
 * ``GET    /api/cp/minors/{minor_id}/blocks``                    — guardian: list blocks
 * ``POST   /api/cp/minors/{minor_id}/blocks/{blocked_id}``      — guardian: block
-* ``DELETE /api/cp/minors/{minor_id}/blocks/{blocked_id}``      — guardian: unblock
+* ``DELETE /api/cp/minors/{minor_id}/blocks/{blocked_id}``      — guardian, or an (unprotected) admin while the account is protected: unblock
 * ``GET    /api/cp/spaces/{space_id}/age-gate``                  — read gate
 * ``PATCH  /api/cp/spaces/{space_id}/age-gate``                  — admin: set gate
 * ``GET    /api/cp/minors/{minor_id}/audit-log``                 — guardian/admin: log

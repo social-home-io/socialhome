@@ -786,13 +786,13 @@ async def test_restore_marks_past_reminders_sent_and_rounds_coordinates(empty):
     assert (z["latitude"], z["longitude"]) == (47.1235, 8.9877)
 
 
-def _fail_on(monkeypatch, table: str) -> None:
+def _fail_on(monkeypatch, table: str, exc: Exception | None = None) -> None:
     """Make the import of *table* stop with an error no row check expects."""
     real = backup_service._restored_row
 
     def boom(name, *args):
         if name == table:
-            raise RuntimeError("disk gone")
+            raise exc or RuntimeError("unexpected")
         return real(name, *args)
 
     monkeypatch.setattr(backup_service, "_restored_row", boom)
@@ -807,7 +807,7 @@ async def _restored_marker(db):
 _POST = {"id": "p1", "author": "a", "type": "text", "content": "x"}
 
 
-async def test_a_restore_that_stops_part_way_leaves_nothing_and_can_be_retried(
+async def test_an_unexpected_error_part_way_leaves_nothing_and_can_be_retried(
     empty, monkeypatch
 ):
     """The rows and the v_44 marker go in as one transaction: a restore that
@@ -825,6 +825,42 @@ async def test_a_restore_that_stops_part_way_leaves_nothing_and_can_be_retried(
     await svc.restore_from_bytes(archive)
     assert await db.fetchone("SELECT 1 FROM feed_posts WHERE id='p1'") is not None
     assert await _restored_marker(db) is not None
+
+
+async def test_a_database_error_part_way_rolls_the_whole_import_back(
+    empty, monkeypatch
+):
+    """Only a refused row (IntegrityError) is skipped on its own; any other
+    SQLite error (I/O, disk full) stops the restore and rolls it back, never
+    a "successful" restore with rows silently missing."""
+    db, svc = empty
+    archive = _archive({"users": [_ALICE], "feed_posts": [_POST]})
+    _fail_on(monkeypatch, "feed_posts", sqlite3.OperationalError("disk I/O error"))
+    with pytest.raises(sqlite3.OperationalError):
+        await svc.restore_from_bytes(archive)
+    assert await db.fetchone("SELECT 1 FROM users") is None
+    assert await _restored_marker(db) is None
+    monkeypatch.undo()
+    await svc.restore_from_bytes(archive)
+    assert await db.fetchone("SELECT 1 FROM feed_posts WHERE id='p1'") is not None
+    assert await _restored_marker(db) is not None
+
+
+async def test_the_empty_check_holds_inside_the_restore_transaction(empty, monkeypatch):
+    """A second import that passed the first check while another one ran
+    is refused inside the transaction, never merged into it."""
+    db, svc = empty
+
+    async def passes(_self) -> None:
+        return None
+
+    await svc.restore_from_bytes(_archive({"users": [_ALICE]}))
+    monkeypatch.setattr(BackupService, "_guard_db_is_empty", passes)
+    other = {**_ALICE, "username": "bob", "user_id": "b"}
+    with pytest.raises(BackupRestoreNotEmpty):
+        await svc.restore_from_bytes(_archive({"users": [other]}))
+    rows = await db.fetchall("SELECT user_id FROM users")
+    assert [r["user_id"] for r in rows] == ["a"]
 
 
 async def test_a_restore_whose_media_fails_imports_no_row(empty, monkeypatch):

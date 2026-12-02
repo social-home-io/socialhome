@@ -530,12 +530,16 @@ class ChildProtectionService:
         """A guardian of *minor_user_id*, or a household admin — and only
         while the account is protected: an admin's reach over a person's
         DMs, spaces, blocks and audit trails ends with the protection, as
-        a guardian's does (Fable review)."""
+        a guardian's does (Fable review). The admin reach is an
+        unprotected admin's: a protected admin has none over their own
+        account or another child's (a guardian is never protected, 0165)."""
         if not await self.is_protected(minor_user_id):
             raise GuardianRequiredError("not a protected account")
         if await self._repo.is_guardian_of(actor_user_id, minor_user_id):
             return
-        if await self._repo.is_admin(actor_user_id):
+        if await self._repo.is_admin(actor_user_id) and not await self.is_protected(
+            actor_user_id
+        ):
             return
         raise GuardianRequiredError(
             "caller must be a guardian of this minor",
@@ -548,8 +552,8 @@ class ChildProtectionService:
         blocked_user_id: str,
         guardian_user_id: str,
     ) -> None:
-        """Remove a guardian block. A guardian of the account, or a
-        household admin while it is protected: a block outlives a lift and
+        """Remove a guardian block. A guardian of the account, or an
+        unprotected household admin while it is protected: a block outlives a lift and
         counts again on re-protection, but the lift ended every guardianship
         (migration 0165), so without the admin nobody could remove it until
         a guardian is assigned again. Adding a block stays guardian-only —
