@@ -15,6 +15,7 @@ from socialhome.domain.federation_retention import (
     OWN_DELETE_KEY_PREFIX,
     RELAYED_DELETE_KEY_PREFIX,
     RELAYED_MOMENT_KEY_PREFIX,
+    RELAYED_ROUTE_KEY_PREFIX,
     RETENTION_DAYS,
     SHORT_LIVED,
     SHORT_LIVED_TTL,
@@ -25,6 +26,7 @@ from socialhome.domain.federation_retention import (
     moment_delete_key,
     relayed_delete_prefix,
     relayed_moment_key,
+    relayed_route_key,
     retention_expires_at,
     roster_snapshot_key_prefix,
     supersede_key,
@@ -299,7 +301,21 @@ def test_relayed_moment_rows_have_their_own_key():
     assert set(EVICT_FIRST_KEY_PREFIXES) == {
         "moment-delete:relay",
         RELAYED_MOMENT_KEY_PREFIX,
+        RELAYED_ROUTE_KEY_PREFIX,
     }
+
+
+def test_a_relayed_route_leg_has_its_own_evict_first_key():
+    """A route leg relayed for another origin: one key per leg (never the
+    latest-only collapse of two legs), evicted first, not long-lived, and
+    no other prefix's (a moment or delete key never matches it)."""
+    key = relayed_route_key("leg-1")
+    assert key == "routed-relay:leg-1" and key.startswith(RELAYED_ROUTE_KEY_PREFIX)
+    assert relayed_route_key("leg-2") != key
+    assert key.startswith(EVICT_FIRST_KEY_PREFIXES)
+    assert not is_long_lived(FederationEventType.SPACE_ROUTED, key)
+    for other in (RELAYED_MOMENT_KEY_PREFIX, RELAYED_DELETE_KEY_PREFIX):
+        assert not key.startswith(other)
 
 
 def test_a_space_post_reaction_keeps_only_its_latest_toggle_queued():

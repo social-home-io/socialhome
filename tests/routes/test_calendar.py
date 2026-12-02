@@ -827,6 +827,69 @@ async def test_event_ics_non_member_404(client):
     assert r2.status == 404
 
 
+async def test_event_ics_serves_a_household_event_to_the_household(client):
+    """ "Add to my calendar" on a household event: the same id-only route
+    saves it, under the read route's rule (household trust, §23.60) — a
+    household user who did not create it gets it too. A weekly series'
+    later occurrence (``<id>@<start>``, as the calendar lists it) saves the
+    series, rule and all. Unknown ids stay 404."""
+    r = await client.post(
+        "/api/calendars", json={"name": "Home"}, headers=_auth(client._tok)
+    )
+    cid = (await r.json())["id"]
+    start = datetime(2027, 3, 1, 18, tzinfo=UTC)
+    r = await client.post(
+        f"/api/calendars/{cid}/events",
+        json={
+            "summary": "Elternabend",
+            "start": start.isoformat(),
+            "end": (start + timedelta(hours=1)).isoformat(),
+        },
+        headers=_auth(client._tok),
+    )
+    eid = (await r.json())["id"]
+    url = f"/api/calendars/events/{eid}/export.ics"
+    assert (await client.get(url)).status == 401
+    r2 = await client.get(url, headers=_auth(client._tok))
+    assert r2.status == 200
+    assert r2.headers["Content-Type"].startswith("text/calendar")
+    assert 'filename="Elternabend.ics"' in r2.headers["Content-Disposition"]
+    body = await r2.text()
+    assert f"UID:{eid}" in body
+    assert "SUMMARY:Elternabend" in body
+    # Another household user (no space, not the creator) may read it.
+    other = await _seed_outsider(client)
+    assert (await client.get(url, headers=other)).status == 200
+
+    r = await client.post(
+        f"/api/calendars/{cid}/events",
+        json={
+            "summary": "Training",
+            "start": start.isoformat(),
+            "end": (start + timedelta(hours=1)).isoformat(),
+            "rrule": "FREQ=WEEKLY",
+        },
+        headers=_auth(client._tok),
+    )
+    sid = (await r.json())["id"]
+    later = (start + timedelta(weeks=1)).isoformat()
+    r3 = await client.get(
+        f"/api/calendars/events/{sid}@{later}/export.ics",
+        headers=_auth(client._tok),
+    )
+    assert r3.status == 200
+    series = await r3.text()
+    assert f"UID:{sid}" in series
+    assert "RRULE:FREQ=WEEKLY" in series
+
+    for missing in ("nope", f"{eid}@{later}", "@x"):
+        r4 = await client.get(
+            f"/api/calendars/events/{missing}/export.ics",
+            headers=_auth(client._tok),
+        )
+        assert r4.status == 404, missing
+
+
 async def test_feed_token_lifecycle(client):
     """POST mints a token; the feed URL works; DELETE revokes it."""
     await _seed_space(client)

@@ -9,9 +9,15 @@ from ....domain.events import (
     GalleryAlbumCreated,
     GalleryAlbumDeleted,
     GalleryItemDeleted,
+    GalleryItemSynced,
 )
 from ....domain.federation import FederationEvent
-from ....domain.gallery import GalleryAlbum, GalleryItem, valid_taken_day
+from ....domain.gallery import (
+    GalleryAlbum,
+    GalleryItem,
+    SpaceItemInsert,
+    valid_taken_day,
+)
 from ....domain.media_constraints import CAPTION_MAX, space_media_ref
 from ....domain.space_media_fields import item_media_urls
 from ....domain.space_media_sync import SyncHint, SyncSource
@@ -521,10 +527,28 @@ class GalleryMixin(ReceiverBase):
         try:
             # ``bump_count=False``: the caller recounts the album once the
             # chunk is in. The album must belong to this sync's space.
-            if await self._gallery_repo.create_item_in_space(
+            landed = await self._gallery_repo.create_item_in_space(
                 item, space_id=space_id, bump_count=False
-            ):
-                if held_elsewhere is None:
+            )
+            if landed is not SpaceItemInsert.REFUSED:
+                kept = held_elsewhere is None and self._gfs_media is not None
+                if landed is SpaceItemInsert.INSERTED:
+                    # An edit or a delete that reached us live before the
+                    # item waits for it (``PendingParentBuffer``) — released
+                    # by this, never by ``GalleryItemUploaded``: catch-up
+                    # history tells nobody about "new photos". Released
+                    # BEFORE its files are kept: a held delete takes the
+                    # item again, and a gone item keeps no files (no
+                    # ``space_media_refs`` row, no prefetch).
+                    await self._bus.publish(
+                        GalleryItemSynced(
+                            item_id=item.id, album_id=album_id, space_id=space_id
+                        )
+                    )
+                    kept = (
+                        kept and await self._gallery_repo.get_item(item.id) is not None
+                    )
+                if kept:
                     # A gallery stays complete, catch-up included.
                     await self._keep_media(media, SyncHint(SyncSource.GALLERY))
                 return True

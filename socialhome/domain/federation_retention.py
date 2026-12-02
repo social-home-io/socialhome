@@ -175,12 +175,30 @@ ANY_RELAYED_DELETE_KEY_PREFIX: str = "moment-delete:relay"
 #: queued for an offline peer never push out this household's own events.
 RELAYED_MOMENT_KEY_PREFIX: str = "moment-relay:"
 
+#: Outbox key prefix of a route leg this household passes on as pure
+#: transit — a ``SPACE_ROUTE_STALE`` nack, or a ``SPACE_ROUTED`` leg of a
+#: space it holds no seat in (``SpaceRoutedHandler._pure_transit``):
+#: ``routed-relay:<leg id>`` (:func:`relayed_route_key`). One key per leg —
+#: a key is latest-only per peer, so two legs must never share one — and
+#: evicted first under the per-peer cap, so transit legs queued for an
+#: offline hop never push out this household's own events. A leg of a
+#: space we are in (members are equal on any path) gets none.
+RELAYED_ROUTE_KEY_PREFIX: str = "routed-relay:"
+
 #: Key prefixes of the rows the per-peer cap evicts before any other (oldest
-#: first among them): every relayed delete, create and totals update.
+#: first among them): every relayed delete, create and totals update, and
+#: every route leg relayed for another origin.
 EVICT_FIRST_KEY_PREFIXES: tuple[str, ...] = (
     ANY_RELAYED_DELETE_KEY_PREFIX,
     RELAYED_MOMENT_KEY_PREFIX,
+    RELAYED_ROUTE_KEY_PREFIX,
 )
+
+
+def relayed_route_key(leg_id: str) -> str:
+    """The outbox key of one relayed route leg — *leg_id* unique per leg
+    (local only, never on the wire)."""
+    return f"{RELAYED_ROUTE_KEY_PREFIX}{leg_id}"
 
 
 def relayed_moment_key(kind: str, origin_instance_id: str, moment_id: str) -> str:

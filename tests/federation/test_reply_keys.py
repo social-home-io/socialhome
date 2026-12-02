@@ -193,3 +193,38 @@ def test_each_answer_gets_its_own_key():
     a = rk.derive_reply_key(my_priv_b64=priv, peer_pub_b64=field["pk"], inbox="a" * 32)
     b = rk.derive_reply_key(my_priv_b64=priv, peer_pub_b64=field["pk"], inbox="b" * 32)
     assert a != b
+
+
+def test_the_reader_derives_once_per_holder_ephemeral_not_per_frame(monkeypatch):
+    """The reader's X25519 + HKDF runs once per answer key (the holder's
+    ``reply_eph_pk``), not once per incoming frame; a different ephemeral
+    — the holder's next request answer — derives anew, never reusing."""
+    reader = rk.ReplyKeys(_km())
+    field = reader.mint(HOLDER)
+    env1, a1 = _answer_envelope(reader, field)
+    env2, a2 = _answer_envelope(reader, field)
+    assert env1[rk.REPLY_EPH_FIELD] != env2[rk.REPLY_EPH_FIELD]
+    calls: list[str] = []
+    real = rk.derive_reply_key
+
+    def spy(**kw):
+        calls.append(kw["peer_pub_b64"])
+        return real(**kw)
+
+    monkeypatch.setattr(rk, "derive_reply_key", spy)
+    km = reader._key_manager
+    for _ in range(3):
+        inst = reader.instance_for(field["inbox"], env1)
+        assert km.decrypt(inst.key_remote_to_self) == a1.key
+    assert calls == [env1[rk.REPLY_EPH_FIELD]]
+    inst = reader.instance_for(field["inbox"], env2)
+    assert km.decrypt(inst.key_remote_to_self) == a2.key
+    assert calls == [env1[rk.REPLY_EPH_FIELD], env2[rk.REPLY_EPH_FIELD]]
+    # One cached key per entry: the first ephemeral derives anew again.
+    inst = reader.instance_for(field["inbox"], env1)
+    assert km.decrypt(inst.key_remote_to_self) == a1.key
+    assert len(calls) == 3
+    # A bad ephemeral after a cached one never reuses the cached key.
+    assert (
+        reader.instance_for(field["inbox"], {**env1, rk.REPLY_EPH_FIELD: "!!"}) is None
+    )

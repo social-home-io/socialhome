@@ -1683,8 +1683,9 @@ from __future__ import annotations
 #:   page suite bump); v_97 is a ``SYNC_RECORD_LINES`` entry because a GFS
 #:   space's streamed records now carry their files' descriptors.
 #:   **Fallback**: a member household below v_97 gets the legacy event
-#:   (``broadcast_to_space_members`` splits the audience) for one release
-#:   window; v_98 removes the legacy fan-out. Space-scoped. Labelled
+#:   (``broadcast_to_space_members`` splits the audience); the legacy
+#:   fan-out stays until a minimum-version floor exists (none today).
+#:   Space-scoped. Labelled
 #:   "Space content travels as one space item". Same release (owner
 #:   2026-11-28): households met only through a GFS and seated together in
 #:   a shared space may open a direct WebRTC link on demand (its RTC
@@ -1708,7 +1709,31 @@ from __future__ import annotations
 #:   **Fallback**: a household below v_98 (by its mesh claim) is never
 #:   dialled; its files keep the mesh route. Space-scoped. Labelled "Files
 #:   directly between unpaired space members".
-OURS: int = 98
+#: * **v_99** (2026-12-02) — **mesh hardening** (no new event type, no new
+#:   row, no migration). Labelled "Safer message routing between households"
+#:   (slug ``safer_routing``) — one label for every v_99 mesh-hardening
+#:   item; not in the per-space banner. Items:
+#:
+#:   - ``MIN_FOR_ROUTED_RETRY_BOUND`` — a routed retransmit carries its
+#:     ``retry_of`` box only to a target at v_99, and always binds it into
+#:     the body's AAD (``|retry_of=<id>``), so a relay on both paths that
+#:     strips the box leaves a body that does not open; the target claims
+#:     route ids per origin (``routed:<origin>:<route_id>``), so a household
+#:     that learned a route id as a relay cannot pre-claim it. **Fallback**:
+#:     a target below v_99, or of unknown version (no row, no mesh claim),
+#:     gets no ``retry_of`` at all (#1467 never shipped in a release), so a
+#:     relay-on-both-paths duplicate stays possible there, as in every
+#:     release so far.
+#:   - ``MIN_FOR_ROUTE_QUEUED_NACK`` — a relay whose own leg of a flagged
+#:     (``hop_nack``) envelope was only QUEUED (429 / throttle / outbox / GFS
+#:     ``202``) walks ``SPACE_ROUTE_STALE`` with ``reason="hop_queued"``
+#:     back to the origin, which keeps its pending record for the queue's
+#:     life — so the target's late signed stale nack still re-routes and
+#:     retransmits instead of being dropped. **Fallback**: a hop below v_99
+#:     is never sent one (the nack ends there); the origin keeps its
+#:     route-cache window and a late nack heals only by §25.6 sync, as
+#:     before.
+OURS: int = 99
 
 
 class FederationCapability:
@@ -2483,6 +2508,20 @@ class FederationCapability:
     #: target refuses one outside ±300 s and remembers the route ids it
     #: took. Sent only to a target at v_98 (an older one would fail the tag).
     MIN_FOR_ROUTED_SENT_AT = 98
+    #: v_99 (2026-12-02, mesh hardening) — a routed retransmit names the
+    #: route it repeats (``sealed.retry_of``) and binds it into the body's
+    #: AAD, so a relay cannot strip it to have the item taken twice. Sent
+    #: only to a target at v_99; an older or unknown-version target gets no
+    #: ``retry_of``. Labelled "Safer message routing between households"
+    #: (shared by every v_99 mesh-hardening item); not in the per-space
+    #: banner.
+    MIN_FOR_ROUTED_RETRY_BOUND = 99
+    #: v_99 (2026-12-02, mesh hardening) — a relay whose leg of a flagged
+    #: envelope was only queued tells the origin (``SPACE_ROUTE_STALE``
+    #: ``reason="hop_queued"``), which keeps its pending record for the
+    #: queue's life. Sent and walked back only to a hop at v_99. Shares the
+    #: v_99 label (no entry of its own in :data:`CAPABILITY_FEATURES`).
+    MIN_FOR_ROUTE_QUEUED_NACK = 99
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
     # here. Capability exchange happens *after* pairing completes, so
@@ -2861,6 +2900,10 @@ CAPABILITY_FEATURES: list[tuple[int, str]] = [
         FederationCapability.MIN_FOR_MESH_DIRECT,
         "Files directly between unpaired space members",
     ),
+    (
+        FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND,
+        "Safer message routing between households",
+    ),
 ]
 
 
@@ -3066,6 +3109,8 @@ CAPABILITY_FEATURE_KEYS: dict[str, str] = {
     "Space content travels as one space item": "space_items",
     # MIN_FOR_MESH_DIRECT
     "Files directly between unpaired space members": "mesh_direct",
+    # MIN_FOR_ROUTED_RETRY_BOUND, MIN_FOR_ROUTE_QUEUED_NACK (v_99, mesh hardening)
+    "Safer message routing between households": "safer_routing",
 }
 
 
@@ -3203,7 +3248,7 @@ SPACE_SCOPED_MIN_VERSIONS: frozenset[int] = frozenset(
         # cannot follow.
         FederationCapability.MIN_FOR_SUBSCRIBER_SEATS,
         # A behind member household gets every change of the space as the
-        # legacy event, one release window long; it cannot read a GFS
+        # legacy event (no version floor ends that today); it cannot read a GFS
         # space's items on its channel.
         FederationCapability.MIN_FOR_SPACE_ITEMS,
         # A behind member household is never dialled without a row: a file

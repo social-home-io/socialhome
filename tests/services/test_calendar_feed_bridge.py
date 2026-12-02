@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
+from socialhome.domain.calendar import CalendarEvent
 from socialhome.domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
@@ -174,8 +175,6 @@ async def test_event_delete_soft_deletes_post(env):
 
 async def test_duplicate_create_is_idempotent(env):
     """Receiving the same CalendarEventCreated twice doesn't double-post."""
-    from socialhome.domain.calendar import CalendarEvent
-
     now = datetime(2026, 7, 1, tzinfo=UTC)
     ev = CalendarEvent(
         id="ev-twice",
@@ -199,8 +198,6 @@ async def test_concurrent_live_and_synced_create_make_one_card(env):
     """A live ``CalendarEventCreated`` and a ``synced=True`` one for the same
     event racing on the bus leave ONE feed card and one SpacePostCreated:
     the pre-check is only an early-out, the insert itself is conditional."""
-    from socialhome.domain.calendar import CalendarEvent
-
     now = datetime(2026, 7, 2, tzinfo=UTC)
     ev = CalendarEvent(
         id="ev-race",
@@ -225,6 +222,64 @@ async def test_concurrent_live_and_synced_create_make_one_card(env):
     feed = await env.post_repo.list_feed("sp-feed")
     assert len(feed) == 1
     assert len(created) == 1
+
+
+async def test_a_card_learned_by_sync_is_dated_no_later_than_its_event(env):
+    """An event this household first learns by sync (catching up — the
+    host's own card, with its date, did not come with it) gets its card
+    dated no later than the event's start: a series that runs since long
+    ago lands at its start, back in the feed, not on top of it — so a
+    catch-up never floods the feed with old news. An event still to come
+    is dated now, as every household dates the card it mints live; so is
+    any event announced live, whenever it starts."""
+    now = datetime.now(UTC)
+    began = (now - timedelta(days=200)).replace(microsecond=0)
+    soon = now + timedelta(days=3)
+    for eid, start, synced in (
+        ("ev-series", began, True),
+        ("ev-soon", soon, True),
+        ("ev-live-past", began, False),
+    ):
+        ev = CalendarEvent(
+            id=eid,
+            calendar_id="sp-feed",
+            summary=eid,
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            announce_in_feed=True,
+            rrule="FREQ=WEEKLY" if eid == "ev-series" else None,
+        )
+        await env.cal_repo.save_event(ev, space_id="sp-feed")
+        await env.bus.publish(CalendarEventCreated(event=ev, synced=synced))
+    cards = {
+        p.linked_event_id: p.created_at
+        for p in await env.post_repo.list_feed("sp-feed", limit=10)
+    }
+    assert cards["ev-series"] == began
+    for eid in ("ev-soon", "ev-live-past"):
+        assert now <= cards[eid] <= datetime.now(UTC), eid
+
+
+async def test_a_synced_card_of_an_event_starting_before_utc_year_one(env):
+    """A start before year 1 in UTC (``0001-01-01T00:00:00+01:00``) can't
+    be spelt in UTC: the synced card is dated now, not lost to an error."""
+    start = datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1)))
+    ev = CalendarEvent(
+        id="ev-year-one",
+        calendar_id="sp-feed",
+        summary="Year one",
+        start=start,
+        end=start + timedelta(hours=1),
+        created_by="uid-alice",
+        announce_in_feed=True,
+        rrule="FREQ=YEARLY",
+    )
+    await env.cal_repo.save_event(ev, space_id="sp-feed")
+    before = datetime.now(UTC)
+    await env.bus.publish(CalendarEventCreated(event=ev, synced=True))
+    (card,) = await env.post_repo.list_feed("sp-feed")
+    assert card.created_at >= before
 
 
 async def test_get_by_linked_event_id_returns_none_for_no_match(env):
@@ -262,8 +317,6 @@ async def test_event_delete_event_emits_event_unused(env):
 async def _announced(env, *, created_by: str, event_id: str) -> list:
     """An announced event lands the way an inbound one does — straight in
     the repo, then ``CalendarEventCreated`` — and the feed is read back."""
-    from socialhome.domain.calendar import CalendarEvent
-
     now = datetime(2026, 6, 1, 18, 0, tzinfo=UTC)
     ev = CalendarEvent(
         id=event_id,

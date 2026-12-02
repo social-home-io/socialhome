@@ -216,7 +216,7 @@ _C = WRITER_SCOPE_COMMENT
 #: secrets (rekeys, key shares, grants, moderation submissions, DMs, bazaar
 #: threads and offers, app sessions, sync, media blobs) are never items
 #: either. The v1 shapes above stay on the channel for the types they carry
-#: until v_98.
+#: until a minimum-version floor exists (none today).
 #:
 #: Scope (M5): the post-shaped types — posts and what rides a post (a poll,
 #: a schedule, a Bazaar listing) and their authors' own follow-ups — need a

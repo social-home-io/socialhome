@@ -81,7 +81,7 @@ async def _no_row(_instance_id: str) -> None:
 pytestmark = pytest.mark.security
 
 
-ROUTE_ID = "route-0123456789abcdef"
+ROUTE_ID = "0123456789abcdef" * 2
 INNER_EVENT = "space_post_created"
 
 
@@ -702,12 +702,12 @@ class _MemberTargetFed(_RecordingFed):
         super().__init__(own_instance_id)
         self.gate_calls: list[dict] = []
 
-    async def claim_routed(self, route_id: str) -> bool:
-        # v_98 replay fix: the durable claim, in memory for the test.
+    async def claim_routed(self, origin: str, route_id: str) -> bool:
+        # v_98 replay fix (per origin, v_99): the durable claim, in memory.
         claimed = self.__dict__.setdefault("_claimed_routes", set())
-        if route_id in claimed:
+        if (origin, route_id) in claimed:
             return False
-        claimed.add(route_id)
+        claimed.add((origin, route_id))
         return True
 
     def space_write_gates(self, *, hold_for_seat: bool = True) -> list:
@@ -1069,9 +1069,9 @@ async def test_a_forged_retry_of_cannot_suppress_a_dispatch():
             },
         )
 
-    first = _signed("r" * 32, "p-first")
-    second = _signed("s" * 32, "p-second")
-    # The relay seals "this repeats route r…" under its own key: it does not
+    first = _signed("d" * 32, "p-first")
+    second = _signed("e" * 32, "p-second")
+    # The relay seals "this repeats route d…" under its own key: it does not
     # hold the origin→target key of ``second``, so it cannot open there.
     relay_priv, relay_pub = routed_crypto.generate_ephemeral_keypair()
     forged = routed_crypto.seal_inner_body(
@@ -1080,9 +1080,9 @@ async def test_a_forged_retry_of_cannot_suppress_a_dispatch():
         origin_eph_priv_b64=relay_priv,
         origin_eph_pub_b64=relay_pub,
         target_eph_pub_b64=target_pub,
-        route_id="s" * 32,
+        route_id="e" * 32,
         inner_event_type=INNER_EVENT,
-        retry_of="r" * 32,
+        retry_of="d" * 32,
     )[routed_crypto.ROUTED_RETRY_OF_FIELD]
     second.payload["sealed"][routed_crypto.ROUTED_RETRY_OF_FIELD] = forged
     await handler._on_routed(second)

@@ -2713,6 +2713,7 @@
   "capability.moment_reach": "Wähle, wie weit deine Momente gehen",
   "capability.space_items": "Space-Inhalte reisen als ein Space-Eintrag",
   "capability.mesh_direct": "Dateien direkt zwischen nicht gekoppelten Space-Mitgliedern",
+  "capability.safer_routing": "Sicherere Weiterleitung von Nachrichten zwischen Haushalten",
   "settings.tab.security": "Sicherheit",
   "settings.security.signing_in": "Anmelden",
   "settings.security.signing_in_hint": "Das nutzt nur du. Niemand sonst sieht deinen Anmeldenamen.",
