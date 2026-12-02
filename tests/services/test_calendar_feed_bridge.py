@@ -227,6 +227,45 @@ async def test_concurrent_live_and_synced_create_make_one_card(env):
     assert len(created) == 1
 
 
+async def test_a_card_learned_by_sync_is_dated_no_later_than_its_event(env):
+    """An event this household first learns by sync (catching up — the
+    host's own card, with its date, did not come with it) gets its card
+    dated no later than the event's start: a series that runs since long
+    ago lands at its start, back in the feed, not on top of it — so a
+    catch-up never floods the feed with old news. An event still to come
+    is dated now, as every household dates the card it mints live; so is
+    any event announced live, whenever it starts."""
+    from socialhome.domain.calendar import CalendarEvent
+
+    now = datetime.now(UTC)
+    began = (now - timedelta(days=200)).replace(microsecond=0)
+    soon = now + timedelta(days=3)
+    for eid, start, synced in (
+        ("ev-series", began, True),
+        ("ev-soon", soon, True),
+        ("ev-live-past", began, False),
+    ):
+        ev = CalendarEvent(
+            id=eid,
+            calendar_id="sp-feed",
+            summary=eid,
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            announce_in_feed=True,
+            rrule="FREQ=WEEKLY" if eid == "ev-series" else None,
+        )
+        await env.cal_repo.save_event(ev, space_id="sp-feed")
+        await env.bus.publish(CalendarEventCreated(event=ev, synced=synced))
+    cards = {
+        p.linked_event_id: p.created_at
+        for p in await env.post_repo.list_feed("sp-feed", limit=10)
+    }
+    assert cards["ev-series"] == began
+    for eid in ("ev-soon", "ev-live-past"):
+        assert now <= cards[eid] <= datetime.now(UTC), eid
+
+
 async def test_get_by_linked_event_id_returns_none_for_no_match(env):
     assert await env.post_repo.get_by_linked_event_id("does-not-exist") is None
 
