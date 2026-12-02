@@ -774,3 +774,89 @@ def test_retry_of_under_an_unknown_kem_suite_is_refused():
             target_eph_priv_b64=t_priv,
             route_id="r-new",
         )
+
+
+# ── v_99: retry_of bound into the body's AAD ───────────────────────────
+
+
+def _seal_bound(retry_of: str = "a" * 32) -> tuple:
+    o_priv, o_pub, t_priv, t_pub = _ephemeral_pair()
+    sealed = rc.seal_inner_body(
+        body=b'{"post_id":"p1"}',
+        body_suite=EVENT_BODY_SUITE_JSON,
+        origin_eph_priv_b64=o_priv,
+        origin_eph_pub_b64=o_pub,
+        target_eph_pub_b64=t_pub,
+        route_id="r-new",
+        inner_event_type="space_post_created",
+        retry_of=retry_of,
+        bind_retry_of=True,
+    )
+    return sealed, t_priv
+
+
+def _open(sealed: dict, t_priv: str, retry_of: str | None) -> bytes:
+    _suite, body = rc.unseal_inner_body(
+        sealed=sealed,
+        target_eph_priv_b64=t_priv,
+        route_id="r-new",
+        inner_event_type="space_post_created",
+        retry_of=retry_of,
+    )
+    return body
+
+
+def test_a_bound_retry_of_round_trips():
+    sealed, t_priv = _seal_bound()
+    retry_of = rc.unseal_retry_of(
+        sealed=sealed, target_eph_priv_b64=t_priv, route_id="r-new"
+    )
+    assert retry_of == "a" * 32
+    assert _open(sealed, t_priv, retry_of) == b'{"post_id":"p1"}'
+
+
+def test_a_bound_body_does_not_open_once_a_relay_strips_retry_of():
+    """The v_99 fix: a relay on both paths that drops the box would make the
+    target take the item twice; bound in the AAD, the body no longer opens."""
+    sealed, t_priv = _seal_bound()
+    stripped = {k: v for k, v in sealed.items() if k != rc.ROUTED_RETRY_OF_FIELD}
+    assert (
+        rc.unseal_retry_of(
+            sealed=stripped, target_eph_priv_b64=t_priv, route_id="r-new"
+        )
+        is None
+    )
+    with pytest.raises(InvalidTag):
+        _open(stripped, t_priv, None)
+
+
+def test_a_bound_body_does_not_open_under_another_retry_of():
+    sealed, t_priv = _seal_bound()
+    with pytest.raises(InvalidTag):
+        _open(sealed, t_priv, "b" * 32)
+
+
+def test_bind_without_retry_of_keeps_todays_aad():
+    o_priv, o_pub, t_priv, t_pub = _ephemeral_pair()
+    sealed = rc.seal_inner_body(
+        body=b"{}",
+        body_suite=EVENT_BODY_SUITE_JSON,
+        origin_eph_priv_b64=o_priv,
+        origin_eph_pub_b64=o_pub,
+        target_eph_pub_b64=t_pub,
+        route_id="r-new",
+        inner_event_type="space_post_created",
+        bind_retry_of=True,
+    )
+    assert _open(sealed, t_priv, None) == b"{}"
+
+
+def test_v99_tripwire_an_unbound_box_from_an_origin_below_v99_still_opens():
+    """TRIPWIRE (v_99): an origin below v_99 seals ``retry_of`` in its box but
+    not in the body's AAD; a v_99 target falls back to the unbound AAD.
+    Remove the fallback — and this test — once every household is at v_99."""
+    sealed, t_priv = _seal_retry("a" * 32)  # unbound, as an older origin
+    retry_of = rc.unseal_retry_of(
+        sealed=sealed, target_eph_priv_b64=t_priv, route_id="r-new"
+    )
+    assert _open(sealed, t_priv, retry_of) == b'{"post_id":"p1"}'

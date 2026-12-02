@@ -8,7 +8,7 @@ from socialhome.domain import federation_capabilities as fc
 
 
 def test_ours_is_current_version():
-    assert fc.OURS == 98
+    assert fc.OURS == 99
 
 
 def test_local_community_area_capability_threshold():
@@ -4177,9 +4177,20 @@ def test_mesh_direct_capability_threshold():
     reached only over the mesh may hold a direct link for a direct file
     fetch. Space-scoped, its own slug, the newest feature."""
     assert fc.FederationCapability.MIN_FOR_MESH_DIRECT == 98
-    assert fc.OURS == 98
     assert fc.features_missing_below(98) == []
     assert fc.space_feature_keys_missing_below(97) == ["mesh_direct"]
     assert fc.space_features_missing_below(97) == [
         "Files directly between unpaired space members"
     ]
+
+
+def test_routed_retry_bound_capability_threshold():
+    """v_99 — a retransmit's ``retry_of`` bound into the routed body's AAD
+    (and route claims per origin). The fallback keeps an older household
+    working, so it carries no label (like ``MIN_FOR_ROUTED_SENT_AT``)."""
+    assert fc.FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND == 99
+    assert fc.OURS == 99
+    assert fc.FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND not in (
+        fc.SPACE_SCOPED_MIN_VERSIONS
+    )
+    assert fc.features_missing_below(98) == []

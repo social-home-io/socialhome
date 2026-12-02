@@ -702,12 +702,12 @@ class _MemberTargetFed(_RecordingFed):
         super().__init__(own_instance_id)
         self.gate_calls: list[dict] = []
 
-    async def claim_routed(self, route_id: str) -> bool:
-        # v_98 replay fix: the durable claim, in memory for the test.
+    async def claim_routed(self, origin: str, route_id: str) -> bool:
+        # v_98 replay fix (per origin, v_99): the durable claim, in memory.
         claimed = self.__dict__.setdefault("_claimed_routes", set())
-        if route_id in claimed:
+        if (origin, route_id) in claimed:
             return False
-        claimed.add(route_id)
+        claimed.add((origin, route_id))
         return True
 
     def space_write_gates(self, *, hold_for_seat: bool = True) -> list:

@@ -1100,6 +1100,7 @@ class SpaceRoutedHandler:
         origin_priv_b64, origin_pub_b64 = routed_crypto.generate_ephemeral_keypair()
         inner_bytes = orjson.dumps(inner_payload, option=orjson.OPT_SORT_KEYS)
         sent_at = await self._sent_at_for(path[-1])
+        bind_retry_of = retry_of is not None and await self._retry_bound_for(path[-1])
         routed_payload = self._sealed_forward(
             route_id=route_id,
             path=path,
@@ -1111,6 +1112,7 @@ class SpaceRoutedHandler:
             sent_at=sent_at,
             hop_nack=retain,
             retry_of=retry_of,
+            bind_retry_of=bind_retry_of,
         )
         if raw_body_ok and not _fits_as_json(
             routed_payload, relay_frame_leg=relay_frame_leg
@@ -1128,6 +1130,7 @@ class SpaceRoutedHandler:
                     sent_at=sent_at,
                     hop_nack=retain,
                     retry_of=retry_of,
+                    bind_retry_of=bind_retry_of,
                 )
         self._origin_eph_state[route_id] = (
             origin_priv_b64,
@@ -1217,11 +1220,12 @@ class SpaceRoutedHandler:
         sent_at: int | None,
         hop_nack: bool,
         retry_of: str | None = None,
+        bind_retry_of: bool = False,
     ) -> dict:
         """The forward ``SPACE_ROUTED`` payload: *body* sealed for the target
-        under *body_suite* (with *sent_at* bound in, v_98), with the
-        origin's signature over the routing claim and the sealed
-        material."""
+        under *body_suite* (with *sent_at* bound in, v_98; *retry_of* too
+        when *bind_retry_of*, v_99), with the origin's signature over the
+        routing claim and the sealed material."""
         sealed = routed_crypto.seal_inner_body(
             body=body,
             body_suite=body_suite,
@@ -1232,6 +1236,7 @@ class SpaceRoutedHandler:
             inner_event_type=inner_event_type.value,
             sent_at=sent_at,
             retry_of=retry_of,
+            bind_retry_of=bind_retry_of,
         )
         self._attach_origin_auth(
             sealed=sealed,
@@ -1440,6 +1445,20 @@ class SpaceRoutedHandler:
             log.debug("SPACE_ROUTED: %s's version not read", target, exc_info=True)
             fresh = False
         return int(time.time()) if fresh else None
+
+    async def _retry_bound_for(self, target: str) -> bool:
+        """Whether a retransmit's ``retry_of`` is bound into the body's AAD
+        for *target* (v_99): only for a target at v_99 (by its row or its
+        mesh claim) — an older one would fail the tag of an AAD it does not
+        know and gets the unbound box. Fail-soft ``False``."""
+        try:
+            return await self._federation.space_member_supports(
+                target,
+                min_version=FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND,
+            )
+        except Exception:
+            log.debug("SPACE_ROUTED: %s's version not read", target, exc_info=True)
+            return False
 
     async def _fresh(
         self,
@@ -1804,11 +1823,23 @@ class SpaceRoutedHandler:
                 )
                 return
             try:
+                # v_99: opened first — a bound body opens only with it.
+                retry_of = routed_crypto.unseal_retry_of(
+                    sealed=sealed, target_eph_priv_b64=target_priv, route_id=route_id
+                )
+            except ValueError:
+                log.warning(
+                    "SPACE_ROUTED route_id=%s: retry_of does not open; dropping",
+                    route_id[:8],
+                )
+                return
+            try:
                 body_suite, body = routed_crypto.unseal_inner_body(
                     sealed=sealed,
                     target_eph_priv_b64=target_priv,
                     route_id=route_id,
                     inner_event_type=inner_type_raw,
+                    retry_of=retry_of,
                 )
             except UnsupportedEventBodySuite as exc:
                 # A body laid out in a way this build does not read: never
@@ -1843,16 +1874,6 @@ class SpaceRoutedHandler:
                     " (%s body)",
                     route_id[:8],
                     body_suite,
-                )
-                return
-            try:
-                retry_of = routed_crypto.unseal_retry_of(
-                    sealed=sealed, target_eph_priv_b64=target_priv, route_id=route_id
-                )
-            except ValueError:
-                log.warning(
-                    "SPACE_ROUTED route_id=%s: retry_of does not open; dropping",
-                    route_id[:8],
                 )
                 return
             if not await self._fresh(
@@ -1908,16 +1929,19 @@ class SpaceRoutedHandler:
                         route_id[:8],
                     )
                     return
+                # v_99: claimed under the authenticated origin (path[0]), so
+                # a household that saw the route id as a relay cannot
+                # pre-claim it with a route of its own.
                 if not _is_route_id(
                     route_id
-                ) or not await self._federation.claim_routed(route_id):
+                ) or not await self._federation.claim_routed(origin, route_id):
                     log.warning(
                         "SPACE_ROUTED route_id=%s: already taken; dropping (replay)",
                         route_id[:8],
                     )
                     return
                 if retry_of is not None and not await self._federation.claim_routed(
-                    retry_of
+                    origin, retry_of
                 ):
                     # The retransmit of a route we already took (its first
                     # copy arrived after all), or the late first copy's

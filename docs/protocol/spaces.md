@@ -4838,7 +4838,12 @@ body (own nonce, AAD `space-routed-retry-of:v1:<route_id>`), so relays see
 ciphertext only and cannot forge or move it. The target claims both route
 ids in its replay cache before it dispatches, so whichever copy arrives
 second — the original that did get through after all, or the retransmit —
-is dropped. An older target ignores the field.
+is dropped. From v_99, to a target at v_99 the value is also bound into
+the body's AAD (`…|retry_of=<route_id>`), so the box cannot be stripped:
+without it the body does not open. A target below v_99 gets it unbound and
+ignores it; a v_99 target still opens an unbound box from an origin below
+v_99 (removed once every household is at v_99). Claims are per origin:
+`routed:<origin>:<route_id>`, origin = the authenticated `path[0]`.
 
 **What an unsigned nack allows.** Only a household on the path can start
 one: each hop takes it only from the authenticated `path[position]`, and
@@ -4846,21 +4851,20 @@ the origin only for its own record's exact path, target and key. Such a
 household could already drop the envelope; what a nack adds is a
 retransmit (also triggered by a forward that failed after the next hop
 took it), and `retry_of` keeps that to one dispatch at a target that reads
-it. A relay on the retransmit's path could strip `retry_of` (it is not
-under the origin signature, so older targets keep reading the envelope);
-then the target dispatches the inner a second time. That needs a malicious
-relay on BOTH paths (the original's and the retransmit's) and re-opens one
-replay per `route_id` — no content is exposed. Binding `retry_of` into the
-body's AAD (as `sent_at` is) closes it but breaks v_98 targets, so it waits
-for a version bump (open follow-up). The effect stays bounded to one
+it. Below v_99 a relay on the retransmit's path could strip `retry_of`
+(then the target dispatches the inner a second time — a malicious relay on
+BOTH paths, one replay per `route_id`, no content exposed); from v_99 it is
+bound into the body's AAD (as `sent_at` is) for a target at v_99, so a
+stripped retransmit does not open. The legacy shape stays open only between
+a v_99 target and an origin below v_99. The effect stays bounded to one
 invalidation and one retransmit per `route_id`. A relay whose outbox is full
 (`relayed_row_dropped`) nacks once per flagged leg it cannot keep; each origin
-re-sends that leg once. Route-id claims at the target are global, not per
-origin: an on-path household that learned `R` could pre-claim it (send its
-own envelope with `route_id = R` or `retry_of = R`) and suppress the
-origin's retransmit — it could drop the envelope anyway. Open follow-up:
-namespace claims by origin at the same version bump that binds `retry_of`
-into the AAD.
+re-sends that leg once. Route-id claims at the target are per origin from
+v_99 (`routed:<origin>:<route_id>`, `retry_of` under the same origin), so an
+on-path household that learned `R` can no longer pre-claim it with an
+envelope of its own. Over the upgrade restart a route taken under the legacy
+key `routed:<route_id>` is still refused, read-only (that key is never
+written again); the read goes 25 h (the replay window) after v_99 ships.
 
 **Cost.** Per undeliverable flagged leg: one nack of ~0.3 KB walked back
 over at most 7 hops (path cap 8), then at the origin one route
@@ -4909,7 +4913,7 @@ understand it.
 | `sealed.ciphertext`  | yes (bytes) | undecipherable without the matching priv half  |
 | **inner payload**    | **no**      | only the target can derive the seal key        |
 | `hop_nack`           | yes         | opt-in routing flag: "tell me if a hop further on is down" |
-| `sealed.retry_of`    | yes (bytes) | a retransmit's original `route_id`, ciphertext under the origin→target key — a relay can strip it, not read, forge or move it |
+| `sealed.retry_of`    | yes (bytes) | a retransmit's original `route_id`, ciphertext under the origin→target key — a relay cannot read, forge or move it; to a v_99 target it is also bound into the body's AAD, so stripping it leaves a body that does not open |
 | `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` (or, a relay's hop-down nack, `reason` instead of the key and signature) — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
 
 For the discovery leg, relays also see ROUTE_FOUND's

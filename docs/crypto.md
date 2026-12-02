@@ -481,8 +481,8 @@ would fail. The target refuses one more than ±300 s off its clock (a host
 hop sealed to its static key-wrap key: the relay window, since its last leg
 may wait a day in a GFS queue), requires it on a direct link and on a
 static-key host hop from an origin at v_98, and claims each forward leg once
-in the durable §24.11 replay cache (`routed:<route_id>`, 25 h) after its
-gates passed. A target below v_98 gets none (its AAD would not match); an
+in the durable §24.11 replay cache (`routed:<origin>:<route_id>` from v_99,
+keyed by the authenticated origin; 25 h) after its gates passed. A target below v_98 gets none (its AAD would not match); an
 origin below v_98 sends none — the legacy window, bounded by the ephemeral
 key's 300 s, which closes as households upgrade.
 
@@ -493,10 +493,17 @@ under the same origin→target key as the body, a fresh 96-bit nonce and AAD
 `space-routed-retry-of:v1:<route_id>`. It rides under the blob's
 `kem_suite`; relays see ciphertext only and cannot forge or move it. The
 target claims both route ids in the replay cache before dispatch, so only
-one of the two copies is taken. Not in the body's AAD nor under the origin
-signature, so an older target ignores it — and a relay can strip it (then
-the target may take both copies); see the residuals under
-[Hop-down nack](protocol/spaces.md#hop-down-nack-relay-originated-reason-hop_down).
+one of the two copies is taken. **v_99** (`MIN_FOR_ROUTED_RETRY_BOUND`): to a
+target at v_99 the value is also bound into the body's AAD
+(`…|retry_of=<route_id>` after `sent_at`), so a relay that strips the box
+leaves a body that no longer opens. The target opens the box first, then the
+body with the bound AAD; with a box whose bound tag fails it tries the
+unbound AAD (an origin below v_99 — a tripwire, removed once every household
+is at v_99); with no box, only the unbound AAD. A target below v_99 gets
+the unbound box (it ignores the field and opens the body as before). Not
+under the origin signature; the AAD carries it. Cost: the AAD grows by
+42 bytes (`|retry_of=` + 32 hex), which travel nowhere — the wire is unchanged (0 bytes per
+retransmit).
 
 **Direct-answer reply key (`x25519-hkdf-sha256-v1`, v_98)**
 (`federation/reply_keys.py`). A direct file answer to a member household we

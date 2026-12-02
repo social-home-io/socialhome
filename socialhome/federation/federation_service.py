@@ -2473,13 +2473,25 @@ class FederationService:
 
     # ─── Lifecycle ────────────────────────────────────────────────────────
 
-    async def claim_routed(self, route_id: str) -> bool:
+    async def claim_routed(self, origin: str, route_id: str) -> bool:
         """v_98, the replay fix — whether the forward leg *route_id* (random,
-        origin-signed) is new to us: claimed through :meth:`note_replay_id`
-        in its reserved namespace (an envelope ``msg_id`` there is refused
-        at parse), durable over a restart for the relay window. ``True`` the
-        first time only."""
-        return not await self.note_replay_id(f"{ROUTED_REPLAY_PREFIX}{route_id}")
+        origin-signed) from *origin* (the authenticated ``path[0]``) is new
+        to us: claimed through :meth:`note_replay_id` in its reserved
+        namespace (an envelope ``msg_id`` there is refused at parse), durable
+        over a restart for the relay window. ``True`` the first time only.
+
+        v_99: keyed per origin (``routed:<origin>:<route_id>``), so a
+        household that learned a route id as a relay cannot pre-claim it
+        with a SPACE_ROUTED of its own."""
+        # TRIPWIRE (v_99): a route taken before the upgrade restart sits
+        # under the legacy key ``routed:<route_id>`` — honoured read-only
+        # (never written again, or a pre-claim would return). Drop this read
+        # 25 h (REPLAY_CACHE_WINDOW) after v_99 ships.
+        if self._replay_cache.contains(f"{ROUTED_REPLAY_PREFIX}{route_id}"):
+            return False
+        return not await self.note_replay_id(
+            f"{ROUTED_REPLAY_PREFIX}{origin}:{route_id}"
+        )
 
     async def warm_replay_cache(self) -> None:
         """Load recent replay-cache entries from the DB into memory.

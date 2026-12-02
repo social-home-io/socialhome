@@ -1708,7 +1708,20 @@ from __future__ import annotations
 #:   **Fallback**: a household below v_98 (by its mesh claim) is never
 #:   dialled; its files keep the mesh route. Space-scoped. Labelled "Files
 #:   directly between unpaired space members".
-OURS: int = 98
+#: * **v_99** (2026-12-02) — **mesh hardening** (no new event type, no new
+#:   row, no migration, no label: every fallback keeps an older household
+#:   working). Items:
+#:
+#:   - ``MIN_FOR_ROUTED_RETRY_BOUND`` — a routed retransmit to a v_99 target
+#:     binds its ``retry_of`` into the body's AAD (``|retry_of=<id>``), so a
+#:     relay on both paths that strips the box leaves a body that does not
+#:     open; the target claims route ids per origin
+#:     (``routed:<origin>:<route_id>``), so a household that learned a route
+#:     id as a relay cannot pre-claim it. **Fallback**: a target below v_99
+#:     gets today's unbound box; a v_99 target still opens an unbound box
+#:     from an origin below v_99 (tripwire: remove once every household is
+#:     at v_99).
+OURS: int = 99
 
 
 class FederationCapability:
@@ -2483,6 +2496,12 @@ class FederationCapability:
     #: target refuses one outside ±300 s and remembers the route ids it
     #: took. Sent only to a target at v_98 (an older one would fail the tag).
     MIN_FOR_ROUTED_SENT_AT = 98
+    #: v_99 (2026-12-02, mesh hardening) — a routed retransmit binds the
+    #: route it repeats (``sealed.retry_of``) into the body's AAD, so a relay
+    #: cannot strip it to have the item taken twice. Sent bound only to a
+    #: target at v_99 (an older one would fail the tag; it gets the unbound
+    #: box). No label: the fallback keeps an older household working.
+    MIN_FOR_ROUTED_RETRY_BOUND = 99
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
     # here. Capability exchange happens *after* pairing completes, so

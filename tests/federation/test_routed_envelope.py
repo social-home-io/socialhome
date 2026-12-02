@@ -35,6 +35,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from cryptography.exceptions import InvalidTag
 
 from socialhome.crypto import (
     Ed25519Keypair,
@@ -158,11 +159,11 @@ class _LinkedFederationService:
     ) -> bool:
         return await self.peer_supports(instance_id, min_version=min_version)
 
-    async def claim_routed(self, route_id: str) -> bool:
+    async def claim_routed(self, origin: str, route_id: str) -> bool:
         claimed = self.__dict__.setdefault("claimed", set())
-        if route_id in claimed:
+        if (origin, route_id) in claimed:
             return False
-        claimed.add(route_id)
+        claimed.add((origin, route_id))
         return True
 
     async def send_event(
@@ -5509,11 +5510,16 @@ async def test_a_nack_with_an_implausible_route_id_takes_no_slot(route_id: str):
     assert _stale_sends(b) == []
 
 
-async def _one_hop_retry(retry_of: str) -> tuple[_Node, dict[str, Any], str]:
+async def _one_hop_retry(
+    retry_of: str, *, target_version: int | None = None
+) -> tuple[_Node, dict[str, Any], str]:
     """a sends a retransmit naming *retry_of* straight to c ([a, c]); the
-    leg is captured (not delivered). Returns ``(c, leg, route_id)``."""
+    leg is captured (not delivered). Returns ``(c, leg, route_id)``.
+    *target_version*: the version a holds for c (default: the fake's)."""
     a, _b, c = _build_identity_chain(3)
     a.fed.peers.clear()
+    if target_version is not None:
+        a.fed.peer_versions[c.instance_id] = target_version
     route_id = await a.handler.send_routed(
         path=[a.instance_id, c.instance_id],
         target_eph_pk_b64=_mint_target_eph(c),
@@ -5557,3 +5563,98 @@ async def test_an_implausible_retry_of_is_dropped_before_any_claim():
     await _deliver_leg(c, leg)
     assert c.dispatched == []
     assert not c.fed.__dict__.get("claimed")
+
+
+# ── v_99: retry_of bound into the body's AAD; claims per origin ────────
+
+
+def _strip_retry_of(leg: dict[str, Any]) -> dict[str, Any]:
+    sealed = {
+        k: v
+        for k, v in leg["sealed"].items()
+        if k != routed_crypto.ROUTED_RETRY_OF_FIELD
+    }
+    return leg | {"sealed": sealed}
+
+
+async def test_v99_a_relay_that_strips_retry_of_gets_no_second_dispatch():
+    """A relay on both the original and the retransmit path drops the
+    retransmit's ``retry_of`` box: at a v_99 target the body was sealed with
+    it bound into its AAD, so it no longer opens — nothing dispatched,
+    nothing claimed (before v_99 the target took the item a second time)."""
+    c, leg, _route_id = await _one_hop_retry(
+        "a" * 32, target_version=FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND
+    )
+    await _deliver_leg(c, _strip_retry_of(leg))
+    await _settle()
+    assert c.dispatched == []
+    assert not c.fed.__dict__.get("claimed")
+
+
+async def test_v99_a_bound_retransmit_is_taken_and_claimed_under_its_origin():
+    c, leg, route_id = await _one_hop_retry(
+        "a" * 32, target_version=FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND
+    )
+    origin = leg["path"][0]
+    await _deliver_leg(c, leg)
+    await _settle()
+    assert len(c.dispatched) == 1
+    assert c.fed.__dict__["claimed"] == {(origin, route_id), (origin, "a" * 32)}
+
+
+@pytest.mark.parametrize(
+    ("version", "bound"),
+    [
+        (FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND - 1, False),
+        (FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND, True),
+    ],
+    ids=["v98-unbound", "v99-bound"],
+)
+async def test_retry_of_is_bound_only_for_a_target_at_v99(version: int, bound: bool):
+    """A target below v_99 gets today's shape: its body opens under the
+    unbound AAD (it does not know the bound one)."""
+    c, leg, route_id = await _one_hop_retry("a" * 32, target_version=version)
+    sealed = leg["sealed"]
+    assert routed_crypto.ROUTED_RETRY_OF_FIELD in sealed
+
+    def _open_unbound() -> bytes:
+        return routed_crypto.unseal_inner_body(
+            sealed=sealed,
+            target_eph_priv_b64=c.target_eph_store[sealed["target_eph_pk"]],
+            route_id=route_id,
+            inner_event_type=FederationEventType.SPACE_POST_CREATED.value,
+        )[1]
+
+    if bound:
+        with pytest.raises(InvalidTag):
+            _open_unbound()
+    else:
+        assert json.loads(_open_unbound()) == {"post_id": "p1"}
+
+
+async def test_v99_tripwire_a_target_still_takes_an_older_origins_unbound_box():
+    """TRIPWIRE (v_99): an origin below v_99 sends ``retry_of`` unbound; a
+    v_99 target still takes it (and claims both ids). Remove with the
+    fallback in ``routed_crypto.unseal_inner_body`` once every household is
+    at v_99."""
+    c, leg, _route_id = await _one_hop_retry(
+        "a" * 32,
+        target_version=FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND - 1,
+    )
+    await _deliver_leg(c, leg)
+    await _settle()
+    assert len(c.dispatched) == 1
+    assert (leg["path"][0], "a" * 32) in c.fed.__dict__["claimed"]
+
+
+async def test_v99_a_route_id_claimed_by_another_origin_does_not_suppress_it():
+    """A household that saw a route id as a relay sends its own SPACE_ROUTED
+    under it first: the claim is per origin, so the real route is taken."""
+    c, leg, route_id = await _one_hop_retry(
+        "a" * 32, target_version=FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND
+    )
+    assert await c.fed.claim_routed("someone-else", route_id)
+    assert await c.fed.claim_routed("someone-else", "a" * 32)
+    await _deliver_leg(c, leg)
+    await _settle()
+    assert len(c.dispatched) == 1
