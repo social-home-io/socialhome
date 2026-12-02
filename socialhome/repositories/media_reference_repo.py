@@ -551,9 +551,12 @@ def _names_in_side(raw: object) -> set[str]:
     """The files an open conflict side of a page shows: its body is the
     side's JSON (``content`` markdown, ``cover``), read with the
     page-body pattern (the shared strict :data:`LOCAL_MEDIA_REF_RE`) — never
-    a loose scan of the encoded text."""
+    a loose scan of the encoded text. A body from before v_48 is the bare
+    page markdown (``decode_side_body``'s fallback) and is read as such."""
     if not isinstance(raw, str) or not raw:
         return set()
+    if not raw.startswith("{"):
+        return _names_in_markdown(raw)
     try:
         side = orjson.loads(raw)
     except orjson.JSONDecodeError:

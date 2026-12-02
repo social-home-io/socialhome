@@ -469,3 +469,16 @@ async def test_sweep_keeps_a_conflict_side_covers_page_copy(db, tmp_path):
     )
     await svc.sweep_once()
     assert await _refs_left(db) == {kept}
+
+
+async def test_a_failing_row_sweep_still_sweeps_files(tmp_path):
+    """The row pass is fail-soft: the file sweep still runs."""
+    old_orphan = _write(tmp_path, "old.webp", age_seconds=2 * GRACE_SECONDS)
+
+    class _NoRows(_FakeRefRepo):
+        async def stale_space_media_ref_names(self, before):
+            raise RuntimeError("db busy")
+
+    svc = MediaOrphanSweepService(media_dir=tmp_path, reference_repo=_NoRows(set()))
+    assert await svc.sweep_once() == 1
+    assert not old_orphan.exists()

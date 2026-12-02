@@ -140,7 +140,12 @@ class MediaOrphanSweepService:
         cleanup.unlink_unreferenced`'s drop, for deletes that never call it.
         The reference set is read again right before the delete, so a row
         an item started to show meanwhile stays. Returns the freshest
-        reference set. Never raises."""
+        reference set. Never raises.
+
+        A dropped row is gone for good (unlike a swept file, which its row
+        could fetch again): any new column or item type that shows a
+        described file must join the reference registry
+        (``media_reference_repo``) in the same change."""
         cutoff = datetime.fromtimestamp(now - self._grace, UTC).strftime(
             "%Y-%m-%d %H:%M:%S"
         )

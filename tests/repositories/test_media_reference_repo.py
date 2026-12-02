@@ -1020,6 +1020,22 @@ async def test_a_conflict_sides_names_are_read_with_the_strict_pattern(db):
     assert "sidecover.webp" in names
 
 
+async def test_a_legacy_bare_content_snapshot_keeps_its_pictures(db):
+    """A snapshot body from before v_48 is the bare page markdown
+    (``decode_side_body``'s fallback): its pictures stay referenced."""
+    await _seed_parents(db)
+    await _host_here(db)
+    await db.enqueue(
+        "INSERT INTO space_page_snapshots(page_id, space_id, snapshot_at, body,"
+        " snapshot_by, side, conflict) VALUES('pg', 'sp1', '2026-01-01', ?,"
+        " 'u1', 'theirs', 1)",
+        ("Old text ![p](api/media/legacy.webp)",),
+    )
+    repo = SqliteMediaReferenceRepo(db)
+    assert await repo.is_referenced("legacy.webp")
+    assert "legacy.webp" in await repo.referenced_basenames()
+
+
 async def test_a_legacy_conflict_side_cover_key_is_still_read(db):
     """A side body written with the ``cover_image_url`` key still keeps its
     cover referenced."""
