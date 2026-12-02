@@ -916,10 +916,13 @@ class MomentFederationOutbound(
             ):
                 continue
             # A delete follows the row, not today's per-author gates (review
-            # B1): ids only, it goes wherever the moment may have gone — one
-            # posted before a hide, a guardian block or protection (a
-            # protected account is hidden until allowed) must not linger
-            # there or in its hop-2/3 copies.
+            # B1): it goes to every confirmed peer the moment may have gone
+            # to — one posted before a hide, a guardian block or protection
+            # (a protected account is hidden until allowed) must not linger
+            # there or in its hop-2/3 copies. It is not content-free: it
+            # names the moment, its author (``author_user_id``), the origin
+            # household and when (``occurred_at``) — so a peer the author is
+            # hidden from now still learns that this author deleted a moment.
             gated = (
                 author_user_id is not None
                 and event_type != FederationEventType.MOMENT_DELETED

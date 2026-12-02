@@ -507,9 +507,13 @@ class HighlightFederationOutbound(
     ) -> None:
         """Send to each household of the audience, its own slice in the body.
 
-        A ``removal`` is never gated (review B1): ids only, it follows the
-        highlight wherever it went — one sent before a hide, a guardian block
-        (§CP.F2) or protection (hidden until allowed) must not stay there.
+        A ``removal`` is never gated (review B1): it follows the highlight
+        to every household of its audience — one sent before a hide, a
+        guardian block (§CP.F2) or protection (hidden until allowed) must
+        not stay there. It is not content-free: it names the highlight (and
+        frame), its author (``author_user_id``) and when (``occurred_at``),
+        so a household the author is hidden from now still learns that this
+        author removed something.
         ``drop_queued_for`` (a highlight id) first drops that household's
         queued envelopes for the highlight, which would land after the
         removal and undo it. ``outbox_key`` keys the queued send (see
