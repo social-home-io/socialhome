@@ -837,3 +837,58 @@ async def test_a_dropped_roster_entry_still_counts_its_household(allowed):
     await h.dm.groups._on_roster(event)
     seated = {m.username for m in await h.dm._convos.list_members(conv_id)}
     assert seated == {"mum"}
+
+
+def _typing_from_anna(conv_id: str) -> FederationEvent:
+    return FederationEvent(
+        msg_id=f"t-{conv_id}",
+        event_type=FederationEventType.DM_USER_TYPING,
+        from_instance=ORG,
+        to_instance="us",
+        timestamp=datetime.now(UTC).isoformat(),
+        payload={"conversation_id": conv_id, "sender_user_id": "u-anna"},
+    )
+
+
+class _TypingSockets:
+    """The typing service's WebSocket boundary: records who is told."""
+
+    def __init__(self) -> None:
+        self.told: list[str] = []
+
+    async def broadcast_to_users(self, user_ids, _frame) -> int:
+        self.told.extend(user_ids)
+        return len(list(user_ids))
+
+
+async def test_typing_from_a_refused_household_reaches_no_protected_account(
+    refused,
+):
+    """One rule on the way in: "is typing" from a household the protected
+    account may not message isn't shown to her, in an old 1:1 or in a
+    group seat no step-out reached — the adults still see it."""
+    h = refused
+    conv, _msg = await _old_dm(h)
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await _seat_kiki(h, group.id)
+    typing = h.app[typing_service_key]
+    sockets = _TypingSockets()
+    typing._ws = sockets
+    await typing.handle_remote_typing(_typing_from_anna(conv.id))
+    assert sockets.told == []
+    await typing.handle_remote_typing(_typing_from_anna(group.id))
+    assert sorted(sockets.told) == ["u-dad", "u-mum"]
+
+
+async def test_typing_from_an_allowed_household_reaches_a_protected_account(
+    allowed,
+):
+    h = allowed
+    conv, _msg = await _old_dm(h)
+    typing = h.app[typing_service_key]
+    sockets = _TypingSockets()
+    typing._ws = sockets
+    await typing.handle_remote_typing(_typing_from_anna(conv.id))
+    assert sockets.told == ["u-kiki"]
