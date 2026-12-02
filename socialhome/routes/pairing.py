@@ -899,6 +899,7 @@ class PairingConnectionVisibleUsersView(BaseView):
         vis_repo = self.svc(peer_user_visibility_repo_key)
         prev_hidden = await vis_repo.hidden_user_ids_for_peer(instance_id)
         federation = self.svc(federation_service_key)
+        just_hidden: set[str] = set()
 
         for uid, vis in normalized:
             await vis_repo.set_visibility(
@@ -928,6 +929,7 @@ class PairingConnectionVisibleUsersView(BaseView):
                         instance_id,
                     )
             elif not vis and not was_hidden:
+                just_hidden.add(uid)
                 try:
                     await federation.send_event(
                         to_instance_id=instance_id,
@@ -942,9 +944,7 @@ class PairingConnectionVisibleUsersView(BaseView):
 
         # §CP.F3: a protected account just hidden from this household may no
         # longer message it — it steps out of every group seating it.
-        await self.svc(child_protection_service_key).households_refused(
-            uid for uid, vis in normalized if not vis and uid not in prev_hidden
-        )
+        await self.svc(child_protection_service_key).households_refused(just_hidden)
 
         # Re-read to return the post-update state — uniform shape with GET.
         hidden = await vis_repo.hidden_user_ids_for_peer(instance_id)

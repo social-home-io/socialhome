@@ -382,6 +382,19 @@ class DmGroupService(ProtectionGateMixin):
         targets = member_households | set(also_to)
         targets.discard(self._own_instance_id)
         for instance_id in sorted(targets):
+            if (
+                self._federation_repo is not None
+                and await self._federation_repo.get_instance(instance_id) is None
+            ):
+                # Unpaired meanwhile (e.g. a §CP.F3 step-out after an unpair
+                # republishes the roster): nothing to reach, nothing wrong.
+                log.debug(
+                    "group %s: roster v%d not sent to %s — no longer paired",
+                    conversation_id,
+                    conv.membership_version,
+                    instance_id,
+                )
+                continue
             if not await self._federation.peer_supports(
                 instance_id,
                 min_version=FederationCapability.MIN_FOR_CROSS_HOUSEHOLD_GROUP_DM,

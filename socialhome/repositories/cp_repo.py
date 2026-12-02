@@ -568,6 +568,9 @@ class SqliteCpRepo:
             "status": row["status"],
             "source": row["source"] or "manual",
             # Default-visible: no row means the household may see the user.
+            # Twin of ``SqlitePeerUserVisibilityRepo.is_visible`` — keep the
+            # two in step (the DM rule must read the switch the way every
+            # outbound visibility gate does).
             "visible": row["visible"] is None or bool(int(row["visible"])),
         }
 

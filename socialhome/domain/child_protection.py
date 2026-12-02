@@ -2,7 +2,7 @@
 
 A *protected* account is a household user an admin placed under child
 protection (``users.child_protection_enabled``). On top of the existing
-§CP rules (space age gate, direct-pair-only DMs, guardian blocks) the
+§CP rules (space age gate, the DM rule, guardian blocks) the
 server refuses a fixed set of surfaces that would put the account in
 front of people outside the household, or hand a credential to a
 third-party tool:

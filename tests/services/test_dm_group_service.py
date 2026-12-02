@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -319,6 +320,23 @@ async def test_a_roster_is_not_shipped_to_a_household_below_v37(stack):
     stack.fed.sent.clear()
     await stack.groups.publish_roster(conv.id)
     assert stack.fed.sent == []
+
+
+async def test_a_roster_skips_an_unpaired_household_quietly(stack, caplog):
+    """An unpaired household (no ``remote_instances`` row — every §CP.F3
+    step-out after an unpair republishes the roster) is skipped at DEBUG,
+    not reported as a household below v_37."""
+    conv = await stack.dm.create_group_dm(
+        creator_username="ann", member_usernames=["ben"], member_user_ids=["u-pat"]
+    )
+    stack.groups._federation_repo.instances.pop(PEER)
+    stack.fed.sent.clear()
+    with caplog.at_level(logging.DEBUG, logger="socialhome.services.dm_group_service"):
+        await stack.groups.publish_roster(conv.id)
+    assert stack.fed.sent == []
+    mine = [r for r in caplog.records if r.name.endswith("dm_group_service")]
+    assert not [r for r in mine if r.levelno >= logging.WARNING]
+    assert any("no longer paired" in r.getMessage() for r in mine)
 
 
 async def test_commit_refuses_a_version_already_taken(stack):

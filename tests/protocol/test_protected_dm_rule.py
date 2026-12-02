@@ -709,3 +709,30 @@ async def test_an_unpair_steps_the_child_out_of_a_group_we_own_with_that_househo
     assert home.id in kiki
     assert mixed.id in await _groups_of(h, "dad")
     assert mixed.id in await _groups_of(h, "mum")
+
+
+async def test_one_hide_steps_the_child_out_once(allowed, monkeypatch):
+    """A PATCH naming the child twice runs the step-out once; one already
+    hidden runs nothing."""
+    h = allowed
+    await _protect_kiki(h)
+    calls: list[str] = []
+
+    async def _spy(self, user_id):
+        calls.append(user_id)
+
+    monkeypatch.setattr(type(h.dm), "on_households_refused", _spy)
+    resp = await h.client.patch(
+        f"/api/pairing/connections/{ORG}/visible-users",
+        json={
+            "updates": [
+                {"user_id": "u-kiki", "visible": False},
+                {"user_id": "u-kiki", "visible": False},
+            ]
+        },
+        headers={"Authorization": "Bearer mum-tok"},
+    )
+    assert resp.status == 200, await resp.text()
+    assert calls == ["u-kiki"]
+    await _set_visible(h, "u-kiki", False)
+    assert calls == ["u-kiki"]

@@ -9,8 +9,9 @@ Coordinates all minor-account features. Security invariants from the spec:
   user's ``declared_age``.
 * **§CP.F2** — Guardian-set user blocks auto-remove the minor from any
   spaces shared with the blocked user.
-* **§CP.F3** — Protected minors may only DM users on directly-paired
-  instances (no DM_RELAY hops).
+* **§CP.F3** — Protected minors may only DM users on confirmed paired
+  households they are not hidden from (the per-pair visibility; owner
+  rule 2026-12-02), never across DM_RELAY hops.
 * **§CP.R** — Protected accounts may not use the surfaces in
   :data:`~socialhome.domain.child_protection.PROTECTED_ACCOUNT_RESTRICTIONS`
   (bazaar, public spaces, public moments / links, API tokens, calendar
@@ -983,8 +984,11 @@ class ChildProtectionService:
         self._bus.subscribe(PeerUnpaired, self._on_peer_unpaired)
 
     async def _on_peer_unpaired(self, event: PeerUnpaired) -> None:
-        rows = await self._repo.list_protection_status()
-        await self.households_refused(row["user_id"] for row in rows if row["is_minor"])
+        # ``is_minor`` is ``child_protection_enabled`` — already the filter
+        # :meth:`households_refused` would re-read per account.
+        for row in await self._repo.list_protection_status():
+            if row["is_minor"]:
+                await self._refuse_for(str(row["user_id"]))
 
     # ─── Internals ────────────────────────────────────────────────────────
 

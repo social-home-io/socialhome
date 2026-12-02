@@ -645,6 +645,15 @@ async def test_dm_blocked_for_minor_to_a_pending_pair(env):
     assert await _dm_ok(svc, "lila-id", "pending-iid") is False
 
 
+async def test_dm_blocked_for_minor_to_an_unpair_tombstone(env):
+    """An unpair that couldn't reach the peer leaves an ``unpairing``
+    tombstone row: not a confirmed pair, so refused."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "gone-iid", status="unpairing")
+    assert await _dm_ok(svc, "lila-id", "gone-iid") is False
+
+
 # ─── A household becomes refused (§CP.F3) ───────────────────────────────
 
 
