@@ -3907,6 +3907,7 @@ def create_app(config: Config | None = None) -> web.Application:
         media_transcode_repo=repos.media_transcode,
         cp_repo=repos.cp,
         gallery_repo=repos.gallery,
+        calendar_repo=repos.calendar,
     )
     realtime_service.wire()
 

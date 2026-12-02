@@ -158,9 +158,11 @@ class CalendarMixin(ReceiverBase):
         are equal on every path, whichever provider or page brought it.
 
         ``synced`` keeps it quiet: no bell, no HA event, as for a post
-        learned by sync. A one-off event that already ended gets nothing
-        (a joiner catching up on the past wants no new cards); a series
-        always counts as upcoming.
+        learned by sync — and its card is dated no later than the event's
+        start (``CalendarFeedBridge``), so a series running since long ago
+        lands back in the feed, not on top. A one-off event that already
+        ended gets nothing (a joiner catching up on the past wants no new
+        cards); a series always counts as upcoming.
 
         Read back after the write, so only a row really stored here is
         announced — an occurrence-shaped id never is (refused by
@@ -398,8 +400,15 @@ class CalendarMixin(ReceiverBase):
             mine = stored_stamp(have.updated_at)
             if mine is not None and mine > snapshot:
                 continue
+            # The snapshot is the withdrawal's stamp: re-checked inside the
+            # write's transaction, so an answer that landed live since the
+            # read above (newer than the host's list) is never deleted.
             await self._space_calendar_repo.remove_rsvp(
-                event.id, key[0], occurrence_at=key[1], space_id=space_id
+                event.id,
+                key[0],
+                occurrence_at=key[1],
+                space_id=space_id,
+                updated_at=snapshot.isoformat(),
             )
 
     async def _persist_schedule_state(

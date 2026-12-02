@@ -1,10 +1,11 @@
 /**
  * Tiny "..." overflow menu for calendar event affordances.
  *
- * Used by :class:`EventPostCard` (space events) to tuck low-frequency
- * actions (its Edit item) behind a kebab so they don't crowd the RSVP
- * row. The built-in "Add to my calendar" item saves the .ics export,
- * whose route serves space events only.
+ * Used by :class:`EventPostCard` (space events) and the household
+ * calendar's opened row to tuck low-frequency actions behind a kebab so
+ * they don't crowd the RSVP / Edit / Delete row. The built-in "Add to my
+ * calendar" item saves ``/api/calendars/events/{id}/export.ics``, which
+ * serves both kinds of event.
  *
  * Reuses the ``.sh-post-overflow`` + ``.sh-post-menu`` CSS family —
  * same visual + a11y pattern PostCard uses for its menu, no extra
