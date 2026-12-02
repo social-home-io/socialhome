@@ -3644,7 +3644,7 @@ def _row_to_space(row: dict | None) -> Space | None:
     if row is None:
         return None
     features = SpaceFeatures.from_row(row)
-    # Lenient: legacy rows may hold non-post-type values (pre-#733 UI).
+    # Lenient: a malformed stored value is dropped; an unknown name stays.
     exempt = normalize_retention_exempt_types(
         load_json(row.get("retention_exempt_json"), [])
     )

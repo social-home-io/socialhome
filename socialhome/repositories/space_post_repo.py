@@ -123,15 +123,19 @@ class AbstractSpacePostRepo(Protocol):
         self,
         space_id: str,
         *,
+        cutoff: str | None = None,
+        exempt_types: tuple[str, ...] = (),
         cursor: int | None = None,
         limit: int = 200,
         since: int | None = None,
     ) -> tuple[list[PostTombstone], int | None]:
         """One page of the space's deleted posts (``posts_deleted``),
-        newest first — every one, whatever its age: a delete, or a retention
-        expiry on the host, must reach every household that holds the row.
-        Identity only (no content). Same ``(rows, next_cursor)`` paging as
-        :meth:`list_sync_page`."""
+        newest first, inside the same retention window as
+        :meth:`list_sync_page` (``cutoff`` / ``exempt_types``): a post past
+        the horizon is one every holder expires itself, so its tombstone
+        never needs to travel — and a household with a stale, shorter
+        retention cannot make others delete what they keep. Identity only
+        (no content). Same ``(rows, next_cursor)`` paging."""
         ...
 
     async def list_since(
@@ -491,10 +495,15 @@ class SqliteSpacePostRepo:
         self,
         space_id: str,
         *,
+        cutoff: str | None = None,
+        exempt_types: tuple[str, ...] = (),
         cursor: int | None = None,
         limit: int = 200,
         since: int | None = None,
     ) -> tuple[list[PostTombstone], int | None]:
+        window, window_params = retention_window_sql(
+            "created_at", cutoff, type_col="type", exempt_types=exempt_types
+        )
         changed, changed_params = changed_since_sql(
             page_stamp_col("sync_seq", since, cursor), since
         )
@@ -504,9 +513,16 @@ class SqliteSpacePostRepo:
                 " moderated, moderated_by FROM "
                 + _sync_page_source(since, cursor)
                 + " WHERE space_id=? AND deleted=1"
+                + window
                 + changed
                 + " AND rowid <= ? ORDER BY rowid DESC LIMIT ?",
-                (space_id, *changed_params, sync_page_below(cursor), int(limit)),
+                (
+                    space_id,
+                    *window_params,
+                    *changed_params,
+                    sync_page_below(cursor),
+                    int(limit),
+                ),
             )
         )
         tombstones = [

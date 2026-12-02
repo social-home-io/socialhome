@@ -1617,7 +1617,8 @@ async def test_apply_remote_admin_action_sanitises_exempt_types(stack):
     )
     refreshed = await stack.space_repo.get(space.id)
     assert refreshed.name == "Renamed"
-    assert refreshed.retention_exempt_types == ("poll",)
+    # Unknown names stay exempt (delete less); a malformed value is dropped.
+    assert refreshed.retention_exempt_types == ("future_type", "pages", "poll")
 
 
 async def test_forwarded_rename_leaves_host_retention_intact(stack):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
@@ -12,6 +13,7 @@ from socialhome.domain.space import (
     ACCESS_FEATURES,
     CONTENT_AUTHORITY_ROLES,
     JOIN_REQUEST_FLAGS,
+    MAX_RETENTION_DAYS,
     MAX_ZONE_NAME_LENGTH,
     MIRRORABLE_REMOTE_ROLES,
     NEW_SPACE_FEATURES,
@@ -43,6 +45,7 @@ from socialhome.domain.space import (
     owner_seat_from_roster,
     parse_have_seq,
     restricted_access_changes,
+    retention_cutoff,
     role_change_allowed,
     space_ended,
     takes_follows,
@@ -509,9 +512,24 @@ def test_retention_exempt_types_cover_every_post_type():
     assert normalize_retention_exempt_types(every, strict=True) == tuple(sorted(every))
 
 
-def test_retention_exempt_types_strict_rejects_unknown():
-    with pytest.raises(ValueError, match="pages"):
-        normalize_retention_exempt_types(["poll", "pages"], strict=True)
+def test_retention_exempt_types_keep_an_unknown_post_type():
+    """When in doubt, delete less: a type this build doesn't know (a newer
+    household's post type) stays an exemption, on the wire and in an edit,
+    so this household never prunes what the host keeps — and a re-save of
+    the list never fails on it."""
+    assert normalize_retention_exempt_types(["poll", "newtype"], strict=True) == (
+        "newtype",
+        "poll",
+    )
+    assert normalize_retention_exempt_types(["newtype", "poll"]) == ("newtype", "poll")
+
+
+def test_retention_exempt_types_strict_rejects_malformed():
+    for bad in (["Not A Type!"], [7], ["x" * 33]):
+        with pytest.raises(ValueError):
+            normalize_retention_exempt_types(bad, strict=True)
+    with pytest.raises(ValueError):
+        normalize_retention_exempt_types([f"t{i}" for i in range(33)], strict=True)
 
 
 def test_retention_exempt_types_strict_rejects_non_list():
@@ -520,12 +538,34 @@ def test_retention_exempt_types_strict_rejects_non_list():
         normalize_retention_exempt_types("poll", strict=True)
 
 
-def test_retention_exempt_types_lenient_drops_unknown():
-    assert normalize_retention_exempt_types(["pages", "poll", "gallery", 7, None]) == (
+def test_retention_exempt_types_lenient_drops_only_malformed():
+    assert normalize_retention_exempt_types(["pages", "poll", "Bad!", 7, None]) == (
+        "pages",
         "poll",
     )
     assert normalize_retention_exempt_types("poll") == ()
     assert normalize_retention_exempt_types({"poll": 1}) == ()
+    assert len(normalize_retention_exempt_types([f"t{i:02}" for i in range(40)])) == 32
+
+
+def test_retention_cutoff_is_none_for_keep_forever():
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    for days in (None, 0, -3):
+        assert retention_cutoff(days, now) is None
+
+
+def test_retention_cutoff_is_naive_utc_days_before_now():
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    assert retention_cutoff(7, now) == "2026-11-25 12:00:00"
+
+
+def test_retention_cutoff_caps_a_huge_value_instead_of_overflowing():
+    """``now - timedelta(days=10**6)`` raises OverflowError; the cap keeps
+    one bad row from stopping a whole retention pass or a sync export."""
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    capped = retention_cutoff(MAX_RETENTION_DAYS, now)
+    assert retention_cutoff(10**6, now) == capped
+    assert retention_cutoff(10**12, now) == capped
 
 
 def test_retention_exempt_types_dedupes_strips_and_sorts():

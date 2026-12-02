@@ -377,46 +377,101 @@ def _sweep(h: Home) -> SpaceRetentionScheduler:
     )
 
 
-async def test_a_member_s_own_retention_prune_agrees_with_sync(homes):  # noqa: F811
-    """A member expires its copy of a post before the host does. Sync then
-    neither re-delivers nor re-creates it: the member's catch-up export cuts
-    at the horizon, a host stream that still carries it leaves it deleted,
-    and against a page sealed before the expiry the member's tombstone reads
-    as "gone here" (delete wins), so nothing is fetched. Once the host
-    expires it too, both commit the same tombstone: one vector."""
+async def test_a_stale_shorter_retention_cannot_delete_posts_others_keep(
+    homes,  # noqa: F811
+):
+    """Fable I1: a household whose stream is taken whole (the host, or a
+    delegated admin household acting as host — a moderator household's is
+    admitted per row) holds a stale, shorter retention and sweeps by it.
+    Its expiry tombstones are past its own horizon, so it never streams
+    them: the receiver, which keeps a longer retention, keeps the post."""
+    stale, receiver = homes  # ``stale`` streams as HOST: taken whole
+    await _post(stale)  # created T0 — past 7 days, inside 90
+    await _stream(stale, receiver)
+    await _set_retention(stale, 7)
+    await _set_retention(receiver, 90)
+    assert await _sweep(stale)._prune_once() == 1
+
+    exported = await collect_batches(
+        record_batches(stale.exporters["posts_deleted"], SPACE)
+    )
+    assert exported == []
+    await _stream(stale, receiver)
+    held = await receiver.repos.space_post.get("post-1")
+    assert held is not None and not held[1].deleted
+
+
+async def test_an_author_delete_inside_the_window_still_streams(homes):  # noqa: F811
+    """Only expiries are kept back: a delete of a post inside the horizon
+    still reaches a household that missed it."""
     host, member = homes
-    await _post(host)  # created T0 — past a 7-day retention
+    await _post(host, "post-2", created_at=datetime.now(UTC))
+    await _stream(host, member)
+    await _set_retention(host, 7)
+    await host.repos.space_post.soft_delete("post-2", space_id=SPACE)
+    await _stream(host, member)
+    held = await member.repos.space_post.get("post-2")
+    assert held is not None and held[1].deleted
+
+
+async def test_a_member_s_own_retention_prune_agrees_with_sync(homes):  # noqa: F811
+    """A member with a shorter (stale) retention expires its copy of a post
+    the host keeps. Sync then neither re-delivers nor re-creates it, and
+    nothing is fetched or deleted for the bucket that now differs:
+
+    * the member's catch-up export cuts at its horizon — no live post, and
+      no tombstone either (past its own horizon);
+    * a host stream that still carries the live post leaves it deleted;
+    * against the host's page (the host's longer cutoff) the member's
+      tombstone sits in the post's bucket, but the live post the page
+      commits reads as "deleted here" (delete wins): nothing to fetch. The
+      host's page never commits the member's tombstone, so no household
+      can be handed it as a verified row.
+
+    Once both hold the same retention and have swept, one vector."""
+    host, member = homes
+    await _post(host)  # created T0 — past 7 days, inside 90
     await _post(host, "post-2", created_at=datetime.now(UTC))  # fresh
     await _stream(host, member)
-    for h in (host, member):
-        await _set_retention(h, 7)
-    # The host's page, sealed before anyone swept (a cutoff before T0).
-    page_cutoff = "2026-10-01 00:00:00"
-    h_vec, _ = await _state(host).vector(SPACE, cutoff=page_cutoff)
+    await _set_retention(host, 90)
+    await _set_retention(member, 7)
 
+    assert await _sweep(host)._prune_once() == 0
     assert await _sweep(member)._prune_once() == 1
     held = await member.repos.space_post.get("post-1")
     assert held is not None and held[1].deleted
 
-    # The member, as a catch-up provider, streams only the fresh post.
-    exported = await collect_batches(record_batches(member.exporters["posts"], SPACE))
-    assert [r["id"] for r in exported] == ["post-2"]
+    for resource, want in (("posts", ["post-2"]), ("posts_deleted", [])):
+        exported = await collect_batches(
+            record_batches(member.exporters[resource], SPACE)
+        )
+        assert [r["id"] for r in exported] == want
 
-    # A host stream that still carries the live post does not revive it.
     await _stream(host, member)
     held = await member.repos.space_post.get("post-1")
     assert held is not None and held[1].deleted
 
-    # Against the older page, the live post is "gone here", not lacking.
-    bucket = row_key("posts", "post-1")[0]
+    page_cutoff = await _state(host).cutoff(SPACE)
+    h_vec, _ = await _state(host).vector(SPACE, cutoff=page_cutoff)
     m_vec, _ = await _state(member).vector(SPACE, cutoff=page_cutoff)
+    bucket = row_key("posts", "post-1")[0]
     assert bucket in differing_buckets(h_vec, m_vec)
     local = await _state(member).rows_in(SPACE, [bucket], cutoff=page_cutoff)
     assert is_superseded("posts", "post-1", local.gone)
+    tomb = row_key("posts_deleted", "post-1")[0]
+    host_rows = await _state(host).rows_in(SPACE, [tomb], cutoff=page_cutoff)
+    assert ("posts_deleted", "post-1") not in {
+        (r.resource, r.row_id) for r in host_rows.rows.get(tomb, [])
+    }
+    member_rows = await _state(member).rows_in(SPACE, [tomb], cutoff=page_cutoff)
+    assert ("posts_deleted", "post-1") in {
+        (r.resource, r.row_id) for r in member_rows.rows.get(tomb, [])
+    }
 
-    # The host sweeps too: both hold the same tombstone, one vector.
+    # The same retention on both, both swept: one vector.
+    await _set_retention(host, 7)
     assert await _sweep(host)._prune_once() == 1
-    for cutoff in (page_cutoff, await _state(host).cutoff(SPACE)):
+    for cutoff in ("2026-10-01 00:00:00", await _state(host).cutoff(SPACE)):
         h_vec, h_rows = await _state(host).vector(SPACE, cutoff=cutoff)
         m_vec, m_rows = await _state(member).vector(SPACE, cutoff=cutoff)
         assert differing_buckets(h_vec, m_vec) == []

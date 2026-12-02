@@ -219,6 +219,7 @@ from ..domain.space import (
     INVITE_VIA_GFS_LEGACY,
     INVITE_VIA_INTERNAL,
     INVITE_VIAS,
+    MAX_RETENTION_DAYS,
     NEW_SPACE_FEATURES,
     PUBLIC_SPACE_TIERS,
     SETTINGS_AUTHORITY_ROLES,
@@ -6169,8 +6170,9 @@ class SpaceService(
             case "update_config":
                 kwargs = {k: v for k, v in p.items() if k in self._REMOTE_CONFIG_FIELDS}
                 if kwargs.get("retention_exempt_types") is not None:
-                    # Lenient on the wire: drop a value we don't know (a newer
-                    # peer's post type, garbage) rather than fail the edit. A
+                    # Lenient on the wire: drop what is malformed (garbage)
+                    # rather than fail the edit; a newer peer's post type
+                    # stays an exemption (delete less). A
                     # null stays null ("leave the stored list alone").
                     kwargs["retention_exempt_types"] = normalize_retention_exempt_types(
                         kwargs["retention_exempt_types"]
@@ -13091,7 +13093,7 @@ def _coerce_retention_days(value: object) -> int | None:
     """
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
-    return value
+    return min(value, MAX_RETENTION_DAYS)
 
 
 def _coerce_roster_sequence(meta: dict) -> int:

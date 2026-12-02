@@ -9,7 +9,11 @@ from socialhome.federation.sync.space.exporter import (
     ROSTER_RESOURCES,
 )
 from socialhome.federation.sync.space.exporters import PostsDeletedExporter
-from socialhome.federation.sync.space.window import SYNC_PAGE_SIZE
+from socialhome.federation.sync.space.window import (
+    KEEP_FOREVER,
+    SYNC_PAGE_SIZE,
+    SyncWindow,
+)
 
 _AT = "2026-06-01T10:00:00+00:00"
 
@@ -30,17 +34,29 @@ class _Posts:
             for i in range(n)
         ]
         self.asked: list[tuple] = []
+        self.windows: list[tuple] = []
 
-    async def list_post_tombstones_page(self, space_id, *, cursor, limit, since=None):
+    async def list_post_tombstones_page(
+        self, space_id, *, cutoff=None, exempt_types=(), cursor, limit, since=None
+    ):
         self.asked.append((space_id, cursor, limit))
+        self.windows.append((cutoff, exempt_types))
         start = cursor or 0
         page = self.rows[start : start + limit]
         return page, (start + limit if len(page) == limit else None)
 
 
+class _Windows:
+    def __init__(self, window: SyncWindow = KEEP_FOREVER) -> None:
+        self.window = window
+
+    async def for_space(self, space_id: str) -> SyncWindow:
+        return self.window
+
+
 async def test_exports_ids_author_and_type_never_content():
     repo = _Posts()
-    exporter = PostsDeletedExporter(repo)  # type: ignore[arg-type]
+    exporter = PostsDeletedExporter(repo, _Windows())  # type: ignore[arg-type]
     assert exporter.resource == "posts_deleted"
     assert await exporter.list_records("sp-1") == [
         {
@@ -52,13 +68,23 @@ async def test_exports_ids_author_and_type_never_content():
             "moderated": False,
         }
     ]
-    # Every tombstone: no retention window, no cap.
+    # A space that keeps forever: every tombstone, no cap.
     assert repo.asked == [("sp-1", None, SYNC_PAGE_SIZE)]
+    assert repo.windows == [(None, ())]
+
+
+async def test_tombstones_stay_inside_the_retention_window():
+    """A post past the horizon is one every holder expires itself: its
+    tombstone is read with the same window as the live posts."""
+    repo = _Posts()
+    window = SyncWindow(cutoff="2026-11-25 00:00:00", exempt_types=("poll",))
+    await PostsDeletedExporter(repo, _Windows(window)).list_records("sp-1")  # type: ignore[arg-type]
+    assert repo.windows == [("2026-11-25 00:00:00", ("poll",))]
 
 
 async def test_a_moderator_removal_names_its_moderator():
     repo = _Posts(type="poll", moderated=True, moderated_by="u-mod")
-    (record,) = await PostsDeletedExporter(repo).list_records("sp-1")  # type: ignore[arg-type]
+    (record,) = await PostsDeletedExporter(repo, _Windows()).list_records("sp-1")  # type: ignore[arg-type]
     assert record["type"] == "poll"
     assert record["moderated"] is True
     assert record["actor_user_id"] == "u-mod"
@@ -66,7 +92,7 @@ async def test_a_moderator_removal_names_its_moderator():
 
 async def test_more_tombstones_than_a_page_all_stream_page_by_page():
     repo = _Posts(SYNC_PAGE_SIZE + 5)
-    exporter = PostsDeletedExporter(repo)  # type: ignore[arg-type]
+    exporter = PostsDeletedExporter(repo, _Windows())  # type: ignore[arg-type]
     pages = [p async for p in exporter.iter_batches("sp-1")]
     assert [len(p) for p in pages] == [SYNC_PAGE_SIZE, 5]
     assert [r["id"] for p in pages for r in p] == [t.id for t in repo.rows]

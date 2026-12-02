@@ -62,6 +62,9 @@ from socialhome.federation.sync.space.exporter import (
     RESOURCE_ORDER,
     ChunkBuilder,
 )
+from socialhome.infrastructure.space_retention_scheduler import SpaceRetentionScheduler
+from socialhome.repositories.space_post_repo import SqliteSpacePostRepo
+from socialhome.repositories.space_repo import SqliteSpaceRepo
 
 pytestmark = pytest.mark.security
 
@@ -592,8 +595,9 @@ async def test_a_space_with_retention_syncs_only_its_window(houses):
             "SELECT id FROM space_posts WHERE space_id=? AND deleted=1", (SPACE,)
         )
     }
-    # Tombstones carry no window: an old delete reaches D too.
-    assert stubs == {new_gone.id, old_gone.id}
+    # Post tombstones take the same window: a post past it is expired by
+    # every holder itself, so only the recent delete travels.
+    assert stubs == {new_gone.id}
     comments = await d[db_key].fetchall("SELECT post_id FROM space_post_comments")
     assert [r["post_id"] for r in comments] == [new.id]
     # A post type the space exempts from retention streams at any age.
@@ -630,14 +634,24 @@ async def test_retention_never_hides_gallery_items_nothing_prunes(houses):
     assert await d[db_key].fetchone("SELECT 1 FROM gallery_items WHERE id='it-old'")
 
 
-async def test_a_post_the_hosts_retention_expired_is_deleted_on_a_member(houses):
+async def test_a_post_past_retention_is_expired_by_the_member_itself(houses):
+    """The host's expiry never travels (its tombstone is past the horizon);
+    the member expires its own copy by the same retention."""
     h, c, _d = houses
-    await h[db_key].enqueue("UPDATE spaces SET retention_days=7 WHERE id=?", (SPACE,))
+    for app in (h, c):
+        await app[db_key].enqueue(
+            "UPDATE spaces SET retention_days=7 WHERE id=?", (SPACE,)
+        )
     old = _post(_pid(CORA), CORA, days=30)
     await _hold((h, c), old)
-    # What the host's retention sweep does, before this member's own sweep.
     await h[db_key].enqueue("UPDATE space_posts SET deleted=1 WHERE id=?", (old.id,))
     await _sync(h, c, provider=HOST)
+    assert await _live(c, old.id)  # the host's expiry was not streamed
+    sweep = SpaceRetentionScheduler(
+        space_repo=SqliteSpaceRepo(c[db_key]),
+        space_post_repo=SqliteSpacePostRepo(c[db_key]),
+    )
+    assert await sweep._prune_once() == 1
     assert not await _live(c, old.id)
 
 

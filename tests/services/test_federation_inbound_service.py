@@ -3566,13 +3566,14 @@ async def test_config_changed_mirror_receives_retention_from_meta(db, bus, inbou
             seed=kp.private_key,
             extra_meta={
                 "retention_days": 14,
-                "retention_exempt_types": ["poll", "event", "not_a_type"],
+                "retention_exempt_types": ["poll", "event", "new_type", "Bad!"],
             },
         )
     )
     space = await SqliteSpaceRepo(db).get("sp-ret")
     assert space.retention_days == 14
-    assert space.retention_exempt_types == ("event", "poll")
+    # An unknown type stays exempt (delete less); a malformed one is dropped.
+    assert space.retention_exempt_types == ("event", "new_type", "poll")
 
 
 async def test_config_changed_from_older_sender_keeps_mirrored_retention(

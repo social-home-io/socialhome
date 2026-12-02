@@ -483,7 +483,7 @@ async def _covered_record_keys(db, *, item_state: bool = False) -> dict[str, lis
 
     exporters = [
         PostsExporter(posts, windows),
-        PostsDeletedExporter(posts),
+        PostsDeletedExporter(posts, windows),
         CommentsExporter(posts, windows),
         CommentsDeletedExporter(posts),
         PollsExporter(polls, posts, windows),

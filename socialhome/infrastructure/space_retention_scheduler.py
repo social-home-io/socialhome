@@ -20,8 +20,9 @@ The prune is local and silent: it publishes no domain event (no
 ``PostDeleted``), so nothing reaches the wire — no ``SPACE_POST_DELETED``,
 no channel removal, no GFS relay. Every household reaches the same state
 on its own; a §25.6 sync streams only what the retention window keeps
-(:mod:`socialhome.federation.sync.space.window`) and never revives a post
-held deleted here.
+(:mod:`socialhome.federation.sync.space.window`) — the live posts and
+their tombstones alike, so an expiry's tombstone never travels — and never
+revives a post held deleted here.
 
 The space's **chat** (v_55) is pruned by the same horizon, on every
 household that holds a chat for the space. Expired chat messages are
@@ -39,8 +40,9 @@ import asyncio
 import logging
 import pathlib
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
+from ..domain.space import Space, retention_cutoff
 from ..media.cleanup import unlink_space_item_media
 from ..repositories.conversation_repo import AbstractConversationRepo
 from ..repositories.media_reference_repo import AbstractMediaReferenceRepo
@@ -137,33 +139,40 @@ class SpaceRetentionScheduler:
         """Run one prune pass over every held space with retention set.
 
         Returns the total number of soft-deleted posts and chat messages.
-        Exposed for tests.
+        Each space is pruned on its own: one that fails is logged and the
+        pass goes on. Exposed for tests.
         """
         total = 0
         now = datetime.now(UTC)
         for space in await self._spaces.list_with_retention():
-            if not space.retention_days or space.retention_days <= 0:
+            cutoff = retention_cutoff(space.retention_days, now)
+            if cutoff is None:
                 continue  # keep forever, as the sync window reads it
-            cutoff = (now - timedelta(days=int(space.retention_days))).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-            expired = await self._posts.expire_posts(
-                space.id, cutoff=cutoff, exempt_types=space.retention_exempt_types
-            )
-            for post in expired:
-                # The album copy first: it names the same files.
-                await self._unmirror(post.id)
-                await unlink_space_item_media(
-                    self._media_dir, self._media_refs, space.id, "posts", post
+            try:
+                total += await self._prune_space(space, cutoff)
+            except Exception:
+                log.warning(
+                    "space-retention: prune of %s failed", space.id, exc_info=True
                 )
-            if expired and self._on_posts_pruned is not None:
-                try:
-                    await self._on_posts_pruned([p.id for p in expired])
-                except Exception:
-                    log.warning("space-retention: search cleanup failed", exc_info=True)
-            total += len(expired)
         total += await self._prune_chats()
         return total
+
+    async def _prune_space(self, space: Space, cutoff: str) -> int:
+        expired = await self._posts.expire_posts(
+            space.id, cutoff=cutoff, exempt_types=space.retention_exempt_types
+        )
+        for post in expired:
+            # The album copy first: it names the same files.
+            await self._unmirror(post.id)
+            await unlink_space_item_media(
+                self._media_dir, self._media_refs, space.id, "posts", post
+            )
+        if expired and self._on_posts_pruned is not None:
+            try:
+                await self._on_posts_pruned([p.id for p in expired])
+            except Exception:
+                log.warning("space-retention: search cleanup failed", exc_info=True)
+        return len(expired)
 
     async def _unmirror(self, post_id: str) -> None:
         """Drop an expired post's Posts-album copy. Fail-soft: the post is

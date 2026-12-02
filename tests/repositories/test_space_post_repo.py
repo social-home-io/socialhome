@@ -809,8 +809,10 @@ async def test_list_sync_page_keeps_the_retention_window_and_exempt_types(env):
     assert {p.id for p in live} == {"new", "old-poll"}
     live, _ = await env.repo.list_sync_page(env.space_id, cutoff=_cutoff(7))
     assert {p.id for p in live} == {"new"}
-    # Tombstones carry no window: an old delete (or a retention expiry)
-    # must still reach a household that holds the row.
+    # Tombstones take the same window: a post past the horizon is one every
+    # holder expires itself, so its tombstone never travels.
+    gone, _ = await env.repo.list_post_tombstones_page(env.space_id, cutoff=_cutoff(7))
+    assert {t.id for t in gone} == {"gone-new"}
     gone, _ = await env.repo.list_post_tombstones_page(env.space_id)
     assert {t.id for t in gone} == {"gone-new", "gone-old"}
     # Keep forever: everything.

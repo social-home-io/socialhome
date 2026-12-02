@@ -1647,7 +1647,7 @@
   "space.retention.label": "Berichten verwijderen die ouder zijn dan",
   "space.retention.placeholder": "Nooit",
   "space.retention.days_hint": "dagen (leeg laten of 0 om berichten altijd te bewaren)",
-  "space.retention.applies": "Dit geldt voor berichten en reacties in de feed. Agenda-items en pagina's worden nooit verwijderd.",
+  "space.retention.applies": "Dit geldt voor berichten in de feed. Agenda-items en pagina's worden nooit verwijderd.",
   "space.post_types.legend": "Soorten berichten",
   "space.post_types.hint": "Kies welke soorten berichten leden in deze feed kunnen maken. Wat je uitzet, verdwijnt uit de editor. Bestaande berichten blijven zichtbaar.",
   "space.post_types.none_on": "Zet minstens één soort bericht aan.",

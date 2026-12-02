@@ -4055,9 +4055,10 @@ it to the space's current value before running the edit, so neither a
 delegation-ON self-authorized edit nor an owner-approved one can grant
 or revoke delegation. Unknown / non-forwardable actions are dropped at
 the door (no phantom approval is recorded). A forwarded
-`retention_exempt_types` is sanitised on the host: values that are not a
-`PostType` (a newer peer's type, garbage) are dropped rather than failing
-the rest of the edit.
+`retention_exempt_types` is sanitised on the host: a malformed value
+(garbage) is dropped rather than failing the rest of the edit; a
+well-formed name the host does not know (a newer peer's post type) stays an
+exemption — when in doubt, delete less.
 
 A forwarded `update_config` is an **edit**: an absent field means "leave it
 alone", never "reset to the default". The SPA sends only the fields the admin
@@ -4078,9 +4079,12 @@ the row kept as its tombstone); its copy in the space's Posts album and its
 search entry go with it, and the files it showed go at once with their
 `space_media_refs` rows (`unlink_space_item_media`). The expiry is not
 announced: the sweep publishes no event, so nothing goes over the mesh, the
-channel or the GFS — each household reaches the same state on its own, and a
-household that missed a sweep still learns it from the host's §25.6
-`posts_deleted` stream. Comments are not swept on their own. A member's
+channel or the GFS, and no §25.6 stream carries the tombstone of a post past
+the streaming household's own horizon — each household reaches the same
+state on its own. Comments are not swept on their own. A `retention_days`
+above `MAX_RETENTION_DAYS` (36 500) reads as that cap, and an exempt post
+type a household does not know stays an exemption (when in doubt, delete
+less). A member's
 tombstone commits exactly as the host's does in a sync page (identity and
 `created_at` only), and against a page sealed before the expiry it reads as
 "deleted here" (delete wins), so sync neither re-delivers nor re-creates the
@@ -4095,11 +4099,12 @@ fields.
 Retention also bounds §25.6 sync on **every** provider, host or member: a
 space with `retention_days` streams only the live posts and chat that
 retention keeps (exempt post types at any age), a space without it streams
-everything — there is no fixed size limit. Gallery items and every
-tombstone resource (post / comment, and the sticky / calendar-event /
-gallery / zone tombstones of migration 0085) always stream in full; the
-post tombstones also carry the host's retention expiry to a household that
-has not swept yet. See
+everything — there is no fixed size limit. Post tombstones take the same
+window: a post past the horizon is expired by every holder itself, so its
+tombstone never travels — and a household with a stale, shorter retention
+cannot make another delete a post it keeps. Gallery items and every other
+tombstone resource (comment, and the sticky / calendar-event / gallery /
+zone tombstones of migration 0085) always stream in full. See
 [`sync.md`](./sync.md#what-a-sync-streams).
 
 ```mermaid

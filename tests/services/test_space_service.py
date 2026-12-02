@@ -1919,32 +1919,47 @@ async def test_delegated_admin_local_edit_converges_with_member(stack, tmp_dir):
     assert updated.retention_exempt_types == ("poll", "schedule")
 
 
-async def test_update_config_rejects_unknown_exempt_type(stack):
-    """A value that isn't a post type (e.g. the old UI's ``pages``) can
-    never match ``space_posts.type`` — reject it rather than store a
-    silently-ignored exemption."""
+async def test_update_config_keeps_an_unknown_exempt_type(stack):
+    """When in doubt, delete less: a well-formed type this build does not
+    know (a newer household's post type) stays an exemption — it never
+    matches a row here, and a re-save of the list never fails on it."""
     await stack.provision_user("anna")
     space = await stack.space_svc.create_space(
         owner_username="anna",
         name="Exempt",
     )
-    with pytest.raises(ValueError, match="pages"):
+    await stack.space_svc.update_config(
+        space.id,
+        actor_username="anna",
+        retention_exempt_types=["poll", "newtype"],
+    )
+    refreshed = await stack.space_svc._require_space(space.id)
+    assert refreshed.retention_exempt_types == ("newtype", "poll")
+
+
+async def test_update_config_rejects_a_malformed_exempt_type(stack):
+    await stack.provision_user("anna")
+    space = await stack.space_svc.create_space(
+        owner_username="anna",
+        name="Exempt",
+    )
+    with pytest.raises(ValueError):
         await stack.space_svc.update_config(
             space.id,
             actor_username="anna",
-            retention_exempt_types=["poll", "pages"],
+            retention_exempt_types=["poll", "Not A Type!"],
         )
     refreshed = await stack.space_svc._require_space(space.id)
     assert refreshed.retention_exempt_types == ()
 
 
-async def test_create_space_rejects_unknown_exempt_type(stack):
+async def test_create_space_rejects_a_malformed_exempt_type(stack):
     await stack.provision_user("anna")
     with pytest.raises(ValueError):
         await stack.space_svc.create_space(
             owner_username="anna",
             name="Exempt",
-            retention_exempt_types=["gallery"],
+            retention_exempt_types=["gal lery"],
         )
 
 

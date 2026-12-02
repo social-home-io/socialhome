@@ -107,18 +107,18 @@ async def test_save_and_get_space(env):
     assert fetched.name == "TestSpace"
 
 
-async def test_get_drops_legacy_non_post_type_exemptions(env):
-    """Rows written by the pre-#733 UI carry values like ``pages`` that are
-    not post types (they never matched ``space_posts.type``). Reads keep
-    only real post types so a re-save can't fail on stale values."""
+async def test_get_keeps_unknown_exemptions_and_drops_malformed_ones(env):
+    """When in doubt, delete less: a stored name this build does not know
+    (a newer household's post type, the pre-#733 UI's ``pages``) stays an
+    exemption — it never matches a row here; a malformed one is dropped."""
     await env.repo.save(_space("sp-1"))
     await env.db.enqueue(
         "UPDATE spaces SET retention_exempt_json=? WHERE id=?",
-        ('["pages", "poll", "gallery"]', "sp-1"),
+        ('["pages", "poll", "Not A Type!", 7]', "sp-1"),
     )
     fetched = await env.repo.get("sp-1")
     assert fetched is not None
-    assert fetched.retention_exempt_types == ("poll",)
+    assert fetched.retention_exempt_types == ("pages", "poll")
 
 
 async def test_list_with_retention_returns_every_held_space_with_a_limit(env):

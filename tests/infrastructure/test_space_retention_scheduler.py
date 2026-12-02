@@ -459,3 +459,48 @@ async def test_a_failing_album_or_search_cleanup_does_not_stop_the_prune(env):
     assert sorted(unmirrored) == ["old-1", "old-2"]
     rows = await db.fetchall("SELECT deleted FROM space_posts")
     assert [r["deleted"] for r in rows] == [1, 1]
+
+
+async def test_a_huge_retention_neither_overflows_nor_stops_the_pass(env):
+    """``retention_days`` far past what ``timedelta`` can subtract reads as
+    the 100-year cap: that space keeps its posts, every other space and the
+    chats are still pruned."""
+    db = env
+    pruned: list[str] = []
+    await db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username, "
+        "identity_public_key, retention_days, retention_exempt_json) "
+        "VALUES('sp-huge', 't', 'other-iid', 'u', ?, 1000000000, '[]')",
+        ("dd" * 32,),
+    )
+    await _seed_chat(db, "sp-huge", "chat-h", [("h-old", 400)])
+    await _seed_post(db, "old", days_old=10)
+    await _seed_chat(db, "sp-1", "chat-1", [("c-old", 10)])
+    n = await _chat_scheduler(db, pruned)._prune_once()
+    assert n == 2  # sp-1's post + its chat message
+    assert pruned == ["c-old"]
+    assert (await _chat_rows(db))["h-old"] == (0, "hi")
+
+
+async def test_one_failing_space_does_not_stop_the_others(env):
+    db = env
+    await db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username, "
+        "identity_public_key, retention_days, retention_exempt_json) "
+        "VALUES('sp-0', 't', 'other-iid', 'u', ?, 7, '[]')",
+        ("ee" * 32,),
+    )
+    await _seed_post(db, "old", days_old=10)
+    posts = SqliteSpacePostRepo(db)
+    real = posts.expire_posts
+
+    async def _expire(space_id, **kw):
+        if space_id == "sp-0":
+            raise RuntimeError("bad row")
+        return await real(space_id, **kw)
+
+    posts.expire_posts = _expire  # type: ignore[method-assign]
+    sched = SpaceRetentionScheduler(
+        space_repo=SqliteSpaceRepo(db), space_post_repo=posts
+    )
+    assert await sched._prune_once() == 1

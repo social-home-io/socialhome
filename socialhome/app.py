@@ -2078,7 +2078,7 @@ def _wire_federation_stack(
             space_repo,
             profile_picture_repo,
         ),
-        "posts_deleted": PostsDeletedExporter(space_post_repo),
+        "posts_deleted": PostsDeletedExporter(space_post_repo, sync_windows),
         "posts": PostsExporter(space_post_repo, sync_windows),
         "comments_deleted": CommentsDeletedExporter(space_post_repo),
         "comments": CommentsExporter(space_post_repo, sync_windows),

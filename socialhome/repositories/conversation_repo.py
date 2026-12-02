@@ -32,6 +32,7 @@ from ..domain.conversation import (
     SpaceChatSeatUnread,
     SystemChatScope,
 )
+from ..domain.space import retention_cutoff
 from ..utils.datetime import as_utc
 from .base import (
     bool_col,
@@ -1422,9 +1423,9 @@ class SqliteConversationRepo:
         )
         pruned: list[str] = []
         for s in rows_to_dicts(spaces):
-            cutoff = (now - timedelta(days=int(s["retention_days"]))).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
+            cutoff = retention_cutoff(s["retention_days"], now)
+            if cutoff is None:
+                continue
             rows = await self._db.fetchall(
                 "SELECT id FROM conversation_messages WHERE conversation_id=?"
                 " AND deleted=0 AND datetime(created_at) < datetime(?)",
