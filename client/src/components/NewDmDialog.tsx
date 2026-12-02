@@ -38,7 +38,7 @@ import { Modal } from './Modal'
 import { Button } from './Button'
 import { showToast } from './Toast'
 import { t } from '@/i18n/i18n'
-import { apiErrorMessage } from '@/apiErrors'
+import { refusalCode, refusalText } from '@/apiErrors'
 
 /** A row in the DM picker — local or remote household member. ``username``
  *  is only meaningful for local rows; remote rows carry their
@@ -149,19 +149,9 @@ export interface FriendsResponse {
   households: FriendsResponseHousehold[]
 }
 
-/** The refusal code of a member row, or ``null`` when it may be messaged.
- *  A refusal without a code still refuses (the generic one). */
+/** The refusal code of a member row, or ``null`` when it may be messaged. */
 function refusalOf(m: FriendsResponseMember): string | null {
-  if (m.can_message !== false) return null
-  return m.message_refused || 'DM_NOT_ALLOWED'
-}
-
-/** The words for a refusal code — the same line the refused send shows
- *  (one code → text map in ``apiErrors``). */
-export function messageRefusedText(code: string): string {
-  return apiErrorMessage(403, '/api/conversations/dm', {
-    code, detail: t('error.dm_not_allowed'),
-  })
+  return refusalCode(m.can_message, m.message_refused)
 }
 
 export function flattenFriends(payload: FriendsResponse): Pickable[] {
@@ -198,7 +188,7 @@ export function flattenFriends(payload: FriendsResponse): Pickable[] {
 /** Why a greyed-out row can't be picked — shown on the row itself (touch
  *  devices have no hover tooltip). */
 function disabledReason(row: Pickable): string {
-  if (row.message_refused !== null) return messageRefusedText(row.message_refused)
+  if (row.message_refused !== null) return refusalText(row.message_refused)
   if (!row.supports_group) {
     return t('dms.new_dialog.needs_update', { household: row.household_name ?? t('dms.new_dialog.their_household') })
   }

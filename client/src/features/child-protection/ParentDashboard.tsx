@@ -22,7 +22,7 @@ import {
   householdDisplayName,
   loadHouseholdUsers,
 } from '@/store/householdUsers'
-import { relativeChatTime, relativeDocsTime } from '@/utils/relativeTime'
+import { normaliseTimestamp, relativeChatTime, relativeDocsTime } from '@/utils/relativeTime'
 import { formatLocale, t } from '@/i18n/i18n'
 
 interface BlockRow {
@@ -252,10 +252,10 @@ export default function ParentDashboard() {
                         <span>{householdDisplayName(b.blocked_user_id)}</span>
                         <span class="sh-muted">
                           <time
-                            dateTime={b.blocked_at}
-                            title={new Date(b.blocked_at).toLocaleString(formatLocale())}
+                            dateTime={normaliseTimestamp(b.blocked_at)}
+                            title={new Date(normaliseTimestamp(b.blocked_at)).toLocaleString(formatLocale())}
                           >
-                            {t('cp.dash.since', { when: relativeDocsTime(b.blocked_at) })}
+                            {t('cp.dash.since', { when: relativeDocsTime(normaliseTimestamp(b.blocked_at)) })}
                           </time>
                         </span>
                         <Button variant="secondary"

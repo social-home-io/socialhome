@@ -72,7 +72,7 @@ import { openCallTypePicker } from './CallTypePickerDialog'
 import { openStatusEditor } from './StatusEditor'
 import { isRestricted } from './ProtectedNotice'
 import { LinkifiedText } from '@/components/LinkifiedText'
-import { messageRefusedText } from './NewDmDialog'
+import { refusalCode, refusalText } from '@/apiErrors'
 
 /** Where a person lives, as ``GET /api/friends/{user_id}`` returns it. */
 export interface PersonHousehold {
@@ -276,9 +276,8 @@ export function PersonSheet() {
     && (p.is_local === true ? !!p.username : p.is_local === false)
   // The server says she may not message them: Message stays, off, with
   // the reason (and no Call — the same rule refuses it).
-  const refused = p.can_message === false
-    ? messageRefusedText(p.message_refused || 'DM_NOT_ALLOWED')
-    : null
+  const refusedCode = refusalCode(p.can_message, p.message_refused)
+  const refused = refusedCode !== null ? refusalText(refusedCode) : null
   const canCall = canMessage && refused === null && p.is_local === true
 
   const openDm = async (): Promise<string> => {

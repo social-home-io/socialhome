@@ -50,7 +50,7 @@ import { CHIP_ICON, VIEWER_ICON } from './icons'
 import { neighbours } from './viewerQueue'
 import { viewerOpenedFrom } from './viewerReturn'
 import { privateReplyRefusal, replyPrivately } from './privateReply'
-import { messageRefusedText } from '@/components/NewDmDialog'
+import { refusalText } from '@/apiErrors'
 import {
   SeenBySheet, SheetRow, ShareSheet, ViewerSheet, type SeenReaction, type SeenView,
 } from './viewerSheets'
@@ -589,7 +589,7 @@ export default function HighlightViewerPage() {
               ))}
             </div>
             {replyRefused !== null ? (
-              <p class="sh-hlv__refused" role="note">{messageRefusedText(replyRefused)}</p>
+              <p class="sh-hlv__refused" role="note">{refusalText(replyRefused)}</p>
             ) : (
             <form class="sh-hlv__reply" onSubmit={(e) => void sendReply(e)}>
               <input

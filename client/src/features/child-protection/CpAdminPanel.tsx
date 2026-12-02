@@ -22,7 +22,7 @@ import { showToast } from '@/components/Toast'
 import type { User } from '@/types'
 import { ChildrenUploadSetting } from '@/features/gallery/ChildrenUploadSetting'
 import { personLabel } from '@/utils/names'
-import { relativeDocsTime } from '@/utils/relativeTime'
+import { normaliseTimestamp, relativeDocsTime } from '@/utils/relativeTime'
 import { formatLocale, t } from '@/i18n/i18n'
 
 interface MinorFormState {
@@ -65,7 +65,12 @@ const remoteNames = signal<Record<string, { name: string, household: string }>>(
 /** The block waiting for the admin's confirmation. */
 const pendingUnblock = signal<{ minorId: string, minorName: string, blockedId: string, name: string } | null>(null)
 
+/** Bumps on every block load: only the latest answer may land, so a slow
+ *  reply for one child never shows (or offers Unblock) under another. */
+let blocksSeq = 0
+
 async function loadBlocks(minorUserId: string) {
+  const seq = ++blocksSeq
   blocksFailed.value = false
   blocks.value = null
   const [rows, friends] = await Promise.allSettled([
@@ -74,6 +79,7 @@ async function loadBlocks(minorUserId: string) {
       households?: Array<{ display_name: string, members: Array<{ user_id: string, display_name: string }> }>
     }>,
   ])
+  if (seq !== blocksSeq || guardiansFor.value !== minorUserId) return
   if (friends.status === 'fulfilled') {
     const names: Record<string, { name: string, household: string }> = {}
     for (const h of friends.value?.households ?? []) {
@@ -460,10 +466,10 @@ function BlockList({ minorUserId, minorName, allUsers }: {
                   )}
                   <span class="sh-muted sh-cp-block-row__since">
                     <time
-                      dateTime={b.blocked_at}
-                      title={new Date(b.blocked_at).toLocaleString(formatLocale())}
+                      dateTime={normaliseTimestamp(b.blocked_at)}
+                      title={new Date(normaliseTimestamp(b.blocked_at)).toLocaleString(formatLocale())}
                     >
-                      {t('cp.dash.since', { when: relativeDocsTime(b.blocked_at) })}
+                      {t('cp.dash.since', { when: relativeDocsTime(normaliseTimestamp(b.blocked_at)) })}
                     </time>
                   </span>
                 </span>

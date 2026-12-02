@@ -191,26 +191,20 @@ export function ConnectionDetail({ conn, compat, ours = 0, relayGfs = false, onC
 
   useEffect(() => {
     let cancelled = false
+    // Both together: the list shows once it knows who is protected, so a
+    // child's row never flicks from a checkbox to "Allow".
     void (async () => {
-      try {
-        const body = await api.get(`/api/pairing/connections/${id}/visible-users`) as { users: VisibleUser[] }
-        if (!cancelled) setVisUsers(body.users)
-      } catch {
-        // 403 / 404 — hide the section rather than error the whole sheet.
-        if (!cancelled) setVisUsers([])
+      const [vis, prot] = await Promise.allSettled([
+        api.get(`/api/pairing/connections/${id}/visible-users`) as Promise<{ users: VisibleUser[] }>,
+        api.get('/api/cp/protection') as Promise<{ users?: Array<{ user_id: string, is_minor: boolean }> }>,
+      ])
+      if (cancelled) return
+      // Not readable: every row keeps the plain switch.
+      if (prot.status === 'fulfilled') {
+        setProtectedIds(new Set((prot.value?.users ?? []).filter(u => u.is_minor).map(u => u.user_id)))
       }
-    })()
-    void (async () => {
-      try {
-        const prot = await api.get('/api/cp/protection') as {
-          users?: Array<{ user_id: string, is_minor: boolean }>
-        }
-        if (!cancelled) {
-          setProtectedIds(new Set((prot?.users ?? []).filter(u => u.is_minor).map(u => u.user_id)))
-        }
-      } catch {
-        // Not readable: every row keeps the plain switch.
-      }
+      // 403 / 404 — hide the section rather than error the whole sheet.
+      setVisUsers(vis.status === 'fulfilled' ? vis.value.users : [])
     })()
     return () => { cancelled = true }
   }, [id])
@@ -525,7 +519,9 @@ export function ConnectionDetail({ conn, compat, ours = 0, relayGfs = false, onC
         <div class="sh-conn-group">
           <h3>{t('connections.detail.visible_title', { name })}</h3>
           <p class="sh-conn-hint">{t('connections.detail.visible_hint')}</p>
-          <p class="sh-conn-hint">{t('connections.detail.protected_hint')}</p>
+          {visUsers.some(u => protectedIds.has(u.user_id)) && (
+            <p class="sh-conn-hint">{t('connections.detail.protected_hint')}</p>
+          )}
           <ul class="sh-conn-people">
             {visUsers.map(u => {
               const who = u.display_name || u.username
