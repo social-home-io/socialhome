@@ -324,3 +324,26 @@ async def test_an_invite_that_asks_no_answers_takes_none_from_the_invited_househ
         {"event_id": "ev-picnic", "user_id": "u-bob", "status": "accepted"},
     )
     assert await _rsvps(db) == before
+
+
+async def test_a_delayed_older_answer_or_withdrawal_never_overrides_a_newer_one(env):
+    """Last writer wins by the answerer's own stamp, not by arrival: an
+    answer or a withdrawal that was sent before the answer held here, and
+    arrives after it, changes nothing."""
+    app, db = env
+
+    async def answer(status: str | None, stamp: str) -> None:
+        body = {"event_id": "ev-picnic", "user_id": "u-bob", "updated_at": stamp}
+        if status is None:
+            await _send(app, FET.PERSONAL_CALENDAR_RSVP_DELETED, body)
+        else:
+            await _send(
+                app, FET.PERSONAL_CALENDAR_RSVP_UPDATED, {**body, "status": status}
+            )
+
+    await answer("accepted", "2026-11-10T12:00:00+00:00")
+    await answer("declined", "2026-11-10T11:00:00+00:00")
+    await answer(None, "2026-11-10T11:30:00+00:00")
+    assert ("ev-picnic", "u-bob", "accepted", OCC) in await _rsvps(db)
+    await answer(None, "2026-11-10T12:00:01+00:00")
+    assert all(r[1] != "u-bob" for r in await _rsvps(db))

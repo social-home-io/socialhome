@@ -17,12 +17,14 @@ from socialhome.domain.calendar import (
     CalendarRSVP,
     RsvpPastError,
     RSVPStatus,
+    RsvpWrite,
 )
 from socialhome.domain.errors import (
     InvalidMediaRefError,
     InviteAnswerNeedsGuardianError,
     InviteAnswerRefusedError,
     InviteNeedsGuardianError,
+    NotFoundError,
 )
 from socialhome.domain.events import (
     CalendarEventCreated,
@@ -96,6 +98,46 @@ async def env(tmp_dir):
     e.cal_svc = CalendarService(e.cal_repo)
     yield e
     await db.shutdown()
+
+
+async def test_get_event_or_series_resolves_an_occurrence_id_to_its_series(env):
+    """The id a range read gives a later occurrence of a series names the
+    series; a one-off event's ``@`` id, a malformed suffix and an unknown
+    id are not found."""
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("anna", "uid-anna", "Anna"),
+    )
+    cal = await env.cal_svc.create_calendar(name="Home", owner_username="anna")
+    start = datetime(2027, 3, 1, 18, tzinfo=UTC)
+    series = await env.cal_svc.create_event(
+        calendar_id=cal.id,
+        summary="Training",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-anna",
+        rrule="FREQ=WEEKLY",
+    )
+    one_off = await env.cal_svc.create_event(
+        calendar_id=cal.id,
+        summary="Once",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-anna",
+    )
+    later = (start + timedelta(weeks=1)).isoformat()
+    assert (await env.cal_svc.get_event_or_series(one_off.id)).id == one_off.id
+    assert (await env.cal_svc.get_event_or_series(f"{series.id}@{later}")).id == (
+        series.id
+    )
+    for missing in (
+        f"{one_off.id}@{later}",
+        f"{series.id}@not-a-date",
+        f"{series.id}@2027-03-08T18:00:00",  # no offset: no instant
+        "nope",
+    ):
+        with pytest.raises(NotFoundError):
+            await env.cal_svc.get_event_or_series(missing)
 
 
 async def test_personal_calendar_crud(env):
@@ -1374,6 +1416,169 @@ async def test_approve_promotes_requested_to_going(space_cal_env):
     rsvps = await env.space_cal_svc.list_rsvps(event.id)
     bob = next(r for r in rsvps if r.user_id == "uid-bob")
     assert bob.status == RSVPStatus.GOING
+
+
+async def test_an_approval_wins_over_a_request_stamped_by_a_clock_ahead(
+    space_cal_env,
+):
+    """A request from a household whose clock runs ahead of ours (within the
+    ±300 s skew the pipeline admits) is stamped after our "now". The
+    approval is stamped no earlier than the request it settles — so it is
+    stored here and every household holding the request takes it — and the
+    same stamp rides to the federation."""
+    env = space_cal_env
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("bob", "uid-bob", "Bob"),
+    )
+    now = _SEED
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Capped event",
+        start=now.isoformat(),
+        end=now.isoformat(),
+        created_by="uid-alice",
+        capacity=5,
+    )
+    ahead = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
+    assert await env.space_cal_repo.upsert_rsvp(
+        CalendarRSVP(
+            event_id=event.id,
+            user_id="uid-bob",
+            status=RSVPStatus.REQUESTED,
+            updated_at=ahead,
+            occurrence_at=now.isoformat(),
+        ),
+        space_id="sp-cal",
+    )
+    sent: list[dict] = []
+
+    class _FakeFed:
+        async def broadcast_to_space_members(self, space_id, event_type, payload):
+            sent.append(payload)
+
+    env.space_cal_svc.attach_federation(_FakeFed())
+    assert (
+        await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id="uid-bob")
+        == RSVPStatus.GOING
+    )
+    (bob,) = [
+        r
+        for r in await env.space_cal_svc.list_rsvps(event.id)
+        if r.user_id == "uid-bob"
+    ]
+    assert bob.status == RSVPStatus.GOING
+    assert datetime.fromisoformat(bob.updated_at) > datetime.fromisoformat(ahead)
+    assert [m["updated_at"] for m in sent] == [bob.updated_at]
+    # The request re-delivered late (as a third household may get it after
+    # the approval) never takes the approval back: strictly older.
+    assert (
+        await env.space_cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id=event.id,
+                user_id="uid-bob",
+                status=RSVPStatus.REQUESTED,
+                updated_at=ahead,
+                occurrence_at=now.isoformat(),
+            ),
+            space_id="sp-cal",
+        )
+        is RsvpWrite.STALE
+    )
+
+
+async def test_an_rsvp_whose_event_goes_mid_request_is_not_found(space_cal_env):
+    """The event went between the read and the write (REFUSED): the answer
+    is 404, not a silent success, and nothing is sent or announced."""
+    env = space_cal_env
+    start = datetime.now(UTC) + timedelta(days=1)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Gone soon",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-alice",
+    )
+    sent: list[dict] = []
+
+    class _FakeFed:
+        async def broadcast_to_space_members(self, space_id, event_type, payload):
+            sent.append(payload)
+
+    env.space_cal_svc.attach_federation(_FakeFed())
+
+    async def refused(rsvp, *, space_id):
+        return RsvpWrite.REFUSED
+
+    env.space_cal_repo.upsert_rsvp = refused
+    with pytest.raises(NotFoundError):
+        await env.space_cal_svc.rsvp(
+            event_id=event.id, user_id="uid-alice", status=RSVPStatus.MAYBE
+        )
+    assert sent == []
+
+
+async def _bobs_request(env):
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("bob", "uid-bob", "Bob"),
+    )
+    start = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Capped",
+        start=start.isoformat(),
+        end=start.isoformat(),
+        created_by="uid-alice",
+        capacity=5,
+    )
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-bob", status=RSVPStatus.GOING
+    )
+    return event, start.isoformat()
+
+
+@pytest.mark.parametrize("settle", ["approve", "deny"])
+async def test_a_settle_never_overwrites_an_answer_landing_after_its_check(
+    space_cal_env, monkeypatch, settle
+):
+    """Fable R1: the organiser's approve / deny read Bob's request once to
+    check it and again to stamp the write. Bob's own newer answer landing
+    between the two was overwritten (approve) or deleted (deny). One read
+    now: the write is stamped just after the request it checked, so Bob's
+    newer answer stays and the settle is refused (404)."""
+    env = space_cal_env
+    event, occ = await _bobs_request(env)
+    newer = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+    read = env.space_cal_repo.list_rsvps
+    landed = False
+
+    async def answer_lands_after_the_read(event_id, *, occurrence_at=None):
+        nonlocal landed
+        rows = await read(event_id, occurrence_at=occurrence_at)
+        if not landed:
+            landed = True
+            await env.space_cal_repo.upsert_rsvp(
+                CalendarRSVP(
+                    event_id=event.id,
+                    user_id="uid-bob",
+                    status=RSVPStatus.MAYBE,
+                    updated_at=newer,
+                    occurrence_at=occ,
+                ),
+                space_id="sp-cal",
+            )
+        return rows
+
+    env.space_cal_repo.list_rsvps = answer_lands_after_the_read
+    with pytest.raises(NotFoundError):
+        if settle == "approve":
+            await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id="uid-bob")
+        else:
+            await env.space_cal_svc.deny_rsvp(event_id=event.id, user_id="uid-bob")
+    env.space_cal_repo.list_rsvps = read
+    (bob,) = [r for r in await read(event.id) if r.user_id == "uid-bob"]
+    assert bob.status == RSVPStatus.MAYBE
 
 
 async def test_approve_lands_on_waitlist_when_full(space_cal_env):

@@ -51,6 +51,9 @@ from ...domain.calendar import (
     CalendarEvent,
     CalendarRSVP,
     RSVPStatus,
+    RsvpWrite,
+    answer_stamp,
+    answer_stamp_settling,
     clean_attendees,
     clean_location,
     coerce_capacity,
@@ -1917,10 +1920,16 @@ class SpaceContentInboundHandlers:
         # :meth:`_rsvp_allowed`). Checked before the buffer too, so an early
         # RSVP cannot squat the (event, user, occurrence) buffer key for
         # somebody else's member.
+        # One read of their answer for both the gate and the stamp, so a
+        # newer answer landing in between is never settled over (Fable R2).
+        held = await self._held_answer(event_id, user_id, occurrence_at)
         if not await self._rsvp_allowed(
-            event, space_id, event_id, user_id, occurrence_at, status
+            event, space_id, event_id, user_id, occurrence_at, status, held
         ):
             return
+        updated_at = await self._answer_stamp_from(
+            event, space_id, user_id, updated_at, held
+        )
         # The parent event decides whether this is an out-of-order
         # arrival (buffer it) or a cross-space write (refuse it). The
         # write itself is scoped by the repo regardless of what this
@@ -1942,7 +1951,7 @@ class SpaceContentInboundHandlers:
             except AttributeError:
                 log.debug("calendar_repo lacks buffer_pending_rsvp")
             return
-        if not await self._calendar_repo.upsert_rsvp(
+        written = await self._calendar_repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -1951,7 +1960,12 @@ class SpaceContentInboundHandlers:
                 occurrence_at=occurrence_at,
             ),
             space_id=space_id,
-        ):
+        )
+        if written is RsvpWrite.STALE:
+            # A newer answer of theirs is held (it arrived first): this one
+            # is history — not stored, not buffered.
+            return
+        if not written:
             if result[0] != space_id:
                 log_cross_space_refusal(
                     event, space_id=space_id, what="RSVP for event", row_id=event_id
@@ -1971,12 +1985,13 @@ class SpaceContentInboundHandlers:
             )
             return
         if result[1].rrule:
-            # Stored: whatever waited under this key is older.
+            # Stored: whatever waited under this key and is older goes.
             await self._calendar_repo.drop_pending_rsvp(
                 event_id=event_id,
                 user_id=user_id,
                 occurrence_at=occurrence_at,
                 space_id=space_id,
+                updated_at=updated_at,
             )
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
@@ -1997,10 +2012,14 @@ class SpaceContentInboundHandlers:
         if not event_id or not user_id or not occurrence_at:
             log.debug("SPACE_RSVP_DELETED missing required field")
             return
+        held = await self._held_answer(event_id, user_id, occurrence_at)
         if not await self._rsvp_allowed(
-            event, space_id, event_id, user_id, occurrence_at, "removed"
+            event, space_id, event_id, user_id, occurrence_at, "removed", held
         ):
             return
+        updated_at = await self._answer_stamp_from(
+            event, space_id, user_id, updated_at, held
+        )
         result = await self._calendar_repo.get_event(event_id)
         if result is None:
             try:
@@ -2015,11 +2034,14 @@ class SpaceContentInboundHandlers:
             except AttributeError:
                 log.debug("calendar_repo lacks buffer_pending_rsvp")
             return
+        # Only an answer the withdrawal is not older than goes
+        # (``answer_supersedes``): a delayed withdrawal leaves a newer one.
         removed = await self._calendar_repo.remove_rsvp(
             event_id,
             user_id,
             occurrence_at=occurrence_at,
             space_id=space_id,
+            updated_at=updated_at,
         )
         if not removed and result[0] != space_id:
             log_cross_space_refusal(
@@ -2027,7 +2049,7 @@ class SpaceContentInboundHandlers:
             )
             return
         # An answer for this key may be waiting in the buffer for the rule
-        # edit that adds its date: the withdrawal is newer, so it never
+        # edit that adds its date: one older than the withdrawal never
         # lands. (Nothing is buffered for a withdrawal itself here — one
         # that found no answer has nothing to undo later.)
         await self._calendar_repo.drop_pending_rsvp(
@@ -2035,6 +2057,7 @@ class SpaceContentInboundHandlers:
             user_id=user_id,
             occurrence_at=occurrence_at,
             space_id=space_id,
+            updated_at=updated_at,
         )
 
     # ─── Polls ──────────────────────────────────────────────────────────
@@ -4292,6 +4315,49 @@ class SpaceContentInboundHandlers:
         )
         return False
 
+    async def _held_answer(
+        self, event_id: str, user_id: str, occurrence_at: str
+    ) -> CalendarRSVP | None:
+        """The answer held here for ``user_id`` on one occurrence."""
+        return next(
+            (
+                r
+                for r in await self._calendar_repo.list_rsvps(
+                    event_id, occurrence_at=occurrence_at
+                )
+                if r.user_id == user_id
+            ),
+            None,
+        )
+
+    async def _answer_stamp_from(
+        self,
+        event: FederationEvent,
+        space_id: str,
+        user_id: str,
+        sent: str,
+        held: CalendarRSVP | None,
+    ) -> str:
+        """The stamp a peer's write on ``user_id``'s answer is applied with
+        (``answer_supersedes``). From the person's own household: as sent
+        (within the ±300 s clock-skew allowance). Any other write — an
+        organiser settling a request, a household promoting a waitlist
+        (:meth:`_rsvp_allowed`) — is authorised by the transition, not by
+        its stamp: it is applied one microsecond after the answer held here
+        (``answer_stamp_settling``, what its sender stamped too), never
+        above what was sent. Every household stores the same stamp, so a
+        third party can't pin a member's answer (Fable L1), a delayed settle
+        stays older than a newer answer (F2), and a later promotion stamped
+        by another clock never splits households (N1)."""
+        if await self._authorship.acts_for(event, space_id, user_id):
+            return sent
+        now = datetime.now(UTC)
+        stamp = datetime.fromisoformat(answer_stamp(sent, now=now))
+        settling = datetime.fromisoformat(
+            answer_stamp_settling(held.updated_at if held else None, now=now)
+        )
+        return min(stamp, settling).isoformat()
+
     async def _rsvp_allowed(
         self,
         event: FederationEvent,
@@ -4300,8 +4366,11 @@ class SpaceContentInboundHandlers:
         user_id: str,
         occurrence_at: str,
         new_status: str,
+        held: CalendarRSVP | None,
     ) -> bool:
-        """May the sender set ``user_id``'s RSVP to ``new_status``?
+        """May the sender set ``user_id``'s RSVP to ``new_status``? ``held``
+        is the answer held here for them, read once by the caller (the same
+        read the settle's stamp is taken from).
 
         The user's own household always may. Two transitions of somebody
         ELSE's RSVP are legitimate too, because the calendar service makes
@@ -4324,16 +4393,7 @@ class SpaceContentInboundHandlers:
         got = await self._calendar_repo.get_event(event_id)
         if got is not None and got[0] == space_id:
             cal = got[1]
-            current = next(
-                (
-                    r.status
-                    for r in await self._calendar_repo.list_rsvps(
-                        event_id, occurrence_at=occurrence_at
-                    )
-                    if r.user_id == user_id
-                ),
-                None,
-            )
+            current = held.status if held is not None else None
             if (
                 current == RSVPStatus.REQUESTED
                 and new_status

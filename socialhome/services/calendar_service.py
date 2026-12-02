@@ -25,6 +25,7 @@ from ..domain.calendar import (
     INVITE_STATUS_FOR_ANSWER,
     MAX_REMINDER_MINUTES,
     MAX_REMINDERS_PER_OCCURRENCE,
+    OCCURRENCE_ID_SEPARATOR,
     Calendar,
     CalendarEvent,
     CalendarEventCopy,
@@ -33,6 +34,9 @@ from ..domain.calendar import (
     EventReminder,
     RsvpPastError,
     RSVPStatus,
+    RsvpWrite,
+    answer_stamp_after,
+    answer_stamp_settling,
     calendar_event_to_wire_dict,
     calendar_record,
     clean_attendees,
@@ -901,6 +905,22 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             raise NotFoundError(f"calendar event {event_id!r} not found")
         return result
 
+    async def get_event_or_series(self, event_id: str) -> CalendarEvent:
+        """The stored event ``event_id`` names: the row itself, or — for the
+        id a range read gives a later occurrence of a series,
+        ``<series id>@<its start>`` — that series (rule and all). Anything
+        else, an ``@`` id of a one-off event included, is
+        :class:`NotFoundError`."""
+        held = await self._repo.get_event(event_id)
+        if held is not None:
+            return held
+        series_id, sep, at = event_id.rpartition(OCCURRENCE_ID_SEPARATOR)
+        if sep and series_id:
+            series = await self._repo.get_event(series_id)
+            if series is not None and series.rrule and _is_instant(at):
+                return series
+        raise NotFoundError(f"calendar event {event_id!r} not found")
+
     async def list_events_in_range(
         self,
         calendar_id: str,
@@ -1135,7 +1155,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             )
         await self._require_invitee(existing, user_id)
         _refuse_if_ended(existing)
-        now_iso = datetime.now(UTC).isoformat()
+        now_iso = await self._invite_answer_stamp(event_id, user_id)
         if await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
@@ -1164,6 +1184,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             )
         await self._require_invitee(existing, user_id)
         _refuse_if_ended(existing)
+        stamp = await self._invite_answer_stamp(event_id, user_id)
         if await self._repo.remove_rsvp(
             event_id,
             user_id,
@@ -1174,8 +1195,23 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             event=existing,
             user_id=user_id,
             status=None,
-            updated_at=datetime.now(UTC).isoformat(),
+            updated_at=stamp,
         )
+
+    async def _invite_answer_stamp(self, event_id: str, user_id: str) -> str:
+        """The stamp for the invitee's own answer or withdrawal: now, but
+        strictly after the answer it replaces
+        (:func:`~socialhome.domain.calendar.answer_stamp_after`), so a clock
+        stepped back never leaves the organiser's side with the older one."""
+        held = next(
+            (
+                r.updated_at
+                for r in await self._repo.list_rsvps(event_id)
+                if r.user_id == user_id
+            ),
+            None,
+        )
+        return answer_stamp_after(held)
 
     # ── Invite answers in the app's words (going / maybe / declined) ────
 
@@ -1474,6 +1510,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 evt_type,
                 event.remote_instance_id,
             )
+
+
+def _is_instant(value: str) -> bool:
+    """Does ``value`` spell a tz-aware ISO-8601 instant (an occurrence's
+    start, as an occurrence id carries it)?"""
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
 
 
 def _refuse_if_ended(invite: CalendarEvent) -> None:
@@ -2412,7 +2457,7 @@ class SpaceCalendarService(
         if occ_dt + duration < datetime.now(UTC):
             raise RsvpPastError()
         occ_iso = occ_dt.isoformat()
-        now_iso = datetime.now(UTC).isoformat()
+        now_iso = await self._answer_stamp(event_id, user_id, occ_iso)
         # Phase C: capacity-aware "going" routing. Only "going" is
         # affected — "maybe" never counts toward capacity, "declined"
         # frees a slot (which then auto-promotes the waitlist below).
@@ -2429,7 +2474,7 @@ class SpaceCalendarService(
                     user_id=user_id,
                     occ_iso=occ_iso,
                 )
-        await self._repo.upsert_rsvp(
+        written = await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -2439,6 +2484,13 @@ class SpaceCalendarService(
             ),
             space_id=space_id,
         )
+        if written is RsvpWrite.STALE:
+            # A newer answer landed between the stamp and the write: nothing
+            # changed, nothing to tell.
+            return
+        if not written:
+            # The event went (or its rule changed) since it was read above.
+            raise NotFoundError(f"event {event_id!r} not found")
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
@@ -2469,27 +2521,40 @@ class SpaceCalendarService(
         event_id: str,
         user_id: str,
         occurrence_at: datetime | str | None = None,
+        settle_stamp: str | None = None,
     ) -> None:
-        """Clear ``user_id``'s RSVP for an occurrence of ``event_id``."""
+        """Clear ``user_id``'s RSVP for an occurrence of ``event_id``.
+        ``settle_stamp``: another person's request is denied, stamped just
+        after the request the caller checked (``answer_stamp_settling``) —
+        the delete then takes only that request, never a newer answer that
+        landed since (404); without it the owner withdraws their own."""
         result = await self._repo.get_event(event_id)
         if result is None:
             return
         space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        await self._repo.remove_rsvp(
-            event_id,
-            user_id,
-            occurrence_at=occ_iso,
-            space_id=space_id,
-        )
+        stamp = settle_stamp or await self._answer_stamp(event_id, user_id, occ_iso)
+        if (
+            not await self._repo.remove_rsvp(
+                event_id,
+                user_id,
+                occurrence_at=occ_iso,
+                space_id=space_id,
+                updated_at=settle_stamp,
+            )
+            and settle_stamp is not None
+        ):
+            raise NotFoundError(
+                f"no pending request for user {user_id!r} on this occurrence",
+            )
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
             user_id=user_id,
             occurrence_at=occ_iso,
             status=None,  # signals delete
-            updated_at=datetime.now(UTC).isoformat(),
+            updated_at=stamp,
         )
         await self._publish_rsvp_changed(
             space_id=space_id,
@@ -2657,8 +2722,10 @@ class SpaceCalendarService(
         space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        existing = await self._existing_rsvp(event_id, user_id, occ_iso)
-        if existing != RSVPStatus.REQUESTED:
+        # One read for the check and the stamp: an answer of theirs landing
+        # after it is newer than the stamp, so the write refuses (Fable R1).
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        if held is None or held.status != RSVPStatus.REQUESTED:
             raise NotFoundError(
                 f"no pending request for user {user_id!r} on this occurrence",
             )
@@ -2668,8 +2735,8 @@ class SpaceCalendarService(
             or await self._going_count(event_id, occ_iso) < event.capacity
             else RSVPStatus.WAITLIST
         )
-        now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        now_iso = answer_stamp_settling(held.updated_at)
+        if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -2678,7 +2745,11 @@ class SpaceCalendarService(
                 occurrence_at=occ_iso,
             ),
             space_id=space_id,
-        )
+        ):
+            # Their newer answer landed meanwhile: no request left to settle.
+            raise NotFoundError(
+                f"no pending request for user {user_id!r} on this occurrence",
+            )
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
@@ -2710,8 +2781,8 @@ class SpaceCalendarService(
         _space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        existing = await self._existing_rsvp(event_id, user_id, occ_iso)
-        if existing != RSVPStatus.REQUESTED:
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        if held is None or held.status != RSVPStatus.REQUESTED:
             raise NotFoundError(
                 f"no pending request for user {user_id!r} on this occurrence",
             )
@@ -2721,6 +2792,7 @@ class SpaceCalendarService(
             event_id=event_id,
             user_id=user_id,
             occurrence_at=occ_dt,
+            settle_stamp=answer_stamp_settling(held.updated_at),
         )
 
     async def _existing_rsvp(
@@ -2736,6 +2808,30 @@ class SpaceCalendarService(
             if r.user_id == user_id:
                 return r.status
         return None
+
+    async def _held_answer(
+        self, event_id: str, user_id: str, occ_iso: str
+    ) -> CalendarRSVP | None:
+        """The answer held here for ``user_id`` on one occurrence."""
+        return next(
+            (
+                r
+                for r in await self._repo.list_rsvps(event_id, occurrence_at=occ_iso)
+                if r.user_id == user_id
+            ),
+            None,
+        )
+
+    async def _answer_stamp(self, event_id: str, user_id: str, occ_iso: str) -> str:
+        """The stamp for the person's own answer on one occurrence: now, but
+        strictly after the answer it replaces
+        (:func:`~socialhome.domain.calendar.answer_stamp_after`), however far
+        within the skew limit the clock that stamped that one runs ahead of
+        ours. (A settle of another person's request is stamped
+        :func:`~socialhome.domain.calendar.answer_stamp_settling` from the
+        very answer it checked.)"""
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        return answer_stamp_after(held.updated_at if held is not None else None)
 
     async def _going_count(self, event_id: str, occ_iso: str) -> int:
         return sum(
@@ -2780,8 +2876,8 @@ class SpaceCalendarService(
             return
         candidates.sort(key=lambda r: r.updated_at)
         promoted = candidates[0]
-        now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        now_iso = answer_stamp_settling(promoted.updated_at)
+        if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=promoted.event_id,
                 user_id=promoted.user_id,
@@ -2790,7 +2886,9 @@ class SpaceCalendarService(
                 occurrence_at=occ_iso,
             ),
             space_id=space_id,
-        )
+        ):
+            return  # their newer answer landed meanwhile
+
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=promoted.event_id,

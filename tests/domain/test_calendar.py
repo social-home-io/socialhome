@@ -18,6 +18,10 @@ from socialhome.domain.calendar import (
     DaySpan,
     RSVPStatus,
     all_day_covers,
+    answer_stamp,
+    answer_stamp_after,
+    answer_stamp_settling,
+    answer_supersedes,
     calendar_event_to_wire_dict,
     calendar_record,
     clean_attendees,
@@ -490,3 +494,95 @@ def test_two_spellings_of_one_start_each_keep_their_own_key():
     )
     assert series_answer_key(plus2, utc.start.isoformat()) == plus2.start.isoformat()
     assert series_answer_key(utc, utc.start.isoformat()) == utc.start.isoformat()
+
+
+# ─── The one last-writer-wins rule for answers ────────────────────────────
+
+_NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("incoming", "held", "applies"),
+    [
+        # Compared as instants: naive is UTC, offsets are honoured.
+        ("2026-12-02T11:00:00+00:00", "2026-12-02T10:00:00+00:00", True),
+        ("2026-12-02T10:00:00+00:00", "2026-12-02T11:00:00+00:00", False),
+        ("2026-12-02T12:30:00+02:00", "2026-12-02 11:00:00", False),
+        ("2026-12-02 11:00:01", "2026-12-02T12:00:00+01:00", True),
+        # Equal stamps apply (arrival order).
+        ("2026-12-02T10:00:00+00:00", "2026-12-02T10:00:00Z", True),
+        # A held answer without a usable stamp always yields...
+        ("2026-12-02T10:00:00+00:00", "", True),
+        ("2026-12-02T10:00:00+00:00", "not a time", True),
+        ("2026-12-02T10:00:00+00:00", "2026-12-02T12:05:01+00:00", True),
+        # ...and an incoming one without one yields to a stamped held one,
+        # a stamp past the ±300 s clock-skew limit included.
+        ("", "2026-12-02T10:00:00+00:00", False),
+        (None, "2026-12-02T10:00:00+00:00", False),
+        ("2026-12-02T12:05:01+00:00", "2026-12-02T10:00:00+00:00", False),
+        ("2026-12-02T12:04:59+00:00", "2026-12-02T10:00:00+00:00", True),
+        # Neither stamped: the incoming one applies.
+        ("", None, True),
+    ],
+)
+def test_answer_supersedes(incoming, held, applies):
+    assert answer_supersedes(incoming, held, now=_NOW) is applies
+
+
+@pytest.mark.parametrize(
+    ("held", "stamp"),
+    [
+        (None, "2026-12-02T12:00:00+00:00"),
+        ("2026-12-02T11:00:00+00:00", "2026-12-02T12:00:00+00:00"),
+        # A held stamp at or ahead of this clock (another household's, within
+        # the skew limit): the new answer is stamped strictly after it, so
+        # every household takes it over the old one whatever the arrival
+        # order (an equal stamp would apply in arrival order).
+        ("2026-12-02T12:03:00+00:00", "2026-12-02T12:03:00.000001+00:00"),
+        ("2026-12-02T13:03:00+01:00", "2026-12-02T12:03:00.000001+00:00"),
+        ("2026-12-02T12:00:00+00:00", "2026-12-02T12:00:00.000001+00:00"),
+        # Past the limit it is no stamp: now.
+        ("2026-12-02T12:05:01+00:00", "2026-12-02T12:00:00+00:00"),
+    ],
+)
+def test_answer_stamp_after(held, stamp):
+    out = answer_stamp_after(held, now=_NOW)
+    assert out == stamp
+    assert answer_supersedes(out, held, now=_NOW)
+    # ...and the old answer, re-delivered late, never takes it back.
+    if held is not None and stamp != "2026-12-02T12:00:00+00:00":
+        assert not answer_supersedes(held, out, now=_NOW)
+
+
+@pytest.mark.parametrize(
+    ("raw", "stamp"),
+    [
+        ("2026-12-02T13:00:00+01:00", "2026-12-02T12:00:00+00:00"),
+        ("2026-12-02 11:00:00", "2026-12-02T11:00:00+00:00"),
+        # No instant, or past the skew limit: the arrival.
+        ("", "2026-12-02T12:00:00+00:00"),
+        (None, "2026-12-02T12:00:00+00:00"),
+        ("soon", "2026-12-02T12:00:00+00:00"),
+        ("2026-12-02T12:05:01+00:00", "2026-12-02T12:00:00+00:00"),
+        ("0001-01-01T00:00:00+01:00", "2026-12-02T12:00:00+00:00"),
+    ],
+)
+def test_answer_stamp(raw, stamp):
+    assert answer_stamp(raw, now=_NOW) == stamp
+
+
+@pytest.mark.parametrize(
+    ("held", "stamp"),
+    [
+        ("2026-12-02T11:00:00+00:00", "2026-12-02T11:00:00.000001+00:00"),
+        ("2026-12-02T13:03:00+01:00", "2026-12-02T12:03:00.000001+00:00"),
+        # No usable held stamp: now.
+        (None, "2026-12-02T12:00:00+00:00"),
+        ("2026-12-02T12:05:01+00:00", "2026-12-02T12:00:00+00:00"),
+    ],
+)
+def test_answer_stamp_settling(held, stamp):
+    """A write another household makes on a person's answer is stamped one
+    microsecond after the answer it settles — the same on every household,
+    whatever its clock."""
+    assert answer_stamp_settling(held, now=_NOW) == stamp

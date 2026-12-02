@@ -142,11 +142,20 @@ class CalendarFeedBridge:
         existing = await self._find_existing_post(event.id)
         if existing is not None:
             return
+        now = datetime.now(UTC)
         post = Post(
             id=uuid.uuid4().hex,
             author=event.created_by,
             type=PostType.EVENT,
-            created_at=datetime.now(UTC),
+            # Learned by sync (catching up), the card is dated no later than
+            # the event's start: a series running since long ago lands at its
+            # start, back in the feed, not on top of it — a catch-up brings no
+            # burst of old news. (The host's own card, with its own date,
+            # comes in the same stream when the host provides it, and is the
+            # card then — this one is never minted.) Live, and for an event
+            # still to come, it is now. The record carries no creation time
+            # of its own (``calendar_record``).
+            created_at=_card_date(event.start, now) if evt.synced else now,
             content=event.summary,
             linked_event_id=event.id,
         )
@@ -231,3 +240,12 @@ class CalendarFeedBridge:
         except AttributeError:
             return None
         return row
+
+
+def _card_date(start: datetime, now: datetime) -> datetime:
+    """A synced card's date: no later than its event's start, in UTC. A
+    start that UTC can't spell (before year 1) dates it now."""
+    try:
+        return min(now, start.astimezone(UTC))
+    except OverflowError, ValueError:
+        return now

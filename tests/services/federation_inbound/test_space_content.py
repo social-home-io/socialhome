@@ -11,7 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from socialhome.crypto import generate_identity_keypair
-from socialhome.domain.calendar import CalendarRSVP
+from socialhome.domain.calendar import (
+    CalendarEvent,
+    CalendarRSVP,
+    RsvpWrite,
+    answer_supersedes,
+)
 from socialhome.domain.events import (
     BazaarBidPlaced,
     BazaarBidWithdrawn,
@@ -440,6 +445,7 @@ class _FakeSpaceCalendarRepo:
         # Buffer keyed the same way; status="removed" means apply-as-delete on flush.
         self.buffer: dict = {}
         self.flush_calls: list[str] = []
+        self.dropped: list[str] = []
         #: ``(event_id, space_id)`` of the tombstones held here (0085).
         self.tombstones: set[tuple[str, str]] = set()
 
@@ -476,18 +482,36 @@ class _FakeSpaceCalendarRepo:
     async def upsert_rsvp(self, rsvp, *, space_id):
         owner = self._events.get(rsvp.event_id)
         if owner is None or owner[0] != space_id:
-            return False
-        self.rsvps[(rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)] = rsvp
-        return True
+            return RsvpWrite.REFUSED
+        key = (rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)
+        held = self.rsvps.get(key)
+        if held is not None and not answer_supersedes(
+            rsvp.updated_at, getattr(held, "updated_at", None)
+        ):
+            return RsvpWrite.STALE
+        self.rsvps[key] = rsvp
+        return RsvpWrite.STORED
 
-    async def remove_rsvp(self, event_id, user_id, *, occurrence_at, space_id):
+    async def remove_rsvp(
+        self, event_id, user_id, *, occurrence_at, space_id, updated_at=None
+    ):
         owner = self._events.get(event_id)
         if owner is None or owner[0] != space_id:
+            return False
+        held = self.rsvps.get((event_id, user_id, occurrence_at))
+        if (
+            updated_at is not None
+            and held is not None
+            and not answer_supersedes(updated_at, getattr(held, "updated_at", None))
+        ):
             return False
         self.rsvps.pop((event_id, user_id, occurrence_at), None)
         return True
 
-    async def drop_pending_rsvp(self, *, event_id, user_id, occurrence_at, space_id):
+    async def drop_pending_rsvp(
+        self, *, event_id, user_id, occurrence_at, space_id, updated_at
+    ):
+        self.dropped.append(updated_at)
         self.buffer.pop((event_id, user_id, occurrence_at), None)
 
     async def buffer_pending_rsvp(
@@ -2265,8 +2289,6 @@ async def test_calendar_inbound_delete_carries_the_still_coming_cohort(
 
 async def test_rsvp_updated_applies_when_event_present(repos, handlers):
     """RSVP arriving after the event lands → applied directly."""
-    from socialhome.domain.calendar import CalendarEvent
-
     seed = datetime(2026, 4, 18, 10, 0, tzinfo=UTC)
     repos["calendar"]._events["e-known"] = (
         "sp-1",
@@ -2295,6 +2317,123 @@ async def test_rsvp_updated_applies_when_event_present(repos, handlers):
     key = ("e-known", "u-2", seed.isoformat())
     assert key in repos["calendar"].rsvps
     assert repos["calendar"].rsvps[key].status == "going"
+
+
+async def test_a_delayed_older_rsvp_never_overwrites_a_newer_one(repos, handlers):
+    """Answers apply by their sender's stamp, not by arrival: an older
+    answer (or withdrawal) that arrives after a newer one changes nothing,
+    and is not buffered to come back later."""
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-lww"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-lww",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-1",
+        ),
+    )
+
+    def answer(et, status, stamp):
+        body = {
+            "event_id": "e-lww",
+            "user_id": "u-2",
+            "occurrence_at": seed.isoformat(),
+            "updated_at": stamp,
+        }
+        if status:
+            body["status"] = status
+        return _event(et, body, space_id="sp-1")
+
+    await handlers._on_rsvp_updated(
+        answer(FederationEventType.SPACE_RSVP_UPDATED, "going", "2026-11-10T12:00:00Z")
+    )
+    await handlers._on_rsvp_updated(
+        answer(
+            FederationEventType.SPACE_RSVP_UPDATED, "declined", "2026-11-10T11:00:00Z"
+        )
+    )
+    assert repos["calendar"].buffer == {}
+    await handlers._on_rsvp_deleted(
+        answer(FederationEventType.SPACE_RSVP_DELETED, None, "2026-11-10T11:30:00Z")
+    )
+    key = ("e-lww", "u-2", seed.isoformat())
+    assert repos["calendar"].rsvps[key].status == "going"
+    assert repos["calendar"].buffer == {}
+    # The withdrawal's stamp rides to the buffer drop (older rows only).
+    assert repos["calendar"].dropped == ["2026-11-10T11:30:00Z"]
+
+
+async def test_an_organisers_settling_write_cannot_pin_an_answer_ahead(repos, handlers):
+    """Fable L1: a write another household makes on a member's answer (here
+    the organiser approving a request) is authorised by the transition, not
+    by its stamp — a stamp ahead of our clock is capped at now (and kept
+    after the request it settles), so the member's own later answer still
+    wins. Only the member's own household gets the clock-skew allowance."""
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-cap"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-cap",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-org",
+            capacity=3,
+        ),
+    )
+    key = ("e-cap", "u-2", seed.isoformat())
+    repos["calendar"].rsvps[key] = CalendarRSVP(
+        event_id="e-cap",
+        user_id="u-2",
+        status="requested",
+        updated_at="2026-11-10T12:00:00+00:00",
+        occurrence_at=seed.isoformat(),
+    )
+    auth = repos["auth"]
+    own = auth.acts_for
+
+    async def organiser_only(event, space_id, user_id, *, any_role=False):
+        await own(event, space_id, user_id, any_role=any_role)
+        return user_id == "u-org"
+
+    auth.acts_for = organiser_only
+    now = datetime.now(UTC)
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-cap",
+                "user_id": "u-2",
+                "occurrence_at": seed.isoformat(),
+                "status": "going",
+                "updated_at": (now + timedelta(seconds=299)).isoformat(),
+            },
+            space_id="sp-1",
+        )
+    )
+    approved = repos["calendar"].rsvps[key]
+    assert approved.status == "going"
+    assert datetime.fromisoformat(approved.updated_at) <= datetime.now(UTC)
+    # The member's own change of mind a moment later wins.
+    auth.acts_for = own
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-cap",
+                "user_id": "u-2",
+                "occurrence_at": seed.isoformat(),
+                "status": "declined",
+                "updated_at": (datetime.now(UTC) + timedelta(seconds=1)).isoformat(),
+            },
+            space_id="sp-1",
+        )
+    )
+    assert repos["calendar"].rsvps[key].status == "declined"
 
 
 async def test_rsvp_updated_buffers_when_event_missing(repos, handlers):
@@ -5461,7 +5600,9 @@ async def test_rsvp_updated_cross_space_is_refused(other_space, handlers, caplog
 
 async def test_rsvp_deleted_cross_space_is_refused(other_space, handlers, caplog):
     occ = "2026-05-15T18:00:00+00:00"
-    other_space["calendar"].rsvps[("e-b", "u-9", occ)] = object()
+    other_space["calendar"].rsvps[("e-b", "u-9", occ)] = SimpleNamespace(
+        user_id="u-9", status="going", updated_at=""
+    )
     with caplog.at_level("WARNING"):
         await handlers._on_rsvp_deleted(
             _event(
@@ -8636,3 +8777,140 @@ async def test_a_bazaar_listing_named_by_a_non_string_is_dropped(bazaar_handlers
         )
     # Only the honest string id (the last one) lands.
     assert [x.post_id for x in bazaar.saved] == ["bzr-1"]
+
+
+async def _settle(repos, handlers, *, user_id, held_at, sent_at, status="going"):
+    """The organiser's household (u-org) settles ``user_id``'s request
+    held here stamped ``held_at``, its write stamped ``sent_at``."""
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-set"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-set",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-org",
+            capacity=3,
+        ),
+    )
+    key = ("e-set", user_id, seed.isoformat())
+    repos["calendar"].rsvps[key] = CalendarRSVP(
+        event_id="e-set",
+        user_id=user_id,
+        status="requested",
+        updated_at=held_at,
+        occurrence_at=seed.isoformat(),
+    )
+    auth = repos["auth"]
+    own = auth.acts_for
+
+    async def organiser_only(event, space_id, uid, *, any_role=False):
+        await own(event, space_id, uid, any_role=any_role)
+        return uid == "u-org"
+
+    auth.acts_for = organiser_only
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-set",
+                "user_id": user_id,
+                "occurrence_at": seed.isoformat(),
+                "status": status,
+                "updated_at": sent_at,
+            },
+            space_id="sp-1",
+        )
+    )
+    auth.acts_for = own
+    return repos["calendar"].rsvps[key]
+
+
+async def test_a_delayed_settling_write_never_beats_a_newer_answer(repos, handlers):
+    """Fable F2: a settle sent before the member's newer answer (here a
+    fresh request) is older than it, and stays older — its stamp is never
+    raised above what was sent."""
+    now = datetime.now(UTC)
+    got = await _settle(
+        repos,
+        handlers,
+        user_id="u-2",
+        held_at=(now - timedelta(seconds=5)).isoformat(),
+        sent_at=(now - timedelta(seconds=60)).isoformat(),
+    )
+    assert got.status == "requested"
+
+
+async def test_a_settle_of_a_request_stamped_ahead_still_applies(repos, handlers):
+    """The requester's clock runs ahead of ours: the organiser stamped the
+    approval just after the request, and it applies here though both are
+    ahead of our clock."""
+    ahead = datetime.now(UTC) + timedelta(seconds=200)
+    got = await _settle(
+        repos,
+        handlers,
+        user_id="u-2",
+        held_at=ahead.isoformat(),
+        sent_at=(ahead + timedelta(microseconds=1)).isoformat(),
+    )
+    assert got.status == "going"
+
+
+async def test_a_settle_is_stamped_just_after_what_it_settles_everywhere(
+    repos, handlers
+):
+    """Fable N1: every household — the member's own included — stores a
+    settle one microsecond after the answer it settles, whatever the
+    settler's clock said, so a later promotion stamped by another clock
+    never splits households."""
+    held = (datetime.now(UTC) - timedelta(seconds=30)).replace(microsecond=0)
+    for user_id in ("u-seller", "u-2"):  # one of our people, and not
+        got = await _settle(
+            repos,
+            handlers,
+            user_id=user_id,
+            held_at=held.isoformat(),
+            sent_at=(datetime.now(UTC) + timedelta(seconds=120)).isoformat(),
+        )
+        assert (got.status, got.updated_at) == (
+            "going",
+            (held + timedelta(microseconds=1)).isoformat(),
+        ), user_id
+
+
+async def test_a_settle_is_checked_and_stamped_against_one_read(repos, handlers):
+    """Fable R2: the receiver's gate (``_rsvp_allowed``) and the settle's
+    stamp read the member's answer separately. A member's newer decline
+    landing between them let a settle stamped ahead (an older peer stamps
+    ``now``) be re-stamped after the decline and overwrite it. Gate and
+    stamp now share one read: the settle stays older than the decline."""
+    now = datetime.now(UTC)
+    asked = (now - timedelta(seconds=60)).isoformat()
+    declined = (now - timedelta(seconds=1)).isoformat()
+    cal = repos["calendar"]
+    read = cal.list_rsvps
+    calls = 0
+
+    async def decline_lands_after_the_first_read(event_id, *, occurrence_at=None):
+        nonlocal calls
+        calls += 1
+        rows = await read(event_id, occurrence_at=occurrence_at)
+        if calls == 1:
+            key = next(k for k in cal.rsvps if k[1] == "u-2")
+            cal.rsvps[key] = CalendarRSVP(
+                event_id=key[0],
+                user_id="u-2",
+                status="declined",
+                updated_at=declined,
+                occurrence_at=key[2],
+            )
+        return rows
+
+    cal.list_rsvps = decline_lands_after_the_first_read
+    got = await _settle(
+        repos, handlers, user_id="u-2", held_at=asked, sent_at=now.isoformat()
+    )
+    cal.list_rsvps = read
+    assert got.status == "declined"

@@ -3111,6 +3111,11 @@ button.sh-mention:hover { text-decoration: underline; text-underline-offset: 2px
 .sh-post-menu button:hover {
   background: color-mix(in srgb, var(--sh-bg) 70%, transparent);
 }
+/* A menu item is a tap target on a phone: never under the compact
+ * tap height, however short its label ("Add to my calendar" was 33 px). */
+@media (pointer: coarse) {
+  .sh-post-menu button { min-height: var(--sh-tap-target-compact); }
+}
 .sh-post-menu-danger { color: var(--sh-danger) !important; }
 .sh-post-menu button:disabled { opacity: 0.55; cursor: not-allowed; }
 .sh-post-menu button:disabled:hover { background: transparent; }
