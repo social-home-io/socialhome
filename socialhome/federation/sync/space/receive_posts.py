@@ -34,6 +34,7 @@ from ....domain.space_item import reaction_emoji_ok, stamp_to_db, stored_stamp
 from ....domain.space_media_fields import item_media_urls
 from ....domain.space_media_ref import post_media_urls
 from ....domain.space_media_sync import SyncHint, SyncSource, parse_moment
+from ....media.cleanup import unlink_space_item_media
 from ....services.inbound_media_store import space_media_refs
 from ....services.link_preview_service import space_wire_link_preview
 from ....services.space_media_names import comment_media_ref
@@ -643,6 +644,9 @@ class PostsMixin(ReceiverBase):
                             author_user_id=held[1].author,
                         )
                     )
+                    await unlink_space_item_media(
+                        self._media_dir, self._media_refs, space_id, "posts", held[1]
+                    )
                 continue
             if not from_host:
                 continue
@@ -728,6 +732,9 @@ class PostsMixin(ReceiverBase):
                             origin_instance_id=provider,
                             author_user_id=held.author,
                         )
+                    )
+                    await unlink_space_item_media(
+                        self._media_dir, self._media_refs, space_id, "comments", held
                     )
                 continue
             if not from_host:

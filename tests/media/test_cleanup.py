@@ -1,11 +1,14 @@
 """Tests for the fail-soft media-file unlink helper."""
 
 import pathlib
+from datetime import UTC, datetime
 
+from socialhome.domain.post import Comment, CommentType
 from socialhome.media.cleanup import (
     BATCH_REFERENCE_THRESHOLD,
     media_basename,
     unlink_media,
+    unlink_space_item_media,
     unlink_unreferenced,
 )
 
@@ -197,3 +200,102 @@ async def test_unlink_unreferenced_still_frees_files_when_forgetting_fails(tmp_p
 
     assert await unlink_unreferenced(tmp_path, _Stuck(), ["api/media/sg-x.webp"]) == 1
     assert not p.exists()
+
+
+class _SpaceRefs(_Refs):
+    """:class:`_Refs` plus the GFS reader copies one space's rows name."""
+
+    def __init__(self, *live: str, copies: dict[str, set[str]] | None = None) -> None:
+        super().__init__(*live)
+        self.copies = copies or {}
+
+    async def gfs_copies_in_space(self, space_id: str, names) -> set[str]:
+        return {n for n in names if n in self.copies.get(space_id, set())}
+
+
+def _comment(media_url: str | None) -> Comment:
+    return Comment(
+        id="c1",
+        post_id="p1",
+        author="u1",
+        type=CommentType.IMAGE,
+        created_at=datetime(2026, 12, 2, tzinfo=UTC),
+        media_url=media_url,
+    )
+
+
+async def test_unlink_space_item_media_frees_the_files_the_item_showed(tmp_path):
+    """The one helper every space item delete path calls: the item's
+    registry fields name what goes, and a freed name's descriptor row goes
+    with it."""
+    p = await _touch(tmp_path, "c.webp")
+    refs = _SpaceRefs()
+    removed = await unlink_space_item_media(
+        tmp_path, refs, "sp1", "comments", _comment("api/media/c.webp")
+    )
+    assert removed == 1
+    assert not p.exists()
+    assert refs.forgotten == ["c.webp"]
+
+
+async def test_unlink_space_item_media_frees_only_this_spaces_gfs_copies(tmp_path):
+    """A GFS reader copy (``sg-``) is a reserved name: freed only when this
+    space's ``space_media_refs`` name it, never another space's."""
+    mine = await _touch(tmp_path, "sg-mine.webp")
+    theirs = await _touch(tmp_path, "sg-theirs.webp")
+    refs = _SpaceRefs(copies={"sp1": {"sg-mine.webp"}, "sp2": {"sg-theirs.webp"}})
+    await unlink_space_item_media(
+        tmp_path, refs, "sp1", "comments", _comment("api/media/sg-mine.webp")
+    )
+    await unlink_space_item_media(
+        tmp_path, refs, "sp1", "comments", _comment("api/media/sg-theirs.webp")
+    )
+    assert not mine.exists()
+    assert theirs.exists()
+    assert refs.forgotten == ["sg-mine.webp"]
+
+
+async def test_unlink_space_item_media_never_frees_another_paths_name(tmp_path):
+    """A received item may name a DM or moment file: never its to free."""
+    dm = await _touch(tmp_path, "dm-x.webp")
+    removed = await unlink_space_item_media(
+        tmp_path, _SpaceRefs(), "sp1", "comments", _comment("api/media/dm-x.webp")
+    )
+    assert removed == 0
+    assert dm.exists()
+
+
+async def test_unlink_space_item_media_keeps_files_another_row_uses(tmp_path):
+    p = await _touch(tmp_path, "c.webp")
+    refs = _SpaceRefs("c.webp")
+    await unlink_space_item_media(
+        tmp_path, refs, "sp1", "comments", _comment("api/media/c.webp")
+    )
+    assert p.exists()
+    assert refs.forgotten == []
+
+
+async def test_unlink_space_item_media_without_wiring_is_a_noop(tmp_path):
+    p = await _touch(tmp_path, "c.webp")
+    item = _comment("api/media/c.webp")
+    assert (
+        await unlink_space_item_media(None, _SpaceRefs(), "sp1", "comments", item) == 0
+    )
+    assert await unlink_space_item_media(tmp_path, None, "sp1", "comments", item) == 0
+    assert p.exists()
+
+
+async def test_unlink_space_item_media_keeps_copies_when_the_lookup_fails(tmp_path):
+    """Cannot tell whether a copy is this space's: it stays (the orphan
+    sweep's); the item's plain space files still go."""
+    copy = await _touch(tmp_path, "sg-x.webp")
+
+    class _Broken(_SpaceRefs):
+        async def gfs_copies_in_space(self, space_id, names) -> set[str]:
+            raise RuntimeError("db gone")
+
+    removed = await unlink_space_item_media(
+        tmp_path, _Broken(), "sp1", "comments", _comment("api/media/sg-x.webp")
+    )
+    assert removed == 0
+    assert copy.exists()

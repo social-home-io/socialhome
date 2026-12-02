@@ -66,6 +66,7 @@ from socialhome.repositories import (
 )
 from socialhome.repositories.calendar_repo import SqliteSpaceCalendarRepo
 from socialhome.repositories.dm_routing_repo import SqliteDmRoutingRepo
+from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
 from socialhome.repositories.space_cover_repo import SqliteSpaceCoverRepo
 from socialhome.repositories.space_icon_repo import SqliteSpaceIconRepo
 from socialhome.repositories.space_remote_member_repo import (
@@ -6147,3 +6148,73 @@ async def test_a_routed_write_held_for_its_parent_is_charged_to_its_origin(inbou
     # Each origin's own share is full; the relay was never charged.
     assert not _hold("origin-a.home", DEFAULT_MAX_PER_KEY_PER_SENDER)
     assert _hold("origin-c.home", 0)
+
+
+# ── A remote delete frees the files the item showed ──────────────────────
+
+
+async def _media_inbound(db, bus, tmp_path):
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    service = FederationInboundService(
+        bus=bus,
+        conversation_repo=SqliteConversationRepo(db),
+        space_post_repo=SqliteSpacePostRepo(db),
+        space_repo=SqliteSpaceRepo(db),
+        user_repo=SqliteUserRepo(db),
+        space_remote_member_repo=SqliteSpaceRemoteMemberRepo(db),
+        media_dir=media_dir,
+    )
+    service.attach_media_references(SqliteMediaReferenceRepo(db))
+    return service, media_dir
+
+
+async def test_a_remote_post_delete_frees_the_posts_picture_and_row(
+    db, bus, two_spaces, tmp_path
+):
+    """A remote delete frees the post's GFS reader copy and its
+    ``space_media_refs`` row right away, not at the next orphan sweep."""
+    inbound, media_dir = await _media_inbound(db, bus, tmp_path)
+    copy = "sg-" + "a7" * 20 + ".webp"
+    (media_dir / copy).write_bytes(b"x")
+    await db.enqueue(
+        "UPDATE space_posts SET type='image', media_url=? WHERE id='post-b'",
+        (f"api/media/{copy}",),
+    )
+    await db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+        " 'f.webp', 'sp-b', ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1',"
+        " 'post-b', 'o')",
+        (copy, "c" * 64),
+    )
+    await inbound._on_space_post_deleted(
+        _event(
+            FederationEventType.SPACE_POST_DELETED,
+            {"post_id": "post-b", "moderated_by": "u-a"},
+            space_id="sp-b",
+        )
+    )
+    assert (await _post_row(db, "post-b"))["deleted"] == 1
+    assert await db.fetchall("SELECT local_name FROM space_media_refs") == []
+    assert not (media_dir / copy).exists()
+
+
+async def test_a_remote_comment_delete_frees_the_comments_picture(
+    db, bus, two_spaces, tmp_path
+):
+    inbound, media_dir = await _media_inbound(db, bus, tmp_path)
+    (media_dir / "pic.webp").write_bytes(b"x")
+    await db.enqueue(
+        "UPDATE space_post_comments SET type='image', media_url=? WHERE id='cmt-b'",
+        ("api/media/pic.webp",),
+    )
+    await inbound._on_space_comment_deleted(
+        _event(
+            FederationEventType.SPACE_COMMENT_DELETED,
+            {"comment_id": "cmt-b", "post_id": "post-b"},
+            space_id="sp-b",
+        )
+    )
+    assert (await _comment_row(db, "cmt-b"))["deleted"] == 1
+    assert not (media_dir / "pic.webp").exists()

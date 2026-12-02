@@ -16,7 +16,10 @@ shared (feed-post media mirrored into a gallery system album), and a row
 received from another household may name a file that belongs to another
 row. Per-row delete paths therefore call :func:`unlink_unreferenced`,
 which removes a file only once no remaining row references it.
-:func:`unlink_media` is the raw primitive underneath.
+:func:`unlink_media` is the raw primitive underneath. A space item (post,
+comment, calendar event) — live, remote, channel or §25.6 tombstone
+delete alike — goes through :func:`unlink_space_item_media`, which picks
+the files the item may free and hands them to :func:`unlink_unreferenced`.
 """
 
 from __future__ import annotations
@@ -28,7 +31,8 @@ from typing import TYPE_CHECKING
 
 import aiofiles.os
 
-from ..domain.media_constraints import TRANSIENT_DM_MEDIA_RE
+from ..domain.media_constraints import TRANSIENT_DM_MEDIA_RE, space_media_ref
+from ..domain.space_media_fields import item_media_urls
 
 if TYPE_CHECKING:
     from ..repositories.media_reference_repo import AbstractMediaReferenceRepo
@@ -135,3 +139,38 @@ async def unlink_unreferenced(
         if await unlink_media(media_dir, name):
             removed += 1
     return removed
+
+
+async def unlink_space_item_media(
+    media_dir: pathlib.Path | None,
+    refs: AbstractMediaReferenceRepo | None,
+    space_id: str,
+    resource: str,
+    item: object,
+) -> int:
+    """Free the files a deleted space *item* of §25.6 *resource* showed.
+
+    The one rule for every path that deletes a space item — the member's
+    own delete, a remote or relayed one, a §25.6 tombstone: *item* is the
+    row as held before the delete, and the call comes after it (and after
+    the delete's events, so a mirrored gallery copy is gone first). Of the
+    files the item's registry fields name, it may free its space files —
+    never a name another receiving path owns (a DM or moment file, junk a
+    legacy synced row kept) — and the GFS reader copies (``sg-``) this
+    space's ``space_media_refs`` name. :func:`unlink_unreferenced` then
+    frees those nothing else names, their descriptor rows first.
+    Returns the number of files removed; never raises.
+    """
+    if media_dir is None or refs is None:
+        return 0
+    urls = item_media_urls(resource, item)
+    names = [n for n in map(media_basename, urls) if n]
+    try:
+        copies = await refs.gfs_copies_in_space(space_id, names)
+    except Exception:
+        # Cannot tell whose a copy is — keep the copies; the orphan sweep
+        # reclaims them (and their rows) later.
+        log.warning("media cleanup: space copy lookup failed", exc_info=True)
+        copies = set()
+    media = [u for u in urls if space_media_ref(u) or media_basename(u) in copies]
+    return await unlink_unreferenced(media_dir, refs, media)

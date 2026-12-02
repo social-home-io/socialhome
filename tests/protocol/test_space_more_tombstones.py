@@ -623,6 +623,24 @@ async def test_a_streamed_gallery_delete_unlinks_the_files(houses):
     assert not any((media / name).exists() for name in names)
 
 
+async def test_a_streamed_event_delete_frees_its_cover(houses):
+    """The §25.6 tombstone frees the cover the deleted event showed, as the
+    live delete does — not at the next orphan sweep."""
+    h, c, _d = houses
+    events = KINDS[1]
+    row_id = await _scenario(h, c, events)
+    await c[db_key].enqueue(
+        "UPDATE space_calendar_events SET cover_url='api/media/ev-cover.webp'"
+        " WHERE id=?",
+        (row_id,),
+    )
+    media = c[space_sync_receiver_key]._media_dir
+    media.mkdir(parents=True, exist_ok=True)
+    (media / "ev-cover.webp").write_bytes(b"x")
+    await _sync(h, c, provider=HOST)
+    assert not (media / "ev-cover.webp").exists()
+
+
 async def test_a_calendar_tombstone_takes_the_rsvps(houses):
     h, c, _d = houses
     events = KINDS[1]

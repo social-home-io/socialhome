@@ -66,7 +66,7 @@ from socialhome.domain.media_constraints import (
     SPACE_COVER_MAX_BYTES,
     SPACE_ICON_MAX_BYTES,
 )
-from socialhome.domain.post import FileMeta, PostType
+from socialhome.domain.post import Comment, CommentType, FileMeta, PostType
 from socialhome.domain.relay_media_frame import SPACE_CONFIG_ITEM_MAX_BYTES as _CFG_MAX
 from socialhome.domain.space import (
     AlreadyMemberError,
@@ -13998,3 +13998,47 @@ async def test_m7_a_file_posts_file_gets_a_copy_of_its_own(stack):
     assert p.file_meta is not None
     assert p.file_meta.url == "api/media/own-shared.pdf"
     assert set(guard.fields) >= {"file_meta"}
+
+
+async def test_a_comment_delete_frees_its_picture_and_descriptor_row(stack, tmp_dir):
+    """A comment delete frees what the comment showed — its GFS reader
+    copy and that copy's ``space_media_refs`` row — right away, like a
+    post delete, not at the next orphan sweep."""
+    media_dir = tmp_dir / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    svc = SpaceService(
+        stack.space_repo,
+        stack.space_post_repo,
+        SqliteUserRepo(stack.db),
+        EventBus(),
+        own_instance_id=stack.iid,
+        media_dir=media_dir,
+        media_refs=SqliteMediaReferenceRepo(stack.db),
+    )
+    a = await stack.provision_user("anna")
+    space = await svc.create_space(owner_username="anna", name="S")
+    p = await svc.create_post(
+        space.id, author_user_id=a.user_id, type=PostType.TEXT, content="x"
+    )
+    copy = "sg-" + "e5" * 20 + ".webp"
+    (media_dir / copy).write_bytes(b"x")
+    assert await stack.space_post_repo.add_comment(
+        Comment(
+            id="c-pic",
+            post_id=p.id,
+            author=a.user_id,
+            type=CommentType.IMAGE,
+            created_at=datetime.now(UTC),
+            media_url=f"api/media/{copy}",
+        ),
+        space_id=space.id,
+    )
+    await stack.db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+        " 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1', ?, 'o')",
+        (copy, space.id, "a" * 64, "c-pic"),
+    )
+    await svc.delete_comment("c-pic", actor_user_id=a.user_id)
+    assert await stack.db.fetchall("SELECT local_name FROM space_media_refs") == []
+    assert not (media_dir / copy).exists()

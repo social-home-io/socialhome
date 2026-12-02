@@ -44,6 +44,7 @@ from socialhome.federation.pending_parent_buffer import (
 )
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
+from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
 from socialhome.repositories.space_post_repo import SqliteSpacePostRepo
 from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.services.space_item_author import build_signed_item_inner
@@ -1060,3 +1061,70 @@ async def test_a_follower_cannot_delete_someone_elses_comment(env):
         env, "comment_delete", _cdel(env, cid), member=True, authorship=_FollowerSeat()
     )
     assert not (await env["posts"].get_comment(cid)).deleted
+
+
+# ── A delete frees the files the item showed ────────────────────────────
+
+
+async def _with_media(env, tmp_dir, *, post_media: bool) -> tuple[str, object]:
+    """Point the applier at a media dir and give the post (or a comment on
+    it) a picture: returns the comment id (``""`` for the post) and the
+    picture's path."""
+    media_dir = tmp_dir / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    env["applier"] = SpaceItemInbound(
+        bus=EventBus(),
+        space_post_repo=env["posts"],
+        media_dir=media_dir,
+        media_refs=SqliteMediaReferenceRepo(env["db"]),
+    )
+    pic = media_dir / "pic.webp"
+    pic.write_bytes(b"x")
+    if post_media:
+        await env["db"].enqueue(
+            "UPDATE space_posts SET type='image', media_url=? WHERE id=?",
+            ("api/media/pic.webp", env["post_id"]),
+        )
+        return "", pic
+    cid = _cid()
+    await env["posts"].add_comment(
+        Comment(
+            id=cid,
+            post_id=env["post_id"],
+            author=AUTHOR,
+            type=CommentType.IMAGE,
+            created_at=T0,
+            media_url="api/media/pic.webp",
+        ),
+        space_id=SPACE,
+    )
+    return cid, pic
+
+
+async def test_a_member_post_delete_frees_the_posts_picture(env, tmp_dir):
+    _, pic = await _with_media(env, tmp_dir, post_media=True)
+    assert await _apply(env, "post_delete", _pdel(env["post_id"]))
+    assert not pic.exists()
+
+
+async def test_a_member_comment_delete_frees_the_comments_picture(env, tmp_dir):
+    cid, pic = await _with_media(env, tmp_dir, post_media=False)
+    assert await _apply(env, "comment_delete", _cdel(env, cid))
+    assert not pic.exists()
+
+
+async def test_an_authority_post_removal_frees_the_posts_picture(env, tmp_dir):
+    _, pic = await _with_media(env, tmp_dir, post_media=True)
+    removal = _removal("post", env["post_id"], env["post_id"], author="")
+    assert await env["applier"].apply_authority_removal(
+        space=await _space(env), removal=removal
+    )
+    assert not pic.exists()
+
+
+async def test_an_authority_comment_removal_frees_the_comments_picture(env, tmp_dir):
+    cid, pic = await _with_media(env, tmp_dir, post_media=False)
+    assert await env["applier"].apply_authority_removal(
+        space=await _space(env), removal=_removal("comment", cid, env["post_id"])
+    )
+    assert not pic.exists()

@@ -3885,7 +3885,12 @@ def create_app(config: Config | None = None) -> web.Application:
     # calendar's member-filter strip stays hidden until the new member
     # manually clicks "+ New event" the first time.
     calendar_service.wire()
-    space_cal_service = SpaceCalendarService(space_cal_repo, bus)
+    space_cal_service = SpaceCalendarService(
+        space_cal_repo,
+        bus,
+        media_dir=pathlib.Path(config.media_path),
+        media_refs=repos.media_reference,
+    )
     # Phase E: subscribe to SpaceMemberLeft so leaving a space drops
     # your RSVPs on its events.
     space_cal_service.wire()
@@ -5330,6 +5335,8 @@ def create_app(config: Config | None = None) -> web.Application:
             mention_resolver=SpaceMentionResolver(
                 space_repo, user_repo, repos.space_remote_member
             ),
+            media_dir=pathlib.Path(config.media_path),
+            media_refs=repos.media_reference,
         )
         # The GFS fans a relay out to every subscriber (it can't identify the
         # publisher to exclude it any more) — our own id is what the self-echo

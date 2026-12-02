@@ -1111,7 +1111,11 @@ post only removes that post's own files: a file goes only once no other
 row — in any space, the household feed, DMs, the gallery, a listing — still
 references it (`media/cleanup.py:unlink_unreferenced`,
 `repositories/media_reference_repo.py`). The same rule covers every other
-delete path and the space purge.
+delete path and the space purge: a post, comment or calendar event deleted
+here, by a remote or relayed (`SPACE_ITEM`) delete, or by a §25.6
+tombstone frees its files — and their `space_media_refs` rows — at once
+(`unlink_space_item_media`: only its space files and this space's GFS
+copies), not at the next orphan sweep.
 
 ### The §25.6 catch-up stream
 

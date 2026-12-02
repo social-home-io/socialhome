@@ -6996,6 +6996,9 @@ class _NoRefs:
     async def forget_space_media_refs(self, names):
         return None
 
+    async def gfs_copies_in_space(self, space_id, names):
+        return set()
+
 
 def _created(**over):
     return _event(
@@ -8917,3 +8920,28 @@ async def test_a_settle_is_checked_and_stamped_against_one_read(repos, handlers)
     )
     cal.list_rsvps = read
     assert got.status == "declined"
+
+
+async def test_a_remote_event_delete_frees_its_cover(gallery_env, repos):
+    """A remote space event delete frees the cover the event showed right
+    away, not at the next orphan sweep."""
+    handlers, _gallery, media, _seen = gallery_env
+    (media / "cover.webp").write_bytes(b"x")
+    repos["calendar"]._events["e-1"] = (
+        "sp-1",
+        SimpleNamespace(
+            created_by="u-author",
+            summary="Picnic",
+            rrule=None,
+            cover_url="api/media/cover.webp",
+        ),
+    )
+    await handlers._on_calendar_deleted(
+        _event(
+            FederationEventType.SPACE_CALENDAR_EVENT_DELETED,
+            {"id": "e-1"},
+            space_id="sp-1",
+        )
+    )
+    assert repos["calendar"].deleted == ["e-1"]
+    assert not (media / "cover.webp").exists()
