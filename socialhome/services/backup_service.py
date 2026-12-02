@@ -12,7 +12,9 @@ The export is a tar.gz containing:
 
 Restore (:meth:`BackupService.restore`) is a destructive operation: it
 refuses to run unless the target DB is empty (no users), to avoid an
-admin nuking a populated household by mistake.
+admin nuking a populated household by mistake. The rows go in as one
+transaction together with the ``backup.restored_at`` marker, so a restore
+that stops part-way leaves the household empty and can be retried.
 """
 
 from __future__ import annotations
@@ -475,8 +477,6 @@ class BackupService:
                 f"current={self._schema_version}"
             )
 
-        # Async phase: replay each table's rows through the DB writer
-        # queue so they get the normal aiosqlite WAL coalescing.
         # Parents first, whatever order the archive lists its members in.
         # Every table is read and checked before the first row goes in: a
         # malformed archive is refused whole, never half-restored.
@@ -490,23 +490,34 @@ class BackupService:
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
                 raise BackupError(f"tables/{table}.json is not a list of rows")
             tables.append((table, rows))
-        try:
+        # Sync, I/O-bound phase: the media files go onto disk first — a file
+        # without its row is harmless, and a retry rewrites it.
+        if media_files:
+            await asyncio.to_thread(self._write_restore_media, media_files)
+        restored_at = datetime.now(UTC).isoformat()
+
+        def _run(conn: sqlite3.Connection) -> None:
             for table, rows in tables:
-                await self._import_table(table, rows)
-            # Sync, I/O-bound phase: write the media files onto disk.
-            if media_files:
-                await asyncio.to_thread(self._write_restore_media, media_files)
-        finally:
+                self._import_table(conn, table, rows, restored_at)
             # v_44 — the restored ``spaces`` rows may name an authority key
             # (and epoch) the space's members have since moved past. Record
             # the restore so the next boot rotates every hosted space with an
-            # authority history (``RecoveryReconnectService``) — also when
-            # the restore stopped part-way: whatever went in is restored.
-            await self._db.enqueue(
+            # authority history (``RecoveryReconnectService``), and so a
+            # Recovery Kit household counts as backed-up from here on
+            # (``restored_from_kit_alone``).
+            conn.execute(
                 "INSERT INTO instance_config(key,value) VALUES(?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (BACKUP_RESTORED_AT_KEY, datetime.now(UTC).isoformat()),
+                (BACKUP_RESTORED_AT_KEY, restored_at),
             )
+
+        # Every row and the marker in ONE transaction (as the Recovery Kit's
+        # trust rows): a restore that stops part-way — an error, a crash —
+        # leaves the household as empty and unmarked as before, so it can
+        # be retried and nothing reads half the rows as a restored backup.
+        # A refused row is still skipped on its own (a failed statement
+        # leaves the transaction open).
+        await self._db.transact(_run)
 
     def _read_restore_tar(
         self,
@@ -588,10 +599,14 @@ class BackupService:
                 "wipe the data dir first to restore",
             )
 
-    async def _import_table(self, table: str, rows: list[dict]) -> None:
+    @staticmethod
+    def _import_table(
+        conn: sqlite3.Connection, table: str, rows: list[dict], now_iso: str
+    ) -> None:
+        """Insert *rows* into *table* on the restore's transaction."""
         if not rows:
             return
-        info = await self._db.fetchall(f"PRAGMA table_info({table})")
+        info = conn.execute(f"PRAGMA table_info({table})").fetchall()
         types = {r["name"]: (r["type"] or "").upper() for r in info}
         # Column names come from the archive: only the table's own columns
         # go into the statement (a crafted key is never SQL).
@@ -605,20 +620,20 @@ class BackupService:
         blob_cols = frozenset(c for c in cols if types[c] == "BLOB")
         # A ``SET NULL`` reference to a table no restore brings back (a
         # space post's bot) is cleared, so the row itself isn't lost.
-        cleared = await self._dangling_set_null_columns(table)
+        cleared = BackupService._dangling_set_null_columns(conn, table)
         placeholders = ", ".join("?" for _ in cols)
         col_list = ", ".join(cols)
         sql = f"INSERT OR IGNORE INTO {table}({col_list}) VALUES({placeholders})"
-        now_iso = datetime.now(UTC).isoformat()
         pending = rows
         passes = 0
+        failed: list[tuple[dict, Exception]] = []
         while pending and passes < _MAX_PASSES:
             passes += 1
-            failed: list[tuple[dict, Exception]] = []
+            failed = []
             for row in pending:
                 try:
                     clean = _restored_row(table, row, blob_cols, cleared, now_iso)
-                    await self._db.enqueue(sql, tuple(clean.get(c) for c in cols))
+                    conn.execute(sql, tuple(clean.get(c) for c in cols))
                 except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
                     failed.append((row, exc))
             # A reply before the comment it answers (a self-reference) goes
@@ -629,11 +644,14 @@ class BackupService:
         for _row, error in failed:
             log.warning("backup: row import failed for %s: %s", table, error)
 
-    async def _dangling_set_null_columns(self, table: str) -> tuple[str, ...]:
+    @staticmethod
+    def _dangling_set_null_columns(
+        conn: sqlite3.Connection, table: str
+    ) -> tuple[str, ...]:
         """Columns of *table* that reference, ``ON DELETE SET NULL``, a table
         neither the backup nor the Recovery Kit restores."""
         restored = set(EXPORTABLE_TABLES) | set(TRUST_TABLES)
-        fks = await self._db.fetchall(f"PRAGMA foreign_key_list({table})")
+        fks = conn.execute(f"PRAGMA foreign_key_list({table})").fetchall()
         return tuple(
             fk["from"]
             for fk in fks

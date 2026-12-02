@@ -16,6 +16,7 @@ from socialhome.crypto import (
 from socialhome.db.database import AsyncDatabase
 from socialhome.db.migrations import run_migrations
 from socialhome.security import SENSITIVE_FIELDS
+from socialhome.services import backup_service
 from socialhome.services.backup_service import (
     EXPORTABLE_TABLES,
     NEVER_EXPORT,
@@ -785,9 +786,50 @@ async def test_restore_marks_past_reminders_sent_and_rounds_coordinates(empty):
     assert (z["latitude"], z["longitude"]) == (47.1235, 8.9877)
 
 
-async def test_a_restore_that_stops_part_way_still_records_itself(empty, monkeypatch):
-    """The v_44 rotation marker is written whatever stops the restore after
-    the first row went in — the database is no longer empty either way."""
+def _fail_on(monkeypatch, table: str) -> None:
+    """Make the import of *table* stop with an error no row check expects."""
+    real = backup_service._restored_row
+
+    def boom(name, *args):
+        if name == table:
+            raise RuntimeError("disk gone")
+        return real(name, *args)
+
+    monkeypatch.setattr(backup_service, "_restored_row", boom)
+
+
+async def _restored_marker(db):
+    return await db.fetchone(
+        "SELECT value FROM instance_config WHERE key='backup.restored_at'"
+    )
+
+
+_POST = {"id": "p1", "author": "a", "type": "text", "content": "x"}
+
+
+async def test_a_restore_that_stops_part_way_leaves_nothing_and_can_be_retried(
+    empty, monkeypatch
+):
+    """The rows and the v_44 marker go in as one transaction: a restore that
+    stops after its first rows leaves the household empty and unmarked (so a
+    Recovery Kit household isn't judged on half its rows), and the same
+    archive restores on a retry."""
+    db, svc = empty
+    archive = _archive({"users": [_ALICE], "feed_posts": [_POST]})
+    _fail_on(monkeypatch, "feed_posts")
+    with pytest.raises(RuntimeError):
+        await svc.restore_from_bytes(archive)
+    assert await db.fetchone("SELECT 1 FROM users") is None
+    assert await _restored_marker(db) is None
+    monkeypatch.undo()
+    await svc.restore_from_bytes(archive)
+    assert await db.fetchone("SELECT 1 FROM feed_posts WHERE id='p1'") is not None
+    assert await _restored_marker(db) is not None
+
+
+async def test_a_restore_whose_media_fails_imports_no_row(empty, monkeypatch):
+    """Media goes first: a file without its row is harmless and a retry
+    rewrites it; rows without their media would be a half restore."""
     db, svc = empty
 
     def boom(_self, _files):
@@ -798,10 +840,8 @@ async def test_a_restore_that_stops_part_way_still_records_itself(empty, monkeyp
         await svc.restore_from_bytes(
             _archive({"users": [_ALICE]}, media={"a.webp": b"RIFF"})
         )
-    marker = await db.fetchone(
-        "SELECT value FROM instance_config WHERE key='backup.restored_at'"
-    )
-    assert marker is not None
+    assert await db.fetchone("SELECT 1 FROM users") is None
+    assert await _restored_marker(db) is None
 
 
 async def test_rows_with_other_keys_than_the_first_still_restore(empty):
