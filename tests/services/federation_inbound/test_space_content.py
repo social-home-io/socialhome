@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from socialhome.domain.calendar import CalendarRSVP
+from socialhome.domain.calendar import CalendarRSVP, RsvpWrite, answer_supersedes
 from socialhome.domain.events import (
     BazaarBidPlaced,
     BazaarBidWithdrawn,
@@ -420,6 +420,7 @@ class _FakeSpaceCalendarRepo:
         # Buffer keyed the same way; status="removed" means apply-as-delete on flush.
         self.buffer: dict = {}
         self.flush_calls: list[str] = []
+        self.dropped: list[str] = []
         #: ``(event_id, space_id)`` of the tombstones held here (0085).
         self.tombstones: set[tuple[str, str]] = set()
 
@@ -456,18 +457,36 @@ class _FakeSpaceCalendarRepo:
     async def upsert_rsvp(self, rsvp, *, space_id):
         owner = self._events.get(rsvp.event_id)
         if owner is None or owner[0] != space_id:
-            return False
-        self.rsvps[(rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)] = rsvp
-        return True
+            return RsvpWrite.REFUSED
+        key = (rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)
+        held = self.rsvps.get(key)
+        if held is not None and not answer_supersedes(
+            rsvp.updated_at, getattr(held, "updated_at", None)
+        ):
+            return RsvpWrite.STALE
+        self.rsvps[key] = rsvp
+        return RsvpWrite.STORED
 
-    async def remove_rsvp(self, event_id, user_id, *, occurrence_at, space_id):
+    async def remove_rsvp(
+        self, event_id, user_id, *, occurrence_at, space_id, updated_at=None
+    ):
         owner = self._events.get(event_id)
         if owner is None or owner[0] != space_id:
+            return False
+        held = self.rsvps.get((event_id, user_id, occurrence_at))
+        if (
+            updated_at is not None
+            and held is not None
+            and not answer_supersedes(updated_at, getattr(held, "updated_at", None))
+        ):
             return False
         self.rsvps.pop((event_id, user_id, occurrence_at), None)
         return True
 
-    async def drop_pending_rsvp(self, *, event_id, user_id, occurrence_at, space_id):
+    async def drop_pending_rsvp(
+        self, *, event_id, user_id, occurrence_at, space_id, updated_at
+    ):
+        self.dropped.append(updated_at)
         self.buffer.pop((event_id, user_id, occurrence_at), None)
 
     async def buffer_pending_rsvp(
@@ -2275,6 +2294,55 @@ async def test_rsvp_updated_applies_when_event_present(repos, handlers):
     key = ("e-known", "u-2", seed.isoformat())
     assert key in repos["calendar"].rsvps
     assert repos["calendar"].rsvps[key].status == "going"
+
+
+async def test_a_delayed_older_rsvp_never_overwrites_a_newer_one(repos, handlers):
+    """Answers apply by their sender's stamp, not by arrival: an older
+    answer (or withdrawal) that arrives after a newer one changes nothing,
+    and is not buffered to come back later."""
+    from socialhome.domain.calendar import CalendarEvent
+
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-lww"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-lww",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-1",
+        ),
+    )
+
+    def answer(et, status, stamp):
+        body = {
+            "event_id": "e-lww",
+            "user_id": "u-2",
+            "occurrence_at": seed.isoformat(),
+            "updated_at": stamp,
+        }
+        if status:
+            body["status"] = status
+        return _event(et, body, space_id="sp-1")
+
+    await handlers._on_rsvp_updated(
+        answer(FederationEventType.SPACE_RSVP_UPDATED, "going", "2026-11-10T12:00:00Z")
+    )
+    await handlers._on_rsvp_updated(
+        answer(
+            FederationEventType.SPACE_RSVP_UPDATED, "declined", "2026-11-10T11:00:00Z"
+        )
+    )
+    assert repos["calendar"].buffer == {}
+    await handlers._on_rsvp_deleted(
+        answer(FederationEventType.SPACE_RSVP_DELETED, None, "2026-11-10T11:30:00Z")
+    )
+    key = ("e-lww", "u-2", seed.isoformat())
+    assert repos["calendar"].rsvps[key].status == "going"
+    assert repos["calendar"].buffer == {}
+    # The withdrawal's stamp rides to the buffer drop (older rows only).
+    assert repos["calendar"].dropped == ["2026-11-10T11:30:00Z"]
 
 
 async def test_rsvp_updated_buffers_when_event_missing(repos, handlers):

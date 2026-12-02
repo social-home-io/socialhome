@@ -51,6 +51,7 @@ from ...domain.calendar import (
     CalendarEvent,
     CalendarRSVP,
     RSVPStatus,
+    RsvpWrite,
     clean_attendees,
     clean_location,
     coerce_capacity,
@@ -1937,7 +1938,7 @@ class SpaceContentInboundHandlers:
             except AttributeError:
                 log.debug("calendar_repo lacks buffer_pending_rsvp")
             return
-        if not await self._calendar_repo.upsert_rsvp(
+        written = await self._calendar_repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -1946,7 +1947,12 @@ class SpaceContentInboundHandlers:
                 occurrence_at=occurrence_at,
             ),
             space_id=space_id,
-        ):
+        )
+        if written is RsvpWrite.STALE:
+            # A newer answer of theirs is held (it arrived first): this one
+            # is history — not stored, not buffered.
+            return
+        if not written:
             if result[0] != space_id:
                 log_cross_space_refusal(
                     event, space_id=space_id, what="RSVP for event", row_id=event_id
@@ -1966,12 +1972,13 @@ class SpaceContentInboundHandlers:
             )
             return
         if result[1].rrule:
-            # Stored: whatever waited under this key is older.
+            # Stored: whatever waited under this key and is older goes.
             await self._calendar_repo.drop_pending_rsvp(
                 event_id=event_id,
                 user_id=user_id,
                 occurrence_at=occurrence_at,
                 space_id=space_id,
+                updated_at=updated_at,
             )
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
@@ -2010,11 +2017,14 @@ class SpaceContentInboundHandlers:
             except AttributeError:
                 log.debug("calendar_repo lacks buffer_pending_rsvp")
             return
+        # Only an answer the withdrawal is not older than goes
+        # (``answer_supersedes``): a delayed withdrawal leaves a newer one.
         removed = await self._calendar_repo.remove_rsvp(
             event_id,
             user_id,
             occurrence_at=occurrence_at,
             space_id=space_id,
+            updated_at=updated_at,
         )
         if not removed and result[0] != space_id:
             log_cross_space_refusal(
@@ -2022,7 +2032,7 @@ class SpaceContentInboundHandlers:
             )
             return
         # An answer for this key may be waiting in the buffer for the rule
-        # edit that adds its date: the withdrawal is newer, so it never
+        # edit that adds its date: one older than the withdrawal never
         # lands. (Nothing is buffered for a withdrawal itself here — one
         # that found no answer has nothing to undo later.)
         await self._calendar_repo.drop_pending_rsvp(
@@ -2030,6 +2040,7 @@ class SpaceContentInboundHandlers:
             user_id=user_id,
             occurrence_at=occurrence_at,
             space_id=space_id,
+            updated_at=updated_at,
         )
 
     # ─── Polls ──────────────────────────────────────────────────────────

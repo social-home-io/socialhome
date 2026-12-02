@@ -12,6 +12,7 @@ Exposed as two repo classes to mirror the table split; helpers are shared.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -28,9 +29,12 @@ from ..domain.calendar import (
     CalendarRSVP,
     EventReminder,
     RSVPStatus,
+    RsvpWrite,
+    answer_stamp,
+    answer_supersedes,
     series_answer_key,
 )
-from ..domain.space_item import stored_stamp, stored_stamp_iso
+from ..domain.space_item import stored_stamp
 from ..domain.tombstone import SpaceRowTombstone
 from ..utils.rrule import expand_rrule
 from .base import (
@@ -206,6 +210,20 @@ def _buffer_key(occurrence_at: str) -> str:
         return occurrence_at
 
 
+def _space_answer_key(
+    conn: sqlite3.Connection, event_id: str, occurrence_at: str, *, space_id: str
+) -> str | None:
+    """The ``occurrence_at`` an answer to space event ``event_id`` is stored
+    under (``_OCCURRENCE_KEY``), read on the writer's connection inside a
+    transaction; ``None`` when ``space_id`` holds no live event of that id."""
+    row = conn.execute(
+        f"SELECT {_OCCURRENCE_KEY} FROM space_calendar_events e"
+        " WHERE e.id=? AND e.space_id=? AND e.deleted_at IS NULL",
+        (occurrence_at, event_id, space_id),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
 def _chunks(items: Sequence[str], size: int = _MAX_SQL_PARAMS) -> Iterator[list[str]]:
     """Yield ``items`` in slices of at most ``size`` elements.
 
@@ -255,6 +273,7 @@ class AbstractCalendarRepo(Protocol):
         user_id: str,
         *,
         occurrence_at: str | None = None,
+        updated_at: str | None = None,
     ) -> bool: ...
     async def list_rsvps(
         self,
@@ -502,41 +521,59 @@ class SqliteCalendarRepo:
         has since moved from, or a date a peer named. No row for an event
         this household doesn't hold.
 
-        Written first, the other rows dropped second: an interruption
-        between the two leaves a stray (read past by ``_ANSWERS_EVENT`` and
-        cleared on the next answer), never no answer at all.
+        Last writer wins by the answer's own stamp
+        (:func:`~socialhome.domain.calendar.answer_supersedes`), against
+        every row the person holds for the event: a delayed older answer
+        changes nothing. Stored as one UTC instant; a stamp naming none is
+        the answer's arrival (:func:`~socialhome.domain.calendar.answer_stamp`).
+        Read, compared and written in one transaction, so no other write to
+        the key lands in between.
 
         ``True`` when a row changed — a re-delivered answer (same status,
-        same stamp) rewrites nothing and is ``False``."""
+        same stamp) and an older one rewrite nothing and are ``False``."""
         if not rsvp.occurrence_at:
             raise ValueError("CalendarRSVP.occurrence_at must be set")
-        written = await self._db.enqueue_rowcount(
-            """
-            INSERT INTO calendar_event_rsvps(
-                event_id, user_id, occurrence_at, status, updated_at
+        stamp = answer_stamp(rsvp.updated_at)
+
+        def _tx(conn: sqlite3.Connection) -> bool:
+            event = conn.execute(
+                "SELECT start_dt FROM calendar_events WHERE id=?", (rsvp.event_id,)
+            ).fetchone()
+            if event is None:
+                return False
+            held = conn.execute(
+                "SELECT occurrence_at, status, updated_at FROM calendar_event_rsvps"
+                " WHERE event_id=? AND user_id=?",
+                (rsvp.event_id, rsvp.user_id),
+            ).fetchall()
+            if not all(answer_supersedes(stamp, h[2]) for h in held):
+                return False
+            key = event[0]
+            same = any(
+                h[0] == key and h[1] == rsvp.status and h[2] == stamp for h in held
             )
-            SELECT e.id, ?, e.start_dt, ?, ?
-              FROM calendar_events e
-             WHERE e.id=?
-            ON CONFLICT(event_id, user_id, occurrence_at) DO UPDATE SET
-                status=excluded.status,
-                updated_at=excluded.updated_at
-             WHERE calendar_event_rsvps.status IS NOT excluded.status
-                OR calendar_event_rsvps.updated_at IS NOT excluded.updated_at
-            """,
-            (rsvp.user_id, rsvp.status, rsvp.updated_at, rsvp.event_id),
-        )
-        dropped = await self._db.enqueue_rowcount(
-            """
-            DELETE FROM calendar_event_rsvps
-             WHERE event_id=? AND user_id=?
-               AND occurrence_at <> (
-                   SELECT start_dt FROM calendar_events WHERE id=?
-               )
-            """,
-            (rsvp.event_id, rsvp.user_id, rsvp.event_id),
-        )
-        return written + dropped > 0
+            written = 0
+            if not same:
+                conn.execute(
+                    """
+                    INSERT INTO calendar_event_rsvps(
+                        event_id, user_id, occurrence_at, status, updated_at
+                    ) VALUES(?,?,?,?,?)
+                    ON CONFLICT(event_id, user_id, occurrence_at) DO UPDATE SET
+                        status=excluded.status,
+                        updated_at=excluded.updated_at
+                    """,
+                    (rsvp.event_id, rsvp.user_id, key, rsvp.status, stamp),
+                )
+                written = 1
+            dropped = conn.execute(
+                "DELETE FROM calendar_event_rsvps"
+                " WHERE event_id=? AND user_id=? AND occurrence_at <> ?",
+                (rsvp.event_id, rsvp.user_id, key),
+            ).rowcount
+            return written + dropped > 0
+
+        return bool(await self._db.transact(_tx))
 
     async def remove_rsvp(
         self,
@@ -544,16 +581,34 @@ class SqliteCalendarRepo:
         user_id: str,
         *,
         occurrence_at: str | None = None,
+        updated_at: str | None = None,
     ) -> bool:
         """Withdraw a person's answer to an invite — their one answer,
         whatever occurrence the withdrawal names (a late one naming the
-        start before a move included). ``True`` when one was removed."""
+        start before a move included). ``updated_at`` is a peer's
+        withdrawal stamp: it removes only an answer it supersedes
+        (:func:`~socialhome.domain.calendar.answer_supersedes` — a delayed
+        withdrawal never removes a newer answer); ``None`` removes
+        unconditionally (this household's own withdrawal, a guardian
+        block). ``True`` when one was removed."""
         del occurrence_at  # one answer per person: the named date can't matter
-        n = await self._db.enqueue_rowcount(
-            "DELETE FROM calendar_event_rsvps WHERE event_id=? AND user_id=?",
-            (event_id, user_id),
-        )
-        return n > 0
+        stamp = None if updated_at is None else answer_stamp(updated_at)
+
+        def _tx(conn: sqlite3.Connection) -> int:
+            if stamp is not None:
+                held = conn.execute(
+                    "SELECT updated_at FROM calendar_event_rsvps"
+                    " WHERE event_id=? AND user_id=?",
+                    (event_id, user_id),
+                ).fetchall()
+                if not all(answer_supersedes(stamp, h[0]) for h in held):
+                    return 0
+            return conn.execute(
+                "DELETE FROM calendar_event_rsvps WHERE event_id=? AND user_id=?",
+                (event_id, user_id),
+            ).rowcount
+
+        return await self._db.transact(_tx) > 0
 
     async def list_rsvps(
         self,
@@ -855,7 +910,7 @@ class AbstractSpaceCalendarRepo(Protocol):
         ``calendar_deleted`` resource, keyset on the row id."""
         ...
 
-    async def upsert_rsvp(self, rsvp: CalendarRSVP, *, space_id: str) -> bool: ...
+    async def upsert_rsvp(self, rsvp: CalendarRSVP, *, space_id: str) -> RsvpWrite: ...
     async def remove_rsvp(
         self,
         event_id: str,
@@ -863,6 +918,7 @@ class AbstractSpaceCalendarRepo(Protocol):
         *,
         occurrence_at: str,
         space_id: str,
+        updated_at: str | None = None,
     ) -> bool: ...
     async def list_rsvps(
         self,
@@ -883,7 +939,13 @@ class AbstractSpaceCalendarRepo(Protocol):
         space_id: str,
     ) -> None: ...
     async def drop_pending_rsvp(
-        self, *, event_id: str, user_id: str, occurrence_at: str, space_id: str
+        self,
+        *,
+        event_id: str,
+        user_id: str,
+        occurrence_at: str,
+        space_id: str,
+        updated_at: str,
     ) -> None: ...
     async def flush_pending_rsvps(
         self,
@@ -1196,14 +1258,24 @@ class SqliteSpaceCalendarRepo:
 
     # ── RSVPs ──────────────────────────────────────────────────────────
 
-    async def upsert_rsvp(self, rsvp: CalendarRSVP, *, space_id: str) -> bool:
+    async def upsert_rsvp(self, rsvp: CalendarRSVP, *, space_id: str) -> RsvpWrite:
         """Upsert an RSVP, scoped through its parent event (§24.11).
 
         ``space_calendar_rsvps`` carries no ``space_id`` of its own, so
-        the parent event is resolved *inside* the same statement: the
+        the parent event is resolved *inside* the same transaction: the
         row is written only if ``rsvp.event_id`` names an event in
-        ``space_id``. ``False`` means it did not and nothing was
-        written — never pre-read the parent in the caller.
+        ``space_id`` (else :attr:`RsvpWrite.REFUSED` — never pre-read the
+        parent in the caller). A series takes only one of its dates.
+
+        Last writer wins by the answer's own stamp
+        (:func:`~socialhome.domain.calendar.answer_supersedes`): an answer
+        older than the one held for that person and date is
+        :attr:`RsvpWrite.STALE` and changes nothing — on every path, live,
+        flushed from the buffer or synced. The stored stamp is one UTC
+        instant; a stamp naming none is the answer's arrival
+        (:func:`~socialhome.domain.calendar.answer_stamp`). Read, compared
+        and written in one transaction, so no other write to the key lands
+        in between (a flush racing a live answer).
         """
         if rsvp.status not in RSVPStatus.ALL:
             raise ValueError(f"invalid RSVP status {rsvp.status!r}")
@@ -1216,29 +1288,42 @@ class SqliteSpaceCalendarRepo:
             and held[1].rrule
             and not _names_a_series_date(held[1], rsvp.occurrence_at)
         ):
-            return False
-        n = await self._db.enqueue_rowcount(
-            f"""
-            INSERT INTO space_calendar_rsvps(
-                event_id, user_id, occurrence_at, status, updated_at
+            return RsvpWrite.REFUSED
+        stamp = answer_stamp(rsvp.updated_at)
+
+        def _tx(conn: sqlite3.Connection) -> RsvpWrite:
+            key = _space_answer_key(
+                conn, rsvp.event_id, rsvp.occurrence_at, space_id=space_id
             )
-            SELECT e.id, ?, {_OCCURRENCE_KEY}, ?, COALESCE(?, datetime('now'))
-              FROM space_calendar_events e
-             WHERE e.id=? AND e.space_id=? AND e.deleted_at IS NULL
-            ON CONFLICT(event_id, user_id, occurrence_at) DO UPDATE SET
-                status=excluded.status,
-                updated_at=excluded.updated_at
-            """,
-            (
-                rsvp.user_id,
-                rsvp.occurrence_at,
-                rsvp.status,
-                rsvp.updated_at,
-                rsvp.event_id,
-                space_id,
-            ),
-        )
-        return n > 0
+            if key is None:
+                return RsvpWrite.REFUSED
+            stored = conn.execute(
+                "SELECT updated_at FROM space_calendar_rsvps"
+                " WHERE event_id=? AND user_id=? AND occurrence_at=?",
+                (rsvp.event_id, rsvp.user_id, key),
+            ).fetchone()
+            if stored is not None and not answer_supersedes(stamp, stored[0]):
+                return RsvpWrite.STALE
+            conn.execute(
+                """
+                INSERT INTO space_calendar_rsvps(
+                    event_id, user_id, occurrence_at, status, updated_at
+                ) VALUES(?,?,?,?,?)
+                ON CONFLICT(event_id, user_id, occurrence_at) DO UPDATE SET
+                    status=excluded.status,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    rsvp.event_id,
+                    rsvp.user_id,
+                    key,
+                    rsvp.status,
+                    stamp,
+                ),
+            )
+            return RsvpWrite.STORED
+
+        return RsvpWrite(await self._db.transact(_tx))
 
     async def remove_rsvp(
         self,
@@ -1247,22 +1332,37 @@ class SqliteSpaceCalendarRepo:
         *,
         occurrence_at: str,
         space_id: str,
+        updated_at: str | None = None,
     ) -> bool:
         """Delete an RSVP, scoped through its parent event (§24.11).
 
-        The occurrence is resolved like :meth:`upsert_rsvp`'s."""
-        n = await self._db.enqueue_rowcount(
-            f"""
-            DELETE FROM space_calendar_rsvps
-             WHERE event_id=? AND user_id=?
-               AND occurrence_at = (
-                   SELECT {_OCCURRENCE_KEY} FROM space_calendar_events e
-                    WHERE e.id=? AND e.space_id=?
-               )
-            """,
-            (event_id, user_id, occurrence_at, event_id, space_id),
-        )
-        return n > 0
+        The occurrence is resolved like :meth:`upsert_rsvp`'s.
+        ``updated_at`` is a peer's (or a buffered) withdrawal stamp: it
+        removes only an answer it supersedes
+        (:func:`~socialhome.domain.calendar.answer_supersedes`); ``None``
+        removes unconditionally (this household's own withdrawal, the sync's
+        snapshot rule). ``True`` when a row went."""
+        stamp = None if updated_at is None else answer_stamp(updated_at)
+
+        def _tx(conn: sqlite3.Connection) -> int:
+            key = _space_answer_key(conn, event_id, occurrence_at, space_id=space_id)
+            if key is None:
+                return 0
+            if stamp is not None:
+                stored = conn.execute(
+                    "SELECT updated_at FROM space_calendar_rsvps"
+                    " WHERE event_id=? AND user_id=? AND occurrence_at=?",
+                    (event_id, user_id, key),
+                ).fetchone()
+                if stored is not None and not answer_supersedes(stamp, stored[0]):
+                    return 0
+            return conn.execute(
+                "DELETE FROM space_calendar_rsvps"
+                " WHERE event_id=? AND user_id=? AND occurrence_at=?",
+                (event_id, user_id, key),
+            ).rowcount
+
+        return await self._db.transact(_tx) > 0
 
     async def list_rsvps(
         self,
@@ -1333,7 +1433,9 @@ class SqliteSpaceCalendarRepo:
         its date arrives. Bounded: no ``occurrence_at`` over 64
         characters, at most ``_MAX_BUFFERED_PER_PERSON`` keys per person,
         event and space, and ``updated_at`` stored as one UTC instant
-        (:func:`stored_stamp_iso`; ``''`` when it names none).
+        (:func:`~socialhome.domain.calendar.answer_stamp`; its arrival when
+        it names none). Within a key the newer stamp wins, not the later
+        arrival.
 
         ``space_id`` is the space the §24.11 pipeline gated the sender
         on and is part of the key (migration 0166), so the buffer cannot
@@ -1350,11 +1452,12 @@ class SqliteSpaceCalendarRepo:
         if len(occurrence_at) > _MAX_OCCURRENCE_CHARS:
             return
         occurrence_at = _buffer_key(occurrence_at)
-        # The stamp is kept as one UTC instant (``''`` when it names none,
-        # or names one outside the UTC range — ``0001-01-01T00:00:00+01:00``
-        # overflows ``astimezone``, as in :func:`_buffer_key`): bounded in
-        # size, and one order for the flush however it was spelt.
-        updated_at = stored_stamp_iso(updated_at) or ""
+        # The stamp is kept as one UTC instant (its arrival when it names
+        # none, or names one outside the UTC range —
+        # ``0001-01-01T00:00:00+01:00`` overflows ``astimezone``, as in
+        # :func:`_buffer_key`): bounded in size, and one order for the flush
+        # however it was spelt (``answer_stamp``).
+        updated_at = answer_stamp(updated_at)
         await self._db.enqueue(
             """
             INSERT INTO pending_federated_rsvps(
@@ -1370,6 +1473,10 @@ class SqliteSpaceCalendarRepo:
                 status=excluded.status,
                 updated_at=excluded.updated_at,
                 received_at=datetime('now')
+             -- Last writer wins by stamp, not arrival (``answer_supersedes``):
+             -- both sides are one UTC ISO instant here (``answer_stamp``), so
+             -- they compare as strings; equal stamps apply.
+             WHERE excluded.updated_at >= pending_federated_rsvps.updated_at
             """,
             (
                 event_id,
@@ -1390,17 +1497,33 @@ class SqliteSpaceCalendarRepo:
         )
 
     async def drop_pending_rsvp(
-        self, *, event_id: str, user_id: str, occurrence_at: str, space_id: str
+        self,
+        *,
+        event_id: str,
+        user_id: str,
+        occurrence_at: str,
+        space_id: str,
+        updated_at: str,
     ) -> None:
-        """Forget what waited under one key: a live answer or withdrawal
-        for it is newer than anything buffered there. The key is the
-        instant however it is spelt (:func:`_buffer_key`); the raw spelling
-        is matched too, for a row buffered before keys were instants."""
+        """Forget what waited under one key and is not newer than a live
+        answer or withdrawal stamped ``updated_at`` for it — the buffer's
+        side of :func:`~socialhome.domain.calendar.answer_supersedes` (the
+        buffer holds one UTC instant per row, ``answer_stamp``, so they
+        compare as strings). The key is the instant however it is spelt
+        (:func:`_buffer_key`); the raw spelling is matched too, for a row
+        buffered before keys were instants."""
         await self._db.enqueue(
             "DELETE FROM pending_federated_rsvps"
             " WHERE event_id=? AND user_id=? AND occurrence_at IN (?, ?)"
-            " AND space_id=?",
-            (event_id, user_id, _buffer_key(occurrence_at), occurrence_at, space_id),
+            " AND space_id=? AND updated_at <= ?",
+            (
+                event_id,
+                user_id,
+                _buffer_key(occurrence_at),
+                occurrence_at,
+                space_id,
+                answer_stamp(updated_at),
+            ),
         )
 
     async def flush_pending_rsvps(
@@ -1420,7 +1543,10 @@ class SqliteSpaceCalendarRepo:
         ``_REFUSED_KEPT_FOR`` after it arrived, then is dropped. A buffered
         row older than the answer already stored for that person and date
         (say a sync stored a newer one first) is dropped without being
-        applied (:meth:`_stored_is_newer`). A series' answer is stored under
+        applied — the writes' own stamp rule (:meth:`upsert_rsvp`,
+        :meth:`remove_rsvp`), checked in the same transaction as each write,
+        so a live answer landing mid-flush is never overwritten by an older
+        buffered one. A series' answer is stored under
         the series' own spelling of the buffered instant.
 
         Only rows buffered under ``space_id`` are drained (§24.11) — a
@@ -1465,16 +1591,16 @@ class SqliteSpaceCalendarRepo:
             occurrence_at = (
                 series_answer_key(series, buffered_key) if series is not None else None
             ) or buffered_key
-            if await self._stored_is_newer(
-                event_id, r["user_id"], occurrence_at, r["updated_at"]
-            ):
-                pass  # older than the answer stored: dropped, not applied
-            elif status == "removed":
+            # Both writes take the one stamp rule: a row older than the
+            # answer stored (say a sync stored a newer one first) is dropped,
+            # not applied.
+            if status == "removed":
                 await self.remove_rsvp(
                     event_id,
                     r["user_id"],
                     occurrence_at=occurrence_at,
                     space_id=space_id,
+                    updated_at=r["updated_at"],
                 )
             elif status in RSVPStatus.ALL:
                 rsvp = CalendarRSVP(
@@ -1484,41 +1610,19 @@ class SqliteSpaceCalendarRepo:
                     updated_at=r["updated_at"],
                     occurrence_at=occurrence_at,
                 )
-                if not await self.upsert_rsvp(rsvp, space_id=space_id):
-                    if str(r["received_at"]) >= keep_since:
-                        continue  # still refused: waits for the next flush
-                else:
+                written = await self.upsert_rsvp(rsvp, space_id=space_id)
+                if written is RsvpWrite.STORED:
                     applied.append(rsvp)
+                elif (
+                    written is RsvpWrite.REFUSED and str(r["received_at"]) >= keep_since
+                ):
+                    continue  # still refused: waits for the next flush
             await self._db.enqueue(
                 "DELETE FROM pending_federated_rsvps"
                 " WHERE event_id=? AND user_id=? AND occurrence_at=? AND space_id=?",
                 (event_id, r["user_id"], buffered_key, space_id),
             )
         return applied
-
-    async def _stored_is_newer(
-        self, event_id: str, user_id: str, occurrence_at: str, buffered_at: str
-    ) -> bool:
-        """Is the answer stored for this person and date newer than a
-        buffered one stamped ``buffered_at``? Compared as instants
-        (:func:`stored_stamp`: a naive stamp is UTC, one past the clock-skew
-        limit counts as none). A buffered stamp that is missing or
-        unparsable loses to any stamped stored answer; a stored answer
-        without a usable stamp loses to the buffered one; equal stamps let
-        the buffered one apply. Only the flush asks — a live answer is
-        applied as it comes."""
-        stored = [
-            h
-            for h in await self.list_rsvps(event_id, occurrence_at=occurrence_at)
-            if h.user_id == user_id
-        ]
-        if not stored:
-            return False
-        than = stored_stamp(stored[0].updated_at)
-        if than is None:
-            return False
-        stamp = stored_stamp(buffered_at)
-        return stamp is None or stamp < than
 
     async def gc_pending_rsvps(self, *, received_before: datetime) -> int:
         """Drop buffered RSVPs received before ``received_before`` and

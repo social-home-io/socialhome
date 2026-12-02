@@ -72,7 +72,9 @@ class _FakeCalendarRepo:
         self.rsvps[key] = rsvp
         return True
 
-    async def remove_rsvp(self, event_id, user_id, *, occurrence_at=None):
+    async def remove_rsvp(
+        self, event_id, user_id, *, occurrence_at=None, updated_at=None
+    ):
         keys = [k for k in self.rsvps if k[0] == event_id and k[1] == user_id]
         for k in keys:
             del self.rsvps[k]

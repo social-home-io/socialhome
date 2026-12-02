@@ -1417,6 +1417,60 @@ async def test_approve_promotes_requested_to_going(space_cal_env):
     assert bob.status == RSVPStatus.GOING
 
 
+async def test_an_approval_wins_over_a_request_stamped_by_a_clock_ahead(
+    space_cal_env,
+):
+    """A request from a household whose clock runs ahead of ours (within the
+    ±300 s skew the pipeline admits) is stamped after our "now". The
+    approval is stamped no earlier than the request it settles — so it is
+    stored here and every household holding the request takes it — and the
+    same stamp rides to the federation."""
+    env = space_cal_env
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("bob", "uid-bob", "Bob"),
+    )
+    now = _SEED
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Capped event",
+        start=now.isoformat(),
+        end=now.isoformat(),
+        created_by="uid-alice",
+        capacity=5,
+    )
+    ahead = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
+    assert await env.space_cal_repo.upsert_rsvp(
+        CalendarRSVP(
+            event_id=event.id,
+            user_id="uid-bob",
+            status=RSVPStatus.REQUESTED,
+            updated_at=ahead,
+            occurrence_at=now.isoformat(),
+        ),
+        space_id="sp-cal",
+    )
+    sent: list[dict] = []
+
+    class _FakeFed:
+        async def broadcast_to_space_members(self, space_id, event_type, payload):
+            sent.append(payload)
+
+    env.space_cal_svc.attach_federation(_FakeFed())
+    assert (
+        await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id="uid-bob")
+        == RSVPStatus.GOING
+    )
+    (bob,) = [
+        r
+        for r in await env.space_cal_svc.list_rsvps(event.id)
+        if r.user_id == "uid-bob"
+    ]
+    assert bob.status == RSVPStatus.GOING
+    assert datetime.fromisoformat(bob.updated_at) >= datetime.fromisoformat(ahead)
+    assert [m["updated_at"] for m in sent] == [bob.updated_at]
+
+
 async def test_approve_lands_on_waitlist_when_full(space_cal_env):
     env = space_cal_env
     for u in ("bob", "carol"):

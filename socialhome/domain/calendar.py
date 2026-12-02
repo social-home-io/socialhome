@@ -9,13 +9,15 @@ calendar — in which case ``mirrored_from`` points to the source event id.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from functools import lru_cache
 from typing import Any
 
 from ..utils.rrule import expand_rrule
 from ..utils.timezones import is_valid_tz, local_date, zone_of
 from .errors import CalendarAttendeesInvalidError, CodedError
+from .space_item import stored_stamp
 
 #: Joins a recurring event's id and an occurrence's start in the id of a
 #: virtual occurrence (``<event id>@<start iso>``) — what reading a range
@@ -495,6 +497,70 @@ def material_changes(before: CalendarEvent, after: CalendarEvent) -> tuple[str, 
     ):
         changes.append("capacity_down")
     return tuple(changes)
+
+
+class RsvpWrite(StrEnum):
+    """What a space RSVP write did. Truthy only for :attr:`STORED`, so
+    ``if await repo.upsert_rsvp(...)`` still reads "was it stored"."""
+
+    #: Stored (or rewritten).
+    STORED = "stored"
+    #: Not stored: the answer held for that person and date is newer
+    #: (:func:`answer_supersedes`). Nothing to retry — a later answer only.
+    STALE = "stale"
+    #: Not stored: the event refuses it — not held in that space, deleted,
+    #: or no date of the series (yet).
+    REFUSED = "refused"
+
+    def __bool__(self) -> bool:
+        return self is RsvpWrite.STORED
+
+
+def answer_supersedes(
+    incoming: object, held: object, *, now: datetime | None = None
+) -> bool:
+    """The one last-writer-wins rule for a person's answer to an event — a
+    space RSVP or a personal invite's answer, its withdrawal, and a
+    buffered one: may an answer stamped ``incoming`` (its sender's stamp)
+    replace the one held here stamped ``held``?
+
+    Compared as instants (:func:`~socialhome.domain.space_item.stored_stamp`:
+    a naive stamp is UTC, one more than the ±300 s clock-skew limit ahead
+    of ``now`` counts as none). Equal stamps apply, in arrival order. So a
+    delayed older answer never overwrites a newer one, on any path (live,
+    buffered, synced). The writers stamp an answer whose stamp names no
+    instant with its arrival (:func:`answer_stamp`) before asking; here a
+    held answer without a usable stamp always yields, and an incoming one
+    without one yields to a stamped held one."""
+    than = stored_stamp(held, now=now)
+    if than is None:
+        return True
+    stamp = stored_stamp(incoming, now=now)
+    return stamp is not None and stamp >= than
+
+
+def answer_stamp(raw: object, *, now: datetime | None = None) -> str:
+    """An answer's stamp as it is stored and compared: the sender's, as one
+    UTC ISO instant — or, when it names none (missing, unreadable, more than
+    the clock-skew limit ahead), the answer's arrival here."""
+    at = now or datetime.now(UTC)
+    stamp = stored_stamp(raw, now=at)
+    try:
+        return (stamp or at).astimezone(UTC).isoformat()
+    except ValueError, OverflowError:
+        return at.astimezone(UTC).isoformat()
+
+
+def answer_stamp_after(held: object, *, now: datetime | None = None) -> str:
+    """The stamp for an answer this household writes over one stamped
+    ``held``: now, but never earlier than ``held`` — another household's
+    clock may run ahead of ours within the skew limit, and an organiser's
+    approval or a waitlist promotion must still win over the answer it
+    settles on every household that holds it (:func:`answer_supersedes`).
+    One UTC ISO instant."""
+    at = now or datetime.now(UTC)
+    than = stored_stamp(held, now=at)
+    return max(at, than or at).astimezone(UTC).isoformat()
 
 
 @dataclass(slots=True, frozen=True)

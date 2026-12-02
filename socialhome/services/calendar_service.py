@@ -34,6 +34,7 @@ from ..domain.calendar import (
     EventReminder,
     RsvpPastError,
     RSVPStatus,
+    answer_stamp_after,
     calendar_event_to_wire_dict,
     calendar_record,
     clean_attendees,
@@ -2438,7 +2439,7 @@ class SpaceCalendarService(
         if occ_dt + duration < datetime.now(UTC):
             raise RsvpPastError()
         occ_iso = occ_dt.isoformat()
-        now_iso = datetime.now(UTC).isoformat()
+        now_iso = await self._answer_stamp(event_id, user_id, occ_iso)
         # Phase C: capacity-aware "going" routing. Only "going" is
         # affected — "maybe" never counts toward capacity, "declined"
         # frees a slot (which then auto-promotes the waitlist below).
@@ -2455,7 +2456,7 @@ class SpaceCalendarService(
                     user_id=user_id,
                     occ_iso=occ_iso,
                 )
-        await self._repo.upsert_rsvp(
+        if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -2464,7 +2465,10 @@ class SpaceCalendarService(
                 occurrence_at=occ_iso,
             ),
             space_id=space_id,
-        )
+        ):
+            # A newer answer landed between the stamp and the write (or the
+            # event went): nothing changed, nothing to tell.
+            return
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
@@ -2503,6 +2507,7 @@ class SpaceCalendarService(
         space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
+        stamp = await self._answer_stamp(event_id, user_id, occ_iso)
         await self._repo.remove_rsvp(
             event_id,
             user_id,
@@ -2515,7 +2520,7 @@ class SpaceCalendarService(
             user_id=user_id,
             occurrence_at=occ_iso,
             status=None,  # signals delete
-            updated_at=datetime.now(UTC).isoformat(),
+            updated_at=stamp,
         )
         await self._publish_rsvp_changed(
             space_id=space_id,
@@ -2694,8 +2699,8 @@ class SpaceCalendarService(
             or await self._going_count(event_id, occ_iso) < event.capacity
             else RSVPStatus.WAITLIST
         )
-        now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        now_iso = await self._answer_stamp(event_id, user_id, occ_iso)
+        if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -2704,7 +2709,11 @@ class SpaceCalendarService(
                 occurrence_at=occ_iso,
             ),
             space_id=space_id,
-        )
+        ):
+            # Their newer answer landed meanwhile: no request left to settle.
+            raise NotFoundError(
+                f"no pending request for user {user_id!r} on this occurrence",
+            )
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
@@ -2763,6 +2772,23 @@ class SpaceCalendarService(
                 return r.status
         return None
 
+    async def _answer_stamp(self, event_id: str, user_id: str, occ_iso: str) -> str:
+        """The stamp for an answer this household writes for ``user_id`` on
+        one occurrence: now, but never earlier than the answer it replaces
+        (:func:`~socialhome.domain.calendar.answer_stamp_after`) — so an
+        approval, a promotion or a change of mind wins on every household
+        that holds the older answer, however far within the skew limit the
+        clock that stamped it runs ahead of ours."""
+        held = next(
+            (
+                r.updated_at
+                for r in await self._repo.list_rsvps(event_id, occurrence_at=occ_iso)
+                if r.user_id == user_id
+            ),
+            None,
+        )
+        return answer_stamp_after(held)
+
     async def _going_count(self, event_id: str, occ_iso: str) -> int:
         return sum(
             1
@@ -2806,8 +2832,8 @@ class SpaceCalendarService(
             return
         candidates.sort(key=lambda r: r.updated_at)
         promoted = candidates[0]
-        now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        now_iso = answer_stamp_after(promoted.updated_at)
+        if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=promoted.event_id,
                 user_id=promoted.user_id,
@@ -2816,7 +2842,9 @@ class SpaceCalendarService(
                 occurrence_at=occ_iso,
             ),
             space_id=space_id,
-        )
+        ):
+            return  # their newer answer landed meanwhile
+
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=promoted.event_id,
