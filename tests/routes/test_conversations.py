@@ -1791,7 +1791,10 @@ async def test_conversation_row_shows_a_guardian_block_counterpart_by_name_only(
         async def list_remote_members(self, conv_id):
             return []
 
-        async def count_unread(self, conv_id, username):
+    class _Dms:
+        groups = NS(is_authority_here=lambda _cid: True)
+
+        async def unread_of_seat(self, conv_id, *, username, user_id):
             return 0
 
     class _Users:
@@ -1812,10 +1815,11 @@ async def test_conversation_row_shows_a_guardian_block_counterpart_by_name_only(
             is_listing_thread=False,
         ),
         username="me",
-        svc=NS(groups=NS(is_authority_here=lambda _cid: True)),
+        svc=_Dms(),
         repo=_Repo(),
         user_repo=_Users(),
         now=datetime.now(UTC),
+        viewer_user_id="u-me",
         withheld=frozenset({"u-kid"}),
     )
     members = {m["user_id"]: m for m in row["members"]}

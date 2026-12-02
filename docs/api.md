@@ -1357,8 +1357,13 @@ also clears a seat that escaped earlier). DMs, groups and calls
 (`DM_NEEDS_GUARDIAN`: starting one, adding to one, or sending, editing,
 reacting, renaming or calling into one where another household is
 refused; typing just isn't sent there; a message, history catch-up,
-reaction or call offer from such a household does not reach the account;
-turning protection on steps it out of every group seating one, and no
+reaction, call offer or "is typing" from such a household does not reach
+the account; what such a household stored earlier — before it became
+refused — is not shown to the account, and no unread count it sees counts
+it: `unread` on `GET /api/conversations` rows and
+`GET /api/conversations/{id}`, `GET /api/conversations/{id}/unread`,
+`unread_conversations` in `GET /api/me/corner`, the bazaar thread rows,
+and the bell / push burst check; turning protection on steps it out of every group seating one, and no
 group roster seats it beside one), game invites,
 personal-calendar invites (`INVITE_NEEDS_GUARDIAN`) and answers to them
 (`INVITE_ANSWER_NEEDS_GUARDIAN`) all ask it; a personal-calendar invite

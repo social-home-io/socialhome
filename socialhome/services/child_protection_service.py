@@ -962,6 +962,34 @@ class ChildProtectionService:
             and bool(info["visible"])
         )
 
+    async def dm_refused_senders(
+        self, reader_user_id: str, sender_user_ids: Iterable[str]
+    ) -> frozenset[str]:
+        """Of *sender_user_ids*, the people of other households the DM rule
+        (:meth:`is_dm_allowed`) refuses the protected *reader_user_id* — what
+        a person-made conversation never shows her (their messages, their
+        reactions, the unread count over them). None for anyone else and
+        for the reader's own household. One rule read per household; a
+        sender homed nowhere we know is refused (fail closed)."""
+        if not await self.is_protected(reader_user_id):
+            return frozenset()
+        allowed: dict[str, bool] = {}
+        refused: set[str] = set()
+        for sender in sender_user_ids:
+            if await self._users.get_by_user_id(sender) is not None:
+                continue  # one of ours
+            home = await self._users.get_instance_for_user(sender)
+            if not home:
+                refused.add(sender)
+                continue
+            if home not in allowed:
+                allowed[home] = await self.is_dm_allowed(
+                    sender_user_id=reader_user_id, target_instance_id=home
+                )
+            if not allowed[home]:
+                refused.add(sender)
+        return frozenset(refused)
+
     async def households_refused(self, user_ids: Iterable[str]) -> None:
         """A household may have just become one the DM rule refuses for
         *user_ids* (the admin hid them from it, or the pairing ended): every

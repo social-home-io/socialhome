@@ -174,7 +174,7 @@ class CornerService(ProtectionGateMixin):
             "notifications.count_unread",
             self._notifications.count_unread(user_id),
         )
-        unread_conversations = await self._count_unread_dms(username)
+        unread_conversations = await self._count_unread_dms(username, user_id)
         upcoming_events = await self._upcoming_events(username, now)
         presence = await self._presence_list(user_id)
         statuses = await self._presence_statuses(presence, now)
@@ -206,7 +206,7 @@ class CornerService(ProtectionGateMixin):
 
     # ── Per-slice helpers ──────────────────────────────────────────────
 
-    async def _count_unread_dms(self, username: str) -> int:
+    async def _count_unread_dms(self, username: str, user_id: str) -> int:
         try:
             convos = await self._conversations.list_for_user(username)
         except Exception as exc:  # pragma: no cover — defensive
@@ -215,9 +215,8 @@ class CornerService(ProtectionGateMixin):
         total = 0
         for c in convos:
             try:
-                total += await self._conversations.count_unread(
-                    c.id,
-                    username,
+                total += await self._dm_unread(
+                    self._conversations, c.id, username=username, user_id=user_id
                 )
             except Exception:  # pragma: no cover — defensive
                 log.debug("corner: unread count for %s failed", c.id, exc_info=True)

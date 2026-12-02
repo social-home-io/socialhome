@@ -1363,14 +1363,7 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         conv = await self._convos.get(conversation_id)
         if conv is None or conv.is_system:
             return frozenset()
-        refused: set[str] = set()
-        for sender in senders:
-            if await self._users.get_by_user_id(sender) is not None:
-                continue  # one of ours
-            home = await self._users.get_instance_for_user(sender)
-            if not home or not await self._may_message_household(reader.user_id, home):
-                refused.add(sender)
-        return frozenset(refused)
+        return await self._dm_refused_senders(reader.user_id, senders)
 
     async def _reader_block_counterparts(self, reader_username: str) -> frozenset[str]:
         """Everyone a guardian block separates from the reader (either way)."""
@@ -1473,7 +1466,20 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         username: str,
     ) -> int:
         await self._require_membership(conversation_id, username)
-        return await self._convos.count_unread(conversation_id, username)
+        user = await self._require_user(username)
+        return await self.unread_of_seat(
+            conversation_id, username=username, user_id=user.user_id
+        )
+
+    async def unread_of_seat(
+        self, conversation_id: str, *, username: str, user_id: str
+    ) -> int:
+        """:meth:`count_unread` for a caller that already holds the seat
+        (a listing of the reader's own conversations): no membership
+        re-check, the same count (§CP.F3 hidden senders left out)."""
+        return await self._dm_unread(
+            self._convos, conversation_id, username=username, user_id=user_id
+        )
 
     # ── Mute ───────────────────────────────────────────────────────────
 

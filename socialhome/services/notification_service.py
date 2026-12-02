@@ -2121,7 +2121,12 @@ class NotificationService(ProtectionGateMixin):
         if self._convos is None:
             return True
         if (
-            await self._convos.count_unread(event.conversation_id, recipient.username)
+            await self._dm_unread(
+                self._convos,
+                event.conversation_id,
+                username=recipient.username,
+                user_id=recipient.user_id,
+            )
             <= 1
         ):
             return True
@@ -2148,7 +2153,12 @@ class NotificationService(ProtectionGateMixin):
             local = await self._local_user(user_id)
             if local is None:
                 continue
-            if await self._convos.count_unread(event.conversation_id, local.username):
+            if await self._dm_unread(
+                self._convos,
+                event.conversation_id,
+                username=local.username,
+                user_id=local.user_id,
+            ):
                 continue
             await self.mark_read_for_dm(user_id, event.conversation_id)
 

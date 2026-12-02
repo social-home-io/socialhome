@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING
 from ..domain.child_protection import ProtectedCapability
 
 if TYPE_CHECKING:
+    from ..repositories.conversation_repo import AbstractConversationRepo
     from .child_protection_service import ChildProtectionService
 
 
@@ -126,6 +127,39 @@ class ProtectionGateMixin:
         return await self._may_message_household(
             local_user_id, household
         ) and not await self._guardian_blocked(local_user_id, remote_user_id)
+
+    async def _dm_refused_senders(
+        self, reader_user_id: str, senders: set[str] | frozenset[str]
+    ) -> frozenset[str]:
+        """Of *senders*, those of households the DM rule (§CP.F3) refuses
+        the protected *reader_user_id*; none for anyone else."""
+        if self._child_protection is None or not senders:
+            return frozenset()
+        return await self._child_protection.dm_refused_senders(reader_user_id, senders)
+
+    async def _dm_unread(
+        self,
+        convos: AbstractConversationRepo,
+        conversation_id: str,
+        *,
+        username: str,
+        user_id: str,
+    ) -> int:
+        """The reader's unread count in a conversation as its message list
+        shows it: without the senders the DM rule (§CP.F3) hides from a
+        protected reader in a person-made conversation (guardian blocks the
+        repo count already leaves out). Every unread count of a DM or group
+        goes through here, so a badge never counts a hidden message."""
+        hidden: frozenset[str] = frozenset()
+        if await self._is_protected(user_id):
+            conv = await convos.get(conversation_id)
+            if conv is not None and not conv.is_system:
+                hidden = await self._dm_refused_senders(
+                    user_id, await convos.list_sender_ids(conversation_id)
+                )
+        return await convos.count_unread(
+            conversation_id, username, exclude_senders=hidden
+        )
 
     async def _guardian_block_counterparts(self, user_id: str) -> frozenset[str]:
         """Everyone a guardian block separates from *user_id*."""

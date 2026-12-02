@@ -239,7 +239,14 @@ class AbstractConversationRepo(Protocol):
         media_blob_id: str,
         from_instance: str,
     ) -> bool: ...
-    async def count_unread(self, conversation_id: str, username: str) -> int: ...
+    async def count_unread(
+        self,
+        conversation_id: str,
+        username: str,
+        *,
+        exclude_senders: frozenset[str] = frozenset(),
+    ) -> int: ...
+    async def list_sender_ids(self, conversation_id: str) -> frozenset[str]: ...
     async def list_unread_contents(
         self,
         conversation_id: str,
@@ -1613,6 +1620,8 @@ class SqliteConversationRepo:
         self,
         conversation_id: str,
         username: str,
+        *,
+        exclude_senders: frozenset[str] = frozenset(),
     ) -> int:
         """Count messages newer than this member's ``last_read_at``.
 
@@ -1620,8 +1629,16 @@ class SqliteConversationRepo:
         ``sender_user_id != username`` heuristic (the sender's own messages
         never count as "unread"; we resolve username → user_id via the
         users table). Neither do messages a guardian block (§CP.F2) withholds
-        from the member — they are never shown to them.
+        from the member — they are never shown to them — nor messages by
+        ``exclude_senders`` (the senders the caller's read path hides, e.g.
+        the DM rule's refused households, §CP.F3).
         """
+        excluded = sorted(exclude_senders)
+        exclude_sql = (
+            f"AND m.sender_user_id NOT IN ({','.join('?' for _ in excluded)})"
+            if excluded
+            else ""
+        )
         return int(
             await self._db.fetchval(
                 f"""
@@ -1632,16 +1649,26 @@ class SqliteConversationRepo:
                AND m.sender_user_id NOT IN (
                    {guardian_block_counterparts_sql("u.user_id")}
                )
+               {exclude_sql}
                AND m.deleted = 0
                AND m.created_at > COALESCE(
                      (SELECT last_read_at FROM conversation_members
                        WHERE conversation_id=? AND username=?),
                      '1970-01-01')
             """,
-                (username, conversation_id, conversation_id, username),
+                (username, conversation_id, *excluded, conversation_id, username),
                 default=0,
             )
         )
+
+    async def list_sender_ids(self, conversation_id: str) -> frozenset[str]:
+        """Everyone with a live (not deleted) message in the conversation."""
+        rows = await self._db.fetchall(
+            "SELECT DISTINCT sender_user_id FROM conversation_messages"
+            " WHERE conversation_id=? AND deleted=0",
+            (conversation_id,),
+        )
+        return frozenset(str(r["sender_user_id"]) for r in rows)
 
     async def list_unread_contents(
         self,

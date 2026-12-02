@@ -892,3 +892,53 @@ async def test_typing_from_an_allowed_household_reaches_a_protected_account(
     typing._ws = sockets
     await typing.handle_remote_typing(_typing_from_anna(conv.id))
     assert sockets.told == ["u-kiki"]
+
+
+async def _get(h: Household, path: str, username: str):
+    """GET *path* as *username*. Protection revokes the fixture's token (an
+    API token, not a sign-in), so it stands in for her sign-in session."""
+    await h.db.enqueue(
+        "UPDATE api_tokens SET revoked_at=NULL WHERE token_id=?", (f"t-{username}",)
+    )
+    resp = await h.client.get(path, headers={"Authorization": f"Bearer {username}-tok"})
+    assert resp.status == 200, await resp.text()
+    return await resp.json()
+
+
+async def test_no_unread_count_counts_what_the_protected_reader_is_not_shown(
+    refused,
+):
+    """A message stored before the household became refused is hidden from
+    the protected reader (the read path asks the rule) — so no unread count
+    she sees counts it: the conversation row, the per-conversation count
+    and the corner's total all agree with the message list. An adult in the
+    same group still counts it."""
+    h = refused
+    conv, _msg = await _old_dm(h)
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await _seat_kiki(h, group.id)
+    for msg_id, conv_id in (("m-a1", conv.id), ("m-a2", group.id)):
+        await h.db.enqueue(
+            "INSERT INTO conversation_messages(id, conversation_id, sender_user_id,"
+            " content, type) VALUES(?, ?, 'u-anna', 'from anna', 'text')",
+            (msg_id, conv_id),
+        )
+    for conv_id in (conv.id, group.id):
+        shown = await h.dm.list_messages(conv_id, reader_username="kiki")
+        assert all(m.sender_user_id != "u-anna" for m in shown)
+        assert await _get(h, f"/api/conversations/{conv_id}/unread", "kiki") == {
+            "unread": 0
+        }
+        row = await _get(h, f"/api/conversations/{conv_id}", "kiki")
+        assert row["unread"] == 0
+    rows = await _get(h, "/api/conversations", "kiki")
+    assert [r["unread"] for r in rows] == [0, 0]
+    corner = await _get(h, "/api/me/corner", "kiki")
+    assert corner["unread_conversations"] == 0
+    # The adults beside her still count Anna's message.
+    assert await _get(h, f"/api/conversations/{group.id}/unread", "dad") == {
+        "unread": 1
+    }
+    assert (await _get(h, "/api/me/corner", "dad"))["unread_conversations"] == 1

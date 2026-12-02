@@ -1711,3 +1711,27 @@ async def test_add_guardian_refuses_an_inactive_person(env):
         await svc.add_guardian(
             minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
         )
+
+
+async def test_dm_refused_senders_names_the_refused_households_people(env):
+    """§CP.F3 on the read side: of a conversation's senders, the people of a
+    household the rule refuses a protected reader — never her own
+    household's, never for an adult; a sender homed nowhere known is
+    refused (fail closed)."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "seen-iid")
+    await _pair(db, "hidden-iid")
+    await _hide(db, "hidden-iid", "lila-id")
+    for user_id, iid in (("u-seen", "seen-iid"), ("u-hid", "hidden-iid")):
+        await db.enqueue(
+            "INSERT INTO remote_users(user_id, instance_id, remote_username,"
+            " display_name) VALUES(?,?,?,?)",
+            (user_id, iid, user_id, user_id),
+        )
+    senders = {"mom-id", "u-seen", "u-hid", "u-nowhere"}
+    assert await svc.dm_refused_senders("lila-id", senders) == {
+        "u-hid",
+        "u-nowhere",
+    }
+    assert await svc.dm_refused_senders("mom-id", senders) == frozenset()
