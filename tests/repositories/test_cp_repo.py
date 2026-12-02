@@ -133,3 +133,44 @@ async def test_remote_instance_status_reads_whether_the_household_sees_the_user(
     status = await repo.get_remote_instance_status("qr-iid", user_id="u-bob")
     assert status is not None and status["visible"] is True
     assert await repo.get_remote_instance_status("nope", user_id="u-kid") is None
+
+
+async def _allows(db, user_id: str) -> set[tuple[str, int]]:
+    rows = await db.fetchall(
+        "SELECT instance_id, visible FROM peer_user_visibility WHERE user_id=?",
+        (user_id,),
+    )
+    return {(r["instance_id"], int(r["visible"])) for r in rows}
+
+
+async def test_turning_protection_on_drops_the_accounts_allows(repo, db):
+    """An allow given while she was an adult isn't a decision about a child
+    (review A2): turning protection on drops her visible=1 rows, so she is
+    hidden there until an admin allows her again. A hide stays."""
+    await _pair(db, "p1")
+    await _pair(db, "p2")
+    await db.enqueue(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES('p1', 'u-bob', 1), ('p2', 'u-bob', 0), ('p1', 'u-amy', 1)"
+    )
+    await repo.enable_protection(
+        minor_username="bob", declared_age=9, date_of_birth=None
+    )
+    assert await _allows(db, "u-bob") == {("p2", 0)}
+    assert await _allows(db, "u-amy") == {("p1", 1)}
+    status = await repo.get_remote_instance_status("p1", user_id="u-bob")
+    assert status is not None and status["visible"] is False
+
+
+async def test_re_saving_a_protected_account_keeps_its_allows(repo, db):
+    """Updating an already protected account (its age) is not protection
+    turning on: an allow an admin gave the child stays."""
+    await _pair(db, "p1")
+    await db.enqueue(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES('p1', 'u-kid', 1)"
+    )
+    await repo.enable_protection(
+        minor_username="kid", declared_age=10, date_of_birth=None
+    )
+    assert await _allows(db, "u-kid") == {("p1", 1)}

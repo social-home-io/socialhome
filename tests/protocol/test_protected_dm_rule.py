@@ -105,6 +105,9 @@ class Household:
     sent: list
     client: Any
     payloads: list
+    #: The admin allowed Kiki on Anna's household — given again after
+    #: protection turns on (that drops an adult's allows, review A2).
+    kiki_allowed: bool = False
 
     @property
     def dm(self):
@@ -198,6 +201,7 @@ async def _household(
         sent=outbound.sent,
         client=client,
         payloads=outbound.payloads,
+        kiki_allowed=kiki_hidden is False,
     )
 
 
@@ -206,6 +210,14 @@ async def _protect_kiki(h: Household) -> None:
     await cp.enable_protection(
         minor_username="kiki", declared_age=10, actor_user_id="u-mum"
     )
+    if h.kiki_allowed:
+        # Turning protection on dropped the allow given to her as an adult
+        # (review A2); the admin allows the child again.
+        await h.db.enqueue(
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id,"
+            " visible) VALUES(?, 'u-kiki', 1)",
+            (ORG,),
+        )
 
 
 @pytest.fixture
@@ -248,6 +260,7 @@ async def test_a_trust_relay_household_that_may_see_the_child_is_allowed(allowed
     household may see Kiki, so it may message her and she it."""
     h = allowed
     await _protect_kiki(h)
+    h.sent.clear()  # protection's own USER_REMOVED (before the re-allow)
     conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
     await h.dm.send_message(conv.id, sender_username="kiki", content="hi")
     assert [to for to, _ in h.sent] == [ORG]
@@ -269,6 +282,7 @@ async def test_a_protected_account_starts_no_dm_with_a_household_she_is_hidden_f
 async def test_a_protected_account_messages_a_household_that_may_see_her(allowed):
     h = allowed
     await _protect_kiki(h)
+    h.sent.clear()  # protection's own USER_REMOVED (before the re-allow)
     conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
     await h.dm.send_message(conv.id, sender_username="kiki", content="hi")
     assert [to for to, _ in h.sent] == [ORG]
@@ -1251,8 +1265,21 @@ async def test_turning_protection_on_removes_her_where_nobody_allowed_her(fresh)
     assert "u-kiki" in _profile_users(h, FederationEventType.USER_UPDATED)
 
 
-async def test_an_allowed_child_stays_where_she_was_allowed(allowed):
+async def test_an_adults_allow_does_not_survive_protection(allowed):
+    """An allow given while Kiki was an adult isn't a decision about a child
+    (review A2): turning protection on drops it, so Anna's household is told
+    to forget her (``USER_REMOVED``) until an admin allows her again."""
     h = allowed
     h.payloads.clear()
-    await _protect_kiki(h)
-    assert "u-kiki" not in _profile_users(h, FederationEventType.USER_REMOVED)
+    await h.app[child_protection_service_key].enable_protection(
+        minor_username="kiki", declared_age=10, actor_user_id="u-mum"
+    )
+    assert "u-kiki" in _profile_users(h, FederationEventType.USER_REMOVED)
+    assert (
+        await h.db.fetchone(
+            "SELECT 1 FROM peer_user_visibility WHERE user_id='u-kiki'", ()
+        )
+        is None
+    )
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")

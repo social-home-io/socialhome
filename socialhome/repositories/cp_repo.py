@@ -219,11 +219,26 @@ class SqliteCpRepo:
         declared_age: int,
         date_of_birth: str | None,
     ) -> None:
-        await self._db.enqueue(
-            "UPDATE users SET child_protection_enabled=1, is_minor=1,"
-            " declared_age=?, date_of_birth=? WHERE username=?",
-            (declared_age, date_of_birth, minor_username),
-        )
+        """Protect the account. When protection turns *on* (it was off),
+        its per-pair allows go too, in the same transaction: an allow given
+        while it was an adult isn't a decision about a child (review A2),
+        so it is hidden from every household until an admin allows it
+        again. A hide stays; re-saving a protected account keeps both."""
+
+        def _txn(conn) -> None:
+            conn.execute(
+                "DELETE FROM peer_user_visibility WHERE visible=1 AND user_id IN"
+                " (SELECT user_id FROM users"
+                "  WHERE username=? AND child_protection_enabled=0)",
+                (minor_username,),
+            )
+            conn.execute(
+                "UPDATE users SET child_protection_enabled=1, is_minor=1,"
+                " declared_age=?, date_of_birth=? WHERE username=?",
+                (declared_age, date_of_birth, minor_username),
+            )
+
+        await self._db.transact(_txn)
 
     async def disable_protection(self, minor_username: str) -> None:
         await self._db.enqueue(
