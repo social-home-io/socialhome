@@ -310,7 +310,7 @@ class ChildProtectionService:
         guardian = await self._users.get_by_user_id(guardian_user_id)
         if guardian is None:
             raise UserNotFoundError(guardian_user_id)
-        if guardian.state != "active":
+        if not guardian.is_active():
             raise ValueError("Only an active person can be a guardian")
         # A guardian is an unprotected person of a protected account: a
         # link to an adult would hand its holder the adult's DM list, spaces

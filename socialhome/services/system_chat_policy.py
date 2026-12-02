@@ -106,7 +106,7 @@ class HouseholdChatAccess:
     async def check(self, conv: Conversation, user: User, *, write: bool) -> None:
         if not await self.enabled():
             raise FeatureDisabledError(HOUSEHOLD_CHAT_SECTION)
-        if user.state != "active" or user.deleted_at is not None:
+        if not user.is_active():
             raise PermissionError("not a member of the household chat")
 
     async def may_moderate(self, conv: Conversation, user: User) -> bool:
@@ -157,7 +157,7 @@ class SpaceChatAccess:
     async def _seat_role(self, conv: Conversation, user: User) -> tuple[Space, str]:
         """``conv``'s space and the user's role in it (any seat, a
         follower's included); raise otherwise."""
-        if user.state != "active" or user.deleted_at is not None:
+        if not user.is_active():
             raise PermissionError("not a member of this space chat")
         space_id = conv.space_id
         space = await self._spaces.get(space_id) if space_id else None

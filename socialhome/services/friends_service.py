@@ -175,7 +175,7 @@ class FriendsService:
             aliases = await self._aliases.resolve_users(viewer_user_id, [user_id])
 
         user = await self._users.get_by_user_id(user_id)
-        if user is not None and user.state == "active" and user.deleted_at is None:
+        if user is not None and user.is_active():
             local_id = await self._federation.get_local_identity() or {}
             return {
                 **self._local_member(user, aliases, now),

@@ -13,6 +13,7 @@ import json
 from PIL import Image
 
 from socialhome.auth import sha256_token_hash
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -398,6 +399,7 @@ async def test_admin_patch_user_missing_404(client):
 async def test_admin_patch_user_non_admin_caller_403(client):
     await _add_second_user(client)
     # Caller demotes self first so they're not admin.
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),
@@ -1799,6 +1801,7 @@ async def test_public_spaces_list_bad_limit_falls_back(client):
 
 async def test_public_spaces_list_with_cp_active(client):
     """User with child_protection enabled + declared_age filters view."""
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         "UPDATE users SET child_protection_enabled=1, declared_age=12, is_admin=0"
         " WHERE user_id=?",

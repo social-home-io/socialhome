@@ -16,6 +16,7 @@ from socialhome.app_keys import (
     gfs_connection_service_key,
 )
 from socialhome.services import recovery_reconnect_service
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -51,6 +52,7 @@ class _RecordingGfs:
 async def test_requires_admin(client):
     """A non-admin token gets 403."""
     db = client._db
+    await add_spare_admin(db)
     await db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),

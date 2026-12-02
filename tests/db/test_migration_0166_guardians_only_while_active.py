@@ -223,3 +223,61 @@ def test_repair_completes_a_half_reactivated_row(tmp_path):
         "SELECT deleted_at, grace_until FROM users WHERE user_id='mom'"
     ).fetchone()
     assert tuple(row) == (None, None)
+
+
+def _usable(c) -> list[str]:
+    return [
+        r[0]
+        for r in c.execute(
+            "SELECT user_id FROM users WHERE is_admin=1 AND child_protection_enabled=0"
+            " AND state='active' AND deleted_at IS NULL ORDER BY 1"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "is_admin=0",
+        "state='inactive'",
+        "deleted_at='2026-12-01'",
+    ],
+)
+def test_the_last_usable_admin_stays(tmp_path, change):
+    """Fable 4: the service's last-admin check was check-then-act — two
+    concurrent demotions ended with none. The database holds the rule."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION)
+    _household(c)
+    c.execute("UPDATE users SET is_admin=1 WHERE user_id IN ('mom','dad')")
+    c.execute(f"UPDATE users SET {change} WHERE user_id='mom'")
+    with pytest.raises(sqlite3.IntegrityError, match="last usable admin"):
+        c.execute(f"UPDATE users SET {change} WHERE user_id='dad'")
+    assert _usable(c) == ["dad"]
+
+
+def test_a_household_without_an_admin_still_takes_writes(tmp_path):
+    """Before setup there is no admin: only a usable admin leaving trips it."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION)
+    _household(c)
+    c.execute(
+        "UPDATE users SET display_name='Mom', state='inactive' WHERE user_id='mom'"
+    )
+    c.execute("UPDATE users SET is_admin=1 WHERE user_id='dad'")
+    c.execute("UPDATE users SET display_name='Dad', is_admin=1 WHERE user_id='dad'")
+    assert _usable(c) == ["dad"]
+
+
+def test_the_lift_is_audited(tmp_path):
+    """Fable 4: the protection the repair lifts is written to the guardian
+    audit log, so the household can see it happened."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _household(c)
+    _legacy_admin(c, "kid")
+    apply_through(c, _VERSION)
+    rows = c.execute(
+        "SELECT minor_id, guardian_id, action FROM guardian_audit_log"
+    ).fetchall()
+    assert [tuple(r) for r in rows] == [("kid", "system", "protection_lifted")]

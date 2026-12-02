@@ -15,6 +15,7 @@ from socialhome.app_keys import (
 from socialhome.domain.events import LocalHomeLocationUpdated
 from socialhome.platform.adapter import Capability
 from socialhome.services.home_location_service import HomeLocationService
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -22,6 +23,7 @@ URL = "/api/admin/home-location"
 
 
 async def _demote(client) -> None:
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),

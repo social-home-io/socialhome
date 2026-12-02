@@ -20,16 +20,19 @@ GFS topology, identity model, sync tiers — see
 | Model | Where | How |
 |---|---|---|
 | **Bearer token** | HFS `/api/*` | `Authorization: Bearer <token>` or, for WebSocket only, `?token=<token>`. Tokens are minted via `/api/auth/token` (standalone) or via the HA adapter. |
-
-Only an active person authenticates (`state = 'active'` and not marked
-deleted — the one definition, `User.is_active`): a deprovisioned person's
-tokens and HA ingress headers answer `401` (they work again if the person
-is brought back), and their open `/api/ws` sockets are closed (code 1008). A protected account is never an admin: migration 0166
-repaired the rows that were both, and a session of a protected account
-carries no admin rights on any route.
 | **Signed envelope** | HFS `/federation/inbox/{id}`, GFS `/gfs/*` | Ed25519 signature inside the posted envelope. No separate auth header — the signature *is* the auth. |
 | **Cookie session** | GFS `/admin*` | `admin_auth` middleware. Logged in via `POST /admin/login` with a bcrypt-verified password. |
 | **None** | Health, VAPID key, public SSR pages, directory listings | Explicitly public. |
+
+Only an active person authenticates (`state = 'active'` and not marked
+deleted — the one definition, `User.is_active`): a deprovisioned person's
+HA ingress headers answer `401`, their API tokens (sign-ins included) are
+revoked — bringing them back is a fresh sign-in — their open `/api/ws`
+sockets are closed (code 1008, also for a socket that opened as the
+deprovision landed), and their calendar feed links stop resolving. A
+protected account is never an admin: migration 0166 repaired the rows that
+were both, and a session of a protected account carries no admin rights on
+any route.
 
 API tokens appear in access logs (because of the WebSocket `?token=`
 fallback) and browser history. **Operators must redact tokens from
@@ -110,7 +113,7 @@ Coded refusals (`socialhome/domain/errors.py` `CodedError` subclasses):
 | `JOIN_REQUEST_SENT` | 403 | `request_id` (and `space_id` over federation) | A follow, a local invite accept or an invite link into a local community when the home's ~1 km cell straddles the rim: no seat — a pending join request for the space's admins was filed instead (worded like any request: "Your request was sent to the admins"). Asking again while it waits answers the same request |
 | `LOCAL_AREA_RATE_LIMITED` | 429 | `whose` (`own` / `host`) | Spam control on the paths a person starts — open join, join request, follow, invite accept, invite-link redeem — past 10 joins of that person into that community today (UTC), successful ones and edge reviews included, or (a remote person) 20 of their household's: no verdict until 00:00 UTC. Per person; an admin's invite, direct add or approval is never counted |
 | `LOCAL_AREA_PUBLIC_ONLY` | 422 | — | An area (`lat` / `lon` / `radius_km`) on a space that isn't public — `POST /api/spaces`, `PATCH /api/spaces/{id}` |
-| `LAST_ADMIN` | 409 | — | `PATCH /api/users/{user_id}` `{is_admin: false}` or `DELETE /api/admin/ha-users/{username}/provision` on the household's last usable admin — one who is active and not protected (inactive and protected admins don't count) |
+| `LAST_ADMIN` | 409 | — | (held in the database too, so two concurrent changes can't both pass) `PATCH /api/users/{user_id}` `{is_admin: false}` or `DELETE /api/admin/ha-users/{username}/provision` on the household's last usable admin — one who is active and not protected (inactive and protected admins don't count) |
 | `LOCAL_AREA_UNAVAILABLE` | 409 | — | `PATCH /api/spaces/{id}` area keys on a space hosted by another household |
 | `LOCAL_AREA_DELEGATED` | 409 | — | An area on a space with delegated admin authority on, or turning that on for a local community |
 | `PLACE_PIN_GLOBAL_ONLY` | 422 | — | A place pin (`place: {lat, lon}`) on a space that isn't global — `POST /api/spaces`, `PATCH /api/spaces/{id}` |

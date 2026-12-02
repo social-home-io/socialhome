@@ -221,7 +221,10 @@ class UserService(ProtectionGateMixin):
         if existing is not None:
             if existing.is_active():
                 return existing
-            admin = is_admin or existing.is_admin
+            # Only the caller's choice: someone brought back is an admin
+            # only when asked (the HA users route says ``is_admin=False``;
+            # the HAOS owner bootstrap sets its owner's flag itself).
+            admin = is_admin
             if admin and existing.child_protection_enabled:
                 # A protected account is not an admin (migration 0166).
                 log.warning(
@@ -240,6 +243,9 @@ class UserService(ProtectionGateMixin):
                 source=source,
             )
             await self._repo.save(reactivated)
+            # The upsert never writes the admin flag or the deletion marks
+            # (a stale save must not undo a demotion or a deprovision).
+            await self._repo.reactivate(username, is_admin=admin)
             # Back in the household: paired households get them again
             # (``USER_UPDATED`` lifts their ``USER_REMOVED``). Not
             # ``UserProvisioned`` — calendar seeding and space seating ran
@@ -299,6 +305,8 @@ class UserService(ProtectionGateMixin):
             raise NotFoundError(f"user {username!r} not found")
         await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=grace_days)
+        # Their sessions end for good: bringing them back is a fresh sign-in.
+        await self._repo.revoke_all_api_tokens(existing.user_id)
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
         )
@@ -322,6 +330,7 @@ class UserService(ProtectionGateMixin):
             )
         await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=0)
+        await self._repo.revoke_all_api_tokens(existing.user_id)
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
         )

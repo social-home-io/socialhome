@@ -34,6 +34,7 @@ from socialhome.platform.adapter import DashboardHostPort
 from socialhome.platform.ha.displays import HaDisplayDirectory
 from socialhome.repositories.gallery_repo import SqliteGalleryRepo
 from socialhome.routes.admin_dashboard import dashboard_base_url, panel_url
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -53,6 +54,7 @@ async def _stop_dashboard(client):
 
 
 async def _demote(client) -> None:
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?", (client._uid,)
     )

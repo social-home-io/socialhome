@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from socialhome.auth import sha256_token_hash
 from socialhome.crypto import (
     derive_instance_id,
     derive_user_id,
@@ -1078,3 +1081,67 @@ async def test_the_last_usable_admin_cannot_be_deprovisioned(stack):
     await _admin(stack, "anna")
     await stack.user_svc.deprovision_ha_user("pascal")
     assert not (await stack.user_repo.get("pascal")).is_active()
+
+
+async def test_two_admins_demoting_each_other_at_once_leave_one(stack):
+    """Fable 4: check-then-act — both passed the count, none was left."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "anna")
+    results = await asyncio.gather(
+        stack.user_svc.set_admin("pascal", False),
+        stack.user_svc.set_admin("anna", False),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, LastAdminError) for r in results) == 1
+    assert await stack.user_repo.count_usable_admins() == 1
+
+
+async def test_a_demotion_and_a_deprovision_at_once_leave_one(stack):
+    await _admin(stack, "pascal")
+    await _admin(stack, "anna")
+    await stack.db.enqueue("UPDATE users SET source='ha' WHERE username='anna'")
+    results = await asyncio.gather(
+        stack.user_svc.set_admin("pascal", False),
+        stack.user_svc.deprovision_ha_user("anna"),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, LastAdminError) for r in results) == 1
+    assert await stack.user_repo.count_usable_admins() == 1
+
+
+async def test_a_stale_save_undoes_no_demotion_or_deprovision(stack):
+    """Fable 4: the full-row upsert re-wrote ``is_admin`` / ``state`` /
+    ``deleted_at`` / ``grace_until`` from an old read."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "anna")
+    stale = await stack.user_repo.get("anna")
+    await stack.user_svc.set_admin("anna", False)
+    await stack.user_svc.deprovision("anna")
+    await stack.user_repo.save(replace(stale, bio="stale"))
+    anna = await stack.user_repo.get("anna")
+    assert anna.bio == "stale"
+    assert anna.is_admin is False and not anna.is_active()
+
+
+async def test_deprovisioning_revokes_the_persons_tokens(stack):
+    """Owner (d): reactivating a person doesn't bring old sessions back."""
+    await stack.provision_user("kid")
+    _tid, raw = await stack.user_svc.create_api_token("kid", label="phone")
+    await stack.user_svc.deprovision("kid")
+    await stack.provision_user("kid")
+    assert await stack.user_repo.get_user_by_token_hash(sha256_token_hash(raw)) is None
+
+
+async def test_reprovisioning_grants_admin_only_when_asked(stack):
+    """A deprovisioned admin comes back as a member unless the caller asks
+    for an admin (the HA users route passes ``is_admin=False``; the HAOS
+    owner bootstrap sets the flag itself)."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "anna")
+    await stack.user_svc.deprovision("anna")
+    back = await stack.provision_user("anna")
+    assert back.is_admin is False
+    assert (await stack.user_repo.get("anna")).is_admin is False
+    await stack.user_svc.deprovision("anna")
+    back = await stack.provision_user("anna", is_admin=True)
+    assert (await stack.user_repo.get("anna")).is_admin is True

@@ -1794,3 +1794,14 @@ async def test_add_guardian_refuses_an_inactive_person(env):
         await svc.add_guardian(
             minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
         )
+
+
+async def test_a_row_still_marked_deleted_is_no_guardian(env):
+    """One definition of active: ``state`` alone said 'active' here."""
+    svc, db = env
+    await _protect(svc)
+    await db.enqueue("UPDATE users SET deleted_at='2026-12-01' WHERE user_id='mom-id'")
+    with pytest.raises(ValueError, match="active"):
+        await svc.add_guardian(
+            minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+        )

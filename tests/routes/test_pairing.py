@@ -55,6 +55,7 @@ from socialhome.federation.peer_pairing_client import sign_peer_body
 from socialhome.repositories.dm_routing_repo import SqliteDmRoutingRepo
 from socialhome.services.auto_pair_inbox import AUTO_PAIR_REQUEST_TTL_SECONDS
 from socialhome.services.dm_routing_service import DmRoutingService
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -993,6 +994,7 @@ async def test_visible_users_requires_admin(client):
     from socialhome.app_keys import db_key as _db_key
 
     db = client.app[_db_key]
+    await add_spare_admin(db)
     await db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),
@@ -1495,6 +1497,7 @@ async def test_connections_listing_never_carries_inbox_url(client):
 async def test_transport_detail_admin_only(client):
     """Non-admin user gets 403."""
     db = client.app[_db_key]
+    await add_spare_admin(db)
     await db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),

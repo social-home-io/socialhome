@@ -2498,3 +2498,15 @@ async def test_an_older_answer_never_outlives_a_newer_withdrawal_spelt_otherwise
     await env.space_cal_repo.flush_pending_rsvps("key-m", space_id="key-s")
     assert await env.space_cal_repo.list_rsvps("key-m") == []
     assert await _buffered(env, "key-m") == []
+
+
+async def test_a_deprovisioned_persons_feed_token_stops_resolving(env):
+    """Fable 4: a calendar feed link outlived its owner's deprovision."""
+    sid = await _seed_space(env, "sp-feed-gone")
+    await env.space_cal_repo.upsert_feed_token(
+        user_id="uid-alice", space_id=sid, token="feed-gone"
+    )
+    await env.db.enqueue(
+        "UPDATE users SET state='inactive', deleted_at='2026-12-01' WHERE user_id='uid-alice'"
+    )
+    assert await env.space_cal_repo.get_user_for_feed_token("feed-gone") is None

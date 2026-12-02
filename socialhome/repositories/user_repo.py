@@ -21,6 +21,7 @@ from typing import Protocol, runtime_checkable
 import orjson
 
 from ..db import AsyncDatabase
+from ..domain.errors import LastAdminError
 from ..domain.move_errors import StaleMoveLink
 from ..domain.user import RemoteUser, User, UserStatus
 from .base import bool_col, row_to_dict, rows_to_dicts
@@ -34,7 +35,16 @@ _PLAIN_KEY = re.compile(r"^[A-Za-z0-9_.:\-]{1,160}$")
 #: The one definition of an active local person — ``User.is_active`` in
 #: SQL: ``state`` alone can say 'active' on a row that is still marked
 #: deleted. Sign-in, the §CP admin gates and the admin count all use it.
-ACTIVE_USER_SQL = "state = 'active' AND deleted_at IS NULL"
+def active_user_sql(alias: str = "") -> str:
+    """:data:`ACTIVE_USER_SQL` on a joined ``users`` table (``alias.``)."""
+    p = f"{alias}." if alias else ""
+    return f"{p}state = 'active' AND {p}deleted_at IS NULL"
+
+
+ACTIVE_USER_SQL = active_user_sql()
+
+#: The message of migration 0166's ``users_keep_a_usable_admin`` abort.
+_LAST_ADMIN_ABORT = "the last usable admin stays"
 
 
 @runtime_checkable
@@ -75,6 +85,15 @@ class AbstractUserRepo(Protocol):
     ) -> tuple[bytes, bytes] | None: ...
     async def get_user_identity_anchor(self, username: str) -> str | None: ...
     async def soft_delete(self, username: str, grace_days: int = 30) -> None: ...
+    async def reactivate(self, username: str, *, is_admin: bool) -> None:
+        """Bring a deprovisioned person back (active, deletion marks
+        cleared) with the given admin flag."""
+        ...
+
+    async def revoke_all_api_tokens(self, user_id: str) -> None:
+        """Revoke every live token of *user_id*, sign-ins included."""
+        ...
+
     async def rename_username(self, old: str, new: str) -> None: ...
     async def set_handle(self, username: str, handle: str) -> None: ...
 
@@ -271,10 +290,12 @@ class SqliteUserRepo:
                 -- ``SqliteCpRepo`` alone writes them, so a save of a row read
                 -- before a protection toggle can't undo it (migration 0165's
                 -- triggers would end guardianships on such a stale write).
+                -- Nor ``is_admin``, ``state``, ``deleted_at``,
+                -- ``grace_until``: ``set_admin`` / ``soft_delete`` /
+                -- ``reactivate`` alone write them, so a save of a row read
+                -- before a demotion or a deprovision can't undo it.
                 display_name=excluded.display_name,
-                is_admin=excluded.is_admin,
                 picture_hash=excluded.picture_hash,
-                state=excluded.state,
                 bio=excluded.bio,
                 locale=excluded.locale,
                 theme=excluded.theme,
@@ -289,8 +310,6 @@ class SqliteUserRepo:
                 tz=excluded.tz,
                 email=excluded.email,
                 phone=excluded.phone,
-                deleted_at=excluded.deleted_at,
-                grace_until=excluded.grace_until,
                 source=excluded.source,
                 external_id=excluded.external_id,
                 identity_anchor=excluded.identity_anchor,
@@ -363,10 +382,22 @@ class SqliteUserRepo:
         return [u for u in (_row_to_user(d) for d in rows_to_dicts(rows)) if u]
 
     async def set_admin(self, username: str, is_admin: bool) -> None:
-        await self._db.enqueue(
+        await self._write_keeping_an_admin(
             "UPDATE users SET is_admin=? WHERE username=?",
             (int(is_admin), username),
         )
+
+    async def _write_keeping_an_admin(self, sql: str, params: tuple) -> None:
+        """A write migration 0166 may refuse for taking away the last
+        usable admin — surfaced as :class:`LastAdminError` (409), the same
+        answer the service's own check gives, whichever of two concurrent
+        changes lands second."""
+        try:
+            await self._db.enqueue(sql, params)
+        except sqlite3.IntegrityError as exc:
+            if _LAST_ADMIN_ABORT in str(exc):
+                raise LastAdminError() from exc
+            raise
 
     async def count_usable_admins(self) -> int:
         n = await self._db.fetchval(
@@ -508,10 +539,17 @@ class SqliteUserRepo:
         now = datetime.now(UTC).isoformat()
         grace = datetime.now(UTC).timestamp() + grace_days * 86400
         grace_iso = datetime.fromtimestamp(grace, tz=UTC).isoformat()
-        await self._db.enqueue(
+        await self._write_keeping_an_admin(
             "UPDATE users SET state='inactive', deleted_at=?, grace_until=? "
             "WHERE username=?",
             (now, grace_iso, username),
+        )
+
+    async def reactivate(self, username: str, *, is_admin: bool) -> None:
+        await self._db.enqueue(
+            "UPDATE users SET state='active', deleted_at=NULL, grace_until=NULL,"
+            " is_admin=? WHERE username=?",
+            (int(is_admin), username),
         )
 
     async def rename_username(self, old: str, new: str) -> None:
@@ -959,6 +997,13 @@ class SqliteUserRepo:
             (token_id, user_id),
         )
 
+    async def revoke_all_api_tokens(self, user_id: str) -> None:
+        await self._db.enqueue(
+            "UPDATE api_tokens SET revoked_at=datetime('now') "
+            "WHERE user_id=? AND revoked_at IS NULL",
+            (user_id,),
+        )
+
     async def revoke_personal_api_tokens(self, user_id: str) -> None:
         """Revoke every live token of ``user_id`` that isn't a sign-in.
 
@@ -988,11 +1033,11 @@ class SqliteUserRepo:
         ``expires_at`` now fails closed instead of never expiring.
         """
         row = await self._db.fetchone(
-            """
+            f"""
             SELECT u.* FROM users u
              JOIN api_tokens t ON t.user_id = u.user_id
             WHERE t.token_hash=? AND t.revoked_at IS NULL
-              AND u.state = 'active' AND u.deleted_at IS NULL
+              AND {active_user_sql("u")}
               AND (
                    t.expires_at IS NULL
                    OR datetime(t.expires_at) > datetime('now')

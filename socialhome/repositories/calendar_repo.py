@@ -42,6 +42,7 @@ from .base import (
     rows_to_dicts,
     sync_page_cursor,
 )
+from .user_repo import active_user_sql
 
 
 def _expand_window(
@@ -1737,9 +1738,12 @@ class SqliteSpaceCalendarRepo:
         """Resolve a *raw* feed token to ``(user_id, space_id)``, or
         ``None`` if the token is unknown or revoked. The lookup hashes
         the token first because storage holds only the hash."""
+        # Only an active person's link: a feed ends with its owner's
+        # deprovision, as their sign-in does.
         row = await self._db.fetchone(
-            "SELECT user_id, space_id FROM space_calendar_feed_tokens "
-            "WHERE token_hash=? AND revoked_at IS NULL",
+            "SELECT t.user_id, t.space_id FROM space_calendar_feed_tokens t"
+            " JOIN users u ON u.user_id = t.user_id"
+            f" WHERE t.token_hash=? AND t.revoked_at IS NULL AND {active_user_sql('u')}",
             (sha256_token_hash(token),),
         )
         d = row_to_dict(row)

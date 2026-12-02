@@ -82,9 +82,10 @@
 --       drift 0165 removed); leaving protected admins in place behind
 --       read-side checks (``is_admin`` is read in many services — a
 --       household whose only admin was protected had no usable admin).
---   (3) Smallest change: three repair UPDATEs and a DELETE, one AFTER
---       UPDATE trigger, an insert/update refusal mirroring 0165's, and one
---       BEFORE UPDATE refusal on ``users``. No table, column or index.
+--   (3) Smallest change: three repair UPDATEs, a DELETE and an audit
+--       INSERT, one AFTER UPDATE trigger, an insert/update refusal
+--       mirroring 0165's, and two BEFORE UPDATE refusals on ``users`` (no
+--       protected admin; keep a usable admin). No table, column or index.
 
 UPDATE users SET deleted_at = NULL, grace_until = NULL
  WHERE state = 'active' AND deleted_at IS NOT NULL;
@@ -100,6 +101,16 @@ SELECT NOT EXISTS (
     SELECT 1 FROM users
      WHERE is_admin = 1 AND child_protection_enabled = 0
        AND state = 'active' AND deleted_at IS NULL) AS none_left;
+
+-- The lift is written to each account's guardian audit log (shown to its
+-- admins), as a guardian action would be.
+INSERT INTO guardian_audit_log(id, guardian_id, minor_id, action, detail)
+SELECT lower(hex(randomblob(16))), 'system', user_id, 'protection_lifted',
+       '{"reason": "migration 0166: a protected account is not an admin, and this was the household''s only admin"}'
+  FROM users
+ WHERE is_admin = 1 AND child_protection_enabled = 1
+   AND state = 'active' AND deleted_at IS NULL
+   AND (SELECT none_left FROM m0166_no_usable_admin) = 1;
 
 UPDATE users
    SET child_protection_enabled = 0, is_minor = 0, declared_age = NULL
@@ -143,4 +154,25 @@ WHEN NEW.is_admin = 1 AND NEW.child_protection_enabled = 1
  AND NOT (OLD.is_admin = 1 AND OLD.child_protection_enabled = 1)
 BEGIN
     SELECT RAISE(ABORT, 'users: a protected account is not an admin');
+END;
+
+-- The household keeps a usable admin (active, admin, not protected): no
+-- UPDATE may take the last one away — demote, deprovision, or mark deleted.
+-- ``UserService`` checks first (409 ``LAST_ADMIN``); this holds under two
+-- concurrent changes too (the check was check-then-act). Only a change
+-- away from being a usable admin is judged, so a household before setup
+-- (no admin yet) and every promotion pass.
+CREATE TRIGGER users_keep_a_usable_admin
+BEFORE UPDATE OF is_admin, state, deleted_at, child_protection_enabled ON users
+WHEN OLD.is_admin = 1 AND OLD.child_protection_enabled = 0
+ AND OLD.state = 'active' AND OLD.deleted_at IS NULL
+ AND NOT (NEW.is_admin = 1 AND NEW.child_protection_enabled = 0
+          AND NEW.state = 'active' AND NEW.deleted_at IS NULL)
+ AND NOT EXISTS (
+     SELECT 1 FROM users
+      WHERE user_id <> OLD.user_id
+        AND is_admin = 1 AND child_protection_enabled = 0
+        AND state = 'active' AND deleted_at IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'users: the last usable admin stays');
 END;

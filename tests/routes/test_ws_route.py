@@ -89,3 +89,34 @@ async def test_ws_receives_realtime_post_event(client):
         pytest.fail("did not receive post.created frame")
     finally:
         await ws.close()
+
+
+async def test_a_socket_opened_as_its_person_is_deprovisioned_is_closed(
+    client, monkeypatch
+):
+    """Fable 4: a deprovision landing between the handshake's auth and the
+    socket's registration missed the close-on-deprovision; the handler
+    re-checks the person once the socket is registered."""
+    from aiohttp import WSMsgType
+
+    from socialhome.infrastructure.ws_manager import WebSocketManager
+    from socialhome.repositories.user_repo import SqliteUserRepo
+
+    # Another admin, so the deprovision isn't refused as the last one's.
+    await client._db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('other', 'other-id', 'Other', 1)"
+    )
+    real = WebSocketManager.register
+
+    async def register_late(self, user_id, ws):
+        await SqliteUserRepo(client._db).soft_delete("admin")
+        await real(self, user_id, ws)
+
+    monkeypatch.setattr(WebSocketManager, "register", register_late)
+    ws = await client.ws_connect(f"/api/ws?token={client._tok}")
+    try:
+        msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
+        assert msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
+    finally:
+        await ws.close()

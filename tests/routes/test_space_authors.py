@@ -6,6 +6,7 @@ from __future__ import annotations
 from socialhome.app_keys import space_author_profile_repo_key
 from socialhome.auth import sha256_token_hash
 from socialhome.domain.space_author_profile import SpaceAuthorProfile
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -74,6 +75,7 @@ async def test_no_picture_is_a_404(client):
 
 async def test_across_a_guardian_block_the_name_only(client):
     sid = await _space_with_profile(client)
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         # A protected account is not an admin (migration 0166).
         "UPDATE users SET child_protection_enabled=1, is_admin=0 WHERE user_id=?",

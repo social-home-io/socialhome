@@ -701,23 +701,49 @@ def _apply_user_rules(conn: sqlite3.Connection) -> None:
         "UPDATE users SET deleted_at = NULL, grace_until = NULL"
         " WHERE state = 'active' AND deleted_at IS NOT NULL"
     )
+    usable = (
+        "is_admin = 1 AND child_protection_enabled = 0"
+        " AND state = 'active' AND deleted_at IS NULL"
+    )
     has_usable_admin = conn.execute(
-        "SELECT 1 FROM users WHERE is_admin = 1 AND child_protection_enabled = 0"
-        " AND state = 'active' AND deleted_at IS NULL LIMIT 1"
+        f"SELECT 1 FROM users WHERE {usable} LIMIT 1"
     ).fetchone()
     if has_usable_admin is None:
-        conn.execute(
-            "UPDATE users SET child_protection_enabled = 0, is_minor = 0,"
-            " declared_age = NULL WHERE is_admin = 1"
-            " AND child_protection_enabled = 1"
+        lift = (
+            "is_admin = 1 AND child_protection_enabled = 1"
             " AND state = 'active' AND deleted_at IS NULL"
         )
-    demoted = conn.execute(
-        "UPDATE users SET is_admin = 0"
-        " WHERE is_admin = 1 AND child_protection_enabled = 1"
-    ).rowcount
-    if demoted or has_usable_admin is None:
-        log.info("backup: restored people brought to the admin rule (0166)")
+        lifted = _usernames(conn, lift)
+        conn.execute(
+            "UPDATE users SET child_protection_enabled = 0, is_minor = 0,"
+            f" declared_age = NULL WHERE {lift}"
+        )
+        if lifted:
+            log.warning(
+                "backup: protection lifted for %s — a protected account is "
+                "not an admin, and no other admin was restored",
+                ", ".join(lifted),
+            )
+    demote = "is_admin = 1 AND child_protection_enabled = 1"
+    demoted = _usernames(conn, demote)
+    conn.execute(f"UPDATE users SET is_admin = 0 WHERE {demote}")
+    if demoted:
+        log.warning(
+            "backup: %s demoted — a protected account is not an admin",
+            ", ".join(demoted),
+        )
+    if conn.execute(f"SELECT 1 FROM users WHERE {usable} LIMIT 1").fetchone() is None:
+        log.warning(
+            "backup: the restored household has no usable admin — "
+            "make someone an admin from the platform (setup / HA owner)"
+        )
+
+
+def _usernames(conn: sqlite3.Connection, where: str) -> list[str]:
+    return [
+        r["username"]
+        for r in conn.execute(f"SELECT username FROM users WHERE {where} ORDER BY 1")
+    ]
 
 
 def _encode_bytes(value: object) -> dict[str, str]:

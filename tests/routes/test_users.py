@@ -350,9 +350,11 @@ async def test_a_deprovisioned_users_token_is_refused_401(client):
     await svc.deprovision("bob")
     r = await client.get("/api/me", headers=_auth(client._bob_token))
     assert r.status == 401
+    # Revoked, not only refused (owner decision): coming back is a fresh
+    # sign-in.
     await svc.provision(username="bob", display_name="Bob")
     r = await client.get("/api/me", headers=_auth(client._bob_token))
-    assert r.status == 200
+    assert r.status == 401
 
 
 async def test_the_last_usable_admin_is_not_demoted_beside_a_protected_one(client):

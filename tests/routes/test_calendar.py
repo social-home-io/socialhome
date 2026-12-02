@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests.household_admins import add_spare_admin
+
 from .conftest import _auth
 
 
@@ -1752,6 +1754,7 @@ async def test_a_household_member_cannot_answer_anothers_invite(client):
 
 
 async def _protect(client, user_id: str) -> None:
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         # A protected account is not an admin (migration 0166).
         "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=10,"

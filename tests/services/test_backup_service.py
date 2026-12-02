@@ -970,3 +970,19 @@ async def test_an_out_of_range_coordinate_drops_its_row(empty):
         _archive({"users": [_ALICE], "household_zones": [zone]})
     )
     assert await db.fetchone("SELECT 1 FROM household_zones") is None
+
+
+async def test_a_restore_names_whom_it_demoted_or_lifted(empty, caplog):
+    """Fable 4: the admin rule applied to restored people says whom it
+    changed, and warns when the household is left with no usable admin."""
+    _db, svc = empty
+    with caplog.at_level("WARNING"):
+        await svc.restore_from_bytes(_archive({"users": [_ALICE_ROW, _KID]}))
+    assert "kid" in caplog.text and "lifted" in caplog.text
+
+
+async def test_a_restore_with_no_usable_admin_warns(empty, caplog):
+    _db, svc = empty
+    with caplog.at_level("WARNING"):
+        await svc.restore_from_bytes(_archive({"users": [_ALICE_ROW]}))
+    assert "no usable admin" in caplog.text

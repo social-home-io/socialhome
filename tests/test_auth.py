@@ -367,13 +367,14 @@ async def test_signed_strategy_declines_unlisted_path():
 
 async def test_a_deprovisioned_users_token_no_longer_authenticates(env):
     """Fable: a soft-deleted person's bearer token (admin rights included)
-    kept working; reactivating them makes it work again."""
+    kept working. Deprovisioning revokes it (owner decision): bringing the
+    person back doesn't bring their old sessions back."""
     strategy = BearerTokenStrategy(env.user_repo)
     req = _FakeRequest(headers={"Authorization": f"Bearer {env.raw_token}"})
     await env.user_svc.deprovision("testuser")
     assert await strategy.authenticate(req) is None
     await env.user_svc.provision(username="testuser", display_name="Test User")
-    assert await strategy.authenticate(req) is not None
+    assert await strategy.authenticate(req) is None
 
 
 async def test_ha_ingress_refuses_a_deprovisioned_user(env):
