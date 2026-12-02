@@ -942,3 +942,33 @@ async def test_no_unread_count_counts_what_the_protected_reader_is_not_shown(
         "unread": 1
     }
     assert (await _get(h, "/api/me/corner", "dad"))["unread_conversations"] == 1
+
+
+async def test_a_thread_says_whether_the_reader_may_send_into_it(refused):
+    """A 1:1 from before protection stays listed: its row says the account
+    can't send into it (``DM_NEEDS_GUARDIAN``, the refusal a send gets), so
+    the composer can say so before the first try. An adult may send."""
+    h = refused
+    conv, _msg = await _old_dm(h)
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    row = await _get(h, f"/api/conversations/{conv.id}", "kiki")
+    assert (row["can_send"], row["send_refused"]) == (False, "DM_NEEDS_GUARDIAN")
+    rows = await _get(h, "/api/conversations", "kiki")
+    assert [(r["can_send"], r["send_refused"]) for r in rows] == [
+        (False, "DM_NEEDS_GUARDIAN")
+    ]
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.send_message(conv.id, sender_username="kiki", content="hi")
+    adult = await _get(h, f"/api/conversations/{group.id}", "mum")
+    assert (adult["can_send"], adult["send_refused"]) == (True, None)
+
+
+async def test_a_thread_with_a_household_that_may_see_her_takes_her_messages(
+    allowed,
+):
+    h = allowed
+    conv, _msg = await _old_dm(h)
+    row = await _get(h, f"/api/conversations/{conv.id}", "kiki")
+    assert (row["can_send"], row["send_refused"]) == (True, None)

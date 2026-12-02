@@ -1897,6 +1897,17 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
             return
         await self._require_may_message(user_id, await self._households_in(conv))
 
+    async def send_refusal(self, conv: Conversation, user_id: str) -> str | None:
+        """The error code a send by *user_id* into *conv* would get from the
+        DM rule (§CP.F3) — ``"DM_NEEDS_GUARDIAN"`` — or ``None`` when it may
+        send. The same check the send runs (:meth:`_require_may_message_into`),
+        so a thread can say so before the first try."""
+        try:
+            await self._require_may_message_into(conv, user_id)
+        except DmNeedsGuardianError as exc:
+            return exc.code
+        return None
+
     async def _households_in(self, conv: Conversation) -> set[str]:
         """Every other household a person-made conversation reaches: its
         remote seats, and a group's authority (which may seat nobody)."""

@@ -105,6 +105,8 @@ async def test_list_conversations_includes_member_preview(client):
     # Per-row unread count powers the sidebar Chats badge + per-row
     # chips. Empty conversation: starts at 0.
     assert row["unread"] == 0
+    # Anyone not protected may send (§CP.F3 refusal: none).
+    assert (row["can_send"], row["send_refused"]) == (True, None)
     # The preview filters out *me* (the caller); only the peer should
     # appear so the inbox can render "Bob" without manual filtering.
     assert {m["username"] for m in row["members"]} == {"bob"}
@@ -1796,6 +1798,9 @@ async def test_conversation_row_shows_a_guardian_block_counterpart_by_name_only(
 
         async def unread_of_seat(self, conv_id, *, username, user_id):
             return 0
+
+        async def send_refusal(self, conv, user_id):
+            return None
 
     class _Users:
         async def get(self, username):

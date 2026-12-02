@@ -134,6 +134,10 @@ async def _conversation_row(
     # Membership is established by the snapshot above, so skip the
     # re-check ``svc.count_unread`` does — the count is the same.
     unread = await svc.unread_of_seat(c.id, username=username, user_id=viewer_user_id)
+    # §CP.F3: whether the caller's send would be refused — a protected
+    # account in a thread from before (or with a household it is hidden
+    # from now) sees why before the first try.
+    send_refused = await svc.send_refusal(c, viewer_user_id)
     # An "Ask the seller" thread (v_74) carries its listing card and state.
     listing: dict | None = None
     if c.is_listing_thread and threads is not None:
@@ -158,6 +162,10 @@ async def _conversation_row(
         # add / remove / rename only then; anyone can leave.
         "managed_here": svc.groups.is_authority_here(c.id),
         "unread": unread,
+        # Whether the caller may send here, and else the code a send
+        # gets (``"DM_NEEDS_GUARDIAN"``, §CP.F3); ``null`` when it may.
+        "can_send": send_refused is None,
+        "send_refused": send_refused,
         # ISO 8601 timestamp the caller last marked-as-read on
         # this conversation. ``null`` for brand-new threads.
         # The SPA uses this to find the first-unread message
