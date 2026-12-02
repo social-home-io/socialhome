@@ -8819,7 +8819,7 @@ async def test_a_relayed_leg_is_queued_as_a_payload_ref_row():
         event_type=FederationEventType.SPACE_ROUTED,
         payload={"route_id": "r"},
         space_id="sp-1",
-        outbox_key=relayed_route_key("leg-1"),
+        row_key=relayed_route_key("leg-1"),
     )
     (row,) = outbox_repo.enqueued
     assert row["payload_json"] == "" and row["payload_id"] is not None
@@ -8848,7 +8848,7 @@ async def test_a_relayed_leg_to_a_household_without_a_live_row_is_not_queued():
             event_type=FederationEventType.SPACE_ROUTED,
             payload={"route_id": "r"},
             space_id=None,
-            outbox_key=relayed_route_key("leg"),
+            row_key=relayed_route_key("leg"),
         )
     assert outbox_repo.enqueued == []
 
@@ -8902,7 +8902,7 @@ async def test_a_queued_routed_leg_never_goes_through_the_host_hop(event_type):
         event_type=event_type,
         payload={"route_id": "r"},
         space_id="sp-1",
-        outbox_key=relayed_route_key("leg"),
+        row_key=relayed_route_key("leg"),
     )
     (row,) = outbox_repo.enqueued
     entry = OutboxEntry(
@@ -8919,3 +8919,53 @@ async def test_a_queued_routed_leg_never_goes_through_the_host_hop(event_type):
     )
     assert await svc.host_hop_outbox_entry(entry, inst) is None
     hop.send.assert_not_called()
+
+
+def _routed_leg(svc, inst, http=None, **kwargs):
+    if http is not None:
+        svc._http_client = http
+    return svc.send_event(
+        to_instance_id=inst.id,
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload={"route_id": "r"},
+        space_id="sp-1",
+        row_key=relayed_route_key("leg-1"),
+        **kwargs,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_relay_legs_row_key_takes_no_part_in_latest_only_state():
+    """A relay leg's ``row_key`` only labels the outbox row its failed
+    live send leaves: a delivered leg claims no latest-only state (no
+    ``drop_superseded`` read per relayed leg) and a send cut off after
+    the claim (cancelled) leaves no ``_state_sends`` entry behind."""
+    svc, outbox_repo, inst = await _offline_peer_service(_ok_http())
+    outbox_repo.drop_superseded = AsyncMock(side_effect=AssertionError("no"))
+    assert (await _routed_leg(svc, inst)).ok
+    cancelled = MagicMock()
+    cancelled.post = MagicMock(side_effect=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await _routed_leg(svc, inst, http=cancelled)
+    assert svc._state_sends == {}
+    assert outbox_repo.enqueued == []
+
+
+@pytest.mark.asyncio
+async def test_a_relay_legs_failed_live_send_queues_one_row_under_its_key():
+    """The failed live send queues the leg under its routed-relay key
+    (evicted before our own rows at the cap); the stop path queueing the
+    same leg again replaces that row — one row, never two."""
+    svc, outbox_repo, inst = await _offline_peer_service(_failing_http())
+    result = await _routed_leg(svc, inst)
+    assert result.error == DELIVERY_ERROR_QUEUED
+    assert svc._state_sends == {}
+    assert await svc.queue_relayed(
+        inst.id,
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload={"route_id": "r"},
+        space_id="sp-1",
+        row_key=relayed_route_key("leg-1"),
+    )
+    (row,) = outbox_repo.enqueued
+    assert row["supersede_key"] == relayed_route_key("leg-1")

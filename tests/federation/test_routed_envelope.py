@@ -177,6 +177,7 @@ class _LinkedFederationService:
         payload: dict,
         space_id: str | None = None,
         outbox_key: str | None = None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> Any:
         self.sent.append(
@@ -185,6 +186,7 @@ class _LinkedFederationService:
                 "event_type": event_type,
                 "payload": payload,
                 "outbox_key": outbox_key,
+                "row_key": row_key,
                 "queue": queue,
             }
         )
@@ -4531,6 +4533,7 @@ class _InboxLikeFederationService(_LinkedFederationService):
         payload: dict,
         space_id: str | None = None,
         outbox_key: str | None = None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> Any:
         self.sent.append({"to": to_instance_id, "payload": payload})
@@ -5090,31 +5093,34 @@ async def _relay_leg(
     return route_id, leg
 
 
-async def test_a_relay_leg_carries_its_own_evict_first_outbox_key():
+async def test_a_relay_leg_carries_its_own_evict_first_row_key():
     """A leg a relay passes on for another origin is queued (on a failed
-    live send, or past the relay's budget) under a key of its own under
+    live send, or past the relay's budget) under a row key of its own under
     :data:`RELAYED_ROUTE_KEY_PREFIX`: the per-peer outbox cap then evicts
     relayed legs before any row of our own. One key per leg — the same on
     the live send and the outbox — and never shared by two legs (a key is
-    latest-only per peer, so a shared one would drop the other leg)."""
+    latest-only per peer, so a shared one would drop the other leg). It
+    labels the row only: the live send claims no latest-only state
+    (``outbox_key`` stays unset)."""
     a, b, c = _build_identity_chain(3)
     await _relay_leg(a, b, c)
     (first,) = _routed_sends(b)
-    key = first["outbox_key"]
+    key = first["row_key"]
+    assert first["outbox_key"] is None
     assert key.startswith(RELAYED_ROUTE_KEY_PREFIX)
     assert key.startswith(EVICT_FIRST_KEY_PREFIXES)
     a2, b2, c2 = _build_identity_chain(3)
     await _relay_leg(a2, b2, c2)
-    assert _routed_sends(b2)[0]["outbox_key"] not in (None, key)
+    assert _routed_sends(b2)[0]["row_key"] not in (None, key)
 
 
-async def test_a_queued_relay_leg_keeps_its_outbox_key(monkeypatch):
+async def test_a_queued_relay_leg_keeps_its_row_key(monkeypatch):
     monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARD_BYTES", 1)
     a, b, c = _build_identity_chain(3)
     queued = _recording_queue(b)
     await _relay_leg(a, b, c)
     (row,) = queued
-    assert row["outbox_key"].startswith(RELAYED_ROUTE_KEY_PREFIX)
+    assert row["row_key"].startswith(RELAYED_ROUTE_KEY_PREFIX)
 
 
 async def test_unflagged_forward_is_queued_and_never_hop_nacked():

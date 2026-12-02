@@ -559,11 +559,13 @@ class _RelayLeg:
     label: str
     report_undelivered: bool
     size: int
-    #: The leg's own outbox key (:func:`relayed_route_key`), on its live
-    #: send and its outbox row alike: a leg we only pass on is evicted
-    #: before our own rows under the per-peer cap, and — unique per leg —
-    #: never replaces another leg's row.
-    outbox_key: str
+    #: The leg's own outbox row key (:func:`relayed_route_key`), for the row
+    #: a failed live send or the stop / over-budget path queues alike (so
+    #: the leg keeps one row): a leg we only pass on is evicted before our
+    #: own rows under the per-peer cap, and — unique per leg — never
+    #: replaces another leg's row. It labels the row only: no latest-only
+    #: state is claimed for the live send.
+    row_key: str
     #: Set for a flagged envelope (``hop_nack``): when the next hop can
     #: never take it (:data:`_UNDELIVERABLE_ERRORS`, a send that raised, the
     #: outbox refusing it), the previous hop is told. Queued like any other
@@ -802,7 +804,7 @@ class SpaceRoutedHandler:
             label=label,
             report_undelivered=report_undelivered,
             size=len(orjson.dumps(payload)),
-            outbox_key=relayed_route_key(secrets.token_hex(16)),
+            row_key=relayed_route_key(secrets.token_hex(16)),
             hop_nack=hop_nack,
         )
         load = self._forward_load.get(next_hop, (0, 0))
@@ -849,7 +851,7 @@ class SpaceRoutedHandler:
                 event_type=leg.event_type,
                 payload=leg.payload,
                 space_id=leg.space_id,
-                outbox_key=leg.outbox_key,
+                row_key=leg.row_key,
             )
         except Exception:
             log.warning(
@@ -884,7 +886,7 @@ class SpaceRoutedHandler:
                 event_type=leg.event_type,
                 payload=leg.payload,
                 space_id=leg.space_id,
-                outbox_key=leg.outbox_key,
+                row_key=leg.row_key,
             )
         except Exception:
             log.warning(

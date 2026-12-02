@@ -1962,6 +1962,15 @@ async def test_at_the_cap_a_relayed_route_leg_goes_before_our_own_rows(
         supersede_key=relayed_route_key("leg-2"),
     )
     assert await _pending_ids(env, "peer") == {"ours-new", newest, leg}
+    # The multi-row path (``enqueue_refs`` → ``_make_room_for``): our own
+    # row at the cap evicts the relayed leg — the NEWEST row — first.
+    written = await env.outbox_repo.enqueue_refs(
+        instance_ids=["peer"],
+        event_type=FederationEventType.SPACE_POST_CREATED,
+        supersede_key=None,
+        payload_ref=_stored("p-ours"),
+    )
+    assert await _pending_ids(env, "peer") == {"ours-new", newest, written["peer"]}
 
 
 def test_two_relayed_route_legs_never_share_a_key():

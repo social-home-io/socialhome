@@ -2552,6 +2552,7 @@ class FederationService:
         payload: dict,
         space_id: str | None = None,
         outbox_key: str | None = None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> DeliveryResult:
         """Encrypt, sign, and deliver a federation event to a peer.
@@ -2560,6 +2561,12 @@ class FederationService:
         state events of :func:`supersede_key` — for a sender whose key can't
         be read off the payload (v_67: a routed reaction's reactor is sealed
         inside it). Local only, never on the wire.
+
+        ``row_key`` only labels the outbox row a failed send leaves (a relay
+        leg's :func:`~socialhome.domain.federation_retention.relayed_route_key`,
+        evicted first at the per-peer cap) — no latest-only state: nothing
+        is claimed for the live send and nothing superseded when it lands.
+        Ignored when the send has a state key of its own.
 
         ``queue=False`` — a failed send is not put in the outbox: it is
         reported :data:`DELIVERY_ERROR_DROPPED` and the caller retries on its
@@ -2620,6 +2627,7 @@ class FederationService:
                 payload=payload,
                 space_id=space_id,
                 outbox_key=outbox_key,
+                row_key=row_key,
                 queue=queue,
             )
 
@@ -2697,18 +2705,26 @@ class FederationService:
         payload: dict,
         space_id: str | None,
         outbox_key: str | None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> DeliveryResult:
         """:meth:`send_event` past the lookup: live, or queued on failure
-        (or behind a seat's pending row). ``queue``: see :meth:`send_event`."""
+        (or behind a seat's pending row). ``queue`` / ``row_key``: see
+        :meth:`send_event`."""
         to_instance_id = instance.id
+        # §4.4.7 latest-only state (online status, a pin on a space map):
+        # at most one queued row per person (and space) for this peer.
+        # A moment's delete is keyed by who signed it, so the outbox can cap
+        # how many it keeps 30 days per relayed origin (adversarial review F2).
+        state_key = outbox_key or self._state_key(event_type, space_id, payload)
         if await self._must_queue_behind(instance, event_type):
             return await self._queue_behind(
                 to_instance_id,
                 event_type=event_type,
                 payload=payload,
                 space_id=space_id,
-                state_key=outbox_key or self._state_key(event_type, space_id, payload),
+                state_key=state_key,
+                row_key=row_key,
             )
 
         envelope_dict = self._seal_envelope(
@@ -2724,11 +2740,6 @@ class FederationService:
                 error="key_decrypt_error",
             )
         msg_id = envelope_dict["msg_id"]
-        # §4.4.7 latest-only state (online status, a pin on a space map):
-        # at most one queued row per person (and space) for this peer.
-        # A moment's delete is keyed by who signed it, so the outbox can cap
-        # how many it keeps 30 days per relayed origin (adversarial review F2).
-        state_key = outbox_key or self._state_key(event_type, space_id, payload)
         state_ticket = self._claim_state_send(to_instance_id, state_key)
 
         # Dispatch the envelope. When a FederationTransport facade is
@@ -2904,7 +2915,7 @@ class FederationService:
                 event_type=event_type,
                 payload_json="",
                 msg_id=msg_id,
-                supersede_key=state_key,
+                supersede_key=state_key or row_key,
                 payload_ref=self._outbox_payload(event_type, space_id, payload),
             )
         except RelayedRowDropped:
@@ -2988,15 +2999,16 @@ class FederationService:
         event_type: FederationEventType,
         payload: dict,
         space_id: str | None,
-        outbox_key: str,
+        row_key: str,
     ) -> bool:
         """Hand a relay's forward (F5: past its in-memory budget, or left
         at stop) to the outbox as a payload-ref row — sealed only when it
         goes, like a failed live send, so a large leg to a GFS-seated hop
         still leaves as a binary frame and a session-key change meanwhile
-        costs nothing. ``outbox_key`` is the leg's own
+        costs nothing. ``row_key`` is the leg's own
         :func:`~socialhome.domain.federation_retention.relayed_route_key`
-        (the one its live send used): the per-peer cap evicts it before any
+        (the one its live send's failure queues under, so a leg queued
+        both ways keeps one row): the per-peer cap evicts it before any
         row of our own. ``False`` when the hop holds no (live) row or the
         outbox refused the row."""
         if await self._federation_repo.get_instance(to_instance_id) is None:
@@ -3006,7 +3018,7 @@ class FederationService:
                 instance_id=to_instance_id,
                 event_type=event_type,
                 payload_json="",
-                supersede_key=outbox_key,
+                supersede_key=row_key,
                 payload_ref=self._outbox_payload(event_type, space_id, payload),
             )
         except RelayedRowDropped:
@@ -3025,10 +3037,11 @@ class FederationService:
         payload: dict,
         space_id: str | None,
         state_key: str | None,
+        row_key: str | None = None,
     ) -> DeliveryResult:
         """Queue a live send :meth:`_must_queue_behind` holds to the outbox,
         due now: the outbox's ordering gate hands it out only once every
-        older row of the seat is gone."""
+        older row of the seat is gone. ``row_key``: see :meth:`send_event`."""
         self._settle_state_send(
             to_instance_id,
             state_key,
@@ -3039,7 +3052,7 @@ class FederationService:
                 instance_id=to_instance_id,
                 event_type=event_type,
                 payload_json="",
-                supersede_key=state_key,
+                supersede_key=state_key or row_key,
                 payload_ref=self._outbox_payload(event_type, space_id, payload),
             )
         except RelayedRowDropped:

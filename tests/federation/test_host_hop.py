@@ -64,6 +64,7 @@ def _carry_space_id(node: _Node) -> None:
         payload: dict,
         space_id: str | None = None,
         outbox_key: str | None = None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> Any:
         fed.sent.append(
