@@ -867,7 +867,9 @@ Turning protection off sends those households her profile again. Existing
 pairs need no migration: where no row exists the new default applies, the
 next roster snapshot (`complete: true`) drops her on the receiver, and
 every start re-runs the (idempotent) step-out for each protected account
-(`ChildProtectionService.reconcile_on_startup`).
+(`ChildProtectionService.reconcile_on_startup`) — in the background after
+the port opens, as the last of the startup steps (`StartupAnnouncer`), since
+leaving a group or a call is a live send per household.
 
 **Shared spaces are their own consent.** The per-pair switch governs what
 goes to a household as such — her profile, presence, DMs, calls, moments,

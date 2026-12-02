@@ -6850,15 +6850,6 @@ def create_app(config: Config | None = None) -> web.Application:
         except Exception:
             log.exception("gfs: GFS-needed check failed at startup")
 
-        # 8d. §CP.F3: every protected account steps out of what seats a
-        #     household it may not exchange with — after every gate is
-        #     attached above. Idempotent; a failure is logged and retried at
-        #     the next start, hide or unpair.
-        try:
-            await child_protection_service.reconcile_on_startup()
-        except Exception:
-            log.exception("child protection: startup step-out reconcile failed")
-
         # 9. Tell paired households we're back — in the background, so the
         #    listen port opens now. Each step awaits one federation send per
         #    confirmed peer (RTC offer + inbox POST, 10 s each); awaited here,
@@ -6875,6 +6866,12 @@ def create_app(config: Config | None = None) -> web.Application:
         #    c. After an upgrade (OURS increased since last boot), ask peers
         #       to re-advertise theirs — capabilities only, no content
         #       replay; one-shot per upgrade (persisted last-OURS).
+        #    d. §CP.F3: every protected account steps out of what seats a
+        #       household it may not exchange with — every gate is attached
+        #       above. Leaving a group or hanging up a call is a live send
+        #       per household, so it runs here too, last. Idempotent; a
+        #       failure is logged and retried at the next start, hide or
+        #       unpair. The message gates refuse on their own meanwhile.
         # The outbound this startup wired, taken now — not looked up when the
         # background step gets to it, so the announcement always goes to the
         # same object whatever replaces the app key later.
@@ -6897,6 +6894,10 @@ def create_app(config: Config | None = None) -> web.Application:
                 ("post-restore reconnect", recovery_reconnect_service.maybe_reconnect),
                 ("capabilities announcement", _announce_capabilities),
                 ("capability re-sync", _resync_capabilities),
+                (
+                    "child protection step-out reconcile",
+                    child_protection_service.reconcile_on_startup,
+                ),
             ]
         )
         await startup_announcer.start()
