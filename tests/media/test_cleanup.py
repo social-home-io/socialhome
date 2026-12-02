@@ -62,6 +62,7 @@ class _Refs:
     def __init__(self, *live: str) -> None:
         self.live = set(live)
         self.asked: list[str] = []
+        self.forgotten: list[str] = []
 
     async def referenced_basenames(self) -> set[str]:
         return set(self.live)
@@ -69,6 +70,9 @@ class _Refs:
     async def is_referenced(self, basename: str) -> bool:
         self.asked.append(basename)
         return basename in self.live
+
+    async def forget_space_media_refs(self, names) -> None:
+        self.forgotten.extend(names)
 
 
 async def test_unlink_unreferenced_keeps_a_file_another_row_still_uses(tmp_path):
@@ -141,3 +145,55 @@ async def test_unlink_unreferenced_never_removes_a_dm_transient(tmp_path):
     )
     assert removed == 0
     assert all(f.exists() for f in files)
+
+
+async def test_unlink_unreferenced_drops_the_descriptor_rows_of_freed_names(tmp_path):
+    """A freed name's ``space_media_refs`` row goes with it — before its
+    file, so nothing fetches the file back in between; a name another row
+    still shows keeps its row (one rule for every delete path)."""
+    await _touch(tmp_path, "sg-freed.webp")
+    await _touch(tmp_path, "sg-shared.webp")
+
+    class _Ordered(_Refs):
+        async def forget_space_media_refs(self, names) -> None:
+            for n in names:
+                assert (tmp_path / n).exists()  # the row goes first
+            await super().forget_space_media_refs(names)
+
+    refs = _Ordered("sg-shared.webp")
+    removed = await unlink_unreferenced(
+        tmp_path, refs, ["api/media/sg-freed.webp", "api/media/sg-shared.webp"]
+    )
+    assert removed == 1
+    assert refs.forgotten == ["sg-freed.webp"]
+
+
+async def test_unlink_unreferenced_forgets_a_freed_name_without_a_file(tmp_path):
+    """A reader copy never fetched here has a row but no file: the row
+    still goes once nothing names it."""
+    refs = _Refs()
+    assert await unlink_unreferenced(tmp_path, refs, ["api/media/sg-x.webp"]) == 0
+    assert refs.forgotten == ["sg-x.webp"]
+
+
+async def test_unlink_unreferenced_forgets_nothing_when_the_check_fails(tmp_path):
+    class _Broken(_Refs):
+        async def is_referenced(self, basename: str) -> bool:
+            raise RuntimeError("db gone")
+
+    refs = _Broken()
+    await unlink_unreferenced(tmp_path, refs, ["api/media/sg-x.webp"])
+    assert refs.forgotten == []
+
+
+async def test_unlink_unreferenced_still_frees_files_when_forgetting_fails(tmp_path):
+    """A row that could not be dropped is the orphan sweep's; the file
+    still goes."""
+    p = await _touch(tmp_path, "sg-x.webp")
+
+    class _Stuck(_Refs):
+        async def forget_space_media_refs(self, names) -> None:
+            raise RuntimeError("db busy")
+
+    assert await unlink_unreferenced(tmp_path, _Stuck(), ["api/media/sg-x.webp"]) == 1
+    assert not p.exists()

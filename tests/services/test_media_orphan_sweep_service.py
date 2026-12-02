@@ -9,6 +9,7 @@ from socialhome.domain.file_hashes import space_content_media_name
 from socialhome.media.cleanup import unlink_unreferenced
 from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
 from socialhome.services import dm_media_sync_service as dm
+from socialhome.services import media_orphan_sweep_service as sweep_mod
 from socialhome.services import space_media_sync_service as space
 from socialhome.services.media_orphan_sweep_service import (
     GRACE_SECONDS,
@@ -347,3 +348,89 @@ async def test_content_addressed_files_are_kept_while_referenced(db, tmp_path):
     await db.enqueue("DELETE FROM space_posts WHERE id='p-2'", ())
     await unlink_unreferenced(tmp_path, refs, [f"api/media/{shared}"])
     assert not (tmp_path / shared).exists()
+
+
+# ── GFS space files: descriptor rows nothing names any more ──────────────
+
+
+async def _sweep_space(db, *, shown: str) -> None:
+    await db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username,"
+        " identity_public_key) VALUES('sp-1', 'S', 'host', 'anna', ?)",
+        ("00" * 32,),
+    )
+    await db.enqueue(
+        "INSERT INTO space_posts(id, space_id, author, type, content,"
+        " image_urls_json) VALUES('p-1', 'sp-1', 'u', 'image', '', ?)",
+        (f'["api/media/{shown}"]',),
+    )
+
+
+async def _ref(db, name: str, *, age_s: int) -> None:
+    await db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin, created_at)"
+        " VALUES(?, 'f.webp', 'sp-1', ?, 'aesgcm-256-pad-det', 1, 10, 'space',"
+        " 'sm1', 'i', 'o', datetime('now', ?))",
+        (name, name[3:13].ljust(64, "0"), f"-{age_s} seconds"),
+    )
+
+
+async def _refs_left(db) -> set[str]:
+    rows = await db.fetchall("SELECT local_name FROM space_media_refs")
+    return {r["local_name"] for r in rows}
+
+
+async def test_sweep_drops_descriptor_rows_nothing_names(db, tmp_path):
+    """The backstop for every delete that leaves its files to this sweep
+    (a remote post, comment or event delete) — and the repair of rows
+    leaked before: a ``space_media_refs`` row no item names any more goes
+    once past the grace window, so nothing fetches a deleted item's file
+    back. A row an item still shows, or one inside the grace window,
+    stays."""
+    shown = "sg-" + "a1" * 20 + ".webp"
+    orphan = "sg-" + "b2" * 20 + ".webp"
+    young = "sg-" + "c3" * 20 + ".webp"
+    await _sweep_space(db, shown=shown)
+    await _ref(db, shown, age_s=2 * GRACE_SECONDS)
+    await _ref(db, orphan, age_s=2 * GRACE_SECONDS)
+    await _ref(db, young, age_s=0)
+    svc = MediaOrphanSweepService(
+        media_dir=tmp_path, reference_repo=SqliteMediaReferenceRepo(db)
+    )
+    await svc.sweep_once()
+    assert await _refs_left(db) == {shown, young}
+
+
+async def test_sweep_rechecks_each_row_before_dropping_it(db, tmp_path, monkeypatch):
+    """A row whose file an item started to show after the reference set
+    was read is kept (the per-row check right before the delete), and at
+    most ``REF_SWEEP_LIMIT`` rows are checked per pass."""
+    shown = "sg-" + "a1" * 20 + ".webp"
+    raced = "sg-" + "00" * 20 + ".webp"  # checked first (oldest, then by name)
+    others = ["sg-" + f"{i:02d}" * 20 + ".webp" for i in range(1, 4)]
+    await _sweep_space(db, shown=shown)
+    for name in (raced, *others):
+        await _ref(db, name, age_s=2 * GRACE_SECONDS)
+
+    class _Racing(SqliteMediaReferenceRepo):
+        __slots__ = ()
+
+        async def referenced_basenames(self) -> set[str]:
+            out = await super().referenced_basenames()
+            # The new item lands right after the read.
+            await db.enqueue(
+                "INSERT INTO space_posts(id, space_id, author, type, content,"
+                " image_urls_json) VALUES('p-2', 'sp-1', 'u', 'image', '', ?)",
+                (f'["api/media/{raced}"]',),
+            )
+            return out
+
+    refs = _Racing(db)
+    monkeypatch.setattr(sweep_mod, "REF_SWEEP_LIMIT", 3)
+    svc = MediaOrphanSweepService(media_dir=tmp_path, reference_repo=refs)
+    await svc.sweep_once()
+    left = await _refs_left(db)
+    assert raced in left
+    # Three rows checked this pass: the raced one kept, two of the others gone.
+    assert len(left & set(others)) == 1

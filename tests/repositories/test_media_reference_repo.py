@@ -1610,3 +1610,36 @@ async def test_a_feed_attachment_reused_in_a_space_is_not_confined_to_it(db):
         ('["api/media/feedfile.pdf"]',),
     )
     assert not await repo.confined_to_space("feedfile.pdf", "sp1")
+
+
+async def _ref_row(db, name: str, space: str, *, at: str | None = None) -> None:
+    await db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin, created_at)"
+        " VALUES(?, 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1',"
+        " 'i', 'o', COALESCE(?, datetime('now')))",
+        (name, space, name[3:13].ljust(64, "0"), at),
+    )
+
+
+async def test_forget_space_media_refs_drops_exactly_the_named_rows(db):
+    """The descriptor rows of the named files go, whatever their space;
+    every other row stays, and an empty call writes nothing."""
+    await _two_spaces(db)
+    third = "sc-" + "c3" * 32 + ".webp"
+    await _ref_row(db, _SG_OWN, "sp1")
+    await _ref_row(db, _SG_OTHER, "sp2")
+    await _ref_row(db, third, "sp1")
+    repo = SqliteMediaReferenceRepo(db)
+    await repo.forget_space_media_refs([])
+    await repo.forget_space_media_refs([_SG_OWN, _SG_OTHER, "plain.webp"])
+    rows = await db.fetchall("SELECT local_name FROM space_media_refs")
+    assert {r["local_name"] for r in rows} == {third}
+
+
+async def test_stale_space_media_ref_names_reads_rows_older_than_the_cutoff(db):
+    await _two_spaces(db)
+    await _ref_row(db, _SG_OWN, "sp1", at="2026-01-01 00:00:00")
+    await _ref_row(db, _SG_OTHER, "sp1", at="2026-03-01 00:00:00")
+    repo = SqliteMediaReferenceRepo(db)
+    assert await repo.stale_space_media_ref_names("2026-02-01 00:00:00") == [_SG_OWN]

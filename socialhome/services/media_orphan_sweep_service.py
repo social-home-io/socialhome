@@ -19,6 +19,14 @@ pass, run by the scheduler alongside the top-level sweep each tick:
 :meth:`sweep_transcode_src_once` for the transcode stash and
 :meth:`sweep_partial_once` for chunk sets that never completed.
 
+The same pass drops the ``space_media_refs`` rows (where a GFS space file
+lives) that no row names any more and that are older than the grace window
+(:meth:`MediaOrphanSweepService._forget_orphan_space_media_refs`): a delete
+that leaves its files to this sweep (a remote post, comment or event
+delete) leaves its descriptors too, and a leftover row would have the
+host's archive scan fetch the deleted item's file back from the GFS. Its
+first pass also repairs the rows deletes leaked before.
+
 Fail-soft: any per-file error is logged and skipped so one bad file never
 aborts the pass.
 """
@@ -29,6 +37,7 @@ import logging
 import pathlib
 import stat
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import aiofiles.os
@@ -61,6 +70,10 @@ PARTIAL_GRACE_SECONDS: int = 3 * 24 * 60 * 60
 
 #: At most this many abandoned chunk sets are removed per pass.
 PARTIAL_SWEEP_LIMIT: int = 200
+
+#: At most this many ``space_media_refs`` rows are checked per pass (each
+#: is re-checked against the schema right before its delete).
+REF_SWEEP_LIMIT: int = 500
 
 #: Transient DM artifacts that aren't referenced by a ``media_url`` column.
 #: ``dm_gc`` owns these; the sweep must leave them alone.
@@ -118,7 +131,34 @@ class MediaOrphanSweepService:
                 log.debug("media-sweep: could not remove %s: %s", path, exc)
         if removed:
             log.info("media-sweep: removed %d orphaned media file(s)", removed)
+        await self._forget_orphan_space_media_refs(referenced, now)
         return removed
+
+    async def _forget_orphan_space_media_refs(
+        self, referenced: set[str], now: float
+    ) -> None:
+        """Drop the ``space_media_refs`` rows older than the grace window
+        that no row names — the backstop of :func:`~socialhome.media.
+        cleanup.unlink_unreferenced`'s drop, for deletes that never call it.
+        A row with a fresh reference (an item stored after *referenced* was
+        read) survives the per-row re-check; at most :data:`REF_SWEEP_LIMIT`
+        per pass. Never raises."""
+        cutoff = datetime.fromtimestamp(now - self._grace, UTC).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        try:
+            stale = await self._refs.stale_space_media_ref_names(cutoff)
+            candidates = [n for n in stale if n not in referenced][:REF_SWEEP_LIMIT]
+            orphans = [n for n in candidates if not await self._refs.is_referenced(n)]
+            await self._refs.forget_space_media_refs(orphans)
+        except Exception:
+            log.warning("media-sweep: space media refs not swept", exc_info=True)
+            return
+        if orphans:
+            log.info(
+                "media-sweep: dropped %d space media ref(s) nothing names",
+                len(orphans),
+            )
 
     async def sweep_transcode_src_once(self, *, now: float | None = None) -> int:
         """Delete leaked async-transcode source blobs; return count removed.
