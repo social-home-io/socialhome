@@ -890,6 +890,74 @@ describe('ConversationView — typing on a phone', () => {
     expect(document.activeElement).toBe(ta)
   })
 
+  it('a conversation she may not send into reads, with the reason in place of the composer', async () => {
+    // ``can_send: false`` on the row (a 1:1 from before protection with a
+    // household not allowed to see her): history stays, nothing to type.
+    const wired = apiGet.getMockImplementation()!
+    apiGet.mockImplementation(async (url: string) => (url === '/api/conversations/conv-a'
+      ? { ...convRow('conv-a'), can_send: false, send_refused: 'DM_NEEDS_GUARDIAN' }
+      : wired(url)))
+    const { render, waitFor, ConversationView } = await setup()
+    const { container } = render(<ConversationView conversationId="conv-a" />)
+    await waitFor(() => {
+      expect(container.textContent ?? '').toContain('BOB-conv-a')
+      expect(container.querySelector('.sh-composer-readonly')).not.toBeNull()
+    }, { timeout: RENDER_WAIT })
+    const note = container.querySelector('.sh-composer-readonly')!
+    expect(note.getAttribute('role')).toBe('note')
+    expect(note.textContent).toBe("This household can't see you. A grown-up decides who can.")
+    expect(container.querySelector('form.sh-composer')).toBeNull()
+    expect(container.querySelector('textarea')).toBeNull()
+    // Calls are refused by the same rule: no call button.
+    expect(container.querySelector('.sh-thread-call-buttons')).toBeNull()
+  })
+
+  it('a guardian-block refusal (DM_NOT_ALLOWED) reads the same way, in its own words', async () => {
+    const wired = apiGet.getMockImplementation()!
+    apiGet.mockImplementation(async (url: string) => (url === '/api/conversations/conv-b'
+      ? { ...convRow('conv-b', 'group_dm'), can_send: false, send_refused: 'DM_NOT_ALLOWED' }
+      : wired(url)))
+    const { render, waitFor, ConversationView } = await setup()
+    const { container } = render(<ConversationView conversationId="conv-b" />)
+    await waitFor(() => {
+      expect(container.querySelector('.sh-composer-readonly')?.textContent)
+        .toBe("You can't message this person.")
+    }, { timeout: RENDER_WAIT })
+  })
+
+  it('a row that may send (or an older server without can_send) keeps the composer', async () => {
+    const { render, waitFor, ConversationView } = await setup()
+    const { container } = render(<ConversationView conversationId="conv-a" />)
+    await waitFor(() => {
+      expect(container.querySelector('form.sh-composer')).not.toBeNull()
+    }, { timeout: RENDER_WAIT })
+    expect(container.querySelector('.sh-composer-readonly')).toBeNull()
+  })
+
+  it('a send refused by the DM rule re-reads the row, so the composer gives way', async () => {
+    let refusedNow = false
+    const wired = apiGet.getMockImplementation()!
+    apiGet.mockImplementation(async (url: string) => (url === '/api/conversations/conv-a' && refusedNow
+      ? { ...convRow('conv-a'), can_send: false, send_refused: 'DM_NEEDS_GUARDIAN' }
+      : wired(url)))
+    apiPost.mockImplementation(async () => {
+      refusedNow = true
+      throw Object.assign(new Error('refused'), { code: 'DM_NEEDS_GUARDIAN', status: 403 })
+    })
+    const { render, waitFor, fireEvent, ConversationView } = await setup()
+    const { container } = render(<ConversationView conversationId="conv-a" />)
+    await waitFor(() => {
+      expect(container.textContent ?? '').toContain('BOB-conv-a')
+    }, { timeout: RENDER_WAIT })
+    const ta = container.querySelector('textarea') as HTMLTextAreaElement
+    ta.value = 'hello'
+    fireEvent.input(ta)
+    fireEvent.click(container.querySelector('form.sh-composer button[type=submit]')!)
+    await waitFor(() => {
+      expect(container.querySelector('.sh-composer-readonly')).not.toBeNull()
+    }, { timeout: RENDER_WAIT })
+  })
+
   it('a send the DM rule refuses says what helps, never "try again"', async () => {
     const { render, waitFor, fireEvent, ConversationView } = await setup()
     const refused = Object.assign(
