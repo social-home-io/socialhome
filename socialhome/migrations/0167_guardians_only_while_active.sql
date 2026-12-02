@@ -86,6 +86,11 @@
 --       INSERT, one AFTER UPDATE trigger, an insert/update refusal
 --       mirroring 0165's, and two BEFORE UPDATE refusals on ``users`` (no
 --       protected admin; keep a usable admin). No table, column or index.
+--
+-- Re-run safe: each trigger (and the temp table) is dropped if it exists
+-- before it is created, and the repairs are idempotent, so a start that
+-- crashed after this script ran but before ``schema_version`` recorded it
+-- applies it again cleanly.
 
 UPDATE users SET deleted_at = NULL, grace_until = NULL
  WHERE state = 'active' AND deleted_at IS NOT NULL;
@@ -96,6 +101,7 @@ DELETE FROM cp_guardians
 
 -- Whether the household has a usable admin, decided once: the lift below
 -- makes rows usable, which must not change the answer for the next row.
+DROP TABLE IF EXISTS temp.m0167_no_usable_admin;
 CREATE TEMP TABLE m0167_no_usable_admin AS
 SELECT NOT EXISTS (
     SELECT 1 FROM users
@@ -123,6 +129,7 @@ UPDATE users SET is_admin = 0
 
 DROP TABLE m0167_no_usable_admin;
 
+DROP TRIGGER IF EXISTS users_inactive_ends_guardianships;
 CREATE TRIGGER users_inactive_ends_guardianships
 AFTER UPDATE OF state ON users
 WHEN NEW.state <> 'active'
@@ -130,6 +137,7 @@ BEGIN
     DELETE FROM cp_guardians WHERE guardian_user_id = NEW.user_id;
 END;
 
+DROP TRIGGER IF EXISTS cp_guardians_only_active_guardian_insert;
 CREATE TRIGGER cp_guardians_only_active_guardian_insert
 BEFORE INSERT ON cp_guardians
 WHEN EXISTS (
@@ -139,6 +147,7 @@ BEGIN
     SELECT RAISE(ABORT, 'cp_guardians: a guardian is an active person');
 END;
 
+DROP TRIGGER IF EXISTS cp_guardians_only_active_guardian_update;
 CREATE TRIGGER cp_guardians_only_active_guardian_update
 BEFORE UPDATE OF guardian_user_id ON cp_guardians
 WHEN EXISTS (
@@ -148,6 +157,7 @@ BEGIN
     SELECT RAISE(ABORT, 'cp_guardians: a guardian is an active person');
 END;
 
+DROP TRIGGER IF EXISTS users_protected_is_no_admin;
 CREATE TRIGGER users_protected_is_no_admin
 BEFORE UPDATE OF is_admin, child_protection_enabled ON users
 WHEN NEW.is_admin = 1 AND NEW.child_protection_enabled = 1
@@ -165,6 +175,7 @@ END;
 -- accepted as out of reach. Only a change
 -- away from being a usable admin is judged, so a household before setup
 -- (no admin yet) and every promotion pass.
+DROP TRIGGER IF EXISTS users_keep_a_usable_admin;
 CREATE TRIGGER users_keep_a_usable_admin
 BEFORE UPDATE OF is_admin, state, deleted_at, child_protection_enabled ON users
 WHEN OLD.is_admin = 1 AND OLD.child_protection_enabled = 0

@@ -9,6 +9,7 @@ import sqlite3
 
 import pytest
 
+from socialhome.db.migrations import discover_migrations
 from tests.db.connections import connect
 from tests.migration_chain import apply_through
 
@@ -281,3 +282,17 @@ def test_the_lift_is_audited(tmp_path):
         "SELECT minor_id, guardian_id, action FROM guardian_audit_log"
     ).fetchall()
     assert [tuple(r) for r in rows] == [("kid", "system", "protection_lifted")]
+
+
+def test_running_the_script_again_does_not_fail(tmp_path):
+    """Final review N1: the script is re-run safe — a crash after its
+    triggers were created but before ``schema_version`` recorded it must
+    not wedge the next start. A second run keeps every rule in force."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION)
+    mig = next(m for m in discover_migrations() if m.version == _VERSION)
+    mig.apply(c)
+    _household(c)
+    _link(c, "kid", "mom")
+    _deprovision(c, "mom")
+    assert _links(c) == []
