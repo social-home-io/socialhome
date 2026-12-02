@@ -1010,11 +1010,35 @@ describe('ConnectionDetail — a protected account is hidden until an admin allo
     expect(box.checked).toBe(true)
   })
 
-  it('without protection data (not readable) the list still works, with the hint', async () => {
+  it('without protection data (not readable) the list still works, without the children hint', async () => {
     wire(false, new Error('forbidden'))
     const view = await mount()
-    expect(await view.findByText('Children are hidden from a household until you allow it.')).toBeTruthy()
     const box = await view.findByRole('checkbox', { name: 'Kiki is visible to The Okafors' }) as HTMLInputElement
     expect(box.checked).toBe(false)
+    expect(view.queryByText('Children are hidden from a household until you allow it.')).toBeNull()
+  })
+
+  it('a household with no protected accounts gets no children hint', async () => {
+    wire(true, { users: [
+      { user_id: 'u-dad', username: 'dad', is_minor: false, declared_age: 0 },
+      { user_id: 'u-kiki', username: 'kiki', is_minor: false, declared_age: 0 },
+    ] })
+    const view = await mount()
+    await view.findByRole('checkbox', { name: 'Kiki is visible to The Okafors' })
+    expect(view.queryByText('Children are hidden from a household until you allow it.')).toBeNull()
+  })
+
+  it('holds the list until it knows who is protected: no checkbox flicks to Allow', async () => {
+    let release: (v: unknown) => void = () => {}
+    apiGet.mockImplementation((url: string) => {
+      if (url.endsWith('/visible-users')) return Promise.resolve(VIS(false))
+      if (url === '/api/cp/protection') return new Promise((r) => { release = r })
+      return Promise.resolve({})
+    })
+    const view = await mount()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(view.queryByRole('checkbox', { name: 'Kiki is visible to The Okafors' })).toBeNull()
+    release({ users: [{ user_id: 'u-kiki', username: 'kiki', is_minor: true, declared_age: 9 }] })
+    expect(await view.findByRole('button', { name: 'Allow The Okafors to see Kiki' })).toBeTruthy()
   })
 })
