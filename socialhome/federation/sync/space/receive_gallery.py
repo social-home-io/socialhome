@@ -531,19 +531,26 @@ class GalleryMixin(ReceiverBase):
                 item, space_id=space_id, bump_count=False
             )
             if landed is not SpaceItemInsert.REFUSED:
-                if held_elsewhere is None:
-                    # A gallery stays complete, catch-up included.
-                    await self._keep_media(media, SyncHint(SyncSource.GALLERY))
+                kept = held_elsewhere is None and self._gfs_media is not None
                 if landed is SpaceItemInsert.INSERTED:
                     # An edit or a delete that reached us live before the
                     # item waits for it (``PendingParentBuffer``) — released
                     # by this, never by ``GalleryItemUploaded``: catch-up
-                    # history tells nobody about "new photos".
+                    # history tells nobody about "new photos". Released
+                    # BEFORE its files are kept: a held delete takes the
+                    # item again, and a gone item keeps no files (no
+                    # ``space_media_refs`` row, no prefetch).
                     await self._bus.publish(
                         GalleryItemSynced(
                             item_id=item.id, album_id=album_id, space_id=space_id
                         )
                     )
+                    kept = (
+                        kept and await self._gallery_repo.get_item(item.id) is not None
+                    )
+                if kept:
+                    # A gallery stays complete, catch-up included.
+                    await self._keep_media(media, SyncHint(SyncSource.GALLERY))
                 return True
             if (
                 await self._gallery_repo.get_album(album_id) is None

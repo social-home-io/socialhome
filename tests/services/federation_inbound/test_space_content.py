@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from socialhome.crypto import generate_identity_keypair
 from socialhome.domain.calendar import CalendarRSVP
 from socialhome.domain.events import (
     BazaarBidPlaced,
@@ -60,6 +61,7 @@ from socialhome.domain.sticky import DEFAULT_STICKY_COLOR, MAX_STICKY_CONTENT_LE
 from socialhome.domain.task import Task, TaskList, TaskPriority, TaskStatus
 from socialhome.domain.timetable import Timetable, TimetableEntry, to_wire_dict
 from socialhome.domain.user import SYSTEM_AUTHOR, User
+from socialhome.federation.encoder import FederationEncoder
 from socialhome.federation.owner_bound_id import (
     GALLERY_ALBUM_KIND,
     SPACE_TASK_LIST_KIND,
@@ -69,6 +71,7 @@ from socialhome.federation.pending_parent_buffer import (
     DEFAULT_MAX_PER_SENDER,
     PendingParentBuffer,
 )
+from socialhome.federation.sync.space.receiver import SpaceSyncReceiver
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.ws_manager import WebSocketManager
 from socialhome.repositories.bazaar_repo import OfferStateError
@@ -84,6 +87,23 @@ from socialhome.services.legacy_album_deletes import LegacyAlbumDeletes
 from socialhome.services.media_file_hasher import MediaFileHasher
 from socialhome.services.realtime_service import RealtimeService
 from socialhome.services.space_media_names import SpaceMediaNamer
+from tests.federation.sync.space import receiver_fakes
+from tests.federation.sync.space.receiver_fakes import (
+    _SYNC_REFS,
+    _BazaarRepoStub,
+    _CalendarRepoStub,
+    _FakeCrypto,
+    _FakeFedRepo,
+    _FakeRepos,
+    _make_peer,
+    _PageRepoStub,
+    _PostRepoStub,
+    _send,
+    _SpaceRepoStub,
+    _StickyRepoStub,
+    _TaskRepoStub,
+    _ZoneRepoStub,
+)
 
 
 class _FakeRegistry:
@@ -3455,6 +3475,68 @@ async def test_a_delete_of_a_held_item_waits_with_it(bus, repos):
     )
     assert len(replayed) == 2 and len(buffer) == 0
     assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+
+
+async def test_a_held_delete_replays_after_the_photos_sync_insert(bus, repos):
+    """End to end: a real ``SPACE_GALLERY_ITEM_DELETED`` for a photo not
+    held here waits in the real parent-wait buffer; the §25.6 stream that
+    then inserts the photo (the real receiver, on the same bus) releases it
+    with ``GalleryItemSynced``, the delete replays through the real handler
+    (``replay_held``) and the photo is gone — and its described files are
+    never kept for the GFS cache (M-3)."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+
+    async def _recount(album_id):
+        return 0
+
+    gallery.recount_items = _recount  # type: ignore[attr-defined]
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-1"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 1 and gallery.deleted == []
+    peer_inst, peer_kp = _make_peer()
+    collector = _FakeRepos()
+    receiver = SpaceSyncReceiver(
+        bus=bus,
+        encoder=FederationEncoder(generate_identity_keypair().private_key),
+        crypto=_FakeCrypto(),
+        federation_repo=_FakeFedRepo(peer_inst),
+        space_repo=_SpaceRepoStub(collector),
+        space_post_repo=_PostRepoStub(collector),
+        space_task_repo=_TaskRepoStub(collector),
+        page_repo=_PageRepoStub(collector),
+        sticky_repo=_StickyRepoStub(collector),
+        space_calendar_repo=_CalendarRepoStub(collector),
+        gallery_repo=gallery,
+        zone_repo=_ZoneRepoStub(collector),
+        bazaar_repo=_BazaarRepoStub(collector),
+    )
+    sink = receiver_fakes._GfsMediaSink()
+    receiver.attach_gfs_media(sink)
+    await _send(
+        receiver,
+        peer_kp,
+        "gallery",
+        [
+            {
+                "kind": "item",
+                "id": "gi-late",
+                "album_id": "alb-1",
+                "uploaded_by": "u-remote",
+                "url": "api/media/a.webp",
+                "media_refs": _SYNC_REFS,
+            }
+        ],
+    )
+    assert [i.id for i in gallery.created] == ["gi-late"]
+    assert len(replayed) == 1
+    assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+    assert len(buffer) == 0
+    assert sink.kept == []
 
 
 def _late_item_create(h, album_id="alb-late", item_id="gi-late"):

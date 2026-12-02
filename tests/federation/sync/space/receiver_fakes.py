@@ -375,9 +375,13 @@ class _GalleryRepoStub:
         return next((i for i in self._c.gallery_items if i.id == item_id), None)
 
     async def create_item_in_space(self, item, *, space_id, bump_count=True):
-        # As the SQL: ``ON CONFLICT DO NOTHING`` on a redelivered id.
+        # As the SQL: ``ON CONFLICT DO NOTHING`` on a redelivered id, and
+        # nothing lands in an album held here for another space.
         if any(i.id == item.id for i in self._c.gallery_items):
             return SpaceItemInsert.HELD_ALREADY
+        album = await self.get_album(item.album_id)
+        if album is not None and album.space_id != space_id:
+            return SpaceItemInsert.REFUSED
         self._c.gallery_items.append(item)
         return SpaceItemInsert.INSERTED
 
