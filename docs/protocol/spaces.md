@@ -370,7 +370,8 @@ approval" below.
 discovery probe that finds the path, and the signed nack a restarted
 target sends back so the origin re-discovers instead of waiting out its
 route cache — or, with `reason: "hop_down"`, the unsigned nack a relay
-sends when a hop further on cannot take a flagged envelope. See "Mesh
+sends when a hop further on cannot take a flagged envelope (with
+`reason: "hop_queued"`, v_99, when its leg was only queued). See "Mesh
 routing (SPACE_ROUTED)" below. From v_89 a
 `space_session` seat (a household seated from an invite link or a member
 card) may send or be forwarded a `SPACE_ROUTED` in exactly one shape, the
@@ -4690,7 +4691,7 @@ healed by the member's next §25.6 sync (on its restart and at least every
 | Case | How often | Heal |
 |---|---|---|
 | The target was away longer than the origin's pending window (270 s; a day when the first leg was only queued) | every longer outage | its catch-up sync on restart |
-| A relay's onward leg was queued (its outbox, or a GFS `202`) and reached the target after its key expired — the origin's first leg was live, so its record kept only the 270 s window | a relay hop that is down for longer than the pending window | the target's nack finds no record; the content is healed only by §25.6 sync |
+| A relay's onward leg was queued (its outbox, or a GFS `202`) and reached the target after its key expired, and some hop between that relay and the origin is below v_99 (or the origin holds `_MAX_QUEUED_PENDING_ROUTED` queued records already, or the inner is over 64 KiB) | a relay hop that is down for longer than the pending window, on a path with an older hop | no `hop_queued` reached the origin, so its record kept only the 270 s window and the target's nack finds none; healed by §25.6 sync. From v_99 on an all-v_99 path the relay's `hop_queued` keeps the record for the queue's life and the late nack re-routes and retransmits |
 | A flagged leg went past the relay's in-memory budget into its outbox, and later hits `relay_too_large` / `unknown_instance` when the outbox sends it | a relay under load whose next hop then goes away | lost without a nack (as before hop nacks); content healed by §25.6 sync |
 | The record was demoted under the 16 MiB budget (newer large sends) | > ~32 frame-sized sends within 270 s | sync; the newest of a page's saves is the one kept |
 | The retransmit itself was nacked (the target restarted twice) | rare | sync |
@@ -4774,7 +4775,7 @@ rediscovers naturally. The nack only shortens that outage; it never
 widens the trust surface (see
 [`capabilities.md`](./capabilities.md) for the v_28 row).
 
-### Hop-down nack (relay-originated, `reason: "hop_down"`)
+### Hop-down nack (relay-originated, `reason: "hop_down"` / `"hop_queued"`)
 
 **Trigger.** A hop further along the route can never take the envelope —
 the relay's next hop is not paired with it any more (`unknown_instance`),
@@ -4855,6 +4856,31 @@ per origin: `routed:<origin>:<route_id>`, origin = the authenticated
 `path[0]` — and a route id is lowercase hex only (`send_routed` mints 32),
 so it can never carry the key's `:` separator.
 
+**Queued leg (`reason: "hop_queued"`, v_99,
+`MIN_FOR_ROUTE_QUEUED_NACK`).** A relay's own leg of a flagged envelope
+that is only QUEUED — a 429 or relay throttle, a failure its outbox took,
+a GFS `202`, or the outbox taking it past the relay's in-memory budget —
+may reach the target after the key it was sealed under expired. The
+target's signed stale nack must then still find the origin's record,
+which otherwise lives only 270 s (the origin itself only knows when ITS
+first leg was queued). So the relay sends the same nack shape with
+`"reason": "hop_queued"` back to the hop the envelope came from, walked
+back exactly like `hop_down` (same structural checks, logged `leg to <id>
+queued (<why>); hop_queued nack to <id>` at `INFO`) — but only to a hop
+at v_99 (an older hop would drop the reason; the nack ends there), at most
+once per route id from each household, and in a dedup slot of its own,
+so it never suppresses the target's stale nack or a `hop_down` that
+follows. The flag is the same `hop_nack`: no new wire field. The origin
+honours it only for a live record whose path, target and sealed-under key
+it names exactly (as for `hop_down`), and then only keeps that record for
+the queue's life (`_QUEUED_PENDING_ROUTED_TTL_S`, the GFS queue's skew
+window): same rule and cap as its own queued first leg (inner ≤ 64 KiB,
+fewer than 256 records holding the window), never pushed further by a
+second `hop_queued`. It consumes nothing, invalidates nothing and
+retransmits nothing; the target's late signed nack is then honoured as
+usual (re-route + one retransmit with `retry_of`). A delivered leg sends
+no nack; an undeliverable one keeps `hop_down`.
+
 **What an unsigned nack allows.** Only a household on the path can start
 one: each hop takes it only from the authenticated `path[position]`, and
 the origin only for its own record's exact path, target and key. Such a
@@ -4886,7 +4912,14 @@ invalidation, at most one discovery flood per target (single-flight +
 negative cooldown) and one retransmit of an item that would otherwise be
 lost. A relay with N flagged envelopes in flight toward a hop that
 vanished sends N nacks (N × ≤ 7 × 0.3 KB), and the origins re-send those N
-items once each; no fan-out, no repeat per `route_id`.
+items once each; no fan-out, no repeat per `route_id`. Per queued flagged
+relay leg (v_99): one `hop_queued` of ~0.3 KB walked back over at most 7
+hops (≤ ~2.1 KB), and at the origin at most one record kept longer
+(≤ 64 KiB, capped at 256 such records); no flood, no retransmit. A relay
+throttled toward a hop with N flagged legs in flight sends N nacks
+(N × ≤ 7 × 0.3 KB) — the first `hop_queued` per route id per household
+only. A lying on-path relay can only keep records (already bounded) for
+the day window.
 
 ```mermaid
 sequenceDiagram
@@ -4898,7 +4931,7 @@ sequenceDiagram
     A->>B: SPACE_ROUTED (hop_nack: true)
     B->>C: SPACE_ROUTED (hop_nack kept)
     C-xD: forward undeliverable (unpaired / too large)
-    C->>B: SPACE_ROUTE_STALE<br/>(reason=hop_down, position=2,<br/>stale_eph_pk)
+    C->>B: SPACE_ROUTE_STALE<br/>(reason=hop_down, position=2,<br/>stale_eph_pk)<br/>(a queued leg: reason=hop_queued,<br/>A only keeps its record longer)
     B->>A: SPACE_ROUTE_STALE (position=1)
     Note over A: record live, same path,<br/>target and key?<br/>invalidate, rediscover
     A->>B: SPACE_ROUTED (retry, new route_id,<br/>sealed retry_of)
@@ -4906,11 +4939,12 @@ sequenceDiagram
     Note over D: claims route_id AND retry_of:<br/>a second copy is dropped
 ```
 
-**Older peers.** No version bump: an older relay strips the flag (so no
-hop behind it sends a hop nack), an older target ignores the flag and
-`retry_of`, and an older hop handed a hop nack drops it as malformed (no
-`sig`) — the behaviour before. The flag only ever reaches relays that
-understand it.
+**Older peers.** An older relay strips the flag (so no hop behind it
+sends a hop nack), an older target ignores the flag and `retry_of`, and
+an older hop handed a hop nack drops it as malformed (no `sig`) — the
+behaviour before. The flag only ever reaches relays that understand it.
+`hop_queued` (v_99) goes only to a hop whose row says v_99; below it the
+nack ends at that hop and the origin keeps the 270 s window, as before.
 
 ### What relays can and cannot see
 

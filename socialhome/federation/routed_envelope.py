@@ -62,7 +62,8 @@ every ``send_routed`` leaves a :class:`_PendingRouted` record (target,
 the identity pk pinned at discovery, the eph we sealed under, the inner
 event's wire bytes) for the route-cache window
 (:data:`_PENDING_ROUTED_TTL_S` — NOT the shorter ephemeral TTL; see the
-constant — or, when the first leg was only queued,
+constant — or, when the first leg was only queued, or a relay further on
+says its own leg was (``hop_queued``, v_99),
 :data:`_QUEUED_PENDING_ROUTED_TTL_S`). A nack is honoured only if
 it names a route_id we sent, ends at that record's target, carries the
 pinned identity pk, names exactly the eph we sealed under for that
@@ -211,6 +212,22 @@ _SEEN_NACKS_TTL_S: float = _QUEUED_PENDING_ROUTED_TTL_S
 #: without ``reason`` is the target's signed stale-key nack; any other value
 #: is rejected (no fallback).
 ROUTE_STALE_REASON_HOP_DOWN: str = "hop_down"
+
+#: ``SPACE_ROUTE_STALE`` ``reason`` of a relay's nack (v_99,
+#: :attr:`FederationCapability.MIN_FOR_ROUTE_QUEUED_NACK`): the relay's own
+#: leg of a flagged envelope was only QUEUED (:func:`_leg_queued`, or its
+#: outbox took it past the in-memory budget), so it may reach the target
+#: after the key it was sealed under expired. The origin keeps its record
+#: for the queue's life (:data:`_QUEUED_PENDING_ROUTED_TTL_S`) so the
+#: target's late signed nack is still honoured. It changes nothing else:
+#: no invalidation, no retransmit. Unsigned, like ``hop_down``; sent only
+#: to a hop at v_99 and walked back only through such hops.
+ROUTE_STALE_REASON_HOP_QUEUED: str = "hop_queued"
+
+#: Every ``reason`` a relay's nack may carry; anything else is rejected.
+_HOP_NACK_REASONS: frozenset[str] = frozenset(
+    {ROUTE_STALE_REASON_HOP_DOWN, ROUTE_STALE_REASON_HOP_QUEUED}
+)
 
 #: Margin before the ONE deferred retransmit after a nack's rediscovery
 #: found no route. The nack's trigger scenario is "the target just
@@ -366,7 +383,8 @@ def _leg_queued(result: DeliveryResult) -> bool:
 #: effort drop, or a full outbox that would not take a relayed row. A relay
 #: hop-nacks a flagged leg on exactly these (and on a send that raised);
 #: everything else — delivered, a GFS ``202``, back-pressure, a failure the
-#: outbox took — is healed by the outbox as before, with no nack.
+#: outbox took — is healed by the outbox as before, with no ``hop_down``
+#: nack (a queued one tells the origin ``hop_queued`` from v_99).
 #: ``dropped`` is defensive: ``send_event`` with ``queue=True`` answers it
 #: only for best-effort event types, never for ``SPACE_ROUTED``.
 _UNDELIVERABLE_ERRORS: frozenset[str] = frozenset(
@@ -414,6 +432,14 @@ def _is_route_id(route_id: str) -> bool:
     """A route id short and plain enough to claim durably (Fable round 2
     M2: never an arbitrary string kept for a day): lowercase hex only."""
     return _ROUTE_ID_RE.fullmatch(route_id) is not None
+
+
+def _queued_nack_slot(route_id: str) -> str:
+    """The ``_seen_nacks`` slot of a ``hop_queued`` nack for *route_id* —
+    apart from the route id's own slot (a stale or ``hop_down`` nack), so a
+    ``hop_queued`` never suppresses the nack that follows it. A route id is
+    hex only (:func:`_is_route_id`), so the two never collide."""
+    return f"{route_id}:{ROUTE_STALE_REASON_HOP_QUEUED}"
 
 
 def _b64_len(n: int) -> int:
@@ -522,6 +548,9 @@ class _PendingRouted:
     #: Holds the queued window (:data:`_QUEUED_PENDING_ROUTED_TTL_S`) —
     #: counted against :data:`_MAX_QUEUED_PENDING_ROUTED`.
     queued_window: bool = False
+    #: Bytes of the inner as sent: only an inner of the always-kept class
+    #: (≤ :data:`_MAX_RETAINED_INNER_BYTES`) gets the queued window.
+    inner_size: int = 0
 
 
 def _inner_head(payload: dict) -> dict[str, str | int | float | bool]:
@@ -538,7 +567,8 @@ def _inner_head(payload: dict) -> dict[str, str | int | float | bool]:
 class _HopNack:
     """What a relay needs to tell the previous hop that its forward of a
     flagged (``hop_nack``) envelope could not be passed on
-    (``SPACE_ROUTE_STALE`` with ``reason="hop_down"``). Process-local."""
+    (``SPACE_ROUTE_STALE`` with ``reason="hop_down"``), or was only queued
+    (``reason="hop_queued"``, v_99). Process-local."""
 
     #: The §24.11-authenticated hop the envelope came from (``path[position]``).
     previous_hop: str
@@ -567,8 +597,9 @@ class _RelayLeg:
     size: int
     #: Set for a flagged envelope (``hop_nack``): when the next hop can
     #: never take it (:data:`_UNDELIVERABLE_ERRORS`, a send that raised, the
-    #: outbox refusing it), the previous hop is told. Queued like any other
-    #: leg otherwise. ``None``: no nack, ever.
+    #: outbox refusing it), the previous hop is told ``hop_down``; when the
+    #: leg is only queued (:func:`_leg_queued`, or the outbox took it), it
+    #: is told ``hop_queued`` (v_99). ``None``: no nack, ever.
     hop_nack: _HopNack | None = None
 
 
@@ -866,9 +897,21 @@ class SpaceRoutedHandler:
         ):
             # Never delivered, never queued: tell the previous hop so the
             # origin re-routes. A queued leg (back-pressure, a transient
-            # failure, a GFS 202) is healed by the outbox — no nack.
+            # failure, a GFS 202) is healed by the outbox — no hop_down
+            # (from v_99 a hop_queued, below).
             await self._send_hop_nack(leg.hop_nack, leg.next_hop, str(result.error))
             return
+        if leg.hop_nack is not None and _leg_queued(result):
+            # Queued, not delivered (back-pressure, a failure the outbox
+            # took, a GFS 202): the outbox heals it, but the copy may land
+            # after the target's key expired — tell the origin to keep its
+            # record for the queue's life, so the target's nack still counts.
+            await self._send_hop_nack(
+                leg.hop_nack,
+                leg.next_hop,
+                str(result.error or result.via),
+                reason=ROUTE_STALE_REASON_HOP_QUEUED,
+            )
         if leg.report_undelivered and not result.ok:
             log.warning(
                 "%s: forward to %s not delivered (%s)",
@@ -902,42 +945,70 @@ class SpaceRoutedHandler:
             )
             if leg.hop_nack is not None:
                 await self._send_hop_nack(leg.hop_nack, leg.next_hop, "not queued")
+        elif leg.hop_nack is not None:
+            await self._send_hop_nack(
+                leg.hop_nack,
+                leg.next_hop,
+                "outbox",
+                reason=ROUTE_STALE_REASON_HOP_QUEUED,
+            )
 
-    async def _send_hop_nack(self, nack: _HopNack, next_hop: str, why: str) -> None:
-        """Tell the previous hop that *next_hop* can never take a flagged
-        envelope: ``SPACE_ROUTE_STALE`` with ``reason="hop_down"``, walked
-        back to the origin like the target's nack (through
-        :meth:`_relay_onward`, in order with the other legs to that hop).
+    async def _send_hop_nack(
+        self,
+        nack: _HopNack,
+        next_hop: str,
+        why: str,
+        *,
+        reason: str = ROUTE_STALE_REASON_HOP_DOWN,
+    ) -> None:
+        """Tell the previous hop about our leg of a flagged envelope to
+        *next_hop*: ``SPACE_ROUTE_STALE`` with ``reason="hop_down"`` (it can
+        never take it) or ``reason="hop_queued"`` (v_99: only queued, may
+        land late), walked back to the origin like the target's nack
+        (through :meth:`_relay_onward`, in order with the other legs to that
+        hop). A ``hop_queued`` goes at most once per route id from this
+        household (its own dedup slot, apart from the one a stale or
+        ``hop_down`` nack takes, so it never suppresses those).
 
         Why an unsigned nack is acceptable: only a household ON the path
         can start one — each hop accepts it only from the §24.11-
         authenticated ``path[position]``, and the origin only for a live
         record whose path, target and sealed-under key it names exactly.
-        Such a household could already drop the envelope; what a nack adds
-        is a retransmit, so a lying relay (or a forward that failed after
-        the hop took it) could cause a second copy — the retransmit names
-        the route it repeats inside its seal (``retry_of``) and the target
-        takes only one of the two. The effect is bounded to one route
-        invalidation and one retransmit per route_id (the record is
-        consumed; a retry's nack gives up). Routing fields only
+        Such a household could already drop the envelope; what a
+        ``hop_down`` adds is a retransmit, so a lying relay (or a forward
+        that failed after the hop took it) could cause a second copy — the
+        retransmit names the route it repeats inside its seal (``retry_of``)
+        and the target takes only one of the two. The effect is bounded to
+        one route invalidation and one retransmit per route_id (the record
+        is consumed; a retry's nack gives up). A lying ``hop_queued`` only
+        keeps the origin's record (≤ 64 KiB, under the
+        :data:`_MAX_QUEUED_PENDING_ROUTED` cap) longer. Routing fields only
         (encryption-first): no content, no signature. Never raises."""
         previous = nack.previous_hop
-        if (refused := await self._refuses_nack(previous)) is not None:
+        queued = reason == ROUTE_STALE_REASON_HOP_QUEUED
+        if queued:
+            slot = _queued_nack_slot(nack.route_id)
+            if slot in self._seen_nacks:
+                return
+            self._seen_nacks[slot] = time.monotonic() + _SEEN_NACKS_TTL_S
+        what = f"leg to {next_hop} queued" if queued else f"next hop {next_hop} down"
+        if (refused := await self._refuses_nack(previous, reason)) is not None:
             log.info(
-                "SPACE_ROUTED route_id=%s: next hop %s down (%s); %s is %s,"
-                " no hop_down nack",
+                "SPACE_ROUTED route_id=%s: %s (%s); %s is %s, no %s nack",
                 nack.route_id[:8],
-                next_hop,
+                what,
                 why,
                 previous,
                 refused,
+                reason,
             )
             return
         log.info(
-            "SPACE_ROUTED route_id=%s: next hop %s down (%s); hop_down nack to %s",
+            "SPACE_ROUTED route_id=%s: %s (%s); %s nack to %s",
             nack.route_id[:8],
-            next_hop,
+            what,
             why,
+            reason,
             previous,
         )
         await self._relay_onward(
@@ -947,7 +1018,7 @@ class SpaceRoutedHandler:
                 "route_id": nack.route_id,
                 "path": list(nack.path),
                 "position": nack.position,
-                "reason": ROUTE_STALE_REASON_HOP_DOWN,
+                "reason": reason,
                 "stale_eph_pk": nack.stale_eph_pk,
             },
             space_id=None,
@@ -955,16 +1026,24 @@ class SpaceRoutedHandler:
             report_undelivered=True,
         )
 
-    async def _refuses_nack(self, hop: str) -> str | None:
+    async def _refuses_nack(self, hop: str, reason: str | None = None) -> str | None:
         """Why *hop* is NOT sent a ``SPACE_ROUTE_STALE`` (``None``: it is):
         never a ``space_session`` seat (not its vocabulary; it never repairs
-        a route), and only from v_28 (an older hop would not parse it)."""
+        a route), only from v_28 (an older hop would not parse it), and a
+        ``hop_queued`` only from v_99 (an older hop drops the reason)."""
         if await self._touches_seat(hop, None):
             return "a seat"
         if not await self._federation.peer_supports(
             hop, min_version=FederationCapability.MIN_FOR_ROUTE_STALE_NACK
         ):
             return "pre-v_28"
+        if (
+            reason == ROUTE_STALE_REASON_HOP_QUEUED
+            and not await self._federation.peer_supports(
+                hop, min_version=FederationCapability.MIN_FOR_ROUTE_QUEUED_NACK
+            )
+        ):
+            return "pre-v_99"
         return None
 
     def attach_to(self, federation_service: FederationService) -> None:
@@ -1180,22 +1259,32 @@ class SpaceRoutedHandler:
         if not queue_first_leg and result.error == DELIVERY_ERROR_DROPPED:
             # Never left and never will (not queued): nothing to nack.
             self._forget_unsent(route_id, demoted)
-        elif _leg_queued(result) and len(inner_bytes) <= _MAX_RETAINED_INNER_BYTES:
+        elif _leg_queued(result):
             # Queued, not delivered: the copy may reach the target hours
             # from now, sealed to a key it dropped meanwhile — keep the
             # record for the queue's life so that nack is still honoured.
+            # (A relay further on whose own leg is queued says so with a
+            # ``hop_queued`` nack, v_99 — the same extension.)
             self._extend_pending(route_id, now + _QUEUED_PENDING_ROUTED_TTL_S)
         if first_leg is not None:
             first_leg.append(result)
         return route_id
 
-    def _extend_pending(self, route_id: str, expires_at: float) -> None:
+    def _extend_pending(self, route_id: str, expires_at: float) -> bool:
         """Keep *route_id*'s pending record (if one was retained) until
-        *expires_at* — while fewer than :data:`_MAX_QUEUED_PENDING_ROUTED`
-        records hold the queued window; past that it keeps the normal one."""
+        *expires_at* — only for an inner of the always-kept class
+        (≤ :data:`_MAX_RETAINED_INNER_BYTES`), once (a record already holding
+        the queued window is not pushed further), and while fewer than
+        :data:`_MAX_QUEUED_PENDING_ROUTED` records hold it; past that it
+        keeps the normal one. Returns whether it was extended."""
         record = self._pending_routed.get(route_id)
-        if record is None or record.expires_at >= expires_at:
-            return
+        if (
+            record is None
+            or record.queued_window
+            or record.inner_size > _MAX_RETAINED_INNER_BYTES
+            or record.expires_at >= expires_at
+        ):
+            return False
         held = sum(1 for p in self._pending_routed.values() if p.queued_window)
         if held >= _MAX_QUEUED_PENDING_ROUTED:
             log.debug(
@@ -1204,10 +1293,11 @@ class SpaceRoutedHandler:
                 route_id[:8],
                 held,
             )
-            return
+            return False
         self._pending_routed[route_id] = replace(
             record, expires_at=expires_at, queued_window=True
         )
+        return True
 
     def _forget_unsent(self, route_id: str, demoted: dict[str, bytes]) -> None:
         """A send that never left: the caller's retry goes out under a new
@@ -1265,7 +1355,8 @@ class SpaceRoutedHandler:
         }
         if hop_nack:
             # Plaintext routing flag: "relays, tell me if a hop further on
-            # is down" (``SPACE_ROUTE_STALE`` reason ``hop_down``). An older
+            # is down" (``SPACE_ROUTE_STALE`` reason ``hop_down``) "or if
+            # your leg was only queued" (``hop_queued``, v_99). An older
             # relay rebuilds the forward field by field and drops it, so a
             # relay that still sees it knows every hop behind it walks such
             # a nack back. Only a send that keeps a record sets it — without
@@ -1324,6 +1415,7 @@ class SpaceRoutedHandler:
             inner_head=head,
             raw_body_ok=raw_body_ok,
             path=tuple(path),
+            inner_size=size,
         )
         return demoted
 
@@ -2394,11 +2486,13 @@ class SpaceRoutedHandler:
         ``path[-1]``), the same bytes reach the origin either way, and
         a relay that verified would be deciding for the origin which
         nacks it gets to see. The origin (T3) is the enforcement point.
-        A relay's ``hop_down`` nack (``reason``,
-        :data:`ROUTE_STALE_REASON_HOP_DOWN`) carries no signature and no
-        identity pk, so those checks are skipped for it; every structural
-        walk-back check below applies the same. A nack without ``reason`` is
-        the target's signed one; any other ``reason`` is dropped.
+        A relay's nack (``reason`` :data:`ROUTE_STALE_REASON_HOP_DOWN`, or
+        :data:`ROUTE_STALE_REASON_HOP_QUEUED` from v_99) carries no
+        signature and no identity pk, so those checks are skipped for it;
+        every structural walk-back check below applies the same. A
+        ``hop_queued`` takes its own dedup slot (:func:`_queued_nack_slot`)
+        and goes on only to a hop at v_99. A nack without ``reason`` is the
+        target's signed one; any other ``reason`` is dropped.
 
         Fail-soft throughout — a nack never raises into the dispatcher.
         """
@@ -2410,11 +2504,12 @@ class SpaceRoutedHandler:
         sig_suite = p.get("sig_suite")
         target_identity_pk = p.get("target_identity_pk")
         stale_eph_pk = p.get("stale_eph_pk")
-        if "reason" not in p:
-            hop_down = False
-        elif p.get("reason") == ROUTE_STALE_REASON_HOP_DOWN:
-            hop_down = True
-        else:
+        reason: str | None = None
+        if "reason" in p:
+            raw_reason = p.get("reason")
+            if isinstance(raw_reason, str) and raw_reason in _HOP_NACK_REASONS:
+                reason = raw_reason
+        if "reason" in p and reason is None:
             log.info(
                 "SPACE_ROUTE_STALE from %s: unknown reason %r; dropping (no fallback)",
                 event.from_instance,
@@ -2432,7 +2527,7 @@ class SpaceRoutedHandler:
             or not isinstance(stale_eph_pk, str)
             or not stale_eph_pk
             or (
-                not hop_down
+                reason is None
                 and (
                     not isinstance(sig, str)
                     or not isinstance(sig_suite, str)
@@ -2489,9 +2584,9 @@ class SpaceRoutedHandler:
             return
         # Cheap early-shed, no key material needed: the carried identity
         # pk must be the one ``path[-1]`` is derived from, or this cannot
-        # be a nack for this route. (A hop_down nack carries none: the
+        # be a nack for this route. (A relay's nack carries none: the
         # origin binds it to its record instead.)
-        if not hop_down and not _identity_derives_to(
+        if reason is None and not _identity_derives_to(
             route_id, str(target_identity_pk), path[-1]
         ):
             return
@@ -2507,9 +2602,13 @@ class SpaceRoutedHandler:
                     route_id[:8],
                 )
                 return
-            if hop_down:
-                await self._on_hop_down_at_origin(
-                    event=event, route_id=route_id, path=path, stale_eph_pk=stale_eph_pk
+            if reason is not None:
+                await self._on_hop_nack_at_origin(
+                    event=event,
+                    route_id=route_id,
+                    path=path,
+                    stale_eph_pk=stale_eph_pk,
+                    reason=reason,
                 )
                 return
             await self._on_route_stale_at_origin(
@@ -2531,16 +2630,21 @@ class SpaceRoutedHandler:
         # that learned the route_id (a relay further down the path,
         # say, which is also paired with us) burn the slot with a
         # malformed nack and suppress the real one that follows.
-        if route_id in self._seen_nacks:
+        slot = (
+            _queued_nack_slot(route_id)
+            if reason == ROUTE_STALE_REASON_HOP_QUEUED
+            else route_id
+        )
+        if slot in self._seen_nacks:
             log.debug(
                 "SPACE_ROUTE_STALE route_id=%s: already forwarded; ignoring duplicate",
                 route_id[:8],
             )
             return
-        self._seen_nacks[route_id] = now + _SEEN_NACKS_TTL_S
+        self._seen_nacks[slot] = now + _SEEN_NACKS_TTL_S
 
         next_hop = path[position - 2]
-        if (refused := await self._refuses_nack(next_hop)) is not None:
+        if (refused := await self._refuses_nack(next_hop, reason)) is not None:
             # A seat is never a mesh origin (host hops only, nothing to
             # repair) and a pre-v_28 hop cannot parse it: the nack ends
             # here — for that leg, the behaviour before v_28.
@@ -2558,8 +2662,8 @@ class SpaceRoutedHandler:
             "position": position - 1,
             "stale_eph_pk": stale_eph_pk,
         }
-        if hop_down:
-            onward["reason"] = ROUTE_STALE_REASON_HOP_DOWN
+        if reason is not None:
+            onward["reason"] = reason
         else:
             onward |= {
                 "target_identity_pk": target_identity_pk,
@@ -2729,29 +2833,40 @@ class SpaceRoutedHandler:
             return
         await self._consume_nacked(route_id, pending, stale_eph_pk, kind="stale")
 
-    async def _on_hop_down_at_origin(
+    async def _on_hop_nack_at_origin(
         self,
         *,
         event: FederationEvent,
         route_id: str,
         path: list[str],
         stale_eph_pk: str,
+        reason: str,
     ) -> None:
-        """Origin-side handling of a relay's ``hop_down`` nack: a hop
-        further along the route could not take our envelope. There is no
-        signature to verify (see :meth:`_send_hop_nack`); it is honoured
-        only for a live pending record whose target, sealed-under key AND
-        whole path it names — so only a household on that very path can
-        have started it — then handled exactly like a verified stale nack
-        (:meth:`_act_on_verified_nack`). ``stale_eph_pk`` here means "the
-        key the envelope was sealed under" (nothing is stale; it binds the
-        nack to our send). Never raises."""
+        """Origin-side handling of a relay's nack. There is no signature to
+        verify (see :meth:`_send_hop_nack`); it is honoured only for a live
+        pending record whose target, sealed-under key AND whole path it
+        names — so only a household on that very path can have started it.
+        ``stale_eph_pk`` here means "the key the envelope was sealed under"
+        (nothing is stale; it binds the nack to our send).
+
+        * ``hop_down`` — a hop further along could not take our envelope:
+          handled exactly like a verified stale nack
+          (:meth:`_act_on_verified_nack`).
+        * ``hop_queued`` (v_99) — a relay's leg was only queued: the record
+          is kept for the queue's life (:meth:`_extend_pending`, the same
+          rule and cap as our own queued first leg) so the target's late
+          signed nack is still honoured. Nothing else: the record is not
+          consumed, the route not invalidated, nothing retransmitted. A
+          second one for the route changes nothing.
+
+        Never raises."""
         now = time.monotonic()
         pending = self._pending_routed.get(route_id)
         if pending is None or pending.expires_at <= now:
             log.debug(
-                "SPACE_ROUTE_STALE hop_down route_id=%s from %s: no pending"
+                "SPACE_ROUTE_STALE %s route_id=%s from %s: no pending"
                 " routed send for this route_id; ignoring",
+                reason,
                 route_id[:8],
                 event.from_instance,
             )
@@ -2762,12 +2877,22 @@ class SpaceRoutedHandler:
             or tuple(path) != pending.path
         ):
             log.debug(
-                "SPACE_ROUTE_STALE hop_down route_id=%s: names another route,"
+                "SPACE_ROUTE_STALE %s route_id=%s: names another route,"
                 " target or key than we sent; ignoring",
+                reason,
                 route_id[:8],
             )
             return
-        await self._consume_nacked(route_id, pending, stale_eph_pk, kind="hop_down")
+        if reason == ROUTE_STALE_REASON_HOP_QUEUED:
+            if self._extend_pending(route_id, now + _QUEUED_PENDING_ROUTED_TTL_S):
+                log.info(
+                    "SPACE_ROUTE_STALE hop_queued route_id=%s: a relay's leg to"
+                    " %s was queued; record kept for the queue's life",
+                    route_id[:8],
+                    pending.target_instance_id,
+                )
+            return
+        await self._consume_nacked(route_id, pending, stale_eph_pk, kind=reason)
 
     async def _consume_nacked(
         self, route_id: str, pending: _PendingRouted, stale_eph_pk: str, *, kind: str

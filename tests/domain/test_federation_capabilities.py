@@ -4282,3 +4282,18 @@ def test_routed_retry_bound_capability_threshold():
     assert fc.feature_keys_missing_below(98) == ["safer_routing"]
     assert fc.space_feature_keys_missing_below(98) == []
     assert fc.features_missing_below(99) == []
+
+
+def test_route_queued_nack_capability_threshold():
+    """v_99 — a relay's queued leg of a flagged envelope walks ``hop_queued``
+    back so the origin keeps its record. Shares the v_99 label (no entry of
+    its own) and is not space-scoped."""
+    assert fc.FederationCapability.MIN_FOR_ROUTE_QUEUED_NACK == 99
+    assert (
+        fc.FederationCapability.MIN_FOR_ROUTE_QUEUED_NACK
+        == fc.FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND
+    )
+    assert fc.FederationCapability.MIN_FOR_ROUTE_QUEUED_NACK not in (
+        fc.SPACE_SCOPED_MIN_VERSIONS
+    )
+    assert fc.feature_keys_missing_below(98) == ["safer_routing"]

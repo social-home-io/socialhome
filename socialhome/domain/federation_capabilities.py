@@ -1723,6 +1723,15 @@ from __future__ import annotations
 #:     gets no ``retry_of`` at all (#1467 never shipped in a release), so a
 #:     relay-on-both-paths duplicate stays possible there, as in every
 #:     release so far.
+#:   - ``MIN_FOR_ROUTE_QUEUED_NACK`` — a relay whose own leg of a flagged
+#:     (``hop_nack``) envelope was only QUEUED (429 / throttle / outbox / GFS
+#:     ``202``) walks ``SPACE_ROUTE_STALE`` with ``reason="hop_queued"``
+#:     back to the origin, which keeps its pending record for the queue's
+#:     life — so the target's late signed stale nack still re-routes and
+#:     retransmits instead of being dropped. **Fallback**: a hop below v_99
+#:     is never sent one (the nack ends there); the origin keeps its
+#:     route-cache window and a late nack heals only by §25.6 sync, as
+#:     before.
 OURS: int = 99
 
 
@@ -2506,6 +2515,12 @@ class FederationCapability:
     #: (shared by every v_99 mesh-hardening item); not in the per-space
     #: banner.
     MIN_FOR_ROUTED_RETRY_BOUND = 99
+    #: v_99 (2026-12-02, mesh hardening) — a relay whose leg of a flagged
+    #: envelope was only queued tells the origin (``SPACE_ROUTE_STALE``
+    #: ``reason="hop_queued"``), which keeps its pending record for the
+    #: queue's life. Sent and walked back only to a hop at v_99. Shares the
+    #: v_99 label (no entry of its own in :data:`CAPABILITY_FEATURES`).
+    MIN_FOR_ROUTE_QUEUED_NACK = 99
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
     # here. Capability exchange happens *after* pairing completes, so
