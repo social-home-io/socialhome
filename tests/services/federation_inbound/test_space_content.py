@@ -2345,6 +2345,78 @@ async def test_a_delayed_older_rsvp_never_overwrites_a_newer_one(repos, handlers
     assert repos["calendar"].dropped == ["2026-11-10T11:30:00Z"]
 
 
+async def test_an_organisers_settling_write_cannot_pin_an_answer_ahead(repos, handlers):
+    """Fable L1: a write another household makes on a member's answer (here
+    the organiser approving a request) is authorised by the transition, not
+    by its stamp — a stamp ahead of our clock is capped at now (and kept
+    after the request it settles), so the member's own later answer still
+    wins. Only the member's own household gets the clock-skew allowance."""
+    from socialhome.domain.calendar import CalendarEvent
+
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-cap"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-cap",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-org",
+            capacity=3,
+        ),
+    )
+    key = ("e-cap", "u-2", seed.isoformat())
+    repos["calendar"].rsvps[key] = CalendarRSVP(
+        event_id="e-cap",
+        user_id="u-2",
+        status="requested",
+        updated_at="2026-11-10T12:00:00+00:00",
+        occurrence_at=seed.isoformat(),
+    )
+    auth = repos["auth"]
+    own = auth.acts_for
+
+    async def organiser_only(event, space_id, user_id, *, any_role=False):
+        await own(event, space_id, user_id, any_role=any_role)
+        return user_id == "u-org"
+
+    auth.acts_for = organiser_only
+    now = datetime.now(UTC)
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-cap",
+                "user_id": "u-2",
+                "occurrence_at": seed.isoformat(),
+                "status": "going",
+                "updated_at": (now + timedelta(seconds=299)).isoformat(),
+            },
+            space_id="sp-1",
+        )
+    )
+    approved = repos["calendar"].rsvps[key]
+    assert approved.status == "going"
+    assert datetime.fromisoformat(approved.updated_at) <= datetime.now(UTC)
+    # The member's own change of mind a moment later wins.
+    auth.acts_for = own
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-cap",
+                "user_id": "u-2",
+                "occurrence_at": seed.isoformat(),
+                "status": "declined",
+                "updated_at": (datetime.now(UTC) + timedelta(seconds=1)).isoformat(),
+            },
+            space_id="sp-1",
+        )
+    )
+    assert repos["calendar"].rsvps[key].status == "declined"
+
+
 async def test_rsvp_updated_buffers_when_event_missing(repos, handlers):
     """RSVP arriving before its event → goes to the pending buffer."""
     occ = "2026-05-01T18:00:00+00:00"

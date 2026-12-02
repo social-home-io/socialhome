@@ -315,6 +315,14 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
             if not await self._may_exchange(
                 recipient_user_id, organizer_user_id, event.from_instance
             ):
+                log.warning(
+                    "%s from %s: a guardian block landed meanwhile — invite"
+                    " copy taken back (event=%s recipient=%s)",
+                    event.event_type,
+                    event.from_instance,
+                    remote_event_id,
+                    recipient_user_id,
+                )
                 await self._calendar_repo.delete_event(mirrored.id)
                 await self._bus.publish(
                     CalendarEventDeleted(event_id=mirrored.id, summary=mirrored.summary)
@@ -470,6 +478,14 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
             if not await self._may_exchange(
                 existing.created_by, user_id, event.from_instance
             ):
+                log.warning(
+                    "%s from %s: a guardian block landed meanwhile — answer"
+                    " taken back (event=%s user=%s)",
+                    event.event_type,
+                    event.from_instance,
+                    local_event_id,
+                    user_id,
+                )
                 await self._calendar_repo.remove_rsvp(local_event_id, user_id)
             await self._answers_changed(existing)
 

@@ -10,6 +10,7 @@ import sqlite3
 
 import pytest
 
+from socialhome.db.migrations import MIGRATIONS_DIR
 from tests.db.connections import connect
 from tests.migration_chain import apply_through
 
@@ -99,3 +100,40 @@ def test_rows_keep_every_value_and_legacy_rows_go(tmp_path):
             "sp-a",
         )
     ]
+
+
+def _script() -> str:
+    return (MIGRATIONS_DIR / "0166_pending_rsvps_keyed_by_space.sql").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_a_run_that_fails_midway_leaves_the_old_table(tmp_path):
+    """The rebuild runs in one transaction: a failure after the copy
+    (here: the rename target already taken) rolls back to the old table,
+    with every row, and no half-built table is left behind."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _buffer(c, "sp-a")
+    c.execute("CREATE TABLE blocker(x)")
+    broken = _script().replace(
+        "RENAME TO pending_federated_rsvps;", "RENAME TO blocker;"
+    )
+    with pytest.raises(sqlite3.OperationalError):
+        c.executescript(broken)
+    if c.in_transaction:
+        c.execute("ROLLBACK")
+    tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
+    assert "pending_federated_rsvps_0166" not in tables
+    assert [r[6] for r in _rows(c)] == ["sp-a"]
+
+
+def test_a_second_run_after_an_unrecorded_one_succeeds(tmp_path):
+    """Killed after its commit but before ``schema_version`` recorded it,
+    the migration runs again on the next start — and succeeds."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _buffer(c, "sp-a")
+    c.executescript(_script())
+    apply_through(c, _VERSION)
+    assert [r[6] for r in _rows(c)] == ["sp-a"]

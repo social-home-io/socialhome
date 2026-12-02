@@ -76,8 +76,10 @@ async def env(aiohttp_client, tmp_dir):
     )
     for uid, status in ANSWERS.items():
         await db.enqueue(
+            # Stamped before every answer the tests deliver (``_NOW``):
+            # answers apply by stamp (last writer wins), not by arrival.
             "INSERT INTO space_calendar_rsvps(event_id, user_id, occurrence_at,"
-            " status) VALUES(?, ?, ?, ?)",
+            " status, updated_at) VALUES(?, ?, ?, ?, '2026-05-01 00:00:00')",
             (EV, uid, _OCC, status),
         )
     return app, db

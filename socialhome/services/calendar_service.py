@@ -1154,7 +1154,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             )
         await self._require_invitee(existing, user_id)
         _refuse_if_ended(existing)
-        now_iso = datetime.now(UTC).isoformat()
+        now_iso = await self._invite_answer_stamp(event_id, user_id)
         if await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
@@ -1183,6 +1183,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             )
         await self._require_invitee(existing, user_id)
         _refuse_if_ended(existing)
+        stamp = await self._invite_answer_stamp(event_id, user_id)
         if await self._repo.remove_rsvp(
             event_id,
             user_id,
@@ -1193,8 +1194,23 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             event=existing,
             user_id=user_id,
             status=None,
-            updated_at=datetime.now(UTC).isoformat(),
+            updated_at=stamp,
         )
+
+    async def _invite_answer_stamp(self, event_id: str, user_id: str) -> str:
+        """The stamp for the invitee's own answer or withdrawal: now, but
+        strictly after the answer it replaces
+        (:func:`~socialhome.domain.calendar.answer_stamp_after`), so a clock
+        stepped back never leaves the organiser's side with the older one."""
+        held = next(
+            (
+                r.updated_at
+                for r in await self._repo.list_rsvps(event_id)
+                if r.user_id == user_id
+            ),
+            None,
+        )
+        return answer_stamp_after(held)
 
     # ── Invite answers in the app's words (going / maybe / declined) ────
 
@@ -2472,6 +2488,7 @@ class SpaceCalendarService(
             # changed, nothing to tell.
             return
         if not written:
+            # The event went (or its rule changed) since it was read above.
             raise NotFoundError(f"event {event_id!r} not found")
         await self._publish_federation_rsvp(
             space_id=space_id,

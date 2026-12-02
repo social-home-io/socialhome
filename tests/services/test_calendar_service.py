@@ -1487,6 +1487,37 @@ async def test_an_approval_wins_over_a_request_stamped_by_a_clock_ahead(
     )
 
 
+async def test_an_rsvp_whose_event_goes_mid_request_is_not_found(space_cal_env):
+    """The event went between the read and the write (REFUSED): the answer
+    is 404, not a silent success, and nothing is sent or announced."""
+    env = space_cal_env
+    start = datetime.now(UTC) + timedelta(days=1)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Gone soon",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-alice",
+    )
+    sent: list[dict] = []
+
+    class _FakeFed:
+        async def broadcast_to_space_members(self, space_id, event_type, payload):
+            sent.append(payload)
+
+    env.space_cal_svc.attach_federation(_FakeFed())
+
+    async def refused(rsvp, *, space_id):
+        return RsvpWrite.REFUSED
+
+    env.space_cal_repo.upsert_rsvp = refused
+    with pytest.raises(NotFoundError):
+        await env.space_cal_svc.rsvp(
+            event_id=event.id, user_id="uid-alice", status=RSVPStatus.MAYBE
+        )
+    assert sent == []
+
+
 async def test_approve_lands_on_waitlist_when_full(space_cal_env):
     env = space_cal_env
     for u in ("bob", "carol"):

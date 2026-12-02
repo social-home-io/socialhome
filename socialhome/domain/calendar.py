@@ -561,6 +561,8 @@ def answer_stamp_after(held: object, *, now: datetime | None = None) -> str:
     at = now or datetime.now(UTC)
     than = stored_stamp(held, now=at)
     if than is not None and than >= at:
+        # (A held stamp exactly at the +300 s limit ends up 1 µs past it,
+        # and a receiver with our clock reads it as unstamped: a 1 µs edge.)
         at = than + timedelta(microseconds=1)
     return at.astimezone(UTC).isoformat()
 

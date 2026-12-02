@@ -52,6 +52,8 @@ from ...domain.calendar import (
     CalendarRSVP,
     RSVPStatus,
     RsvpWrite,
+    answer_stamp,
+    answer_stamp_after,
     clean_attendees,
     clean_location,
     coerce_capacity,
@@ -1917,6 +1919,9 @@ class SpaceContentInboundHandlers:
             event, space_id, event_id, user_id, occurrence_at, status
         ):
             return
+        updated_at = await self._answer_stamp_from(
+            event, space_id, event_id, user_id, occurrence_at, updated_at
+        )
         # The parent event decides whether this is an out-of-order
         # arrival (buffer it) or a cross-space write (refuse it). The
         # write itself is scoped by the repo regardless of what this
@@ -2003,6 +2008,9 @@ class SpaceContentInboundHandlers:
             event, space_id, event_id, user_id, occurrence_at, "removed"
         ):
             return
+        updated_at = await self._answer_stamp_from(
+            event, space_id, event_id, user_id, occurrence_at, updated_at
+        )
         result = await self._calendar_repo.get_event(event_id)
         if result is None:
             try:
@@ -4296,6 +4304,40 @@ class SpaceContentInboundHandlers:
             event, space_id=space_id, what=what, row_id=row_id, user_id=user_id
         )
         return False
+
+    async def _answer_stamp_from(
+        self,
+        event: FederationEvent,
+        space_id: str,
+        event_id: str,
+        user_id: str,
+        occurrence_at: str,
+        sent: str,
+    ) -> str:
+        """The stamp a peer's write on ``user_id``'s answer is applied with
+        (``answer_supersedes``). The person's own household: its stamp as
+        sent, within the ±300 s clock-skew allowance. Any other household —
+        an organiser settling a request, a household promoting a waitlist
+        (:meth:`_rsvp_allowed`) — is authorised by the transition, not by
+        its stamp: never trusted ahead of our clock (at most now), and kept
+        strictly after the answer it settles (``answer_stamp_after``). So a
+        third party can't pin a member's answer for the skew window and
+        make the member's own later answer lose (Fable L1)."""
+        if await self._authorship.acts_for(event, space_id, user_id):
+            return sent
+        now = datetime.now(UTC)
+        at = min(datetime.fromisoformat(answer_stamp(sent, now=now)), now)
+        held = next(
+            (
+                r.updated_at
+                for r in await self._calendar_repo.list_rsvps(
+                    event_id, occurrence_at=occurrence_at
+                )
+                if r.user_id == user_id
+            ),
+            None,
+        )
+        return answer_stamp_after(held, now=at)
 
     async def _rsvp_allowed(
         self,

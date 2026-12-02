@@ -9,6 +9,7 @@ import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
+from socialhome.domain.calendar import CalendarEvent
 from socialhome.domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
@@ -174,8 +175,6 @@ async def test_event_delete_soft_deletes_post(env):
 
 async def test_duplicate_create_is_idempotent(env):
     """Receiving the same CalendarEventCreated twice doesn't double-post."""
-    from socialhome.domain.calendar import CalendarEvent
-
     now = datetime(2026, 7, 1, tzinfo=UTC)
     ev = CalendarEvent(
         id="ev-twice",
@@ -199,8 +198,6 @@ async def test_concurrent_live_and_synced_create_make_one_card(env):
     """A live ``CalendarEventCreated`` and a ``synced=True`` one for the same
     event racing on the bus leave ONE feed card and one SpacePostCreated:
     the pre-check is only an early-out, the insert itself is conditional."""
-    from socialhome.domain.calendar import CalendarEvent
-
     now = datetime(2026, 7, 2, tzinfo=UTC)
     ev = CalendarEvent(
         id="ev-race",
@@ -235,8 +232,6 @@ async def test_a_card_learned_by_sync_is_dated_no_later_than_its_event(env):
     catch-up never floods the feed with old news. An event still to come
     is dated now, as every household dates the card it mints live; so is
     any event announced live, whenever it starts."""
-    from socialhome.domain.calendar import CalendarEvent
-
     now = datetime.now(UTC)
     began = (now - timedelta(days=200)).replace(microsecond=0)
     soon = now + timedelta(days=3)
@@ -301,8 +296,6 @@ async def test_event_delete_event_emits_event_unused(env):
 async def _announced(env, *, created_by: str, event_id: str) -> list:
     """An announced event lands the way an inbound one does — straight in
     the repo, then ``CalendarEventCreated`` — and the feed is read back."""
-    from socialhome.domain.calendar import CalendarEvent
-
     now = datetime(2026, 6, 1, 18, 0, tzinfo=UTC)
     ev = CalendarEvent(
         id=event_id,

@@ -1340,8 +1340,8 @@ class SqliteSpaceCalendarRepo:
         ``updated_at`` is a peer's (or a buffered) withdrawal stamp: it
         removes only an answer it supersedes
         (:func:`~socialhome.domain.calendar.answer_supersedes`); ``None``
-        removes unconditionally (this household's own withdrawal, the sync's
-        snapshot rule). ``True`` when a row went."""
+        removes unconditionally (this household's own withdrawal). ``True``
+        when a row went."""
         stamp = None if updated_at is None else answer_stamp(updated_at)
 
         def _tx(conn: sqlite3.Connection) -> int:

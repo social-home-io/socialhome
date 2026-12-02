@@ -41,6 +41,15 @@
 --       is, no new column. The rows dropped are 0056's legacy NULL-space
 --       rows, which no flush ever applies and gc removes anyway.
 
+-- One transaction: the runner's ``executescript`` runs in autocommit, so
+-- without it a run killed between the DROP and the RENAME would leave no
+-- buffer table and a half-built one that fails every later start. Re-run
+-- safe as well: killed after COMMIT but before ``schema_version`` records
+-- it, the next start rebuilds the (already new-shaped) table again.
+BEGIN;
+
+DROP TABLE IF EXISTS pending_federated_rsvps_0166;
+
 CREATE TABLE pending_federated_rsvps_0166 (
     event_id      TEXT NOT NULL,
     user_id       TEXT NOT NULL,
@@ -64,3 +73,5 @@ SELECT event_id, user_id, occurrence_at, status, updated_at, received_at, space_
 DROP TABLE pending_federated_rsvps;
 
 ALTER TABLE pending_federated_rsvps_0166 RENAME TO pending_federated_rsvps;
+
+COMMIT;
