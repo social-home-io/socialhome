@@ -4475,6 +4475,88 @@ async def test_a_stored_event_reaches_only_whom_the_rule_still_allows(
     ]
 
 
+async def test_an_adult_invites_nobody_from_a_protected_accounts_calendar(
+    federated_cal_env,
+):
+    """Review C2: an event on Anna's calendar carries her name and her
+    calendar's — so an invite from it goes only where the rule lets *her*
+    reach, whoever wrote it. Lina (an adult) adding Bob to an event on
+    protected Anna's calendar is refused (403); on Lina's own calendar she
+    invites him as before."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    await _seed_lina(e)
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    anna_cal = await e.cal_svc.create_calendar(name="Anna", owner_username="anna")
+    start = datetime.now(UTC) + timedelta(days=2)
+    when = {
+        "start": start.isoformat(),
+        "end": (start + timedelta(hours=2)).isoformat(),
+    }
+    e.sent.clear()
+    with pytest.raises(InviteNeedsGuardianError):
+        await e.cal_svc.create_event(
+            calendar_id=anna_cal.id,
+            summary="Swim",
+            created_by="uid-lina",
+            attendees=["u-bob-remote"],
+            **when,
+        )
+    assert e.sent == []
+    lina_cal = await e.cal_svc.create_calendar(name="Lina", owner_username="lina")
+    await e.cal_svc.create_event(
+        calendar_id=lina_cal.id,
+        summary="Swim",
+        created_by="uid-lina",
+        attendees=["u-bob-remote"],
+        **when,
+    )
+    assert [s[0] for s in e.sent] == ["i_org"]
+
+
+async def test_a_stored_event_on_a_protected_calendar_reaches_nobody_refused(
+    federated_cal_env,
+):
+    """Review C2: Lina's event on Anna's calendar from before Anna was
+    protected — an edit no longer goes to a household Anna may not reach
+    (it would name her and her calendar); its deletion still goes."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    await _seed_lina(e)
+    anna_cal = await e.cal_svc.create_calendar(name="Anna", owner_username="anna")
+    start = datetime.now(UTC) + timedelta(days=2)
+    event = await e.cal_svc.create_event(
+        calendar_id=anna_cal.id,
+        summary="Swim",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=2)).isoformat(),
+        created_by="uid-lina",
+        attendees=["u-bob-remote"],
+    )
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.update_event(event.id, summary="Moved", actor_user_id="uid-lina")
+    assert e.sent == []
+    await e.cal_svc.delete_event(event.id)
+    assert [s[1] for s in e.sent] == [
+        FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+    ]
+
+
 async def test_a_protected_member_cannot_send_through_anothers_event(
     federated_cal_env,
 ):
