@@ -1359,9 +1359,10 @@ member household, not only on the host:
   `SPACE_POST_UPDATED` / `_DELETED` its post. When that parent is **absent**
   here (no row at all), the write is held in a second bounded, expiring
   buffer (`socialhome/federation/pending_parent_buffer.py`: 512 entries, at
-  most 128 and 512 KiB from any one sending household, 64 per parent (16 of them from any one household), 64 KiB
-  per item, 4 MiB in all, 10 min; each entry is charged its payload plus a
-  fixed 512 B; both buffers share `socialhome/federation/bounded_hold.py`)
+  most 128 and 512 KiB from any one sending household, 64 per parent (16 of
+  them from any one sending household), 64 KiB per item, 4 MiB in all,
+  10 min; each entry is charged its payload plus a fixed 512 B; both buffers
+  share `socialhome/federation/bounded_hold.py`)
   and replayed through the same post-decrypt gates and handlers
   (`FederationService.replay_held`) when the parent lands
   (`SpacePostCreated`, `SpacePostSynced`, `CommentAdded`, and
@@ -1378,6 +1379,17 @@ member household, not only on the host:
   cannot be held (a cap hit) is refused as before, and a reply is never
   stored without its parent comment; a parent that never arrives drops the
   write when its entry expires (DEBUG, not WARNING).
+  The per-parent share of 16 (and the per-sender totals) is charged to the
+  sending household as the inbound pipeline sees it. On a `SPACE_ROUTED`
+  inner, a `SPACE_ITEM` and a GFS `space_item` / channel frame that is the
+  **verified origin** — the route's origin-signed `path[0]`, the origin the
+  author signature and writer cert prove — so a mesh relay or a GFS that
+  only passed a write on is never charged for it. On the host's §25.6
+  resume / resync replay of a member's row and on a moderation release it
+  is the host / the approving household: no origin anyone signed exists
+  per item there. That is acceptable because the replay sends parents
+  before their children (little is held at all) and a write refused at the
+  cap heals on the next sync.
 - **Edit order.** `SPACE_POST_UPDATED` and `SPACE_COMMENT_UPDATED` carry the
   sender's `edited_at` (tz-aware ISO 8601, the same stamp the author's GFS
   `post_edit` signs). Receivers apply an edit only over an older stored

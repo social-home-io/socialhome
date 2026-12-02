@@ -50,6 +50,17 @@ household cannot crowd the others' items for a parent out), bytes, bytes per
 sending household, bytes per item, TTL. Each entry is charged its payload plus a
 fixed :data:`ENTRY_OVERHEAD_BYTES` for the closure and token it keeps.
 
+The "sending household" every cap charges (``sender``) is the one the
+inbound pipeline hands the caller. On a ``SPACE_ROUTED`` inner, a
+``SPACE_ITEM`` and a GFS ``space_item`` / channel frame that is the
+**verified origin** (the route's origin-signed ``path[0]``; the origin the
+author signature and writer cert prove), so a mesh relay or a GFS that
+only passed a write on is never charged for it. On the host's §25.6 resume
+/ resync replay of a member's row and on a moderation release it is the
+host / the approving household — no origin anyone signed exists per item
+there. That is acceptable: the replay sends parents before their children,
+and a write refused at a cap heals on the next sync.
+
 **Replays drain iteratively.** A replayed comment lands and publishes
 :class:`~socialhome.domain.events.CommentAdded`, which releases the replies
 held for it — from inside the outer replay. Doing that recursively would
