@@ -77,10 +77,23 @@ plaintext per §25.8.21). The receiver's inbound handler tries to
 on `event_id`), the RSVP is buffered in `pending_federated_rsvps` and
 flushed when the event lands. `SPACE_RSVP_DELETED` follows the same
 shape and buffers as `status="removed"` so an out-of-order delete is
-honoured at flush time rather than resurrected.
+honoured at flush time rather than resurrected. The buffer keys a date as
+one UTC instant, so a withdrawal spelt otherwise (milliseconds, another
+offset, `Z`) still clears or replaces the answer it withdraws; the flush
+stores a series' answer under the series' own spelling of that date
+(`series_answer_key`). The flush never lets an older buffered answer or
+withdrawal replace a newer stored one of the same person and date (say a
+sync stored it first): stamps compare as instants, a naive stamp is UTC,
+and a buffered stamp that is missing or unparsable loses to a stamped
+stored answer. A live answer is applied as it comes, without that check.
 
-The buffer is bounded by a periodic GC sweep that drops rows older
-than 24 h whose event still hasn't arrived (e.g. cancelled upstream).
+The buffer is bounded by an hourly sweep
+(`SpaceCalendarReminderScheduler` → `gc_pending_rsvps`) that drops rows
+received more than 7 days ago whose event still hasn't arrived (e.g.
+cancelled upstream) — and rows no flush drains (buffered under another
+space, or a legacy NULL space). An out-of-order answer overtakes its event
+by minutes, and a household that was away gets the event with the host's
+answers by sync anyway, so a week is generous.
 
 ### A moved event keeps its answers
 
@@ -167,6 +180,10 @@ when all of these hold, and otherwise drops it with a WARNING:
   envelope's `from_instance` — so a household never answers for a local
   member or for another household's invitee.
 
+The answer's `updated_at` is stored as one UTC instant, never as sent: a
+re-spelt instant is no change, and a stamp that names no instant (or none
+in range) counts as missing and is stamped on arrival.
+
 The invitee answers in the app on their own copy of the invite
 (`POST` / `DELETE /api/calendars/events/{id}/rsvp`, the same route and
 the same going / maybe / can't-make-it buttons as a space event; stored
@@ -175,7 +192,11 @@ answer — household trust lets a member read another's calendar, never
 answer for them — and nothing is stored on receipt of the invite, so an
 unanswered invite reads as unanswered on both households (`0163` dropped
 the old receipt default). The organiser's household reads who answered
-what with `GET /api/calendars/events/{id}/rsvps`. Answers go only between
+what with `GET /api/calendars/events/{id}/rsvps`; an open view of it
+stays live — when an answer is stored or withdrawn the household gets a
+`calendar.rsvp_updated` WebSocket frame naming only the event and its
+calendar, and the view refetches (only a real change sends one; the frame
+never leaves the household). Answers go only between
 the two households (direct, or over the encrypted relay as any envelope);
 no other household and no GFS reads them.
 
@@ -192,6 +213,7 @@ sequenceDiagram
     B->>B: invitee's own copy? store accepted
     B->>A: PERSONAL_CALENDAR_RSVP_UPDATED (event_id, user_id, status)
     A->>A: invited + from their household? store
+    A-->>O: WS calendar.rsvp_updated (event_id, calendar_id)
     O->>A: GET /api/calendars/events/{id}/rsvps
 ```
 
@@ -242,7 +264,11 @@ in `_may_exchange`) rather than a rule of its own (owner decision
 - **The organiser's side.** An answer is not stored when the organiser
   is a protected account that may not message the answering household,
   or a guardian block separates organiser and answerer. A withdrawal only
-  removes, so it is still applied.
+  removes, so it is still applied. Answers stored before a block go too:
+  a guardian block removes the blocked person's answers from the events
+  the protected account organised, and so does turning protection on for
+  blocks set earlier (the same two hooks); nothing is sent, and an open
+  answers list drops them live (`calendar.rsvp_updated`).
 
 Every refusal is silent on the wire: nothing goes back, so another
 household never learns who is protected. Space events are not under
@@ -275,6 +301,22 @@ subscribes to `CalendarEventCreated` / `CalendarEventUpdated` /
 Recurring events get **one** post per series, not per occurrence — the
 feed card is the entry point and members RSVP per occurrence via the
 existing endpoint.
+
+**An event first learned by §25.6 sync gets the card too.** Sync carries
+no card but the host's (every household mints its own; a member
+provider's card and sync pages' cards are skipped), so the sync receiver (`receive_calendar.py`, `_announce_new`)
+publishes `CalendarEventCreated(synced=True)` when a record stores an
+event this household did not hold — read back after the write, so an
+occurrence-shaped id (`<series>@<start>`) is never announced. The bridge
+writes this household's card as for a live create; open calendars get
+the `calendar.created` frame; the notification service and the HA bridge
+skip a `synced` create — **no bell, no HA event**, as for a post learned
+by sync. A one-off event that has already ended gets no card (a joiner
+catching up on the past); a series always counts as upcoming. Live and
+sync in either order — or racing each other — give one card: the bridge
+inserts the card with one conditional statement (`insert_event_card`,
+only while no post links the event) and announces it only when that
+insert happened; a held event is never re-announced as new.
 
 `space_posts.linked_event_id` is a plain TEXT column with a partial
 index (`idx_space_posts_linked_event`); no FK because an `ON DELETE SET
@@ -366,7 +408,8 @@ committed" signal.
 ## Reminders + cancellation/update push (Phase D)
 
 `space_calendar_rsvp_reminders` stores per-(event, user, occurrence,
-offset) reminders. `SpaceCalendarReminderScheduler` polls fire_at on a
+offset) reminders — at most a year before the occurrence and at most 10
+per person and occurrence. `SpaceCalendarReminderScheduler` polls fire_at on a
 30 s cadence and emits `EventReminderDue` events; the notification
 service translates each into a push + an in-app row.
 
@@ -387,7 +430,10 @@ member household holds the whole cohort; no message beyond the
 needed. The household that made the change raises the two events from
 `SpaceCalendarService`; every other household raises the same events
 from its inbound handler (the material changes diffed against the row
-it held, the cohort read before the delete). Each then notifies only its
+it held, the cohort read before the delete). The inbound handler's event
+carries the gated space as its `calendar_id` — a space event's calendar
+is its space, never the sender's `calendar_id` — so open calendars get
+the `calendar.*` frame from the space's members only. Each then notifies only its
 **local** users in the cohort — once each, however many occurrences they
 answered — never the person who made the change (the payload's
 `actor_user_id`), nor anyone who blocked them or whom a guardian block

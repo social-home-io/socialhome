@@ -48,7 +48,7 @@ async function refresh(eventId: string, occurrenceAt?: string | null) {
     const params: Record<string, string> = {}
     if (occurrenceAt) params.occurrence_at = occurrenceAt
     const res = await api.get<{ pending: PendingRow[] }>(
-      `/api/calendars/events/${eventId}/pending`,
+      `/api/calendars/events/${encodeURIComponent(eventId)}/pending`,
       params,
     )
     pendingByEvent.value = {
@@ -131,7 +131,7 @@ function PendingRowItem({
         ok: boolean
         new_status?: string
         action?: string
-      }>(`/api/calendars/events/${eventId}/approve`, {
+      }>(`/api/calendars/events/${encodeURIComponent(eventId)}/approve`, {
         user_id: row.user_id,
         occurrence_at: row.occurrence_at,
         action,

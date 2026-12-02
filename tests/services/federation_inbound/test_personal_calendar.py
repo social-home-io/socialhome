@@ -7,11 +7,12 @@ RSVP responses propagate back to the organiser's local row.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from socialhome.domain.calendar import Calendar, CalendarEvent, CalendarRSVP
+from socialhome.domain.events import CalendarInviteAnswersChanged
 from socialhome.domain.federation import FederationEvent, FederationEventType
 from socialhome.domain.user import User
 from socialhome.infrastructure.event_bus import EventBus
@@ -65,14 +66,17 @@ class _FakeCalendarRepo:
         self.events.pop(event_id, None)
 
     async def upsert_rsvp(self, rsvp):
-        self.rsvps[(rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)] = rsvp
+        key = (rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)
+        if rsvp.event_id not in self.events or self.rsvps.get(key) == rsvp:
+            return False
+        self.rsvps[key] = rsvp
+        return True
 
     async def remove_rsvp(self, event_id, user_id, *, occurrence_at=None):
-        if occurrence_at is None:
-            for k in [k for k in self.rsvps if k[0] == event_id and k[1] == user_id]:
-                del self.rsvps[k]
-        else:
-            self.rsvps.pop((event_id, user_id, occurrence_at), None)
+        keys = [k for k in self.rsvps if k[0] == event_id and k[1] == user_id]
+        for k in keys:
+            del self.rsvps[k]
+        return bool(keys)
 
 
 class _FakeUserRepo:
@@ -110,6 +114,7 @@ def env():
         user_repo=user_repo,
     )
     fed = _FedSvc()
+    fed.bus = bus
     handlers.attach_to(fed)
 
     # Recipient on this instance — has a personal calendar already.
@@ -384,6 +389,107 @@ async def test_inbound_rsvp_deleted_clears_row(env):
         )
     )
     assert cal_repo.rsvps == {}
+
+
+async def test_an_answer_arriving_tells_the_organisers_open_view(env):
+    """An answer stored or withdrawn on the organiser's household publishes
+    one :class:`CalendarInviteAnswersChanged` (ids only) so an open view
+    refetches. A re-delivered answer and a withdrawal of nothing change
+    nothing, so they publish nothing."""
+    fed, cal_repo, _ = env
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    fed.bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    rsvp_upd = fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED
+    ]
+    rsvp_del = fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_RSVP_DELETED
+    ]
+    now = datetime.now(UTC)
+    cal_repo.events["local-evt"] = CalendarEvent(
+        id="local-evt",
+        calendar_id="cal-anna",
+        summary="Picnic",
+        start=now,
+        end=now + timedelta(hours=1),
+        created_by="u-anna",
+        attendees=("u-bob",),
+        rsvp_enabled=True,
+    )
+    answer = _envelope(
+        FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+        {
+            "event_id": "local-evt",
+            "user_id": "u-bob",
+            "status": "accepted",
+            "occurrence_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+        },
+    )
+    withdrawal = _envelope(
+        FederationEventType.PERSONAL_CALENDAR_RSVP_DELETED,
+        {"event_id": "local-evt", "user_id": "u-bob"},
+    )
+    await rsvp_upd(answer)
+    await rsvp_upd(answer)
+    await rsvp_del(withdrawal)
+    await rsvp_del(withdrawal)
+    assert [(x.event_id, x.calendar_id) for x in seen] == [
+        ("local-evt", "cal-anna"),
+        ("local-evt", "cal-anna"),
+    ]
+
+
+async def test_an_answers_stamp_is_stored_as_one_utc_instant(env):
+    """The answerer's ``updated_at`` is stored as one UTC instant, never as
+    sent: a re-spelt instant (another offset) is the same answer — no
+    second change, no second frame — and a stamp naming no instant (an
+    oversized string, one past year 1 in UTC) is stored as the time it
+    arrived, as a missing one is."""
+    fed, cal_repo, _ = env
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    fed.bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    rsvp_upd = fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED
+    ]
+    now = _organiser_event(cal_repo)
+    stamp = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    for spelt in (
+        stamp.isoformat(),
+        stamp.astimezone(timezone(timedelta(hours=2))).isoformat(),
+    ):
+        await rsvp_upd(
+            _envelope(
+                FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+                {**_rsvp_payload("u-bob", now), "updated_at": spelt},
+            )
+        )
+    assert len(seen) == 1
+    (stored,) = cal_repo.rsvps.values()
+    assert stored.updated_at == stamp.isoformat()
+    for junk in ("9" * 5000, "0001-01-01T00:00:00+01:00"):
+        before = datetime.now(UTC)
+        await rsvp_upd(
+            _envelope(
+                FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+                {
+                    **_rsvp_payload("u-bob", now, status="declined"),
+                    "updated_at": junk,
+                },
+            )
+        )
+        (stored,) = cal_repo.rsvps.values()
+        assert len(stored.updated_at) < 40
+        assert datetime.fromisoformat(stored.updated_at) >= before
+        cal_repo.rsvps.clear()
 
 
 async def test_inbound_rsvp_deleted_for_unknown_event_noop(env):

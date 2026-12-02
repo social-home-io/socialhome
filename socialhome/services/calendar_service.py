@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 from ..domain.calendar import (
     ANSWER_FOR_INVITE_STATUS,
     INVITE_STATUS_FOR_ANSWER,
+    MAX_REMINDER_MINUTES,
+    MAX_REMINDERS_PER_OCCURRENCE,
     Calendar,
     CalendarEvent,
     CalendarEventCopy,
@@ -52,6 +54,7 @@ from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
     CalendarEventUpdated,
+    CalendarInviteAnswersChanged,
     SpaceMemberLeft,
     SpaceRsvpChanged,
     UserProvisioned,
@@ -1133,7 +1136,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         await self._require_invitee(existing, user_id)
         _refuse_if_ended(existing)
         now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        if await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -1141,7 +1144,8 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 updated_at=now_iso,
                 occurrence_at=existing.start.isoformat(),
             )
-        )
+        ):
+            await self._answers_changed(existing)
         await self._publish_rsvp(
             event=existing,
             user_id=user_id,
@@ -1160,11 +1164,12 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             )
         await self._require_invitee(existing, user_id)
         _refuse_if_ended(existing)
-        await self._repo.remove_rsvp(
+        if await self._repo.remove_rsvp(
             event_id,
             user_id,
             occurrence_at=existing.start.isoformat(),
-        )
+        ):
+            await self._answers_changed(existing)
         await self._publish_rsvp(
             event=existing,
             user_id=user_id,
@@ -1256,21 +1261,58 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             raise InviteAnswerNeedsGuardianError()
 
     async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
-        """§CP.F2: a guardian blocked an organiser for a protected account —
-        that organiser's invites leave the account's calendar, as a new one
-        from them never lands
-        (:mod:`~socialhome.services.federation_inbound.personal_calendar`).
-        Nothing is sent: the blocked household is never told."""
+        """§CP.F2: a guardian blocked someone for a protected account —
+        their invites leave the account's calendar, as a new one from them
+        never lands
+        (:mod:`~socialhome.services.federation_inbound.personal_calendar`),
+        and their answers leave the events the account organised. Nothing
+        is sent: the blocked household is never told."""
         if not await self._is_protected(minor_user_id):
             return
-        await self._drop_invites_from(minor_user_id, {blocked_user_id})
+        await self._drop_from(minor_user_id, {blocked_user_id})
 
     async def on_account_protected(self, user_id: str) -> None:
         """§CP.F2: blocks a guardian set while the account was unprotected
-        start counting now — their organisers' invites leave too."""
-        await self._drop_invites_from(
-            user_id, await self._guardian_block_counterparts(user_id)
-        )
+        start counting now — their organisers' invites leave too, and so do
+        their answers on the account's own events."""
+        counterparts = await self._guardian_block_counterparts(user_id)
+        await self._drop_from(user_id, counterparts)
+
+    async def _drop_from(
+        self, minor_user_id: str, counterparts: set[str] | frozenset[str]
+    ) -> None:
+        """Both §CP.F2 drops, each independent of the other: a failing one
+        is logged at WARNING and the other still runs; the first failure is
+        then raised so the protection gate runner reports it and the admin
+        retries (both drops are idempotent)."""
+        failure: Exception | None = None
+        for drop in (self._drop_invites_from, self._drop_answers_from):
+            try:
+                await drop(minor_user_id, counterparts)
+            except Exception as exc:  # noqa: BLE001 — re-raised after both run
+                log.warning(
+                    "§CP calendar %s failed for %s: %s",
+                    drop.__name__,
+                    minor_user_id,
+                    exc,
+                )
+                failure = failure or exc
+        if failure is not None:
+            raise failure
+
+    async def _drop_answers_from(
+        self, minor_user_id: str, answerers: set[str] | frozenset[str]
+    ) -> None:
+        """Remove the answers ``answerers`` stored on the events
+        ``minor_user_id`` organised — as a new one from them is not stored
+        (:mod:`~socialhome.services.federation_inbound.personal_calendar`).
+        Nothing is sent; an open answers list is told (ids only)."""
+        for answerer in sorted(answerers):
+            for event in await self._repo.list_events_answered_by(
+                organiser_user_id=minor_user_id, answerer_user_id=answerer
+            ):
+                if await self._repo.remove_rsvp(event.id, answerer):
+                    await self._answers_changed(event)
 
     async def _drop_invites_from(
         self, minor_user_id: str, organisers: set[str] | frozenset[str]
@@ -1290,6 +1332,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 await self._emit(
                     CalendarEventDeleted(event_id=invite.id, summary=invite.summary)
                 )
+
+    async def _answers_changed(self, event: CalendarEvent) -> None:
+        """The household's open views of ``event`` refetch its answers
+        (``calendar.rsvp_updated``, ids only, this household alone)."""
+        await self._emit(
+            CalendarInviteAnswersChanged(
+                event_id=event.id, calendar_id=event.calendar_id
+            )
+        )
 
     # ── Federation helpers ──────────────────────────────────────────────
 
@@ -2492,9 +2543,16 @@ class SpaceCalendarService(
         ``minutes_before`` is the offset; ``fire_at`` is computed as
         ``occurrence - minutes_before``. The reminder lives in the
         scheduler's queue until either delivered or removed.
+
+        Bounded: ``0 <= minutes_before <=`` :data:`MAX_REMINDER_MINUTES`
+        (a year), and at most :data:`MAX_REMINDERS_PER_OCCURRENCE`
+        reminders per person and occurrence — a new offset beyond it is
+        refused (``ValueError``), a held one is updated.
         """
-        if minutes_before < 0:
-            raise ValueError("minutes_before must be >= 0")
+        if not 0 <= minutes_before <= MAX_REMINDER_MINUTES:
+            raise ValueError(
+                f"minutes_before must be between 0 and {MAX_REMINDER_MINUTES}"
+            )
         result = await self._repo.get_event(event_id)
         if result is None:
             raise NotFoundError(f"event {event_id!r} not found")
@@ -2508,7 +2566,10 @@ class SpaceCalendarService(
             minutes_before=int(minutes_before),
             fire_at=fire_at_dt.isoformat(),
         )
-        await self._repo.upsert_reminder(reminder)
+        if not await self._repo.upsert_reminder(reminder):
+            raise ValueError(
+                f"at most {MAX_REMINDERS_PER_OCCURRENCE} reminders per occurrence"
+            )
         return reminder
 
     async def remove_reminder(
@@ -2519,6 +2580,8 @@ class SpaceCalendarService(
         minutes_before: int,
         occurrence_at: datetime | str | None = None,
     ) -> None:
+        if not 0 <= minutes_before <= MAX_REMINDER_MINUTES:
+            return  # no reminder can have that offset
         result = await self._repo.get_event(event_id)
         if result is None:
             return

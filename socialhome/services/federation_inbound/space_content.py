@@ -1697,7 +1697,12 @@ class SpaceContentInboundHandlers:
             return
         ev = CalendarEvent(
             id=event_id,
-            calendar_id=calendar_id,
+            # A space event's calendar IS its space (what the repo stores
+            # and reads back), never the sender's ``calendar_id``: realtime
+            # routes the calendar frame by it and fans an id that is no
+            # space out to the whole household — a writer naming ``"x"``
+            # would push the event to this household's non-members.
+            calendar_id=space_id,
             summary=summary,
             start=start,
             end=end,

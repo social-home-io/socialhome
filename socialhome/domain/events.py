@@ -811,6 +811,11 @@ class RemoteSchedulePollFinalized(DomainEvent):
 class CalendarEventCreated(DomainEvent):
     event: CalendarEvent
     occurred_at: datetime = field(default_factory=_now)
+    #: The event was first learned by §25.6 sync (catching up), not created
+    #: or delivered live: it gets this household's feed card and refreshes
+    #: open calendars, but rings no bell and fires no HA event — as a post
+    #: learned by sync (``SpacePostSynced``) notifies nobody.
+    synced: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -844,6 +849,19 @@ class CalendarEventDeleted(DomainEvent):
     notify_user_ids: tuple[str, ...] = ()
     #: Who cancelled it — never told about it themselves.
     actor_user_id: str | None = None
+    occurred_at: datetime = field(default_factory=_now)
+
+
+@dataclass(slots=True, frozen=True)
+class CalendarInviteAnswersChanged(DomainEvent):
+    """An answer to a personal-calendar invite (§23.60) was stored or
+    removed on this household — the organiser's event or an invitee's own
+    copy. Carries ids only (no names, no statuses): the household's open
+    views refetch the answers (``calendar.rsvp_updated``). Published only
+    when something changed."""
+
+    event_id: str
+    calendar_id: str
     occurred_at: datetime = field(default_factory=_now)
 
 

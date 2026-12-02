@@ -317,6 +317,32 @@ async def test_subscriber_can_manage_own_reminders(client):
     assert (await r.json())["reminders"] == []
 
 
+async def test_reminder_offsets_and_count_are_bounded(client):
+    """A reminder is at most a year before its occurrence and a person
+    holds at most ten per occurrence: an absurd offset used to raise
+    OverflowError in ``timedelta`` (a 500)."""
+    carol, eid = await _subscriber_env(client)
+    base = f"/api/calendars/events/{eid}/reminders"
+    for bad in (10**20, 525_601, -1):
+        r = await client.post(base, json={"minutes_before": bad}, headers=carol)
+        assert r.status == 422, (bad, await r.text())
+    # Removing an offset no reminder can have is a no-op, not a 500.
+    r = await client.delete(f"{base}?minutes_before={10**20}", headers=carol)
+    assert r.status == 200, await r.text()
+    r = await client.post(base, json={"minutes_before": 525_600}, headers=carol)
+    assert r.status == 201, await r.text()
+    for m in range(1, 10):
+        r = await client.post(base, json={"minutes_before": m}, headers=carol)
+        assert r.status == 201, (m, await r.text())
+    r = await client.post(base, json={"minutes_before": 42}, headers=carol)
+    assert r.status == 422, await r.text()
+    # An existing one is still updated.
+    r = await client.post(base, json={"minutes_before": 5}, headers=carol)
+    assert r.status == 201, await r.text()
+    r = await client.get(base, headers=carol)
+    assert len((await r.json())["reminders"]) == 10
+
+
 async def test_space_calendar_member_writes_are_allowed(client):
     admin = _auth(client._tok)
     await _seed_space(client, "sp-b", client._uid, "owner")

@@ -166,7 +166,8 @@ access). Every fired event is classified in `HA_EVENT_SCOPES` (a test
 fails on an unclassified one, and the bridge refuses to fire it). Every
 event that concerns or names a person or carries user content is
 **personal**: `notification_new` (the recipient), `dm_received` (each
-local recipient), `post_created` / `space_post_created` (the author),
+local recipient), `post_created` / `space_post_created` (the author;
+not for a calendar event's feed card, which has `calendar_event_created`),
 `space_post_moderated` (the author whose post was removed),
 `task_assigned` (the assignee), `task_completed` (who completed it),
 `task_deadline_due` (each assignee), `calendar_event_created` (the

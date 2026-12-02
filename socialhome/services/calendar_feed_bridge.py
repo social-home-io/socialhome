@@ -150,12 +150,11 @@ class CalendarFeedBridge:
             content=event.summary,
             linked_event_id=event.id,
         )
-        if await self._post_repo.save(space_id, post) is None:
-            log.warning(
-                "calendar-feed-bridge: post id %s already exists in another "
-                "space — skipping the feed mirror",
-                post.id,
-            )
+        # The pre-check above is only a cheap early-out: a live and a
+        # synced ``CalendarEventCreated`` for one event can both pass it
+        # across the awaits. The conditional insert is the real guard —
+        # only the call that inserted the card announces it.
+        if not await self._post_repo.insert_event_card(space_id, post):
             return
         await self._bus.publish(
             SpacePostCreated(space_id=space_id, post=post),

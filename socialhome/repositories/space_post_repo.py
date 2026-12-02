@@ -74,6 +74,7 @@ from .post_repo import (  # reuse the household post helpers verbatim
 @runtime_checkable
 class AbstractSpacePostRepo(Protocol):
     async def save(self, space_id: str, post: Post) -> Post | None: ...
+    async def insert_event_card(self, space_id: str, post: Post) -> bool: ...
     async def get(self, post_id: str) -> tuple[str, Post] | None: ...
     async def list_highlight_share_spaces(
         self, highlight_id: str, author: str
@@ -315,14 +316,9 @@ class SqliteSpacePostRepo:
         conflict resolution and the caller sees ``None``.
         """
         changed = await self._db.enqueue_rowcount(
-            """
-            INSERT INTO space_posts(
-                id, space_id, author, bot_id, linked_event_id, type, content,
-                media_url, reactions, comment_count, pinned, deleted, edited_at,
-                no_link_preview, moderated, file_meta_json, location_json,
-                image_urls_json, linked_highlight_id, hidden_from_feed,
-                link_preview_json, created_at
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, COALESCE(?, datetime('now')))
+            f"""
+            INSERT INTO space_posts({_POST_INSERT_COLS})
+            VALUES({_POST_INSERT_VALUES})
             ON CONFLICT(id) DO UPDATE SET
                 content=excluded.content,
                 media_url=excluded.media_url,
@@ -342,35 +338,31 @@ class SqliteSpacePostRepo:
                 link_preview_json=excluded.link_preview_json
              WHERE space_posts.space_id = excluded.space_id
             """,
-            (
-                post.id,
-                space_id,
-                post.author,
-                post.bot_id,
-                post.linked_event_id,
-                post.type.value,
-                post.content,
-                post.media_url,
-                _encode_reactions(post.reactions),
-                int(post.comment_count),
-                int(post.pinned),
-                int(post.deleted),
-                # The one stored shape (``stamp_to_db``): ``edit`` compares
-                # it as a string. An ISO ``…T…`` stamp here once sorted
-                # after every same-day edit and dropped them.
-                stamp_to_db(post.edited_at) if post.edited_at is not None else None,
-                int(post.no_link_preview),
-                int(post.moderated),
-                _encode_file_meta(post.file_meta),
-                _encode_location(post.location),
-                _encode_image_urls(post.image_urls),
-                post.linked_highlight_id,
-                int(post.hidden_from_feed),
-                _encode_link_preview(post.link_preview),
-                _iso_or_none(post.created_at),
-            ),
+            _post_insert_params(space_id, post),
         )
         return post if changed else None
+
+    async def insert_event_card(self, space_id: str, post: Post) -> bool:
+        """Insert *post* as the feed card of ``post.linked_event_id`` unless
+        a post already links that event. ``True`` = this call inserted it.
+
+        One statement through the single writer, so two racing mirrors of
+        the same event (a live ``CalendarEventCreated`` and a synced one)
+        can never both insert — ``idx_space_posts_linked_event`` is not
+        unique, so the check has to live in the insert itself.
+        """
+        changed = await self._db.enqueue_rowcount(
+            f"""
+            INSERT INTO space_posts({_POST_INSERT_COLS})
+            SELECT {_POST_INSERT_VALUES}
+             WHERE NOT EXISTS (
+                SELECT 1 FROM space_posts WHERE linked_event_id = ?
+             )
+            ON CONFLICT(id) DO NOTHING
+            """,
+            (*_post_insert_params(space_id, post), post.linked_event_id),
+        )
+        return bool(changed)
 
     async def list_highlight_share_spaces(
         self, highlight_id: str, author: str
@@ -1176,6 +1168,49 @@ class SqliteSpacePostRepo:
 
 
 # ─── Row → domain ─────────────────────────────────────────────────────────
+
+
+_POST_INSERT_COLS = (
+    "id, space_id, author, bot_id, linked_event_id, type, content,"
+    " media_url, reactions, comment_count, pinned, deleted, edited_at,"
+    " no_link_preview, moderated, file_meta_json, location_json,"
+    " image_urls_json, linked_highlight_id, hidden_from_feed,"
+    " link_preview_json, created_at"
+)
+_POST_INSERT_VALUES = (
+    "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, COALESCE(?, datetime('now'))"
+)
+
+
+def _post_insert_params(space_id: str, post: Post) -> tuple:
+    """The bound values for :data:`_POST_INSERT_COLS`, in order."""
+    return (
+        post.id,
+        space_id,
+        post.author,
+        post.bot_id,
+        post.linked_event_id,
+        post.type.value,
+        post.content,
+        post.media_url,
+        _encode_reactions(post.reactions),
+        int(post.comment_count),
+        int(post.pinned),
+        int(post.deleted),
+        # The one stored shape (``stamp_to_db``): ``edit`` compares
+        # it as a string. An ISO ``…T…`` stamp here once sorted
+        # after every same-day edit and dropped them.
+        stamp_to_db(post.edited_at) if post.edited_at is not None else None,
+        int(post.no_link_preview),
+        int(post.moderated),
+        _encode_file_meta(post.file_meta),
+        _encode_location(post.location),
+        _encode_image_urls(post.image_urls),
+        post.linked_highlight_id,
+        int(post.hidden_from_feed),
+        _encode_link_preview(post.link_preview),
+        _iso_or_none(post.created_at),
+    )
 
 
 def _sync_page_source(since: int | None, cursor: int | None) -> str:

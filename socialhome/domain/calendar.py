@@ -512,6 +512,13 @@ class CalendarRSVP:
     occurrence_at: str = ""  # ISO-8601; empty only on legacy in-memory test fakes
 
 
+#: The furthest a reminder may sit before its occurrence: one year.
+MAX_REMINDER_MINUTES = 525_600
+
+#: The most reminders one person holds on one occurrence of an event.
+MAX_REMINDERS_PER_OCCURRENCE = 10
+
+
 @dataclass(slots=True, frozen=True)
 class EventReminder:
     """Phase D: per-user reminder for a specific occurrence of an event.

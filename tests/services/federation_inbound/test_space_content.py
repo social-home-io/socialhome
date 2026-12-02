@@ -59,7 +59,7 @@ from socialhome.domain.space_media_ref import SpaceMediaLocalization
 from socialhome.domain.sticky import DEFAULT_STICKY_COLOR, MAX_STICKY_CONTENT_LENGTH
 from socialhome.domain.task import Task, TaskList, TaskPriority, TaskStatus
 from socialhome.domain.timetable import Timetable, TimetableEntry, to_wire_dict
-from socialhome.domain.user import SYSTEM_AUTHOR
+from socialhome.domain.user import SYSTEM_AUTHOR, User
 from socialhome.federation.owner_bound_id import (
     GALLERY_ALBUM_KIND,
     SPACE_TASK_LIST_KIND,
@@ -70,6 +70,7 @@ from socialhome.federation.pending_parent_buffer import (
     PendingParentBuffer,
 )
 from socialhome.infrastructure.event_bus import EventBus
+from socialhome.infrastructure.ws_manager import WebSocketManager
 from socialhome.repositories.bazaar_repo import OfferStateError
 from socialhome.services.federation_inbound import SpaceContentInboundHandlers
 from socialhome.services.federation_inbound.space_content import _deleter
@@ -81,6 +82,7 @@ from socialhome.services.gallery_service import (
 from socialhome.services.inbound_media_store import space_direct_media_name
 from socialhome.services.legacy_album_deletes import LegacyAlbumDeletes
 from socialhome.services.media_file_hasher import MediaFileHasher
+from socialhome.services.realtime_service import RealtimeService
 from socialhome.services.space_media_names import SpaceMediaNamer
 
 
@@ -2089,6 +2091,73 @@ async def test_calendar_inbound_publishes_bus_event(bus, repos, handlers):
     )
     assert len(received) == 1
     assert received[0].event.id == "e-fed"
+
+
+class _RtUsers:
+    """This household's people: u-member sits in sp-1, u-outsider does not."""
+
+    async def list_active(self):
+        return [
+            User(user_id=uid, username=uid, display_name=uid)
+            for uid in ("u-member", "u-outsider")
+        ]
+
+    async def list_blockers(self, blocked_user_id):
+        return frozenset()
+
+
+class _RtSpaces:
+    async def get(self, space_id):
+        return object() if space_id == "sp-1" else None
+
+    async def list_local_member_user_ids(self, space_id):
+        return ["u-member"] if space_id == "sp-1" else []
+
+
+class _RtSocket:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+        self.closed = False
+
+    async def send_str(self, msg):
+        self.sent.append(msg)
+
+
+async def test_a_peer_named_calendar_id_never_widens_the_frame_audience(
+    bus, repos, handlers
+):
+    """A space event's calendar is its space, whatever ``calendar_id`` the
+    sender wrote: realtime routes a calendar frame by it and falls back to
+    the whole household for an id that is no space, so a writer household
+    sending ``calendar_id: "x"`` used to push the event's full wire to this
+    household's non-members. Created and updated both reach members only."""
+    ws = WebSocketManager()
+    RealtimeService(bus, ws, user_repo=_RtUsers(), space_repo=_RtSpaces()).wire()
+    member, outsider = _RtSocket(), _RtSocket()
+    await ws.register("u-member", member)
+    await ws.register("u-outsider", outsider)
+    base = {
+        "id": "e-leak",
+        "calendar_id": "x",
+        "summary": "Members only",
+        "created_by": "u-remote",
+        "actor_user_id": "u-remote",
+        "start": "2026-09-01T18:00:00+00:00",
+        "end": "2026-09-01T20:00:00+00:00",
+    }
+    await handlers._on_calendar_saved(
+        _event(FederationEventType.SPACE_CALENDAR_EVENT_CREATED, base, space_id="sp-1")
+    )
+    await handlers._on_calendar_saved(
+        _event(
+            FederationEventType.SPACE_CALENDAR_EVENT_UPDATED,
+            {**base, "summary": "Members only, moved"},
+            space_id="sp-1",
+        )
+    )
+    assert any("calendar.created" in m for m in member.sent)
+    assert any("calendar.updated" in m for m in member.sent)
+    assert outsider.sent == []
 
 
 async def test_calendar_inbound_edit_publishes_updated_with_actor_and_changes(

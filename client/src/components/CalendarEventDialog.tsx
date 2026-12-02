@@ -545,15 +545,15 @@ export function CalendarEventDialog({ onCreated }: {
         for (const calId of selected) {
           const existingId = group.get(calId)
           if (existingId) {
-            ops.push(api.patch(`/api/calendars/events/${existingId}`, withUuid))
+            ops.push(api.patch(`/api/calendars/events/${encodeURIComponent(existingId)}`, withUuid))
           } else {
-            ops.push(api.post(`/api/calendars/${calId}/events`, createBody))
+            ops.push(api.post(`/api/calendars/${encodeURIComponent(calId)}/events`, createBody))
             addedIds.push(calId)
           }
         }
         for (const [calId, evId] of group) {
           if (!selected.has(calId)) {
-            ops.push(api.delete(`/api/calendars/events/${evId}`))
+            ops.push(api.delete(`/api/calendars/events/${encodeURIComponent(evId)}`))
             removed++
           }
         }
@@ -597,7 +597,7 @@ export function CalendarEventDialog({ onCreated }: {
         // §4.3): ``contentWrite`` toasts it.
         const res = await contentWrite(
           api.patch(
-            `/api/spaces/${spaceId.value}/calendar/events/${editingEventId.value}`,
+            `/api/spaces/${spaceId.value}/calendar/events/${encodeURIComponent(editingEventId.value)}`,
             body,
           ),
           { spaceId: spaceId.value },
@@ -644,7 +644,7 @@ export function CalendarEventDialog({ onCreated }: {
         // a partial success still surfaces useful state.
         const results = await Promise.allSettled(
           targets.map(id => api.post(
-            `/api/calendars/${id}/events`,
+            `/api/calendars/${encodeURIComponent(id)}/events`,
             fanoutBody,
           )),
         )

@@ -95,4 +95,22 @@ describe('HostApprovalQueue', () => {
     expect(openPersonSpy).toHaveBeenCalledWith('u-bob', { person: {} })
     expect(apiMock.post).not.toHaveBeenCalled()
   })
+
+  it('encodes a free-string event id on the read and the decision', async () => {
+    const evil = '../../spaces/X/leave?x='
+    const enc = encodeURIComponent(evil)
+    apiMock.get.mockResolvedValueOnce({
+      pending: [{
+        user_id: 'u-bob', status: 'requested',
+        occurrence_at: '2030-06-01T18:00:00+00:00', updated_at: new Date().toISOString(),
+      }],
+    })
+    apiMock.post.mockResolvedValueOnce({ ok: true, new_status: 'going' })
+    apiMock.get.mockResolvedValueOnce({ pending: [] })
+    const { findByText } = render(<HostApprovalQueue eventId={evil} spaceId="sp-1" />)
+    fireEvent.click((await findByText('Approve')).closest('button')!)
+    await Promise.resolve()
+    expect(apiMock.get.mock.calls[0][0]).toBe(`/api/calendars/events/${enc}/pending`)
+    expect(apiMock.post.mock.calls[0][0]).toBe(`/api/calendars/events/${enc}/approve`)
+  })
 })

@@ -86,6 +86,27 @@ async def test_save_and_get_post(env):
     assert fetched.content == "Hello space!"
 
 
+async def test_insert_event_card_once_per_linked_event(env):
+    """``insert_event_card`` inserts only while no post links the event, in
+    one statement — a second card for the same event is refused (False),
+    concurrent callers included."""
+    first = replace(_post("card-1"), type=PostType.EVENT, linked_event_id="ev-1")
+    second = replace(_post("card-2"), type=PostType.EVENT, linked_event_id="ev-1")
+    results = await asyncio.gather(
+        env.repo.insert_event_card(env.space_id, first),
+        env.repo.insert_event_card(env.space_id, second),
+    )
+    assert sorted(results) == [False, True]
+    rows = await env.db.fetchall(
+        "SELECT id FROM space_posts WHERE linked_event_id='ev-1'"
+    )
+    assert len(rows) == 1
+    other = replace(_post("card-3"), type=PostType.EVENT, linked_event_id="ev-2")
+    assert await env.repo.insert_event_card(env.space_id, other) is True
+    got = await env.repo.get("card-3")
+    assert got is not None and got[1].linked_event_id == "ev-2"
+
+
 async def test_get_missing_post(env):
     """get returns None for an unknown post id."""
     assert await env.repo.get("nope") is None

@@ -9,10 +9,13 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from socialhome.domain.calendar import (
+    MAX_REMINDERS_PER_OCCURRENCE,
     Calendar,
     CalendarEvent,
     CalendarRSVP,
+    EventReminder,
     RSVPStatus,
+    series_answer_key,
 )
 from socialhome.repositories.calendar_repo import (
     _MAX_BUFFERED_PER_PERSON,
@@ -95,6 +98,67 @@ async def test_list_invites_from_names_one_organisers_invites_on_ones_calendars(
     assert (
         await env.cal_repo.list_invites_from(
             owner_username="alice", organiser_user_id="u-nobody"
+        )
+        == []
+    )
+
+
+async def test_list_events_answered_by_names_ones_own_events_with_their_answer(env):
+    """Only events the organiser made here (never another household's
+    invite copy), only those the answerer answered — what a guardian block
+    clears on a protected organiser's events."""
+    await env.cal_repo.save_calendar(
+        Calendar(id="c-a", name="A", color="#fff", owner_username="alice")
+    )
+    start = datetime(2099, 1, 1, 10, tzinfo=UTC)
+    base = CalendarEvent(
+        id="x",
+        calendar_id="c-a",
+        summary="Tea",
+        start=start,
+        end=start + timedelta(hours=1),
+        created_by="uid-kid",
+        attendees=("u-rex",),
+        rsvp_enabled=True,
+    )
+    for event in (
+        replace(base, id="own-1"),
+        replace(base, id="own-2"),
+        replace(base, id="own-unanswered"),
+        replace(base, id="other-organiser", created_by="uid-mum"),
+        replace(
+            base,
+            id="ri-copy",
+            origin="remote_invite",
+            remote_event_id="r1",
+            remote_instance_id="peer-x",
+        ),
+    ):
+        await env.cal_repo.save_event(event)
+    for event_id, user_id in (
+        ("own-1", "u-rex"),
+        ("own-2", "u-rex"),
+        ("own-2", "u-cat"),
+        ("own-unanswered", "u-cat"),
+        ("other-organiser", "u-rex"),
+        ("ri-copy", "u-rex"),
+    ):
+        await env.cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id=event_id,
+                user_id=user_id,
+                status="accepted",
+                updated_at="2099-01-01T00:00:00+00:00",
+                occurrence_at=start.isoformat(),
+            )
+        )
+    found = await env.cal_repo.list_events_answered_by(
+        organiser_user_id="uid-kid", answerer_user_id="u-rex"
+    )
+    assert sorted(e.id for e in found) == ["own-1", "own-2"]
+    assert (
+        await env.cal_repo.list_events_answered_by(
+            organiser_user_id="uid-kid", answerer_user_id="u-nobody"
         )
         == []
     )
@@ -580,29 +644,63 @@ async def test_rsvp_buffer_removed_status_drops_live_row(env):
     assert await env.space_cal_repo.list_rsvps("ev-rm") == []
 
 
+async def test_upsert_reminder_caps_keys_per_person_and_occurrence(env):
+    """A new offset beyond the cap is refused (``False``); a held one is
+    updated; another person or occurrence has its own room."""
+
+    def rem(minutes: int, *, user: str = "uid-alice", occ: str = "o1") -> EventReminder:
+        return EventReminder(
+            event_id="ev-cap",
+            user_id=user,
+            occurrence_at=occ,
+            minutes_before=minutes,
+            fire_at="2030-01-01T00:00:00+00:00",
+        )
+
+    for m in range(MAX_REMINDERS_PER_OCCURRENCE):
+        assert await env.space_cal_repo.upsert_reminder(rem(m)) is True
+    assert await env.space_cal_repo.upsert_reminder(rem(500)) is False
+    assert await env.space_cal_repo.upsert_reminder(rem(2)) is True
+    assert await env.space_cal_repo.upsert_reminder(rem(500, user="uid-bob")) is True
+    assert await env.space_cal_repo.upsert_reminder(rem(500, occ="o2")) is True
+    held = await env.space_cal_repo.list_reminders(
+        event_id="ev-cap", user_id="uid-alice", occurrence_at="o1"
+    )
+    assert len(held) == MAX_REMINDERS_PER_OCCURRENCE
+
+
 async def test_rsvp_buffer_gc_drops_old_rows(env):
-    """gc_pending_rsvps purges rows older than the cutoff."""
-    # Stuff a row whose received_at is in the past via raw SQL — the
-    # public API only writes 'now()'.
-    await env.db.enqueue(
-        """
-        INSERT INTO pending_federated_rsvps(
-            event_id, user_id, occurrence_at, status, updated_at, received_at
-        ) VALUES(?,?,?,?,?,?)
-        """,
-        (
-            "ev-old",
-            "uid-x",
-            "2024-01-01T00:00:00",
-            "going",
-            "2024-01-01T00:00:00",
-            "2024-01-01T00:00:00",
+    """gc_pending_rsvps purges rows received before the cut-off — compared
+    in the column's own ``datetime('now')`` shape, so a row received later
+    on the cut-off's day stays (an ISO ``T…+00:00`` cut-off string would
+    sort every same-day ``YYYY-MM-DD HH:MM:SS`` row before it)."""
+    for user_id, received_at in (
+        ("uid-old", "2026-11-24 11:59:59"),
+        ("uid-new", "2026-11-24 12:00:01"),
+    ):
+        await env.db.enqueue(
+            """
+            INSERT INTO pending_federated_rsvps(
+                event_id, user_id, occurrence_at, status, updated_at, received_at
+            ) VALUES(?,?,?,?,?,?)
+            """,
+            (
+                "ev-old",
+                user_id,
+                "2026-12-01T00:00:00+00:00",
+                "going",
+                "2026-11-24T00:00:00+00:00",
+                received_at,
+            ),
+        )
+    n = await env.space_cal_repo.gc_pending_rsvps(
+        received_before=datetime(
+            2026, 11, 24, 13, 0, tzinfo=timezone(timedelta(hours=1))
         ),
     )
-    n = await env.space_cal_repo.gc_pending_rsvps(
-        older_than_iso="2025-01-01T00:00:00",
-    )
     assert n == 1
+    rows = await env.db.fetchall("SELECT user_id FROM pending_federated_rsvps", ())
+    assert [r["user_id"] for r in rows] == ["uid-new"]
 
 
 # ── Personal-calendar RSVPs + remote-invite columns (§23.60) ───────────────
@@ -695,6 +793,45 @@ async def test_personal_calendar_rsvp_remove(env):
     )
     await env.cal_repo.remove_rsvp("evt-1", "u-bob")
     assert await env.cal_repo.list_rsvps("evt-1") == []
+
+
+async def test_personal_calendar_rsvp_writes_say_whether_anything_changed(env):
+    """The organiser's open view is told only when an answer really
+    changed: a re-delivered answer (same status, same stamp) and a
+    withdrawal of nothing report ``False``."""
+    await env.cal_repo.save_calendar(
+        Calendar(id="c1", name="Anna", color="#abc", owner_username="alice")
+    )
+    now = datetime.now(UTC)
+    await env.cal_repo.save_event(
+        CalendarEvent(
+            id="evt-1",
+            calendar_id="c1",
+            summary="P",
+            start=now,
+            end=now,
+            created_by="uid-alice",
+        )
+    )
+
+    def answer(status: str, stamp: str) -> CalendarRSVP:
+        return CalendarRSVP(
+            event_id="evt-1",
+            user_id="u-bob",
+            status=status,
+            updated_at=stamp,
+            occurrence_at=now.isoformat(),
+        )
+
+    assert await env.cal_repo.upsert_rsvp(answer("accepted", "2099-01-01T00:00:00"))
+    assert not await env.cal_repo.upsert_rsvp(answer("accepted", "2099-01-01T00:00:00"))
+    assert await env.cal_repo.upsert_rsvp(answer("declined", "2099-01-01T00:00:00"))
+    assert await env.cal_repo.remove_rsvp("evt-1", "u-bob")
+    assert not await env.cal_repo.remove_rsvp("evt-1", "u-bob")
+    # No row for an event this household doesn't hold.
+    assert not await env.cal_repo.upsert_rsvp(
+        replace(answer("accepted", "2099-01-01T00:00:00"), event_id="ghost")
+    )
 
 
 async def test_personal_calendar_rsvp_upsert_rejects_empty_occurrence(env):
@@ -1805,6 +1942,53 @@ async def test_buffered_answers_under_two_starts_flush_newest_last(
     assert await env.space_cal_repo.list_rsvps("cev-buf") == []
 
 
+async def test_buffered_stamp_past_the_utc_range_is_kept_unstamped(
+    two_space_calendars,
+):
+    """A stamp that names an instant before year 1 in UTC
+    (``0001-01-01T00:00:00+01:00``) overflows ``astimezone``: the answer
+    is still buffered — unstamped (``''``), as for a stamp naming no
+    instant — and the flush orders and applies it without raising."""
+    env = two_space_calendars
+    start = datetime(2026, 9, 3, tzinfo=UTC)
+    await env.space_cal_repo.buffer_pending_rsvp(
+        event_id="cev-ovf",
+        user_id="uid-dave",
+        occurrence_at=start.isoformat(),
+        status="going",
+        updated_at="0001-01-01T00:00:00+01:00",
+        space_id="cs-a",
+    )
+    await env.space_cal_repo.buffer_pending_rsvp(
+        event_id="cev-ovf",
+        user_id="uid-erin",
+        occurrence_at=start.isoformat(),
+        status="maybe",
+        updated_at="2026-08-01T00:00:00+00:00",
+        space_id="cs-a",
+    )
+    row = await env.db.fetchone(
+        "SELECT updated_at FROM pending_federated_rsvps WHERE user_id='uid-dave'"
+    )
+    assert row is not None and row["updated_at"] == ""
+    assert await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="cev-ovf",
+            calendar_id="cs-a",
+            summary="overflow",
+            start=start,
+            end=start,
+            created_by="uid-alice",
+        ),
+        space_id="cs-a",
+    )
+    flushed = await env.space_cal_repo.flush_pending_rsvps("cev-ovf", space_id="cs-a")
+    assert sorted((r.user_id, r.status) for r in flushed) == [
+        ("uid-dave", "going"),
+        ("uid-erin", "maybe"),
+    ]
+
+
 async def test_a_series_answer_keeps_its_own_occurrence(env):
     await _seed_space(env, "cs-s")
     start = datetime(2026, 7, 1, 18, tzinfo=UTC)
@@ -2017,3 +2201,300 @@ async def test_the_buffer_takes_no_date_longer_than_any_instant(env):
         (),
     )
     assert [r["occurrence_at"] for r in rows] == ["2099-07-01T18:00:00+00:00"]
+
+
+# ── The buffer keys one instant once; the flush keeps the newer answer ─────
+
+_PLUS2 = timezone(timedelta(hours=2))
+
+
+async def _buffer(env, occ: str, status: str, stamp: str, *, event_id: str) -> None:
+    await env.space_cal_repo.buffer_pending_rsvp(
+        event_id=event_id,
+        user_id="uid-bob",
+        occurrence_at=occ,
+        status=status,
+        updated_at=stamp,
+        space_id="key-s",
+    )
+
+
+async def _buffered(env, event_id: str) -> list[tuple[str, str]]:
+    rows = await env.db.fetchall(
+        "SELECT occurrence_at, status FROM pending_federated_rsvps"
+        " WHERE event_id=? ORDER BY occurrence_at",
+        (event_id,),
+    )
+    return [(r["occurrence_at"], r["status"]) for r in rows]
+
+
+async def _weekly(
+    env, event_id: str, start: datetime, *, tz: str = "UTC"
+) -> CalendarEvent:
+    await _seed_space(env, "key-s")
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id=event_id,
+            calendar_id="key-s",
+            summary="weekly",
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+            rrule="FREQ=WEEKLY",
+            tz=tz,
+        ),
+        space_id="key-s",
+    )
+    held = await env.space_cal_repo.get_event(event_id)
+    assert held is not None
+    return held[1]
+
+
+async def test_a_withdrawal_spelt_otherwise_clears_the_buffered_answer(env):
+    """One instant is one buffer key: a withdrawal spelt with milliseconds or
+    in another offset clears (drop) or replaces (buffered ``removed``) the
+    answer it withdraws."""
+    week2 = datetime(2099, 7, 8, 18, tzinfo=UTC)
+    await _buffer(
+        env,
+        "2099-07-08T18:00:00.000+00:00",
+        RSVPStatus.GOING,
+        "2026-11-01T00:00:00+00:00",
+        event_id="key-a",
+    )
+    await env.space_cal_repo.drop_pending_rsvp(
+        event_id="key-a",
+        user_id="uid-bob",
+        occurrence_at=week2.astimezone(_PLUS2).isoformat(),
+        space_id="key-s",
+    )
+    assert await _buffered(env, "key-a") == []
+
+    await _buffer(
+        env,
+        "2099-07-08T18:00:00.000+00:00",
+        RSVPStatus.GOING,
+        "2026-11-01T00:00:00+00:00",
+        event_id="key-b",
+    )
+    await _buffer(
+        env,
+        week2.astimezone(_PLUS2).isoformat(),
+        "removed",
+        "2026-11-02T00:00:00+00:00",
+        event_id="key-b",
+    )
+    assert [status for _occ, status in await _buffered(env, "key-b")] == ["removed"]
+    # A string that names no instant is kept as it is (the flush refuses it).
+    await _buffer(env, "soon", RSVPStatus.GOING, "", event_id="key-c")
+    assert await _buffered(env, "key-c") == [("soon", RSVPStatus.GOING)]
+
+
+async def test_a_buffered_answer_lands_under_the_series_own_spelling(env):
+    """However the buffered answer spelt its date, the flush stores it under
+    the series' own spelling of that date (``series_answer_key``)."""
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    series = await _weekly(env, "key-d", start, tz="Europe/Berlin")
+    week2 = start + timedelta(weeks=1)
+    own = series_answer_key(series, week2.isoformat())
+    spelt = week2.astimezone(_PLUS2).isoformat(timespec="milliseconds")
+    assert own is not None and spelt != own
+    await _buffer(
+        env,
+        spelt,
+        RSVPStatus.GOING,
+        "2026-11-01T00:00:00+00:00",
+        event_id="key-d",
+    )
+    await env.space_cal_repo.flush_pending_rsvps("key-d", space_id="key-s")
+    rows = await env.space_cal_repo.list_rsvps("key-d")
+    assert [(r.user_id, r.occurrence_at) for r in rows] == [("uid-bob", own)]
+    assert await _buffered(env, "key-d") == []
+
+
+async def test_the_flush_never_overwrites_a_newer_stored_answer(env):
+    """Sync stored a newer answer before the flush: the older buffered
+    answer (or withdrawal) is dropped, not applied. A newer one still wins;
+    a buffered stamp that is missing or unparsable loses to a stored one."""
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await _weekly(env, "key-e", start)
+    dates = [(start + timedelta(weeks=i)).isoformat() for i in range(5)]
+    for occ in dates:
+        assert await env.space_cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id="key-e",
+                user_id="uid-bob",
+                status=RSVPStatus.GOING,
+                updated_at="2026-11-10T12:00:00+00:00",
+                occurrence_at=occ,
+            ),
+            space_id="key-s",
+        )
+    buffered = [
+        (dates[0], RSVPStatus.DECLINED, "2026-11-09T12:00:00+00:00"),  # older
+        (dates[1], "removed", "2026-11-10T13:00:00+02:00"),  # older instant
+        (dates[2], RSVPStatus.DECLINED, ""),  # unstamped
+        (dates[3], RSVPStatus.DECLINED, "not a time"),  # unparsable
+        (dates[4], RSVPStatus.MAYBE, "2026-11-10 12:00:01"),  # newer, naive UTC
+    ]
+    for occ, status, stamp in buffered:
+        await _buffer(env, occ, status, stamp, event_id="key-e")
+    await env.space_cal_repo.flush_pending_rsvps("key-e", space_id="key-s")
+    rows = await env.space_cal_repo.list_rsvps("key-e")
+    assert [(r.occurrence_at, r.status) for r in rows] == [
+        (dates[0], RSVPStatus.GOING),
+        (dates[1], RSVPStatus.GOING),
+        (dates[2], RSVPStatus.GOING),
+        (dates[3], RSVPStatus.GOING),
+        (dates[4], RSVPStatus.MAYBE),
+    ]
+    assert await _buffered(env, "key-e") == []
+
+
+async def test_a_newer_buffered_withdrawal_still_clears_a_stored_answer(env):
+    """The stamp guard keeps a newer buffered withdrawal working, also on a
+    one-off event (whose key is its start, however the buffer spelt it)."""
+    await _seed_space(env, "key-s")
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="key-f",
+            calendar_id="key-s",
+            summary="once",
+            start=start,
+            end=start + timedelta(hours=1),
+            created_by="uid-alice",
+        ),
+        space_id="key-s",
+    )
+    await env.space_cal_repo.upsert_rsvp(
+        CalendarRSVP(
+            event_id="key-f",
+            user_id="uid-bob",
+            status=RSVPStatus.GOING,
+            updated_at="2026-11-10 12:00:00",
+            occurrence_at=start.isoformat(),
+        ),
+        space_id="key-s",
+    )
+    await _buffer(
+        env,
+        start.astimezone(_PLUS2).isoformat(),
+        "removed",
+        "2026-11-10T12:00:01+00:00",
+        event_id="key-f",
+    )
+    await env.space_cal_repo.flush_pending_rsvps("key-f", space_id="key-s")
+    assert await env.space_cal_repo.list_rsvps("key-f") == []
+
+
+async def test_the_flush_stamp_guard_edges(env):
+    """Equal stamps let the buffered answer apply; a stored stamp past the
+    clock-skew limit counts as none, so the buffered answer applies; and a
+    live withdrawal also clears a row buffered under its raw spelling before
+    keys were instants."""
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await _weekly(env, "key-g", start)
+    dates = [(start + timedelta(weeks=i)).isoformat() for i in range(2)]
+    far_future = (datetime.now(UTC) + timedelta(days=30)).isoformat()
+    for occ, stamp in zip(dates, ("2026-11-10T12:00:00+00:00", far_future)):
+        assert await env.space_cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id="key-g",
+                user_id="uid-bob",
+                status=RSVPStatus.GOING,
+                updated_at=stamp,
+                occurrence_at=occ,
+            ),
+            space_id="key-s",
+        )
+    await _buffer(
+        env, dates[0], RSVPStatus.MAYBE, "2026-11-10 12:00:00", event_id="key-g"
+    )
+    await _buffer(
+        env, dates[1], RSVPStatus.DECLINED, "2026-11-01T00:00:00Z", event_id="key-g"
+    )
+    await env.space_cal_repo.flush_pending_rsvps("key-g", space_id="key-s")
+    rows = await env.space_cal_repo.list_rsvps("key-g")
+    assert [(r.occurrence_at, r.status) for r in rows] == [
+        (dates[0], RSVPStatus.MAYBE),
+        (dates[1], RSVPStatus.DECLINED),
+    ]
+
+    # A row buffered before keys were instants, under its raw spelling.
+    raw = "2099-07-08T20:00:00+02:00"
+    await env.db.enqueue(
+        "INSERT INTO pending_federated_rsvps(event_id, user_id, occurrence_at,"
+        " status, updated_at, space_id) VALUES(?,?,?,?,?,?)",
+        ("key-h", "uid-bob", raw, RSVPStatus.GOING, "", "key-s"),
+    )
+    await env.space_cal_repo.drop_pending_rsvp(
+        event_id="key-h", user_id="uid-bob", occurrence_at=raw, space_id="key-s"
+    )
+    assert await _buffered(env, "key-h") == []
+
+
+async def test_a_buffered_stamp_is_stored_as_one_utc_instant(env):
+    """The buffer keeps a stamp as a UTC instant, never the sender's
+    spelling: no unbounded string (a 200 KB stamp was buffered as sent),
+    and one sort order for the flush. A stamp naming no instant is kept
+    as none (``''``)."""
+    for event_id, stamp in (
+        ("stamp-a", "2026-11-20T14:00:00+02:00"),
+        ("stamp-b", "2026-11-20 12:00:00"),
+        ("stamp-c", "2026-11-20T12:00:00+00:00" + "x" * 200_000),
+        ("stamp-d", ""),
+    ):
+        await _buffer(
+            env, "2099-07-01T18:00:00+00:00", "going", stamp, event_id=event_id
+        )
+    rows = await env.db.fetchall(
+        "SELECT event_id, updated_at FROM pending_federated_rsvps"
+        " WHERE event_id LIKE 'stamp-%' ORDER BY event_id",
+        (),
+    )
+    assert [(r["event_id"], r["updated_at"]) for r in rows] == [
+        ("stamp-a", "2026-11-20T12:00:00+00:00"),
+        ("stamp-b", "2026-11-20T12:00:00+00:00"),
+        ("stamp-c", ""),
+        ("stamp-d", ""),
+    ]
+
+
+async def test_an_older_answer_never_outlives_a_newer_withdrawal_spelt_otherwise(env):
+    """A one-off event moved: ``going`` (12:00Z, spelt ``14:00+02:00``)
+    waited under the old start, ``removed`` (13:00Z) under the new one.
+    Both are the event's one answer; the flush applies them oldest instant
+    first, so the withdrawal wins — sorting the raw strings applied
+    ``going`` last and resurrected it."""
+    await _seed_space(env, "key-s")
+    old_start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    new_start = old_start + timedelta(days=1)
+    await _buffer(
+        env,
+        old_start.isoformat(),
+        RSVPStatus.GOING,
+        "2026-11-20T14:00:00+02:00",
+        event_id="key-m",
+    )
+    await _buffer(
+        env,
+        new_start.isoformat(),
+        "removed",
+        "2026-11-20T13:00:00+00:00",
+        event_id="key-m",
+    )
+    await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="key-m",
+            calendar_id="key-s",
+            summary="moved once",
+            start=new_start,
+            end=new_start + timedelta(hours=1),
+            created_by="uid-alice",
+        ),
+        space_id="key-s",
+    )
+    await env.space_cal_repo.flush_pending_rsvps("key-m", space_id="key-s")
+    assert await env.space_cal_repo.list_rsvps("key-m") == []
+    assert await _buffered(env, "key-m") == []
