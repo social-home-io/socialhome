@@ -1469,7 +1469,7 @@ async def test_missing_target_eph_priv_nacks_previous_hop(caplog):
     path = [a.instance_id, b.instance_id, c.instance_id]
     # c's target_eph_store stays empty → lookup returns None.
     _dead_priv, dead_pub = routed_crypto.generate_ephemeral_keypair()
-    route_id = "r-stale-emit"
+    route_id = "48407fbeacfb6b4d5f7ec93622df91e1"
     ev = _routed_at_target(
         path=path, route_id=route_id, sealed=_seal_for_dead_target(route_id, dead_pub)
     )
@@ -1528,7 +1528,7 @@ async def test_missing_target_eph_priv_pre_v28_prev_hop_drops_without_nack(
         FederationCapability.MIN_FOR_ROUTE_STALE_NACK - 1
     )
     _dead_priv, dead_pub = routed_crypto.generate_ephemeral_keypair()
-    route_id = "r-stale-old"
+    route_id = "c96de0561974e9506d0c2848968e5e8b"
     ev = _routed_at_target(
         path=path, route_id=route_id, sealed=_seal_for_dead_target(route_id, dead_pub)
     )
@@ -1553,7 +1553,7 @@ async def test_missing_target_eph_priv_nack_send_failure_is_logged(caplog):
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
     _dead_priv, dead_pub = routed_crypto.generate_ephemeral_keypair()
-    route_id = "r-stale-fail"
+    route_id = "1200396eef7047135771dd4aac273bd1"
     ev = _routed_at_target(
         path=path, route_id=route_id, sealed=_seal_for_dead_target(route_id, dead_pub)
     )
@@ -1579,7 +1579,7 @@ async def test_route_stale_end_to_end_reaches_origin_stub(caplog):
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
     _dead_priv, dead_pub = routed_crypto.generate_ephemeral_keypair()
-    route_id = "r-stale-e2e"
+    route_id = "88c71ed87d2e7c51bbd20baac0f69fe7"
     ev = _routed_at_target(
         path=path, route_id=route_id, sealed=_seal_for_dead_target(route_id, dead_pub)
     )
@@ -1610,7 +1610,12 @@ async def test_route_stale_relay_forwards_toward_origin():
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
     _dead_priv, dead_pub = routed_crypto.generate_ephemeral_keypair()
-    nack = _signed_nack(target=c, path=path, route_id="r-relay", stale_pub=dead_pub)
+    nack = _signed_nack(
+        target=c,
+        path=path,
+        route_id="5e22749ece9812a18fe4ebe3f78862ed",
+        stale_pub=dead_pub,
+    )
     b.fed.peers.clear()  # don't deliver onward; inspect b's send only
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
@@ -1631,7 +1636,12 @@ async def test_route_stale_relay_drops_overlong_path(caplog):
         + [c.instance_id]
     )
     assert len(long_path) > _MAX_ROUTED_PATH_LEN
-    nack = _signed_nack(target=c, path=long_path, route_id="r-long", stale_pub="p")
+    nack = _signed_nack(
+        target=c,
+        path=long_path,
+        route_id="7edbe1d7c39c2a40ad4553796ff6f904",
+        stale_pub="p",
+    )
     # Make the position arithmetic otherwise valid for b at index 1.
     nack["position"] = 2
     with caplog.at_level(logging.DEBUG, logger=_RS_LOGGER):
@@ -1649,7 +1659,9 @@ async def test_route_stale_relay_drops_overlong_path(caplog):
 async def test_route_stale_relay_drops_out_of_range_position(bad_position):
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-pos", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="3d5dd0c820aa36032748cb01791e2205", stale_pub="p"
+    )
     nack["position"] = bad_position
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
@@ -1664,7 +1676,9 @@ async def test_route_stale_relay_drops_out_of_range_position(bad_position):
 async def test_route_stale_relay_drops_missing_field(missing):
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-miss", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="ef0d54a8c3849c6ca82bd3b458c52c59", stale_pub="p"
+    )
     del nack[missing]
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
@@ -1675,7 +1689,9 @@ async def test_route_stale_relay_drops_missing_field(missing):
 async def test_route_stale_relay_drops_non_list_path():
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-path", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="294d43c7441e40c64fbfe3a596b110dc", stale_pub="p"
+    )
     nack["path"] = "not-a-list"
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
@@ -1687,7 +1703,9 @@ async def test_route_stale_relay_drops_sender_not_at_position(caplog):
     """``path[position]`` must be the authenticated sender (mis-route/spoof)."""
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-spoof", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="fa80ac08cd6198824fa066bf75a3ed4b", stale_pub="p"
+    )
     with caplog.at_level(logging.DEBUG, logger=_RS_LOGGER):
         await b.handler._on_route_stale(
             _nack_event(nack, from_instance="zzz", to_instance=b.instance_id)
@@ -1703,7 +1721,9 @@ async def test_route_stale_relay_drops_wrong_next_hop(caplog):
     """``path[position-1]`` must be us — otherwise we're not on this leg."""
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, "someone-else", c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-wnh", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="03f8a23e1e081777369fc1a254363ae3", stale_pub="p"
+    )
     with caplog.at_level(logging.DEBUG, logger=_RS_LOGGER):
         await b.handler._on_route_stale(
             _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
@@ -1724,7 +1744,7 @@ async def test_route_stale_relay_drops_identity_pk_not_deriving_to_target(caplog
     nack = _signed_nack(
         target=c,
         path=path,
-        route_id="r-derive",
+        route_id="f88ed8a58796499fc8a91502162c032c",
         stale_pub="p",
         target_identity_pk=other.public_key.hex(),
     )
@@ -1747,7 +1767,7 @@ async def test_route_stale_relay_drops_malformed_identity_pk(bad_pk):
     nack = _signed_nack(
         target=c,
         path=path,
-        route_id="r-badhex",
+        route_id="43684013727e9b14137bad6fc26da561",
         stale_pub="p",
         target_identity_pk=bad_pk,
     )
@@ -1765,7 +1785,9 @@ async def test_route_stale_relay_stops_at_pre_v28_next_hop(caplog):
     b.fed.peer_versions[a.instance_id] = (
         FederationCapability.MIN_FOR_ROUTE_STALE_NACK - 1
     )
-    nack = _signed_nack(target=c, path=path, route_id="r-oldhop", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="07dc9f570d2d2081ced80e1f847932c3", stale_pub="p"
+    )
     with caplog.at_level(logging.DEBUG, logger=_RS_LOGGER):
         await b.handler._on_route_stale(
             _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
@@ -1787,7 +1809,9 @@ async def test_route_stale_relay_never_forwards_to_a_seat(caplog):
     b.repo._instances[a.instance_id] = _FakeInstance(
         id=a.instance_id, source=InstanceSource.SPACE_SESSION
     )
-    nack = _signed_nack(target=c, path=path, route_id="r-to-seat", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="2af201c240a56666f4c886dab66d1714", stale_pub="p"
+    )
     with caplog.at_level(logging.DEBUG, logger=_RS_LOGGER):
         await b.handler._on_route_stale(
             _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
@@ -1800,7 +1824,9 @@ async def test_route_stale_duplicate_is_forwarded_once():
     """Same ``route_id`` delivered twice → forwarded exactly once (dedup)."""
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-dup", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="51985ebd2df2384d33602f3ba117ca00", stale_pub="p"
+    )
     b.fed.peers.clear()
     ev = _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
     await b.handler._on_route_stale(ev)
@@ -1816,7 +1842,9 @@ async def test_route_stale_forged_structural_reject_does_not_poison_dedup():
     forwards."""
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-poison", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="d52d4ecf9f9876cd16bd0fba3afa7d7d", stale_pub="p"
+    )
     b.fed.peers.clear()
     # Off-path sender → mis-route/spoof drop.
     await b.handler._on_route_stale(
@@ -1834,7 +1862,9 @@ async def test_route_stale_forged_structural_reject_does_not_poison_dedup():
 async def test_route_stale_relay_forward_failure_is_logged(caplog):
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-fwdfail", stale_pub="p")
+    nack = _signed_nack(
+        target=c, path=path, route_id="4bce00c96c9431c0552ad2cde9f4b44f", stale_pub="p"
+    )
 
     async def _boom(**_kw: Any) -> None:
         raise RuntimeError("transport down")
@@ -1864,7 +1894,11 @@ async def test_route_stale_at_origin_invokes_origin_branch_and_does_not_forward(
     path = [a.instance_id, b.instance_id, c.instance_id]
     _dead_priv, dead_pub = routed_crypto.generate_ephemeral_keypair()
     nack = _signed_nack(
-        target=c, path=path, route_id="r-origin", stale_pub=dead_pub, position=1
+        target=c,
+        path=path,
+        route_id="a559ce84c18cf984adc99b80c7bbe775",
+        stale_pub=dead_pub,
+        position=1,
     )
     ev = _nack_event(nack, from_instance=b.instance_id, to_instance=a.instance_id)
     stub = AsyncMock()
@@ -1874,7 +1908,7 @@ async def test_route_stale_at_origin_invokes_origin_branch_and_does_not_forward(
     stub.assert_awaited_once()
     kw = stub.await_args.kwargs
     assert kw["event"] is ev
-    assert kw["route_id"] == "r-origin"
+    assert kw["route_id"] == "a559ce84c18cf984adc99b80c7bbe775"
     assert kw["path"] == path
     assert kw["target_identity_pk"] == c.fed.own_identity_pk.hex()
     assert kw["stale_eph_pk"] == dead_pub
@@ -1885,14 +1919,15 @@ async def test_route_stale_at_origin_invokes_origin_branch_and_does_not_forward(
     with caplog.at_level(logging.DEBUG, logger=_RS_LOGGER):
         await a.handler._on_route_stale(
             _nack_event(
-                {**nack, "route_id": "r-origin-2"},
+                {**nack, "route_id": "262e881e50c4ab30d404723da0f00c20"},
                 from_instance=b.instance_id,
                 to_instance=a.instance_id,
             )
         )
     assert a.fed.sent == []
     assert any(
-        "no pending routed send" in r.message and "r-origin-2"[:8] in r.message
+        "no pending routed send" in r.message
+        and "262e881e50c4ab30d404723da0f00c20"[:8] in r.message
         for r in caplog.records
     )
 
@@ -2110,7 +2145,7 @@ async def test_route_stale_at_origin_unknown_route_id_is_dropped(caplog):
     _dead_priv, dead_pub = routed_crypto.generate_ephemeral_keypair()
     with caplog.at_level(logging.DEBUG, logger=_RS_LOGGER):
         await _deliver_to_origin(
-            a, _origin_nack(target=c, path=path, route_id="r-never", stale_pub=dead_pub)
+            a, _origin_nack(target=c, path=path, route_id="0e" * 16, stale_pub=dead_pub)
         )
     assert rs.invalidated == []
     assert rs.discover_calls == []
@@ -3639,7 +3674,7 @@ async def test_route_stale_relay_forward_not_delivered_is_a_warning(caplog):
     is logged at WARNING, not swallowed."""
     a, b, c = _build_identity_chain(3)
     path = [a.instance_id, b.instance_id, c.instance_id]
-    nack = _signed_nack(target=c, path=path, route_id="r-fwd-notok", stale_pub="p")
+    nack = _signed_nack(target=c, path=path, route_id="0f" * 16, stale_pub="p")
     failed = AsyncMock(
         return_value=DeliveryResult(
             instance_id=a.instance_id, ok=False, error="unreachable"
@@ -3875,12 +3910,12 @@ async def test_unsigned_inner_from_a_legacy_origin_is_accepted(caplog):
     target_eph_pk = _mint_target_eph(nodes["v"])
     sealed = _seal_as(
         target_eph_pk=target_eph_pk,
-        route_id="rid-legacy",
+        route_id="372051a08e0e1e76d3dcbadc49413059",
         inner_event_type=FederationEventType.SPACE_POST_CREATED,
         inner_payload={"space_id": "sp-1"},
     )
     ev = _make_envelope(
-        route_id="rid-legacy",
+        route_id="372051a08e0e1e76d3dcbadc49413059",
         path=["h", "f", "v"],
         position=1,
         from_instance="f",
@@ -3903,12 +3938,12 @@ async def test_unsigned_inner_from_an_unknown_origin_is_dropped(caplog):
     target_eph_pk = _mint_target_eph(nodes["v"])
     sealed = _seal_as(
         target_eph_pk=target_eph_pk,
-        route_id="rid-unknown",
+        route_id="7acf8f0230b0411c501647223ea227e0",
         inner_event_type=FederationEventType.SPACE_POST_CREATED,
         inner_payload={"space_id": "sp-1"},
     )
     ev = _make_envelope(
-        route_id="rid-unknown",
+        route_id="7acf8f0230b0411c501647223ea227e0",
         path=["ghost", "f", "v"],
         position=1,
         from_instance="f",
@@ -4581,6 +4616,9 @@ def test_only_a_minted_route_id_is_claimed_durably():
     assert not routed_envelope_mod._is_route_id("x" * 4000)
     assert not routed_envelope_mod._is_route_id("")
     assert not routed_envelope_mod._is_route_id("é" * 8)
+    # Claimed as ``routed:<origin>:<route_id>``: never a separator.
+    assert not routed_envelope_mod._is_route_id("ab" * 8 + ":" + "cd" * 8)
+    assert not routed_envelope_mod._is_route_id("AB" * 16)
 
 
 # ── F5: a relay answers before its forward is taken ─────────────────────
@@ -5571,7 +5609,7 @@ async def test_a_bad_nack_at_the_origin_does_not_burn_the_slot_for_the_real_one(
     assert len(_routed_sends(a)) == 2
 
 
-@pytest.mark.parametrize("route_id", ["x" * 65, "bad\nid"])
+@pytest.mark.parametrize("route_id", ["x" * 65, "bad\nid", "ab" * 4 + ":" + "cd" * 4])
 async def test_a_nack_with_an_implausible_route_id_takes_no_slot(route_id: str):
     """Fable M3: a route id ``send_routed`` could never have minted is
     dropped before any dedup slot is taken."""
@@ -5786,3 +5824,95 @@ async def test_an_unknown_kem_suite_is_logged_as_a_refused_blob(monkeypatch, cap
     assert c.dispatched == []
     assert "sealed blob refused" in caplog.text
     assert "retry_of does not open" not in caplog.text
+
+
+async def test_a_junk_reply_does_not_burn_the_origins_reply_state():
+    """Hardening M4: an on-path household that knows the route id sends a
+    reply that does not open (signed by itself, so it passes the origin
+    check). The origin's one-shot reply state survives it, and the target's
+    genuine reply is still taken."""
+    nodes = _build_chain(["a", "b", "c"])
+    await nodes["a"].handler.send_routed(
+        path=["a", "b", "c"],
+        target_eph_pk_b64=_mint_target_eph(nodes["c"]),
+        inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM,
+        inner_payload={"redeem_nonce": "n1"},
+    )
+    await _settle()
+    route_id = nodes["c"].dispatched[0].routed_route_id
+    assert route_id is not None
+    _priv, junk_pub = routed_crypto.generate_ephemeral_keypair()
+    junk_sealed = {
+        "kem_suite": "x25519",
+        "origin_eph_pk": junk_pub,
+        "target_eph_pk": junk_pub,
+        "nonce": "AAAAAAAAAAAAAAAA",
+        "ciphertext": "AAAAAAAAAAAAAAAAAAAAAA",
+    }
+    inner_type = FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK.value
+    nodes["b"].handler._attach_origin_auth(
+        sealed=junk_sealed,
+        route_id=route_id,
+        direction="reply",
+        path=["b", "a"],
+        inner_event_type=inner_type,
+    )
+    await nodes["a"].handler._on_routed(
+        FederationEvent(
+            msg_id="m-junk-reply",
+            event_type=FederationEventType.SPACE_ROUTED,
+            from_instance="b",
+            to_instance="a",
+            timestamp="2026-05-22T00:00:00Z",
+            payload={
+                "route_id": route_id,
+                "path": ["b", "a"],
+                "position": 0,
+                "direction": "reply",
+                "inner_event_type": inner_type,
+                "sealed": junk_sealed,
+            },
+        )
+    )
+    assert route_id in nodes["a"].handler._origin_eph_state
+    await nodes["c"].handler.send_routed_reply(
+        origin="a",
+        route_id=route_id,
+        inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
+        inner_payload={"redeem_nonce": "n1"},
+    )
+    await _settle()
+    acks = [
+        e
+        for e in nodes["a"].dispatched
+        if e.event_type is FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK
+    ]
+    assert [e.payload for e in acks] == [{"redeem_nonce": "n1"}]
+    # Taken once: the state went with the reply that opened.
+    assert route_id not in nodes["a"].handler._origin_eph_state
+
+
+async def test_v99_two_retransmits_of_one_route_dispatch_once_at_the_target():
+    """Hardening M5: the immediate retransmit after a nack and the deferred
+    one both name the same original (``retry_of``) under new route ids; the
+    target dispatches the item at most once."""
+    a, _b, c = _build_identity_chain(3)
+    a.fed.peers.clear()
+    a.fed.peer_versions[c.instance_id] = FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND
+    original = "e" * 32
+    for _attempt in ("immediate", "deferred"):
+        await a.handler.send_routed(
+            path=[a.instance_id, c.instance_id],
+            target_eph_pk_b64=_mint_target_eph(c),
+            inner_event_type=FederationEventType.SPACE_POST_CREATED,
+            inner_payload={"post_id": "p1"},
+            is_retry=True,
+            retry_of=original,
+        )
+    first, second = (s["payload"] for s in _routed_sends(a))
+    assert first["route_id"] != second["route_id"]
+    await _deliver_leg(c, first)
+    await _deliver_leg(c, second)
+    await _settle()
+    assert len(c.dispatched) == 1
+    assert (a.instance_id, original) in c.fed.__dict__["claimed"]

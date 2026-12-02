@@ -86,6 +86,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -402,11 +403,17 @@ def _identity_derives_to(route_id: str, identity_pk_hex: str, target: str) -> bo
     return True
 
 
+#: The only shape a route id takes: ``send_routed`` mints 32 lowercase hex
+#: (``secrets.token_hex(16)``), the one place route ids are minted. Room up
+#: to 64 for a longer id later; never ``:`` or any other separator, since a
+#: route id is claimed under ``routed:<origin>:<route_id>``.
+_ROUTE_ID_RE = re.compile(r"[0-9a-f]{1,64}")
+
+
 def _is_route_id(route_id: str) -> bool:
     """A route id short and plain enough to claim durably (Fable round 2
-    M2: never an arbitrary string kept for a day). ``send_routed`` mints
-    32 hex."""
-    return 0 < len(route_id) <= 64 and route_id.isascii() and route_id.isprintable()
+    M2: never an arbitrary string kept for a day): lowercase hex only."""
+    return _ROUTE_ID_RE.fullmatch(route_id) is not None
 
 
 def _b64_len(n: int) -> int:
@@ -1974,8 +1981,10 @@ class SpaceRoutedHandler:
                 await self._dispatcher(synth)
             return
 
-        # direction == "reply" — we are the origin.
-        entry = self._origin_eph_state.pop(route_id, None)
+        # direction == "reply" — we are the origin. The one-shot state is
+        # popped only once the reply opens under it: an on-path household
+        # that knows the route id cannot burn it with a junk reply.
+        entry = self._origin_eph_state.get(route_id)
         if entry is None:
             log.warning(
                 "SPACE_ROUTED route_id=%s: no cached origin_eph_priv"
@@ -1998,6 +2007,7 @@ class SpaceRoutedHandler:
                 exc_info=True,
             )
             return
+        self._origin_eph_state.pop(route_id, None)
         try:
             inner_payload = orjson.loads(inner_payload_json)
         except ValueError, TypeError:

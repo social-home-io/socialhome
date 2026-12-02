@@ -4845,9 +4845,15 @@ body does not open, and a box beside a body sealed without it does not
 open either (no unbound fallback). A target below v_99, or of unknown
 version (no row, no mesh claim), gets no `retry_of` at all — it never
 shipped in a release before v_99 — so a relay on both paths can still have
-such a target take the item twice, as in every release so far. Claims are
+such a target take the item twice, as in every release so far. The origin
+knows the target's version from its row or the target's mesh claim, so a
+relay that controls every path between the target and the origin can keep
+the origin at "unknown version" by dropping the target's version claim; it
+then gets that legacy residual back — at most one duplicate per route id,
+no content. Claims are
 per origin: `routed:<origin>:<route_id>`, origin = the authenticated
-`path[0]`.
+`path[0]` — and a route id is lowercase hex only (`send_routed` mints 32),
+so it can never carry the key's `:` separator.
 
 **What an unsigned nack allows.** Only a household on the path can start
 one: each hop takes it only from the authenticated `path[position]`, and
