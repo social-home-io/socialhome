@@ -356,3 +356,19 @@ export function apiErrorMessage(
   }
   return detail ?? `API ${status}: ${path}`
 }
+
+/** The server's "may she?" verdict (``can_message`` / ``can_send`` /
+ *  ``can_answer`` plus its refusal code) as a refusal code, or ``null``
+ *  when she may. An absent verdict (an older server) allows; a refusal
+ *  without a code is the generic one. */
+export function refusalCode(allowed: boolean | undefined, code: string | null | undefined): string | null {
+  if (allowed !== false) return null
+  return code || 'DM_NOT_ALLOWED'
+}
+
+/** The words for a refusal code — the same line the refused send shows
+ *  (one code → text map, ``MESSAGES``); an unknown code reads as the
+ *  generic "You can't message this person." */
+export function refusalText(code: string): string {
+  return apiErrorMessage(403, '', { code, detail: t('error.dm_not_allowed') })
+}

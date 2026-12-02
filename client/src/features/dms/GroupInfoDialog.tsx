@@ -27,10 +27,10 @@ import { Modal } from '@/components/Modal'
 import { showToast } from '@/components/Toast'
 import {
   flattenFriends,
-  messageRefusedText,
   type FriendsResponse,
   type Pickable,
 } from '@/components/NewDmDialog'
+import { refusalText } from '@/apiErrors'
 import { ChatNotifChoices } from './ChatNotifChoices'
 import type { ConversationNotifLevel } from '@/store/dms'
 import { t, isOne } from '@/i18n/i18n'
@@ -289,7 +289,7 @@ export function GroupInfoDialog({
                     // not message can't be added to her group either.
                     const disabled = c.message_refused !== null || !c.supports_group
                     const note = c.message_refused !== null
-                      ? messageRefusedText(c.message_refused)
+                      ? refusalText(c.message_refused)
                       : t('dms.group.needs_update', { household: c.household_name ?? t('dms.new_dialog.their_household') })
                     return (
                       <button

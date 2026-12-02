@@ -63,7 +63,7 @@ import { createLiveThrottle, type LiveThrottle } from '@/utils/liveThrottle'
 import { useTitle, useTitleAvatar, type PageAvatar } from '@/store/pageTitle'
 import { normaliseTimestamp } from '@/utils/relativeTime'
 import { addBase } from '@/baseUrl'
-import { apiErrorMessage } from '@/apiErrors'
+import { refusalCode, refusalText } from '@/apiErrors'
 import { safeHref } from '@/utils/safeHref'
 import { visibleArea } from '@/utils/popoverPlacement'
 import { growTextarea, isSendKey } from '@/utils/autoGrow'
@@ -379,7 +379,7 @@ function toThreadInfo(row: ConversationRow | null | undefined): ThreadInfo | nul
     managed_here: row.managed_here === true,
     muted_until: row.muted_until ?? null,
     notif_level: row.notif_level === 'mentions' ? 'mentions' : 'all',
-    send_refused: row.can_send === false ? (row.send_refused || 'DM_NOT_ALLOWED') : null,
+    send_refused: refusalCode(row.can_send, row.send_refused),
   }
 }
 
@@ -845,9 +845,7 @@ export function ConversationView({
   const allowChanges = listingCard === null
   const readOnly = readOnlyProp || listingClosed || sendRefused !== null
   const readOnlyNote = sendRefused !== null
-    ? apiErrorMessage(403, `/api/conversations/${convId}/messages`, {
-      code: sendRefused, detail: t('error.dm_not_allowed'),
-    })
+    ? refusalText(sendRefused)
     : listingClosed ? t('bazaar.ask.closed_note') : readOnlyNoteProp
   // "Add to FAQ" (v_75): the seller turns a buyer's question into an entry
   // of the listing's questions and answers — pre-filled, reworded before

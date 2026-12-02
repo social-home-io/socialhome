@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { apiErrorMessage } from './apiErrors'
+import { apiErrorMessage, refusalCode, refusalText } from './apiErrors'
 import { setLocale } from '@/i18n/i18n'
 
 describe('apiErrorMessage — known codes', () => {
@@ -531,5 +531,23 @@ describe('apiErrorMessage — private albums and children (gallery D6/D7)', () =
     expect(apiErrorMessage(403, '/api/gallery/albums/a/items', {
       code: 'CHILD_UPLOAD_OFF', detail: 'x',
     })).toMatch(/turned off for children/)
+  })
+})
+
+describe('refusalCode / refusalText — the server verdict on "may she?"', () => {
+  afterEach(async () => { await setLocale('en') })
+
+  it('is null unless the server says no; a no without a code is the generic refusal', () => {
+    expect(refusalCode(undefined, null)).toBeNull()
+    expect(refusalCode(true, 'DM_NEEDS_GUARDIAN')).toBeNull()
+    expect(refusalCode(false, 'DM_NEEDS_GUARDIAN')).toBe('DM_NEEDS_GUARDIAN')
+    expect(refusalCode(false, null)).toBe('DM_NOT_ALLOWED')
+    expect(refusalCode(false, '')).toBe('DM_NOT_ALLOWED')
+  })
+
+  it('words a code as the refused send would, and an unknown one generically', () => {
+    expect(refusalText('DM_NEEDS_GUARDIAN')).toBe("This household can't see you. A grown-up decides who can.")
+    expect(refusalText('DM_NOT_ALLOWED')).toBe("You can't message this person.")
+    expect(refusalText('SOMETHING_NEW')).toBe("You can't message this person.")
   })
 })

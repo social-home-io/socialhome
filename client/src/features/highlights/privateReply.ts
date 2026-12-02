@@ -16,6 +16,7 @@
  * the viewer can say why instead of offering a reply the server refuses.
  */
 import { api } from '@/api'
+import { refusalCode } from '@/apiErrors'
 import { currentUser } from '@/store/auth'
 import { householdUsers } from '@/store/householdUsers'
 
@@ -51,7 +52,7 @@ export async function privateReplyRefusal(authorId: string): Promise<string | nu
       can_message?: boolean
       message_refused?: string | null
     }
-    return row?.can_message === false ? (row.message_refused || 'DM_NOT_ALLOWED') : null
+    return refusalCode(row?.can_message, row?.message_refused)
   } catch {
     return null
   }
