@@ -363,3 +363,41 @@ async def test_signed_strategy_declines_unlisted_path():
     """Paths outside the allow-list are never signed-URL authorised."""
     strategy, request = _signed_env("/api/map/config")
     assert await strategy.authenticate(request) is None
+
+
+async def test_a_deprovisioned_users_token_no_longer_authenticates(env):
+    """Fable: a soft-deleted person's bearer token (admin rights included)
+    kept working; reactivating them makes it work again."""
+    strategy = BearerTokenStrategy(env.user_repo)
+    req = _FakeRequest(headers={"Authorization": f"Bearer {env.raw_token}"})
+    await env.user_svc.deprovision("testuser")
+    assert await strategy.authenticate(req) is None
+    await env.user_svc.provision(username="testuser", display_name="Test User")
+    assert await strategy.authenticate(req) is not None
+
+
+async def test_ha_ingress_refuses_a_deprovisioned_user(env):
+    strategy = HaIngressStrategy(env.user_repo)
+    req = _FakeRequest(
+        headers={"X-Hass-Source": "core.ingress", "X-Remote-User-Name": "testuser"}
+    )
+    await env.user_svc.deprovision("testuser")
+    assert await strategy.authenticate(req) is None
+    await env.user_svc.provision(username="testuser", display_name="Test User")
+    assert await strategy.authenticate(req) is not None
+
+
+def test_a_protected_account_carries_no_admin_rights():
+    """A protected account is not an admin, whatever its row says (a legacy
+    row from before the rule): no admin route opens for it."""
+    from socialhome.auth import AuthContext
+    from socialhome.domain.user import User
+
+    user = User(
+        user_id="u1",
+        username="kid",
+        display_name="Kid",
+        is_admin=True,
+        child_protection_enabled=True,
+    )
+    assert AuthContext.from_user(user, auth_method="api_token").is_admin is False

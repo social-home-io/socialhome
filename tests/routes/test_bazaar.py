@@ -287,7 +287,8 @@ async def test_a_protected_seller_cannot_write_the_faq(client):
     sid = await _make_space(client)
     pid = (await _make_listing(client, sid))["post_id"]
     await client._db.enqueue(
-        "UPDATE users SET child_protection_enabled=1 WHERE user_id=?",
+        # A protected account is not an admin (migration 0166).
+        "UPDATE users SET child_protection_enabled=1, is_admin=0 WHERE user_id=?",
         (client._uid,),
     )
     r = await client.post(

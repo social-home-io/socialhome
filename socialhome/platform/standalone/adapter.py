@@ -470,7 +470,10 @@ class StandaloneAdapter(PlatformAdapter):
             INSERT INTO users(username, user_id, display_name, is_admin,
                               identity_anchor, handle)
             VALUES(?, ?, ?, 1, ?, ?)
-            ON CONFLICT(username) DO UPDATE SET is_admin=1
+            ON CONFLICT(username) DO UPDATE SET
+                -- A protected account is not an admin (migration 0166).
+                is_admin=CASE WHEN users.child_protection_enabled = 1
+                              THEN users.is_admin ELSE 1 END
             """,
             (username, user_id, display_name, username, username),
         )

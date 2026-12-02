@@ -98,14 +98,9 @@ class CPGuardiansView(BaseView):
 
     async def get(self) -> web.Response:
         ctx = self.user
-        minor_id = self.match("minor_id")
-        svc = self.svc(K.child_protection_service_key)
-        is_admin = ctx.is_admin
-        is_subject = ctx.user_id == minor_id
-        is_guardian = await svc.is_guardian_of(ctx.user_id, minor_id)
-        if not (is_admin or is_subject or is_guardian):
-            return error_response(403, "FORBIDDEN", "forbidden")
-        guardians = await svc.list_guardians(minor_id)
+        guardians = await self.svc(K.child_protection_service_key).list_guardians_for(
+            self.match("minor_id"), actor_user_id=ctx.user_id
+        )
         return self._json({"guardians": guardians})
 
     async def post(self) -> web.Response:
@@ -235,10 +230,9 @@ class CPMinorsForGuardianView(BaseView):
     async def get(self) -> web.Response:
         ctx = self.user
         guardian_id = self.request.query.get("guardian_id") or ctx.user_id
-        if guardian_id != ctx.user_id and not ctx.is_admin:
-            return error_response(403, "FORBIDDEN", "admin required")
-        svc = self.svc(K.child_protection_service_key)
-        minors = await svc.list_minors_for_guardian(guardian_id)
+        minors = await self.svc(K.child_protection_service_key).list_minors_for(
+            guardian_id, actor_user_id=ctx.user_id
+        )
         return self._json({"minors": minors})
 
 

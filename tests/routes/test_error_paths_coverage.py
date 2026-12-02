@@ -1800,7 +1800,8 @@ async def test_public_spaces_list_bad_limit_falls_back(client):
 async def test_public_spaces_list_with_cp_active(client):
     """User with child_protection enabled + declared_age filters view."""
     await client._db.enqueue(
-        "UPDATE users SET child_protection_enabled=1, declared_age=12 WHERE user_id=?",
+        "UPDATE users SET child_protection_enabled=1, declared_age=12, is_admin=0"
+        " WHERE user_id=?",
         (client._uid,),
     )
     r = await client.get(

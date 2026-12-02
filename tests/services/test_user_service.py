@@ -1002,3 +1002,32 @@ async def test_clear_expired_statuses_clears_and_publishes(stack):
     assert [(e.user_id, e.status) for e in seen] == [(pascal.user_id, None)]
     # A second sweep finds nothing left to clear.
     assert await stack.user_svc.clear_expired_statuses(now=later) == 0
+
+
+async def _protect(stack, username: str) -> None:
+    await stack.db.enqueue(
+        "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=15"
+        " WHERE username=?",
+        (username,),
+    )
+
+
+async def test_a_protected_account_cannot_be_made_an_admin(stack):
+    """A protected account is not an admin (Fable): otherwise the admin it
+    becomes — or an accomplice it promotes — lifts its protection."""
+    await stack.provision_user("kid")
+    await _protect(stack, "kid")
+    with pytest.raises(ValueError, match="protected"):
+        await stack.user_svc.set_admin("kid", True)
+    assert (await stack.user_repo.get("kid")).is_admin is False
+
+
+async def test_reprovisioning_a_protected_account_grants_no_admin(stack, caplog):
+    await stack.provision_user("kid")
+    await _protect(stack, "kid")
+    await stack.user_svc.deprovision("kid")
+    with caplog.at_level("WARNING"):
+        await stack.provision_user("kid", is_admin=True)
+    user = await stack.user_repo.get("kid")
+    assert user.state == "active" and user.is_admin is False
+    assert "protected" in caplog.text

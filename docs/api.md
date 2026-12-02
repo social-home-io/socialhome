@@ -20,6 +20,11 @@ GFS topology, identity model, sync tiers — see
 | Model | Where | How |
 |---|---|---|
 | **Bearer token** | HFS `/api/*` | `Authorization: Bearer <token>` or, for WebSocket only, `?token=<token>`. Tokens are minted via `/api/auth/token` (standalone) or via the HA adapter. |
+
+Only an active person authenticates: a deprovisioned (`state = 'inactive'`)
+person's tokens and HA ingress headers answer `401` (they work again if
+the person is brought back). A protected account is never an admin: its
+session carries no admin rights on any route, whatever its row says.
 | **Signed envelope** | HFS `/federation/inbox/{id}`, GFS `/gfs/*` | Ed25519 signature inside the posted envelope. No separate auth header — the signature *is* the auth. |
 | **Cookie session** | GFS `/admin*` | `admin_auth` middleware. Logged in via `POST /admin/login` with a bcrypt-verified password. |
 | **None** | Health, VAPID key, public SSR pages, directory listings | Explicitly public. |
@@ -217,7 +222,7 @@ Admins also have:
 |---|---|---|
 | GET | `/api/users` | List all users on this HFS. Someone a guardian block (§CP.F2) separates from the caller, either way round, shows by name only: `status` reads as unset and `picture_hash` / `picture_url` / `bio` / `last_seen_at` as `null` (the directory itself keeps everyone). `preferences_json` is on the caller's own row only (`GET /api/me` carries it too). |
 | GET | `/api/users/{user_id}` | Fetch a user profile. |
-| PATCH | `/api/users/{user_id}` | Admin-only update (or self). |
+| PATCH | `/api/users/{user_id}` | Admin-only update (or self). `{is_admin: true}` for a protected account is `422` — a protected account is not an admin (migration 0166). |
 | GET | `/api/users/{user_id}/picture` | Fetch another user's avatar. 404 `NOT_FOUND` for a caller a guardian block (§CP.F2) separates from that user, either way — the same answer as no picture. |
 | GET | `/api/users/{user_id}/export` | Admin-only export of another user's data. Never the private gallery albums (D7) the admin can't see: those albums, the photos in them (and favourites of them) and the notification rows that name them are left out; nor the person's drafts, live location, private nicknames, reading marks or highlights (`GET /api/me/export` keeps all of one's own). `404` for an id that is not a person of this household. No export carries a KEK-wrapped key or a push endpoint. |
 
@@ -1480,9 +1485,12 @@ a guardian from the household (deprovisioning) ends their links too
 that is not protected — an admin included. The admin bypass is an
 unprotected admin's only: a protected admin reads none of these. The same
 holds for every admin action under `/api/cp/*` (protection on/off, guardians,
-age gates, the protection list): it takes an active household admin who is
-not protected — a protected admin can't lift their own protection or
-another child's (`403`), and a deprovisioned admin has no admin reach.
+age gates, the protection list, `GET /api/cp/users/{minor_id}/guardians`
+and `GET /api/cp/minors?guardian_id=` for someone else's list): it takes an
+active household admin who is not protected (`403` otherwise); the account
+itself and its guardians keep their own reads. Protecting an admin is
+`422` ("remove the admin rights first") — and the last admin can't be
+demoted, so a household always keeps an admin.
 
 Two distinct audit surfaces:
 

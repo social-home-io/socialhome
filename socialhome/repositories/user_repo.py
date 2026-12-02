@@ -976,6 +976,7 @@ class SqliteUserRepo:
             SELECT u.* FROM users u
              JOIN api_tokens t ON t.user_id = u.user_id
             WHERE t.token_hash=? AND t.revoked_at IS NULL
+              AND u.state='active'
               AND (
                    t.expires_at IS NULL
                    OR datetime(t.expires_at) > datetime('now')

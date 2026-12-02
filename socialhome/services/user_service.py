@@ -221,13 +221,21 @@ class UserService(ProtectionGateMixin):
         if existing is not None:
             if existing.state == "active":
                 return existing
+            admin = is_admin or existing.is_admin
+            if admin and existing.child_protection_enabled:
+                # A protected account is not an admin (migration 0166).
+                log.warning(
+                    "user %s is protected: reactivated without admin rights",
+                    username,
+                )
+                admin = False
             reactivated = replace(
                 existing,
                 state="active",
                 deleted_at=None,
                 grace_until=None,
                 display_name=display,
-                is_admin=is_admin or existing.is_admin,
+                is_admin=admin,
                 email=email or existing.email,
                 source=source,
             )
@@ -320,6 +328,10 @@ class UserService(ProtectionGateMixin):
         user = await self._repo.get(username)
         if user is None:
             raise NotFoundError(f"user {username!r} not found")
+        if is_admin and user.child_protection_enabled:
+            # A protected account is not an admin (migration 0166): an admin
+            # it became, or one it promoted, could lift its protection.
+            raise ValueError("A protected account can't be an admin")
         await self._repo.set_admin(username, is_admin)
         return replace(user, is_admin=is_admin)
 

@@ -204,6 +204,13 @@ class ChildProtectionService:
             # but still emit ``CpProtectionEnabled``, telling subscribers a
             # phantom user is now a minor. Fail loudly instead.
             raise UserNotFoundError(minor_username)
+        if subject.is_admin:
+            # A protected account is not an admin (migration 0166): it could
+            # lift its own protection. The last admin can't be demoted, so a
+            # household never protects its way out of having one.
+            raise ChildProtectionError(
+                "An admin can't be protected — remove the admin rights first"
+            )
         if not (0 <= declared_age <= 17):
             raise ValueError("declared_age must be 0–17 for a minor account")
         if date_of_birth:
@@ -360,6 +367,30 @@ class ChildProtectionService:
         return await self._repo.list_guardians(minor_user_id)
 
     async def list_minors_for_guardian(self, guardian_user_id: str) -> list[str]:
+        return await self._repo.list_minors_for_guardian(guardian_user_id)
+
+    async def list_guardians_for(
+        self, minor_user_id: str, *, actor_user_id: str
+    ) -> list[str]:
+        """``GET /api/cp/users/{minor_id}/guardians``: the account itself,
+        one of its guardians, or a household admin (the §CP admin rule)."""
+        if not (
+            actor_user_id == minor_user_id
+            or await self._repo.is_guardian_of(actor_user_id, minor_user_id)
+            or await self._is_household_admin(actor_user_id)
+        ):
+            raise GuardianRequiredError("forbidden")
+        return await self._repo.list_guardians(minor_user_id)
+
+    async def list_minors_for(
+        self, guardian_user_id: str, *, actor_user_id: str
+    ) -> list[str]:
+        """``GET /api/cp/minors``: one's own list, or — for a household
+        admin — another guardian's."""
+        if actor_user_id != guardian_user_id and not await self._is_household_admin(
+            actor_user_id
+        ):
+            raise GuardianRequiredError("admin required")
         return await self._repo.list_minors_for_guardian(guardian_user_id)
 
     async def is_guardian_of(

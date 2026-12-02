@@ -75,7 +75,9 @@ async def test_no_picture_is_a_404(client):
 async def test_across_a_guardian_block_the_name_only(client):
     sid = await _space_with_profile(client)
     await client._db.enqueue(
-        "UPDATE users SET child_protection_enabled=1 WHERE user_id=?", (client._uid,)
+        # A protected account is not an admin (migration 0166).
+        "UPDATE users SET child_protection_enabled=1, is_admin=0 WHERE user_id=?",
+        (client._uid,),
     )
     await client._db.enqueue(
         "INSERT INTO cp_minor_blocks(minor_user_id, blocked_user_id, blocked_by)"

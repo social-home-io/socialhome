@@ -135,7 +135,9 @@ class AuthContext:
         return cls(
             user_id=user.user_id,
             username=user.username,
-            is_admin=user.is_admin,
+            # A protected account is not an admin (migration 0166 keeps a new
+            # row from being both; a legacy one gets no admin rights here).
+            is_admin=user.is_admin and not user.child_protection_enabled,
             auth_method=auth_method,
             metadata=metadata or {},
         )
@@ -261,7 +263,9 @@ class BearerTokenStrategy:
         user = await self._user_repo.get_user_by_token_hash(
             sha256_token_hash(token),
         )
-        if user is None:
+        if user is None or not user.is_active():
+            # A deprovisioned person's tokens stop working with them (they
+            # work again if the person is brought back).
             return None
         return AuthContext.from_user(user, auth_method="api_token")
 
@@ -304,7 +308,7 @@ class HaIngressStrategy:
         if not username:
             return None
         user = await self._user_repo.get(username)
-        if user is None:
+        if user is None or not user.is_active():
             return None
         return AuthContext.from_user(user, auth_method="ha_ingress")
 

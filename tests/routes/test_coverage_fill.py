@@ -32,7 +32,8 @@ async def test_peer_spaces_age_filter_branch(client):
     """Age-gated user: the CP path runs but the list is still empty."""
     # Enable CP on the users row so the route's max_min_age branch fires.
     await client._db.enqueue(
-        "UPDATE users SET child_protection_enabled=1, declared_age=10 WHERE user_id=?",
+        "UPDATE users SET child_protection_enabled=1, declared_age=10, is_admin=0"
+        " WHERE user_id=?",
         (client._uid,),
     )
     r = await client.get("/api/peer_spaces", headers=_auth(client._tok))

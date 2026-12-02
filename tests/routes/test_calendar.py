@@ -1753,7 +1753,9 @@ async def test_a_household_member_cannot_answer_anothers_invite(client):
 
 async def _protect(client, user_id: str) -> None:
     await client._db.enqueue(
-        "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=10"
+        # A protected account is not an admin (migration 0166).
+        "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=10,"
+        " is_admin=0"
         " WHERE user_id=?",
         (user_id,),
     )

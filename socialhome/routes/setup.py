@@ -385,7 +385,9 @@ async def _mirror_admin_user(db, external: ExternalUser) -> None:
                           source, external_id, identity_anchor, handle)
         VALUES(?, ?, ?, 1, ?, ?, ?, ?)
         ON CONFLICT(username) DO UPDATE SET
-            is_admin=1,
+            -- A protected account is not an admin (migration 0166).
+            is_admin=CASE WHEN users.child_protection_enabled = 1
+                          THEN users.is_admin ELSE 1 END,
             source=excluded.source,
             external_id=excluded.external_id
         """,

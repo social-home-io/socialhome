@@ -30,6 +30,7 @@ from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.security import SENSITIVE_FIELDS
 from socialhome.services.child_protection_service import (
+    ChildProtectionError,
     ChildProtectionService,
     GuardianRequiredError,
     ProtectionIncompleteError,
@@ -1358,12 +1359,13 @@ async def test_a_non_admin_non_guardian_cannot_remove_a_block(env):
 
 
 async def _protected_admin(svc, db) -> None:
-    """``boss`` is a household admin under protection."""
+    """``boss`` is a household admin under protection — a legacy row: since
+    migration 0166 no row becomes both, so it is inserted that way."""
     await db.enqueue(
-        "INSERT INTO users(username, user_id, display_name, is_admin)"
-        " VALUES('boss', 'boss-id', 'Boss', 1)",
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES('boss', 'boss-id', 'Boss', 1, 1, 1, 16)",
     )
-    await _protect(svc, "boss", age=16)
 
 
 async def test_a_protected_admin_cannot_remove_their_own_block(env):
@@ -1417,6 +1419,17 @@ async def test_a_deprovisioned_admin_cannot_remove_a_block(env):
     with pytest.raises(SpacePermissionError):
         await svc.disable_protection(minor_username="lila", actor_user_id="gone-id")
     assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def test_an_admin_cannot_be_protected(env):
+    """A protected account is not an admin: remove the admin rights first
+    (the last admin can't be demoted, so the household keeps one)."""
+    svc, _ = env
+    with pytest.raises(ChildProtectionError, match="remove the admin rights"):
+        await svc.enable_protection(
+            minor_username="admin", declared_age=16, actor_user_id="admin-id"
+        )
+    assert not await svc.is_protected("admin-id")
 
 
 async def test_an_admin_still_cannot_add_a_block(env):

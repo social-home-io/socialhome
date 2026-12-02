@@ -133,3 +133,34 @@ def test_before_0166_a_deprovisioned_guardian_kept_the_link(tmp_path):
     _link(c, "kid", "mom")
     _deprovision(c, "mom")
     assert _links(c) == [("kid", "mom")]
+
+
+def test_a_protected_account_cannot_become_an_admin(tmp_path):
+    """Neither order: promoting a protected person, or protecting an admin."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION)
+    _household(c)
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("UPDATE users SET is_admin=1 WHERE user_id='kid'")
+    c.execute("UPDATE users SET is_admin=1 WHERE user_id='mom'")
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("UPDATE users SET child_protection_enabled=1 WHERE user_id='mom'")
+    rows = c.execute(
+        "SELECT user_id FROM users WHERE is_admin=1 AND child_protection_enabled=1"
+    ).fetchall()
+    assert rows == []
+
+
+def test_a_legacy_protected_admin_row_still_takes_every_other_write(tmp_path):
+    """No destructive repair: a row that was both before 0166 keeps working
+    (the user upsert rewrites ``is_admin`` on every save)."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _household(c)
+    c.execute("UPDATE users SET is_admin=1 WHERE user_id='kid'")
+    apply_through(c, _VERSION)
+    c.execute("UPDATE users SET display_name='Kid', is_admin=1 WHERE user_id='kid'")
+    # Demoting it is fine; promoting it back is not.
+    c.execute("UPDATE users SET is_admin=0 WHERE user_id='kid'")
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("UPDATE users SET is_admin=1 WHERE user_id='kid'")
