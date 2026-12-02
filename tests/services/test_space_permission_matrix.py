@@ -337,12 +337,14 @@ UNGATED_METHODS: frozenset[str] = frozenset(
         "file_admin_elevation_request",
         # §CP hooks (ProtectionGateMixin) — called only by
         # ChildProtectionService after an admin-gated protection change or a
-        # guardian-gated block. ``on_account_protected`` takes the account's
-        # own public spaces private (acting as their owner); no route reaches
-        # either, no actor to authorize.
+        # guardian-gated block, an admin's hide, an unpair or the startup
+        # reconcile. ``on_account_protected`` takes the account's own public
+        # spaces private (acting as their owner); no route reaches any of
+        # them, no actor to authorize.
         "on_account_protected",
         "on_guardian_block",
         "on_guardian_block_lifted",
+        "on_households_refused",
     }
 )
 

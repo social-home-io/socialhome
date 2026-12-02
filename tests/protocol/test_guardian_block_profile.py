@@ -191,7 +191,10 @@ async def test_protection_off_sends_the_full_profile_back(kid):
     assert statuses[-1]["text"] == "At school"
 
 
-async def test_protection_back_on_sends_the_name_only_again(kid):
+async def test_protection_back_on_removes_her_until_allowed_again(kid):
+    """Protection back on starts over, as it does for guardians: the allows
+    from her unprotected spell are dropped (review A2), so the blocked
+    household is told to forget her and gets no profile at all."""
     await _block(kid, REX)
     await kid._cp.disable_protection(
         minor_username="kid", actor_user_id=kid._ids["admin"]
@@ -200,9 +203,8 @@ async def test_protection_back_on_sends_the_name_only_again(kid):
     await kid._cp.enable_protection(
         minor_username="kid", declared_age=12, actor_user_id=kid._ids["admin"]
     )
-    blank, name_only = _profile_sends(kid, REX_HOME)
-    _assert_blank(kid, blank)
-    _assert_name_only(kid, name_only)
+    assert _profile_sends(kid, REX_HOME) == []
+    assert (REX_HOME, FET.USER_REMOVED, {"user_id": KID}) in kid._sent
 
 
 async def test_unblock_keeps_the_household_covered_while_another_block_stands(kid):

@@ -191,23 +191,29 @@ async def _households(
     await _seed_peer(kiki.db, ORG, "u-anna", relay_via=relay_via)
     if kiki_hidden:
         await _hide_kiki(kiki)
-    else:
-        # A protected account is hidden from a household until its admin
-        # allows her (owner 2026-12-02): the explicit allow.
-        await kiki.db.enqueue(
-            "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
-            " VALUES(?, 'u-kiki', 1)",
-            (ORG,),
-        )
     await anna.cal.create_calendar(name="Anna", owner_username="anna")
     await kiki.cal.create_calendar(name="Kiki", owner_username="kiki")
-    await kiki.cp.enable_protection(
-        minor_username="kiki", declared_age=10, actor_user_id="u-mum"
-    )
+    await _protect_kiki(kiki, allow=not kiki_hidden)
     await kiki.cp.add_guardian(
         minor_user_id="u-kiki", guardian_user_id="u-mum", actor_user_id="u-mum"
     )
     return anna, kiki
+
+
+async def _protect_kiki(kiki: Household, *, allow: bool) -> None:
+    """Protection on; with *allow* her admin then allows her on Anna's
+    household — a protected account is hidden until then (owner
+    2026-12-02), and protection turning on drops the allows she had as an
+    adult (review A2)."""
+    await kiki.cp.enable_protection(
+        minor_username="kiki", declared_age=10, actor_user_id="u-mum"
+    )
+    if allow:
+        await kiki.db.enqueue(
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id,"
+            " visible) VALUES(?, 'u-kiki', 1)",
+            (ORG,),
+        )
 
 
 async def _hide_kiki(kiki: Household) -> None:
@@ -259,11 +265,13 @@ async def _invite(anna: Household, kiki: Household) -> str:
 
 async def _held_copy(anna: Household, kiki: Household) -> str:
     """A copy Kiki's household held from before she was protected."""
+    allowed = await kiki.db.fetchone(
+        "SELECT 1 FROM peer_user_visibility WHERE user_id='u-kiki' AND visible=1",
+        (),
+    )
     await kiki.cp.disable_protection(minor_username="kiki", actor_user_id="u-mum")
     await _invite(anna, kiki)
-    await kiki.cp.enable_protection(
-        minor_username="kiki", declared_age=10, actor_user_id="u-mum"
-    )
+    await _protect_kiki(kiki, allow=allowed is not None)
     (copy_id,) = await kiki.invites()
     return copy_id
 
