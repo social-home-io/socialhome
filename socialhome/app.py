@@ -2004,6 +2004,7 @@ def _wire_federation_stack(
         local_area_budget=local_area_budget,
     )
     space_invite_handlers.attach_to(federation_service)
+    space_invite_handlers.attach_child_protection(app[K.child_protection_service_key])
     app[K.space_invite_handlers_key] = space_invite_handlers
     PeerDirectoryHandler(peer_space_directory_repo).attach_to(federation_service)
     private_invite_handler = PrivateSpaceInviteHandler(
@@ -2018,6 +2019,7 @@ def _wire_federation_stack(
         local_area_budget=local_area_budget,
     )
     private_invite_handler.attach_to(federation_service)
+    private_invite_handler.attach_child_protection(app[K.child_protection_service_key])
     app[K.private_invite_handler_key] = private_invite_handler
     # Overtaking album deletes no tombstone row can prove (legacy ids,
     # owner-less v_33 deletes) — restart-scoped; see legacy_album_deletes.

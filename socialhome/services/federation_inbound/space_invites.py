@@ -46,6 +46,7 @@ from ..local_community import (
     pending_join_request_id,
     require_local_eligibility,
 )
+from ..protection_gate import ProtectionGateMixin
 from ..space_member_guard import banned_from_space, user_id_proven
 
 if TYPE_CHECKING:
@@ -68,11 +69,12 @@ _HOST_ANSWERS = frozenset({"approved", "denied", "expired"})
 _APPLICANT_ANSWERS = frozenset({"withdrawn"})
 
 
-class SpaceInviteInboundHandlers:
+class SpaceInviteInboundHandlers(ProtectionGateMixin):
     """Register invitation + join-request inbound handlers."""
 
     __slots__ = (
         "_bus",
+        "_child_protection",
         "_federation",
         "_follow_approver",
         "_follow_limiter",
@@ -104,6 +106,8 @@ class SpaceInviteInboundHandlers:
         #: follow fails that proof (fail closed).
         self._federation: FederationService | None = None
         self._follow_limiter: RateLimiter | None = None
+        #: §CP.F3 — :meth:`attach_child_protection`; ``None`` → no rule.
+        self._child_protection = None
 
     def attach_follow_approver(
         self, approver: FollowApprover, *, rate_limiter: RateLimiter
@@ -161,6 +165,15 @@ class SpaceInviteInboundHandlers:
         inviter = str(event.payload.get("inviter_user_id") or "")
         if not space_id or not invitee or not inviter:
             log.debug("SPACE_INVITE missing required field")
+            return
+        # §CP.F3 (review C1): an invitation is personal, like a DM — a
+        # protected invitee gets none from a household she may not exchange
+        # with. A relayed one names no household we know: refused for her
+        # (fail closed). Dropped silently, as such a DM is.
+        if not await self._may_exchange(
+            invitee, inviter, "" if relayed else event.from_instance
+        ):
+            log.debug("SPACE_INVITE for a protected account it may not reach")
             return
         # Persist so the admin UI can accept or decline.
         await self._space_repo.save_invitation(

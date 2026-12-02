@@ -45,6 +45,8 @@ from socialhome.app_keys import (
     federation_service_key,
     notification_service_key,
     peer_unpair_service_key,
+    private_invite_handler_key,
+    space_invite_handlers_key,
     typing_service_key,
     user_repo_key,
     users_sync_outbound_key,
@@ -1283,3 +1285,57 @@ async def test_an_adults_allow_does_not_survive_protection(allowed):
     )
     with pytest.raises(DmNeedsGuardianError):
         await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+
+
+# ─── Review C1: a space invite to her follows the same rule ─────────────
+
+
+def _invite_to_kiki(event_type: FederationEventType) -> FederationEvent:
+    return FederationEvent(
+        msg_id=f"inv-{event_type.value}",
+        event_type=event_type,
+        from_instance=ORG,
+        to_instance="us",
+        timestamp=datetime.now(UTC).isoformat(),
+        payload={
+            "space_id": "sp-anna",
+            "invite_token": "tok-1",
+            "invitee_user_id": "u-kiki",
+            "inviter_user_id": "u-anna",
+        },
+    )
+
+
+async def _invitations_for_kiki(h: Household) -> int:
+    row = await h.db.fetchone(
+        "SELECT COUNT(*) AS n FROM space_invitations"
+        " WHERE invited_user_id='u-kiki' OR remote_user_id='u-kiki'",
+        (),
+    )
+    return int(row["n"])
+
+
+async def _deliver_invites(h: Household) -> None:
+    await h.app[private_invite_handler_key]._on_invite(
+        _invite_to_kiki(FederationEventType.SPACE_PRIVATE_INVITE)
+    )
+    await h.app[space_invite_handlers_key]._on_invite(
+        _invite_to_kiki(FederationEventType.SPACE_INVITE)
+    )
+
+
+async def test_a_refused_household_invites_a_protected_account_nowhere(refused):
+    """An invite is something personal passing between two people: a
+    household she may not exchange with (``_may_exchange``) gets nothing
+    stored for her — dropped silently, as a DM would be."""
+    h = refused
+    await _protect_kiki(h)
+    await _deliver_invites(h)
+    assert await _invitations_for_kiki(h) == 0
+
+
+async def test_an_allowed_household_invites_a_protected_account(allowed):
+    h = allowed
+    await _protect_kiki(h)
+    await _deliver_invites(h)
+    assert await _invitations_for_kiki(h) == 2
