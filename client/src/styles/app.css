@@ -28118,6 +28118,9 @@ button.sh-page-editor-status {
 .sh-conn-person .sh-avatar { flex-shrink: 0; }
 .sh-conn-person .grow { flex: 1; min-width: 0; font-size: var(--sh-font-size-sm); font-weight: 600; overflow-wrap: anywhere; }
 .sh-conn-person__role { color: var(--sh-text-muted); font-weight: 400; }
+/* A protected account's line under the name, and her "Allow" (≥ 44 px). */
+.sh-conn-person__sub { display: block; color: var(--sh-text-muted); font-weight: 400; font-size: var(--sh-font-size-xs); }
+.sh-conn-person .sh-btn { flex-shrink: 0; min-height: 44px; }
 .sh-conn-person input { width: 20px; height: 20px; margin: 12px; accent-color: var(--sh-primary-fill); flex-shrink: 0; }
 .sh-conn-tech { border-radius: var(--sh-radius-lg); border: 1px solid var(--sh-border); background: var(--sh-bg); min-width: 0; }
 .sh-conn-tech > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--sh-space-xs) 0 var(--sh-space-md); cursor: pointer; font-weight: 600; font-size: var(--sh-font-size-sm); border-radius: var(--sh-radius-lg); }
