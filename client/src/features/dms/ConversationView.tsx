@@ -1471,8 +1471,24 @@ export function ConversationView({
         last_seen_at: d.last_seen_at ?? null,
       })
     })
+    // Whether she may send here changes with her protection (a frame to
+    // her alone) or with an admin's Allow for that household (no frame
+    // reaches her): re-read the row on the first, and on coming back to
+    // the page while the composer is refused.
+    const offProtection = ws.on('me.protection_changed', () => {
+      if (!metaRef.current) void fetchThreadInfo(s, convId)
+    })
+    const recheckRefused = () => {
+      if (document.visibilityState === 'hidden') return
+      if (!metaRef.current && s.threadInfo.value?.send_refused) void fetchThreadInfo(s, convId)
+    }
+    window.addEventListener('focus', recheckRefused)
+    document.addEventListener('visibilitychange', recheckRefused)
     return () => {
       cancelled = true
+      offProtection()
+      window.removeEventListener('focus', recheckRefused)
+      document.removeEventListener('visibilitychange', recheckRefused)
       // This store's thread is off screen once this runs — a page that
       // lands now has nowhere it legitimately belongs.
       s.active = false

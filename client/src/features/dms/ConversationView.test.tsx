@@ -925,6 +925,41 @@ describe('ConversationView — typing on a phone', () => {
     }, { timeout: RENDER_WAIT })
   })
 
+  it('a refused composer comes back once she is allowed: on a protection change, or back on the page', async () => {
+    let allowed = false
+    const wired = apiGet.getMockImplementation()!
+    apiGet.mockImplementation(async (url: string) => (url === '/api/conversations/conv-a' && !allowed
+      ? { ...convRow('conv-a'), can_send: false, send_refused: 'DM_NEEDS_GUARDIAN' }
+      : wired(url)))
+    const { render, waitFor, ConversationView } = await setup()
+    const { ws } = await import('@/ws')
+    const { container } = render(<ConversationView conversationId="conv-a" />)
+    await waitFor(() => {
+      expect(container.querySelector('.sh-composer-readonly')).not.toBeNull()
+    }, { timeout: RENDER_WAIT })
+    // An admin allowed her there: no frame reaches her, so coming back to
+    // the tab (focus / visibilitychange) re-reads the row.
+    allowed = true
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => {
+      expect(container.querySelector('form.sh-composer')).not.toBeNull()
+    }, { timeout: RENDER_WAIT })
+    // A protection change (``me.protection_changed``) re-reads it too.
+    allowed = false
+    const calls = vi.mocked(ws.on).mock.calls.filter(c => c[0] === 'me.protection_changed')
+    expect(calls.length).toBeGreaterThan(0)
+    for (const c of calls) (c[1] as (e: unknown) => void)({ type: 'me.protection_changed', data: {} })
+    await waitFor(() => {
+      expect(container.querySelector('.sh-composer-readonly')).not.toBeNull()
+    }, { timeout: RENDER_WAIT })
+    allowed = true
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => {
+      expect(container.querySelector('form.sh-composer')).not.toBeNull()
+    }, { timeout: RENDER_WAIT })
+  })
+
   it('a row that may send (or an older server without can_send) keeps the composer', async () => {
     const { render, waitFor, ConversationView } = await setup()
     const { container } = render(<ConversationView conversationId="conv-a" />)
