@@ -20,10 +20,11 @@ from socialhome.domain.child_protection import (
     ProtectedCapability,
 )
 from socialhome.domain.conversation import Conversation, ConversationType
-from socialhome.domain.errors import AdminCannotBeProtectedError
+from socialhome.domain.errors import AdminCannotBeProtectedError, HaOwnerError
 from socialhome.domain.events import CpGuardianRemoved, PeerUnpaired
 from socialhome.domain.preferences import HouseholdPreferences
 from socialhome.domain.space import SpacePermissionError
+from socialhome.domain.user import HA_INTEGRATION_TOKEN_LABEL
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.repositories.conversation_repo import SqliteConversationRepo
 from socialhome.repositories.cp_repo import SqliteCpRepo
@@ -1961,3 +1962,18 @@ async def test_a_row_still_marked_deleted_is_no_guardian(env):
         await svc.add_guardian(
             minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
         )
+
+
+async def test_the_home_assistant_owner_cannot_be_protected(env):
+    """Protecting revokes personal API tokens; the HA owner's include the
+    HA integration's, which the one-off bootstrap never mints again — so
+    the HA owner (even demoted) is refused, and the token stays live."""
+    svc, db = env
+    users = SqliteUserRepo(db)
+    await users.create_api_token("lila-id", "hash-int", HA_INTEGRATION_TOKEN_LABEL)
+    with pytest.raises(HaOwnerError):
+        await svc.enable_protection(
+            minor_username="lila", declared_age=12, actor_user_id="admin-id"
+        )
+    assert not (await users.get("lila")).child_protection_enabled
+    assert await users.holds_live_token("lila-id", HA_INTEGRATION_TOKEN_LABEL)

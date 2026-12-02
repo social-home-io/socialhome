@@ -39,7 +39,7 @@ from ..domain.child_protection import (
     AccountProtectedError,
     ProtectedCapability,
 )
-from ..domain.errors import AdminCannotBeProtectedError, NotFoundError
+from ..domain.errors import AdminCannotBeProtectedError, HaOwnerError, NotFoundError
 from ..domain.events import (
     CpBlockAdded,
     CpBlockRemoved,
@@ -51,6 +51,7 @@ from ..domain.events import (
     PeerUnpaired,
 )
 from ..domain.space import AgeRestrictedError, SpacePermissionError
+from ..domain.user import HA_INTEGRATION_TOKEN_LABEL
 from ..infrastructure.event_bus import EventBus
 from ..repositories.cp_repo import AbstractCpRepo
 from ..repositories.user_repo import AbstractUserRepo
@@ -211,6 +212,13 @@ class ChildProtectionService:
             # lift its own protection. The last admin can't be demoted, so a
             # household never protects its way out of having one.
             raise AdminCannotBeProtectedError()
+        if await self._users.holds_live_token(
+            subject.user_id, HA_INTEGRATION_TOKEN_LABEL
+        ):
+            # The HA owner (even demoted): protection revokes personal API
+            # tokens, and the HA integration's would be gone for good — the
+            # one-off bootstrap never mints it again.
+            raise HaOwnerError("The Home Assistant owner can't be protected.")
         if not (0 <= declared_age <= 17):
             raise ValueError("declared_age must be 0–17 for a minor account")
         if date_of_birth:
