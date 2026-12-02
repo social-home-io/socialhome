@@ -9,6 +9,7 @@ from ....domain.events import (
     GalleryAlbumCreated,
     GalleryAlbumDeleted,
     GalleryItemDeleted,
+    GalleryItemSynced,
 )
 from ....domain.federation import FederationEvent
 from ....domain.gallery import GalleryAlbum, GalleryItem, valid_taken_day
@@ -478,11 +479,8 @@ class GalleryMixin(ReceiverBase):
             log.debug("sync: gallery item %s was deleted here — skipped", record["id"])
             return False
         item = _gallery_item_from_record(record, album_id)
-        held = (
-            await self._gallery_repo.get_item(item.id)
-            if from_host or self._gfs_media is not None
-            else None
-        )
+        looked_up = from_host or self._gfs_media is not None
+        held = await self._gallery_repo.get_item(item.id) if looked_up else None
         if held is not None and not from_host:
             # Held here already: a member's stream adds nothing to it (the
             # insert below is a no-op) — and never its own media_refs.
@@ -518,6 +516,12 @@ class GalleryMixin(ReceiverBase):
             from_host=from_host,
         )
         item = media.item("gallery", item)
+        # ``create_item_in_space`` answers ``True`` for a redelivered id
+        # too, so whether the row is new is read before the insert (as the
+        # live ``SPACE_GALLERY_ITEM_CREATED`` does).
+        is_new = held_elsewhere is None and (
+            looked_up or await self._gallery_repo.get_item(item.id) is None
+        )
         try:
             # ``bump_count=False``: the caller recounts the album once the
             # chunk is in. The album must belong to this sync's space.
@@ -527,6 +531,16 @@ class GalleryMixin(ReceiverBase):
                 if held_elsewhere is None:
                     # A gallery stays complete, catch-up included.
                     await self._keep_media(media, SyncHint(SyncSource.GALLERY))
+                if is_new:
+                    # An edit or a delete that reached us live before the
+                    # item waits for it (``PendingParentBuffer``) — released
+                    # by this, never by ``GalleryItemUploaded``: catch-up
+                    # history tells nobody about "new photos".
+                    await self._bus.publish(
+                        GalleryItemSynced(
+                            item_id=item.id, album_id=album_id, space_id=space_id
+                        )
+                    )
                 return True
             if (
                 await self._gallery_repo.get_album(album_id) is None

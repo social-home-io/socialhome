@@ -5,7 +5,15 @@ from __future__ import annotations
 import logging
 from unittest.mock import AsyncMock
 
-from socialhome.domain.events import GalleryAlbumCreated
+from socialhome.domain.events import (
+    GalleryAlbumCreated,
+    GalleryItemSynced,
+    GalleryItemUploaded,
+)
+from socialhome.federation.pending_parent_buffer import (
+    PARENT_GALLERY_ITEM,
+    PendingParentBuffer,
+)
 from socialhome.federation.sync.space.stream_health import HeldBack
 from tests.federation.sync.space.receiver_fakes import _here, _send
 
@@ -42,6 +50,7 @@ async def test_persist_album_failure_is_logged_not_swallowed(receiver, caplog):
 async def test_persist_gallery_item_failure_is_logged_not_swallowed(receiver, caplog):
     """Same for items — a missing parent album must not be silent."""
     r, _space_repo, _ = receiver
+    r._gallery_repo.get_item = AsyncMock(return_value=None)
     r._gallery_repo.create_item_in_space = AsyncMock(side_effect=RuntimeError("boom"))
     held_back = HeldBack()
 
@@ -254,3 +263,59 @@ async def test_an_album_insert_that_lands_nothing_announces_nothing(
     album = {"kind": "album", "id": "a-1", "owner_user_id": "u-1", "name": "Trip"}
     await _send(r, kp, "gallery", [album])
     assert seen == []
+
+
+async def test_an_item_the_stream_creates_releases_the_edits_held_for_it(setup, bus):
+    """An edit or a delete of a photo not held here waits for the photo
+    (``gallery_item`` hold); a photo a §25.6 stream inserts announces
+    itself with :class:`GalleryItemSynced`, so the held edit replays. It
+    is never :class:`GalleryItemUploaded`: catch-up history fires no "new
+    photos" notification, no live frame and no fan-out. A redelivered
+    item announces nothing."""
+    r, _c, kp = setup
+    buffer = PendingParentBuffer()
+    buffer.attach_bus(bus)
+    replayed: list[str] = []
+    uploaded: list[GalleryItemUploaded] = []
+    synced: list[GalleryItemSynced] = []
+
+    async def _replay() -> None:
+        replayed.append("edit")
+
+    async def _keep_uploaded(event: GalleryItemUploaded) -> None:
+        uploaded.append(event)
+
+    async def _keep_synced(event: GalleryItemSynced) -> None:
+        synced.append(event)
+
+    bus.subscribe(GalleryItemUploaded, _keep_uploaded)
+    bus.subscribe(GalleryItemSynced, _keep_synced)
+    assert buffer.hold(
+        space_id="sp-1",
+        kind=PARENT_GALLERY_ITEM,
+        parent_id="i-1",
+        token="t-1",
+        sender="peer-b",
+        size=100,
+        replay=_replay,
+        label="SPACE_GALLERY_ITEM_UPDATED",
+    )
+    album = {"kind": "album", "id": "a-1", "owner_user_id": "u-1", "name": "Trip"}
+    item = {
+        "kind": "item",
+        "id": "i-1",
+        "album_id": "a-1",
+        "uploaded_by": "u-1",
+        "thumbnail_url": "api/media/t.webp",
+    }
+    await _send(r, kp, "gallery", [album, item])
+    assert replayed == ["edit"]
+    assert [(e.item_id, e.album_id, e.space_id) for e in synced] == [
+        ("i-1", "a-1", "sp-1")
+    ]
+    assert uploaded == []
+    # Redelivered: the row is held already — nothing announced.
+    await _send(r, kp, "gallery", [album, item])
+    assert len(synced) == 1
+    assert replayed == ["edit"]
+    assert uploaded == []

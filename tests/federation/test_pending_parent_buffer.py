@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from socialhome.domain.events import (
     CommentAdded,
     GalleryAlbumCreated,
+    GalleryItemSynced,
     GalleryItemUploaded,
     PollCreated,
     SpaceCommentSynced,
@@ -348,4 +349,18 @@ async def test_a_gallery_item_landing_replays_its_held_edits_and_deletes() -> No
     await bus.publish(_uploaded("sp-2"))
     assert rec.calls == []
     await bus.publish(_uploaded("sp-1"))
+    assert rec.calls == ["edit"] and len(buf) == 0
+
+
+async def test_a_synced_gallery_item_releases_its_held_edits():
+    """A photo a §25.6 stream inserts (``GalleryItemSynced``) releases the
+    edits held for it — only in its own space."""
+    bus = EventBus()
+    buf = PendingParentBuffer()
+    buf.attach_bus(bus)
+    rec = _Recorder()
+    assert _hold(buf, rec, "edit", kind=PARENT_GALLERY_ITEM, parent="gi", space="sp-1")
+    await bus.publish(GalleryItemSynced(item_id="gi", album_id="alb", space_id="sp-2"))
+    assert rec.calls == []
+    await bus.publish(GalleryItemSynced(item_id="gi", album_id="alb", space_id="sp-1"))
     assert rec.calls == ["edit"] and len(buf) == 0

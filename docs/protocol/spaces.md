@@ -194,8 +194,10 @@ nor naming an album deleted here) waits for **that item** (kind
 create releases it right after), not for the album it names: a move names
 only its new album, and the album's share of the buffer may be full. A
 move into an album not held here yet waits for that album the same way. An
-item the §25.6 stream creates releases nothing: the catch-up already
-carries its current state, so a wait it outlives heals there.
+item the §25.6 stream inserts releases its wait too (`GalleryItemSynced`,
+published only for a row really inserted — never `GalleryItemUploaded`, so
+catch-up history fires no "new photos" notification): an edit or a delete
+made after the stream's snapshot is not lost until the next stream.
 
 Until v_33 albums reached another household only in the §25.6
 initial sync: an album created after the other households joined existed
@@ -1363,7 +1365,8 @@ member household, not only on the host:
   and replayed through the same post-decrypt gates and handlers
   (`FederationService.replay_held`) when the parent lands
   (`SpacePostCreated`, `SpacePostSynced`, `CommentAdded`, and
-  `SpaceCommentSynced` for a comment a §25.6 sync stored). Every held write
+  `SpaceCommentSynced` for a comment a §25.6 sync stored, `GalleryItemSynced`
+  for a gallery item one inserted). Every held write
   has passed the §24.11 gates (signature, writer household, ban, archive). A
   **create** is held only after its claimed author is bound to the sender.
   An **edit or delete** is held *before* its authorship check, because that
