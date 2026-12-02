@@ -39,7 +39,7 @@ from ..domain.child_protection import (
     AccountProtectedError,
     ProtectedCapability,
 )
-from ..domain.errors import NotFoundError
+from ..domain.errors import AdminCannotBeProtectedError, NotFoundError
 from ..domain.events import (
     CpBlockAdded,
     CpBlockRemoved,
@@ -210,9 +210,7 @@ class ChildProtectionService:
             # A protected account is not an admin (migration 0167): it could
             # lift its own protection. The last admin can't be demoted, so a
             # household never protects its way out of having one.
-            raise ChildProtectionError(
-                "An admin can't be protected — remove the admin rights first"
-            )
+            raise AdminCannotBeProtectedError()
         if not (0 <= declared_age <= 17):
             raise ValueError("declared_age must be 0–17 for a minor account")
         if date_of_birth:

@@ -26,6 +26,16 @@ describe('apiErrorMessage — known codes', () => {
     })).toBe('Dieser Haushalt kann dich nicht sehen. Erwachsene entscheiden, wer das kann.')
   })
 
+  it('translates the admin guards instead of showing their English detail', async () => {
+    expect(apiErrorMessage(409, '/api/users/u', { code: 'LAST_ADMIN', detail: 'x' }))
+      .toBe("The household's last admin can't be removed or made a regular member.")
+    expect(apiErrorMessage(409, '/api/admin/ha-users/a/provision', { code: 'HA_OWNER', detail: 'x' }))
+      .toBe("The Home Assistant owner can't be removed from Social Home.")
+    await setLocale('de')
+    expect(apiErrorMessage(422, '/api/cp/protection', { code: 'ADMIN_PROTECTED', detail: 'x' }))
+      .toBe('Ein Admin kann nicht geschützt werden. Entferne zuerst die Admin-Rechte.')
+  })
+
   it('no locale still tells a protected account to pair directly', async () => {
     for (const loc of ['en', 'de', 'nl', 'fr', 'es'] as const) {
       await setLocale(loc)

@@ -20,6 +20,7 @@ from socialhome.domain.child_protection import (
     ProtectedCapability,
 )
 from socialhome.domain.conversation import Conversation, ConversationType
+from socialhome.domain.errors import AdminCannotBeProtectedError
 from socialhome.domain.events import CpGuardianRemoved, PeerUnpaired
 from socialhome.domain.preferences import HouseholdPreferences
 from socialhome.domain.space import SpacePermissionError
@@ -30,7 +31,6 @@ from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.security import SENSITIVE_FIELDS
 from socialhome.services.child_protection_service import (
-    ChildProtectionError,
     ChildProtectionService,
     GuardianRequiredError,
     ProtectionIncompleteError,
@@ -1556,7 +1556,7 @@ async def test_an_admin_cannot_be_protected(env):
     """A protected account is not an admin: remove the admin rights first
     (the last admin can't be demoted, so the household keeps one)."""
     svc, _ = env
-    with pytest.raises(ChildProtectionError, match="remove the admin rights"):
+    with pytest.raises(AdminCannotBeProtectedError, match="remove the admin rights"):
         await svc.enable_protection(
             minor_username="admin", declared_age=16, actor_user_id="admin-id"
         )

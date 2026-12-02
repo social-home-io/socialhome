@@ -23,7 +23,12 @@ import orjson
 
 from ..crypto import derive_user_id, generate_identity_keypair
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import HaOwnerError, LastAdminError, NotFoundError
+from ..domain.errors import (
+    AdminCannotBeProtectedError,
+    HaOwnerError,
+    LastAdminError,
+    NotFoundError,
+)
 from ..domain.events import (
     UserBlocked,
     UserDeprovisioned,
@@ -349,7 +354,7 @@ class UserService(ProtectionGateMixin):
         if is_admin and user.child_protection_enabled:
             # A protected account is not an admin (migration 0167): an admin
             # it became, or one it promoted, could lift its protection.
-            raise ValueError("A protected account can't be an admin")
+            raise AdminCannotBeProtectedError()
         if not is_admin:
             await self._require_not_last_admin(user)
         await self._repo.set_admin(username, is_admin)

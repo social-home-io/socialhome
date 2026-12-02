@@ -319,6 +319,7 @@ async def test_a_protected_account_cannot_be_made_an_admin_422(client):
         headers=_auth(client._admin_token),
     )
     assert r.status == 422
+    assert (await r.json())["error"]["code"] == "ADMIN_PROTECTED"
     row = await db.fetchone("SELECT is_admin FROM users WHERE user_id=?", (bob_id,))
     assert row["is_admin"] == 0
 

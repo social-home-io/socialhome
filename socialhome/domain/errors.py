@@ -120,7 +120,7 @@ class AdminCannotBeProtectedError(CodedError, ValueError):
     """A protected account is not an admin (migration 0167)."""
 
     status = 422
-    code = "UNPROCESSABLE"
+    code = "ADMIN_PROTECTED"
     detail = "An admin can't be protected — remove the admin rights first."
 
 

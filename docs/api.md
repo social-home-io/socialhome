@@ -117,6 +117,7 @@ Coded refusals (`socialhome/domain/errors.py` `CodedError` subclasses):
 | `LOCAL_AREA_PUBLIC_ONLY` | 422 | — | An area (`lat` / `lon` / `radius_km`) on a space that isn't public — `POST /api/spaces`, `PATCH /api/spaces/{id}` |
 | `HA_OWNER` | 409 | — | `DELETE /api/admin/ha-users/{username}/provision` on the Home Assistant owner |
 | `LAST_ADMIN` | 409 | — | (held in the database too, so two concurrent changes can't both pass) `PATCH /api/users/{user_id}` `{is_admin: false}` or `DELETE /api/admin/ha-users/{username}/provision` on the household's last usable admin — one who is active and not protected (inactive and protected admins don't count) |
+| `ADMIN_PROTECTED` | 422 | — | `POST /api/cp/users/{username}/protection` for an admin, or `PATCH /api/users/{user_id}` `{is_admin: true}` for a protected account — a protected account is never an admin (migration 0167; held in the database too) |
 | `LOCAL_AREA_UNAVAILABLE` | 409 | — | `PATCH /api/spaces/{id}` area keys on a space hosted by another household |
 | `LOCAL_AREA_DELEGATED` | 409 | — | An area on a space with delegated admin authority on, or turning that on for a local community |
 | `PLACE_PIN_GLOBAL_ONLY` | 422 | — | A place pin (`place: {lat, lon}`) on a space that isn't global — `POST /api/spaces`, `PATCH /api/spaces/{id}` |
@@ -232,7 +233,7 @@ Admins also have:
 |---|---|---|
 | GET | `/api/users` | List all users on this HFS. Someone a guardian block (§CP.F2) separates from the caller, either way round, shows by name only: `status` reads as unset and `picture_hash` / `picture_url` / `bio` / `last_seen_at` as `null` (the directory itself keeps everyone). `preferences_json` is on the caller's own row only (`GET /api/me` carries it too). |
 | GET | `/api/users/{user_id}` | Fetch a user profile. |
-| PATCH | `/api/users/{user_id}` | Admin-only update (or self). `{is_admin: true}` for a protected account is `422` — a protected account is not an admin (migration 0167). |
+| PATCH | `/api/users/{user_id}` | Admin-only update (or self). `{is_admin: true}` for a protected account is `422 ADMIN_PROTECTED` — a protected account is not an admin (migration 0167). |
 | GET | `/api/users/{user_id}/picture` | Fetch another user's avatar. 404 `NOT_FOUND` for a caller a guardian block (§CP.F2) separates from that user, either way — the same answer as no picture. |
 | GET | `/api/users/{user_id}/export` | Admin-only export of another user's data. Never the private gallery albums (D7) the admin can't see: those albums, the photos in them (and favourites of them) and the notification rows that name them are left out; nor the person's drafts, live location, private nicknames, reading marks or highlights (`GET /api/me/export` keeps all of one's own). `404` for an id that is not a person of this household. No export carries a KEK-wrapped key or a push endpoint. |
 
