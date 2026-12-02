@@ -62,7 +62,8 @@ every ``send_routed`` leaves a :class:`_PendingRouted` record (target,
 the identity pk pinned at discovery, the eph we sealed under, the inner
 event's wire bytes) for the route-cache window
 (:data:`_PENDING_ROUTED_TTL_S` — NOT the shorter ephemeral TTL; see the
-constant). A nack is honoured only if
+constant — or, when the first leg was only queued,
+:data:`_QUEUED_PENDING_ROUTED_TTL_S`). A nack is honoured only if
 it names a route_id we sent, ends at that record's target, carries the
 pinned identity pk, names exactly the eph we sealed under for that
 route_id, and verifies under the pinned key. The eph binding is what
@@ -99,6 +100,10 @@ from ..crypto import derive_instance_id
 from ..domain.errors import WrongTypeError
 from ..domain.federation import (
     DELIVERY_ERROR_DROPPED,
+    DELIVERY_ERROR_QUEUED,
+    DELIVERY_ERROR_RELAY_THROTTLED,
+    DELIVERY_ERROR_RELAY_TOO_LARGE,
+    DELIVERY_ERROR_RELAYED_ROW_DROPPED,
     DeliveryResult,
     FederationEvent,
     FederationEventType,
@@ -168,11 +173,43 @@ _DEFAULT_EPH_TTL_S: float = 60.0
 #: ``ROUTE_CACHE_TTL_S`` is itself derived from the target eph TTL.
 _PENDING_ROUTED_TTL_S: float = ROUTE_CACHE_TTL_S
 
-#: TTL on ``_seen_nacks`` (per-hop nack dedup). Kept ≥ the pending window so
-#: the two stay coherent: a replay after the record was popped is a no-op
-#: anyway, but a dedup slot expiring while its record still lived would let
-#: a replayed nack reach the origin branch a second time.
-_SEEN_NACKS_TTL_S: float = _PENDING_ROUTED_TTL_S
+#: The pending window of a send whose first leg was only QUEUED, not
+#: delivered live: the GFS relay's ``202`` (accepted — the blob may wait at
+#: the GFS up to a day and nobody is told when it lands, see
+#: ``DeliveryResult.via``), a relay throttle or a 429, or any failure our
+#: outbox took the envelope for (it queues on 429 even for
+#: ``send_event(queue=False)``). Such a copy can reach the target hours
+#: later, long after the ephemeral it was sealed under expired; the target's
+#: nack must still find the record, or the item is lost without a word. The
+#: GFS queue's skew window (:data:`RELAY_TIMESTAMP_SKEW_SECONDS`, a day plus
+#: the live skew) is the longest such a copy can still be accepted anywhere,
+#: and it also covers our own outbox's retry ladder (``BACKOFF_SECONDS``,
+#: ~9.7 h before a row fails). Only an inner of the always-kept class
+#: (≤ :data:`_MAX_RETAINED_INNER_BYTES`) gets it, and only while fewer than
+#: :data:`_MAX_QUEUED_PENDING_ROUTED` records hold it — past that a queued
+#: send keeps the normal window, so records held for a day never crowd the
+#: live ones out of :data:`_MAX_PENDING_ROUTED` nor pin the large budget.
+_QUEUED_PENDING_ROUTED_TTL_S: float = float(RELAY_TIMESTAMP_SKEW_SECONDS)
+
+#: Records holding the queued window at once (each ≤ 64 KiB of inner, so
+#: ≤ 16 MiB together — the large-inner budget's size). Well under
+#: :data:`_MAX_PENDING_ROUTED`, so live sends keep their room.
+_MAX_QUEUED_PENDING_ROUTED: int = 256
+
+#: TTL on ``_seen_nacks`` (per-hop nack dedup). Kept ≥ the longest pending
+#: window (a queued first leg's) so the two stay coherent: a replay after
+#: the record was popped is a no-op anyway, but a dedup slot expiring while
+#: its record still lived would let a replayed nack reach the origin branch
+#: a second time. Capped by count like every other dict here.
+_SEEN_NACKS_TTL_S: float = _QUEUED_PENDING_ROUTED_TTL_S
+
+#: ``SPACE_ROUTE_STALE`` ``reason`` of a relay's nack: the next hop of a
+#: flagged (``hop_nack``) envelope could not take it. Unsigned — the relay
+#: holds no key the origin knows to sign with; see
+#: :meth:`SpaceRoutedHandler._send_hop_nack` for why that is safe. A nack
+#: without ``reason`` is the target's signed stale-key nack; any other value
+#: is rejected (no fallback).
+ROUTE_STALE_REASON_HOP_DOWN: str = "hop_down"
 
 #: Margin before the ONE deferred retransmit after a nack's rediscovery
 #: found no route. The nack's trigger scenario is "the target just
@@ -186,6 +223,34 @@ _SEEN_NACKS_TTL_S: float = _PENDING_ROUTED_TTL_S
 #: used with zero floods, else exactly one more flood. Jitter-free on
 #: purpose — a single attempt per route_id has nothing to de-synchronise.
 _DEFERRED_RETRANSMIT_DELAY_S: float = 5.0
+
+#: Relay forwards (a ``SPACE_ROUTED`` leg or a ``SPACE_ROUTE_STALE`` nack
+#: passed on toward the next hop) waiting at once off the request path
+#: (F5). A relay used to await its forward inside the handler of the leg
+#: that brought it — an HTTPS-inbox POST answers only once its handler
+#: returns — so two households relaying toward each other each held a POST
+#: open on the other's handler: every inbox involved stalled until the
+#: senders' 10 s timeouts. The forward now runs as its own task, in order
+#: per next hop, held in memory up to this many per next hop,
+#: :data:`_MAX_QUEUED_FORWARD_BYTES_PER_HOP` per next hop and
+#: :data:`_MAX_QUEUED_FORWARD_BYTES` over all. A leg past a budget goes to the
+#: relay's durable outbox instead (sent with its back-off, never dropped), so
+#: the handler never waits and a dead hop holds no more than its share.
+_MAX_QUEUED_FORWARDS_PER_HOP: int = 64
+
+#: Bytes of forwards queued toward one next hop at once (see above). A leg
+#: is at most one hop's 1 MiB.
+_MAX_QUEUED_FORWARD_BYTES_PER_HOP: int = 4 * 1024 * 1024
+
+#: Bytes of forwards queued at once, over every next hop — the relay's
+#: memory bound (a household runs on a Raspberry Pi; cf.
+#: :data:`_MAX_RETAINED_LARGE_BYTES`).
+_MAX_QUEUED_FORWARD_BYTES: int = 16 * 1024 * 1024
+
+#: How long :meth:`SpaceRoutedHandler.stop` lets the forwards still waiting
+#: finish (each send is bounded by the transport's own timeout) before it
+#: hands the rest to the outbox — each was answered to its sender already.
+_FORWARD_STOP_GRACE_S: float = 2.0
 
 #: Hard ceiling on the number of hops in a SPACE_ROUTED ``path``. Route
 #: discovery (``route_discovery.RouteDiscoveryService``) produces paths of at
@@ -279,6 +344,64 @@ def one_hop_frame(
     }
 
 
+def _leg_queued(result: DeliveryResult) -> bool:
+    """Whether a leg was QUEUED rather than delivered live — accepted by the
+    GFS relay (its ``202`` says nothing about delivery), or parked in our
+    outbox (a throttle, a 429, any queued failure). Such a copy may land
+    long after the target's ephemeral expired
+    (:data:`_QUEUED_PENDING_ROUTED_TTL_S`). A GFS-relay refusal (``ok``
+    false, e.g. too large) was never sent nor queued."""
+    if result.ok:
+        return result.via == "gfs_relay"
+    return result.status_code == 429 or result.error in (
+        DELIVERY_ERROR_QUEUED,
+        DELIVERY_ERROR_RELAY_THROTTLED,
+    )
+
+
+#: ``send_event`` (with ``queue=True``) answers these when a leg was neither
+#: delivered nor queued and never will be: no such household (unpaired
+#: since), a frame the relay can never carry, a key we cannot open, a best-
+#: effort drop, or a full outbox that would not take a relayed row. A relay
+#: hop-nacks a flagged leg on exactly these (and on a send that raised);
+#: everything else — delivered, a GFS ``202``, back-pressure, a failure the
+#: outbox took — is healed by the outbox as before, with no nack.
+#: ``dropped`` is defensive: ``send_event`` with ``queue=True`` answers it
+#: only for best-effort event types, never for ``SPACE_ROUTED``.
+_UNDELIVERABLE_ERRORS: frozenset[str] = frozenset(
+    {
+        "unknown_instance",
+        "key_decrypt_error",
+        DELIVERY_ERROR_RELAY_TOO_LARGE,
+        DELIVERY_ERROR_DROPPED,
+        DELIVERY_ERROR_RELAYED_ROW_DROPPED,
+    }
+)
+
+
+def _identity_derives_to(route_id: str, identity_pk_hex: str, target: str) -> bool:
+    """Whether a nack's carried identity pk is the one *target* is derived
+    from (§4.1.2); bad hex / wrong length is a no. Logs the drop."""
+    try:
+        derived = derive_instance_id(bytes.fromhex(identity_pk_hex))
+    except ValueError:
+        log.warning(
+            "SPACE_ROUTE_STALE route_id=%s: malformed target_identity_pk; dropping",
+            route_id[:8],
+        )
+        return False
+    if derived != target:
+        log.warning(
+            "SPACE_ROUTE_STALE route_id=%s: target_identity_pk derives to %s,"
+            " not path[-1]=%s; dropping",
+            route_id[:8],
+            derived,
+            target,
+        )
+        return False
+    return True
+
+
 def _is_route_id(route_id: str) -> bool:
     """A route id short and plain enough to claim durably (Fable round 2
     M2: never an arbitrary string kept for a day). ``send_routed`` mints
@@ -339,7 +462,9 @@ LostInnerListener = Callable[[str, dict], Awaitable[None]]
 #: are what bound memory; the :data:`_PENDING_ROUTED_TTL_S` window only sets
 #: how long an entry lives) while comfortably covering the sends a household
 #: makes inside one pending window (270 s). Eviction is oldest-expiry-first
-#: via :func:`cap_by_expiry`, same as every other dict in this handler.
+#: via :func:`cap_by_expiry`, same as every other dict in this handler — so
+#: a queued send's record (:data:`_QUEUED_PENDING_ROUTED_TTL_S`), whose
+#: copy may still be on its way, outlasts the ordinary ones under the cap.
 _MAX_PENDING_ROUTED: int = 2000
 
 
@@ -384,6 +509,12 @@ class _PendingRouted:
     #: The send may seal its inner as a raw body (:meth:`SpaceRoutedHandler
     #: .send_routed` ``raw_body_ok``); the retransmit decides the same way.
     raw_body_ok: bool = False
+    #: The path the send went along — a relay's ``hop_down`` nack must name
+    #: exactly this one (an off-path household cannot invalidate our route).
+    path: tuple[str, ...] = ()
+    #: Holds the queued window (:data:`_QUEUED_PENDING_ROUTED_TTL_S`) —
+    #: counted against :data:`_MAX_QUEUED_PENDING_ROUTED`.
+    queued_window: bool = False
 
 
 def _inner_head(payload: dict) -> dict[str, str | int | float | bool]:
@@ -396,6 +527,44 @@ def _inner_head(payload: dict) -> dict[str, str | int | float | bool]:
     }
 
 
+@dataclass(slots=True, frozen=True)
+class _HopNack:
+    """What a relay needs to tell the previous hop that its forward of a
+    flagged (``hop_nack``) envelope could not be passed on
+    (``SPACE_ROUTE_STALE`` with ``reason="hop_down"``). Process-local."""
+
+    #: The §24.11-authenticated hop the envelope came from (``path[position]``).
+    previous_hop: str
+    route_id: str
+    path: tuple[str, ...]
+    #: Our own index in ``path`` — the hop that SENDS the nack.
+    position: int
+    #: The key the envelope was sealed under — the sealed blob's plaintext
+    #: ``target_eph_pk``. For ``hop_down`` it is not stale at all: it only
+    #: binds the nack to the origin's send (its record keeps that key).
+    stale_eph_pk: str
+
+
+@dataclass(slots=True, frozen=True)
+class _RelayLeg:
+    """One leg a relay passes on (F5). Process-local, never persisted as
+    such (past its budget it goes to the outbox as a payload-ref row,
+    sealed for the next hop when it goes — ``queue_relayed``)."""
+
+    next_hop: str
+    event_type: FederationEventType
+    payload: dict
+    space_id: str | None
+    label: str
+    report_undelivered: bool
+    size: int
+    #: Set for a flagged envelope (``hop_nack``): when the next hop can
+    #: never take it (:data:`_UNDELIVERABLE_ERRORS`, a send that raised, the
+    #: outbox refusing it), the previous hop is told. Queued like any other
+    #: leg otherwise. ``None``: no nack, ever.
+    hop_nack: _HopNack | None = None
+
+
 class SpaceRoutedHandler:
     """Wraps + unwraps :data:`FederationEventType.SPACE_ROUTED`."""
 
@@ -405,6 +574,11 @@ class SpaceRoutedHandler:
         "_eph_ttl_s",
         "_federation",
         "_federation_repo",
+        "_forward_bytes",
+        "_forward_load",
+        "_forward_tail",
+        "_forwards",
+        "_forwards_stopped",
         "_held_large_bytes",
         "_host_hop",
         "_large_retransmit_lock",
@@ -495,6 +669,16 @@ class SpaceRoutedHandler:
         self._route_service: RouteDiscoveryService | None = None
         #: See :meth:`attach_lost_inner_listener`.
         self._lost_inner_listeners: dict[FederationEventType, LostInnerListener] = {}
+        #: F5 — the relay forwards still to go (:meth:`_relay_onward`), and
+        #: per next hop the last one queued, which the next one waits for.
+        self._forwards: dict[asyncio.Task[None], _RelayLeg] = {}
+        self._forward_tail: dict[str, asyncio.Task[None]] = {}
+        #: Per next hop ``(forwards, bytes)`` held; and the bytes over all of
+        #: them (a one-item list, mutable from the done callbacks).
+        self._forward_load: dict[str, tuple[int, int]] = {}
+        self._forward_bytes: list[int] = [0]
+        #: Set by :meth:`stop`: a later leg goes to the outbox.
+        self._forwards_stopped = asyncio.Event()
 
     # ── Attach ─────────────────────────────────────────────────────────
 
@@ -535,8 +719,10 @@ class SpaceRoutedHandler:
         ``_stop: asyncio.Event`` lifecycle scheduler loops follow (template:
         ``infrastructure/replay_cache_scheduler.py``). App cleanup awaits it
         before closing the transport a waking task would otherwise try to
-        send through.
+        send through. Relay forwards still waiting get
+        :data:`_FORWARD_STOP_GRACE_S` to finish first.
         """
+        await self._stop_forwards()
         tasks = [t for t in self._deferred_retransmits.values() if not t.done()]
         if not tasks:
             self._deferred_retransmits.clear()
@@ -554,6 +740,223 @@ class SpaceRoutedHandler:
             "SPACE_ROUTED: cancelled %d pending deferred retransmit(s) on stop",
             len(tasks),
         )
+
+    async def _stop_forwards(self) -> None:
+        """Let the relay forwards still waiting finish for a moment; any not
+        done by then goes to the outbox — its sender was answered already,
+        so it must not be lost. A leg arriving later goes there directly."""
+        self._forwards_stopped.set()
+        pending = [t for t in self._forwards if not t.done()]
+        if pending:
+            _done, late = await asyncio.wait(pending, timeout=_FORWARD_STOP_GRACE_S)
+            # In the order they came (``late`` is a set). A cancelled send
+            # the hop had already taken goes again under a new msg_id:
+            # harmless, a forward leg is taken once per route_id
+            # (``_seen_routes``) and a reply leg's key is one-shot.
+            legs = [leg for t, leg in self._forwards.items() if t in late]
+            for task in late:
+                task.cancel()
+            if late:
+                await asyncio.gather(*late, return_exceptions=True)
+            for leg in legs:
+                await self._queue_leg(leg)
+            if legs:
+                log.info(
+                    "SPACE_ROUTED: %d relay forward(s) handed to the outbox on stop",
+                    len(legs),
+                )
+        self._forwards.clear()
+        self._forward_tail.clear()
+        self._forward_load.clear()
+        self._forward_bytes[0] = 0
+
+    # ── Relay forwards (F5) ────────────────────────────────────────────
+
+    async def _relay_onward(
+        self,
+        *,
+        next_hop: str,
+        event_type: FederationEventType,
+        payload: dict,
+        space_id: str | None,
+        label: str,
+        report_undelivered: bool,
+        hop_nack: _HopNack | None = None,
+    ) -> None:
+        """Pass a leg on to *next_hop* off the request path: the handler of
+        the leg that brought it returns at once, so its sender's POST is
+        answered without waiting on the next household's handler. In order
+        per next hop while it fits the in-memory budget; past it (or once
+        stopping) the leg goes to the durable outbox."""
+        leg = _RelayLeg(
+            next_hop=next_hop,
+            event_type=event_type,
+            payload=payload,
+            space_id=space_id,
+            label=label,
+            report_undelivered=report_undelivered,
+            size=len(orjson.dumps(payload)),
+            hop_nack=hop_nack,
+        )
+        load = self._forward_load.get(next_hop, (0, 0))
+        if (
+            self._forwards_stopped.is_set()
+            or load[0] + 1 > _MAX_QUEUED_FORWARDS_PER_HOP
+            or load[1] + leg.size > _MAX_QUEUED_FORWARD_BYTES_PER_HOP
+            or self._forward_bytes[0] + leg.size > _MAX_QUEUED_FORWARD_BYTES
+        ):
+            await self._queue_leg(leg)
+            return
+        previous = self._forward_tail.get(next_hop)
+        task = asyncio.create_task(
+            self._send_onward(previous, leg), name="fed-routed-forward"
+        )
+        self._forwards[task] = leg
+        self._forward_load[next_hop] = (load[0] + 1, load[1] + leg.size)
+        self._forward_bytes[0] += leg.size
+        self._forward_tail[next_hop] = task
+        task.add_done_callback(self._forward_done)
+
+    def _forward_done(self, task: asyncio.Task[None]) -> None:
+        leg = self._forwards.pop(task, None)
+        if leg is None:
+            return  # stop() has reset the books already
+        self._forward_bytes[0] -= leg.size
+        count, size = self._forward_load.get(leg.next_hop, (0, 0))
+        if count <= 1:
+            self._forward_load.pop(leg.next_hop, None)
+        else:
+            self._forward_load[leg.next_hop] = (count - 1, size - leg.size)
+        if self._forward_tail.get(leg.next_hop) is task:
+            del self._forward_tail[leg.next_hop]
+
+    async def _send_onward(
+        self, previous: asyncio.Task[None] | None, leg: _RelayLeg
+    ) -> None:
+        if previous is not None:
+            # Its outcome is its own; we only keep the order.
+            await asyncio.wait({previous})
+        try:
+            result = await self._federation.send_event(
+                to_instance_id=leg.next_hop,
+                event_type=leg.event_type,
+                payload=leg.payload,
+                space_id=leg.space_id,
+            )
+        except Exception:
+            log.warning(
+                "%s: forward to %s failed", leg.label, leg.next_hop, exc_info=True
+            )
+            if leg.hop_nack is not None:
+                await self._send_hop_nack(leg.hop_nack, leg.next_hop, "send raised")
+            return
+        if (
+            leg.hop_nack is not None
+            and not result.ok
+            and result.error in _UNDELIVERABLE_ERRORS
+        ):
+            # Never delivered, never queued: tell the previous hop so the
+            # origin re-routes. A queued leg (back-pressure, a transient
+            # failure, a GFS 202) is healed by the outbox — no nack.
+            await self._send_hop_nack(leg.hop_nack, leg.next_hop, str(result.error))
+            return
+        if leg.report_undelivered and not result.ok:
+            log.warning(
+                "%s: forward to %s not delivered (%s)",
+                leg.label,
+                leg.next_hop,
+                result.error or "delivery failed",
+            )
+
+    async def _queue_leg(self, leg: _RelayLeg) -> None:
+        """Hand *leg* to the outbox, which sends it with its back-off."""
+        try:
+            queued = await self._federation.queue_relayed(
+                leg.next_hop,
+                event_type=leg.event_type,
+                payload=leg.payload,
+                space_id=leg.space_id,
+            )
+        except Exception:
+            log.warning(
+                "%s: queueing the forward to %s failed",
+                leg.label,
+                leg.next_hop,
+                exc_info=True,
+            )
+            return
+        if not queued:
+            log.warning(
+                "%s: forward to %s not queued (no such household, or refused)",
+                leg.label,
+                leg.next_hop,
+            )
+            if leg.hop_nack is not None:
+                await self._send_hop_nack(leg.hop_nack, leg.next_hop, "not queued")
+
+    async def _send_hop_nack(self, nack: _HopNack, next_hop: str, why: str) -> None:
+        """Tell the previous hop that *next_hop* can never take a flagged
+        envelope: ``SPACE_ROUTE_STALE`` with ``reason="hop_down"``, walked
+        back to the origin like the target's nack (through
+        :meth:`_relay_onward`, in order with the other legs to that hop).
+
+        Why an unsigned nack is acceptable: only a household ON the path
+        can start one — each hop accepts it only from the §24.11-
+        authenticated ``path[position]``, and the origin only for a live
+        record whose path, target and sealed-under key it names exactly.
+        Such a household could already drop the envelope; what a nack adds
+        is a retransmit, so a lying relay (or a forward that failed after
+        the hop took it) could cause a second copy — the retransmit names
+        the route it repeats inside its seal (``retry_of``) and the target
+        takes only one of the two. The effect is bounded to one route
+        invalidation and one retransmit per route_id (the record is
+        consumed; a retry's nack gives up). Routing fields only
+        (encryption-first): no content, no signature. Never raises."""
+        previous = nack.previous_hop
+        if (refused := await self._refuses_nack(previous)) is not None:
+            log.info(
+                "SPACE_ROUTED route_id=%s: next hop %s down (%s); %s is %s,"
+                " no hop_down nack",
+                nack.route_id[:8],
+                next_hop,
+                why,
+                previous,
+                refused,
+            )
+            return
+        log.info(
+            "SPACE_ROUTED route_id=%s: next hop %s down (%s); hop_down nack to %s",
+            nack.route_id[:8],
+            next_hop,
+            why,
+            previous,
+        )
+        await self._relay_onward(
+            next_hop=previous,
+            event_type=FederationEventType.SPACE_ROUTE_STALE,
+            payload={
+                "route_id": nack.route_id,
+                "path": list(nack.path),
+                "position": nack.position,
+                "reason": ROUTE_STALE_REASON_HOP_DOWN,
+                "stale_eph_pk": nack.stale_eph_pk,
+            },
+            space_id=None,
+            label=f"SPACE_ROUTE_STALE route_id={nack.route_id[:8]}",
+            report_undelivered=True,
+        )
+
+    async def _refuses_nack(self, hop: str) -> str | None:
+        """Why *hop* is NOT sent a ``SPACE_ROUTE_STALE`` (``None``: it is):
+        never a ``space_session`` seat (not its vocabulary; it never repairs
+        a route), and only from v_28 (an older hop would not parse it)."""
+        if await self._touches_seat(hop, None):
+            return "a seat"
+        if not await self._federation.peer_supports(
+            hop, min_version=FederationCapability.MIN_FOR_ROUTE_STALE_NACK
+        ):
+            return "pre-v_28"
+        return None
 
     def attach_to(self, federation_service: FederationService) -> None:
         registry = federation_service._event_registry
@@ -619,6 +1022,7 @@ class SpaceRoutedHandler:
         raw_body_ok: bool = False,
         relay_frame_leg: bool = False,
         queue_first_leg: bool = True,
+        retry_of: str | None = None,
     ) -> str:
         """Ship ``inner_event_type`` along ``path`` (origin → … → target).
 
@@ -666,6 +1070,10 @@ class SpaceRoutedHandler:
         target drops within minutes, would only land late — after the sends
         re-routed meanwhile.
 
+        ``retry_of`` — this send repeats the route with that id (the one
+        retransmit after a nack): named inside the seal, so the target takes
+        only one of the two copies.
+
         Returns the generated ``route_id`` so the caller can correlate
         the eventual reply (the reply arrives via the dispatcher with
         :attr:`FederationEvent.routed_route_id` set to this value).
@@ -701,6 +1109,8 @@ class SpaceRoutedHandler:
             origin_keys=(origin_priv_b64, origin_pub_b64),
             target_eph_pk_b64=target_eph_pk_b64,
             sent_at=sent_at,
+            hop_nack=retain,
+            retry_of=retry_of,
         )
         if raw_body_ok and not _fits_as_json(
             routed_payload, relay_frame_leg=relay_frame_leg
@@ -716,6 +1126,8 @@ class SpaceRoutedHandler:
                     origin_keys=(origin_priv_b64, origin_pub_b64),
                     target_eph_pk_b64=target_eph_pk_b64,
                     sent_at=sent_at,
+                    hop_nack=retain,
+                    retry_of=retry_of,
                 )
         self._origin_eph_state[route_id] = (
             origin_priv_b64,
@@ -753,9 +1165,34 @@ class SpaceRoutedHandler:
         if not queue_first_leg and result.error == DELIVERY_ERROR_DROPPED:
             # Never left and never will (not queued): nothing to nack.
             self._forget_unsent(route_id, demoted)
+        elif _leg_queued(result) and len(inner_bytes) <= _MAX_RETAINED_INNER_BYTES:
+            # Queued, not delivered: the copy may reach the target hours
+            # from now, sealed to a key it dropped meanwhile — keep the
+            # record for the queue's life so that nack is still honoured.
+            self._extend_pending(route_id, now + _QUEUED_PENDING_ROUTED_TTL_S)
         if first_leg is not None:
             first_leg.append(result)
         return route_id
+
+    def _extend_pending(self, route_id: str, expires_at: float) -> None:
+        """Keep *route_id*'s pending record (if one was retained) until
+        *expires_at* — while fewer than :data:`_MAX_QUEUED_PENDING_ROUTED`
+        records hold the queued window; past that it keeps the normal one."""
+        record = self._pending_routed.get(route_id)
+        if record is None or record.expires_at >= expires_at:
+            return
+        held = sum(1 for p in self._pending_routed.values() if p.queued_window)
+        if held >= _MAX_QUEUED_PENDING_ROUTED:
+            log.debug(
+                "SPACE_ROUTED route_id=%s: %d queued sends already held for"
+                " the queue's life; this one keeps the normal window",
+                route_id[:8],
+                held,
+            )
+            return
+        self._pending_routed[route_id] = replace(
+            record, expires_at=expires_at, queued_window=True
+        )
 
     def _forget_unsent(self, route_id: str, demoted: dict[str, bytes]) -> None:
         """A send that never left: the caller's retry goes out under a new
@@ -778,6 +1215,8 @@ class SpaceRoutedHandler:
         origin_keys: tuple[str, str],
         target_eph_pk_b64: str,
         sent_at: int | None,
+        hop_nack: bool,
+        retry_of: str | None = None,
     ) -> dict:
         """The forward ``SPACE_ROUTED`` payload: *body* sealed for the target
         under *body_suite* (with *sent_at* bound in, v_98), with the
@@ -792,6 +1231,7 @@ class SpaceRoutedHandler:
             route_id=route_id,
             inner_event_type=inner_event_type.value,
             sent_at=sent_at,
+            retry_of=retry_of,
         )
         self._attach_origin_auth(
             sealed=sealed,
@@ -800,7 +1240,7 @@ class SpaceRoutedHandler:
             path=path,
             inner_event_type=inner_event_type.value,
         )
-        return {
+        payload = {
             "route_id": route_id,
             "path": list(path),
             "position": 0,
@@ -808,6 +1248,15 @@ class SpaceRoutedHandler:
             "inner_event_type": inner_event_type.value,
             "sealed": sealed,
         }
+        if hop_nack:
+            # Plaintext routing flag: "relays, tell me if a hop further on
+            # is down" (``SPACE_ROUTE_STALE`` reason ``hop_down``). An older
+            # relay rebuilds the forward field by field and drops it, so a
+            # relay that still sees it knows every hop behind it walks such
+            # a nack back. Only a send that keeps a record sets it — without
+            # one a nack could change nothing (a host hop).
+            payload["hop_nack"] = True
+        return payload
 
     def _record_pending(
         self,
@@ -859,6 +1308,7 @@ class SpaceRoutedHandler:
             expires_at=now + _PENDING_ROUTED_TTL_S,
             inner_head=head,
             raw_body_ok=raw_body_ok,
+            path=tuple(path),
         )
         return demoted
 
@@ -1224,26 +1674,42 @@ class SpaceRoutedHandler:
         # the endpoint that holds the matching ephemeral private half
         # can read the inner payload.
         forward_to = path[next_index + 1]
-        try:
-            await self._federation.send_event(
-                to_instance_id=forward_to,
-                event_type=FederationEventType.SPACE_ROUTED,
-                payload={
-                    "route_id": route_id,
-                    "path": list(path),
-                    "position": next_index,
-                    "direction": direction,
-                    "inner_event_type": inner_type_raw,
-                    "sealed": sealed_raw,
-                },
-                space_id=event.space_id,
+        forward = {
+            "route_id": route_id,
+            "path": list(path),
+            "position": next_index,
+            "direction": direction,
+            "inner_event_type": inner_type_raw,
+            "sealed": sealed_raw,
+        }
+        hop_nack: _HopNack | None = None
+        stale_eph_pk = sealed_raw.get("target_eph_pk")
+        if (
+            direction == "forward"
+            and p.get("hop_nack") is True
+            and isinstance(stale_eph_pk, str)
+            and stale_eph_pk
+        ):
+            # Every hop behind us understands a hop nack (an older one
+            # would have dropped the flag): keep it, and tell the previous
+            # hop if the next one cannot take the envelope.
+            forward["hop_nack"] = True
+            hop_nack = _HopNack(
+                previous_hop=event.from_instance,
+                route_id=route_id,
+                path=tuple(path),
+                position=next_index,
+                stale_eph_pk=stale_eph_pk,
             )
-        except Exception:
-            log.warning(
-                "SPACE_ROUTED forward to %s failed",
-                forward_to,
-                exc_info=True,
-            )
+        await self._relay_onward(
+            next_hop=forward_to,
+            event_type=FederationEventType.SPACE_ROUTED,
+            payload=forward,
+            space_id=event.space_id,
+            label="SPACE_ROUTED",
+            report_undelivered=False,
+            hop_nack=hop_nack,
+        )
 
     # ── Internal: unwrap + dispatch ────────────────────────────────────
 
@@ -1379,6 +1845,16 @@ class SpaceRoutedHandler:
                     body_suite,
                 )
                 return
+            try:
+                retry_of = routed_crypto.unseal_retry_of(
+                    sealed=sealed, target_eph_priv_b64=target_priv, route_id=route_id
+                )
+            except ValueError:
+                log.warning(
+                    "SPACE_ROUTED route_id=%s: retry_of does not open; dropping",
+                    route_id[:8],
+                )
+                return
             if not await self._fresh(
                 sealed,
                 origin=path[0],
@@ -1426,12 +1902,31 @@ class SpaceRoutedHandler:
                 # v_98, the replay fix: a forward leg is taken once, in the
                 # durable §24.11 replay cache (25 h, kept over a restart) —
                 # recorded only once its gates passed (Fable I3).
+                if retry_of is not None and not _is_route_id(retry_of):
+                    log.warning(
+                        "SPACE_ROUTED route_id=%s: implausible retry_of; dropping",
+                        route_id[:8],
+                    )
+                    return
                 if not _is_route_id(
                     route_id
                 ) or not await self._federation.claim_routed(route_id):
                     log.warning(
                         "SPACE_ROUTED route_id=%s: already taken; dropping (replay)",
                         route_id[:8],
+                    )
+                    return
+                if retry_of is not None and not await self._federation.claim_routed(
+                    retry_of
+                ):
+                    # The retransmit of a route we already took (its first
+                    # copy arrived after all), or the late first copy's
+                    # twin claimed it above: one of the two only.
+                    log.info(
+                        "SPACE_ROUTED route_id=%s: repeats route_id=%s, already"
+                        " taken; dropping the second copy",
+                        route_id[:8],
+                        retry_of[:8],
                     )
                     return
                 await self._dispatcher(synth)
@@ -1847,6 +2342,12 @@ class SpaceRoutedHandler:
         ``path[-1]``), the same bytes reach the origin either way, and
         a relay that verified would be deciding for the origin which
         nacks it gets to see. The origin (T3) is the enforcement point.
+        A relay's ``hop_down`` nack (``reason``,
+        :data:`ROUTE_STALE_REASON_HOP_DOWN`) carries no signature and no
+        identity pk, so those checks are skipped for it; every structural
+        walk-back check below applies the same. A nack without ``reason`` is
+        the target's signed one; any other ``reason`` is dropped.
+
         Fail-soft throughout — a nack never raises into the dispatcher.
         """
         p = event.payload
@@ -1857,18 +2358,35 @@ class SpaceRoutedHandler:
         sig_suite = p.get("sig_suite")
         target_identity_pk = p.get("target_identity_pk")
         stale_eph_pk = p.get("stale_eph_pk")
+        if "reason" not in p:
+            hop_down = False
+        elif p.get("reason") == ROUTE_STALE_REASON_HOP_DOWN:
+            hop_down = True
+        else:
+            log.info(
+                "SPACE_ROUTE_STALE from %s: unknown reason %r; dropping (no fallback)",
+                event.from_instance,
+                p.get("reason"),
+            )
+            return
         if (
             not isinstance(route_id_raw, str)
-            or not route_id_raw
+            or not _is_route_id(route_id_raw)
             or not isinstance(path_raw, list)
             or not path_raw
             or not all(isinstance(h, str) for h in path_raw)
             or isinstance(position_raw, bool)
             or not isinstance(position_raw, int)
-            or not isinstance(sig, str)
-            or not isinstance(sig_suite, str)
-            or not isinstance(target_identity_pk, str)
             or not isinstance(stale_eph_pk, str)
+            or not stale_eph_pk
+            or (
+                not hop_down
+                and (
+                    not isinstance(sig, str)
+                    or not isinstance(sig_suite, str)
+                    or not isinstance(target_identity_pk, str)
+                )
+            )
         ):
             log.debug(
                 "SPACE_ROUTE_STALE: malformed payload from %s; dropping",
@@ -1919,25 +2437,40 @@ class SpaceRoutedHandler:
             return
         # Cheap early-shed, no key material needed: the carried identity
         # pk must be the one ``path[-1]`` is derived from, or this cannot
-        # be a nack for this route. Bad hex / wrong length → ValueError.
-        try:
-            derived = derive_instance_id(bytes.fromhex(target_identity_pk))
-        except ValueError:
-            log.warning(
-                "SPACE_ROUTE_STALE route_id=%s: malformed target_identity_pk; dropping",
-                route_id[:8],
+        # be a nack for this route. (A hop_down nack carries none: the
+        # origin binds it to its record instead.)
+        if not hop_down and not _identity_derives_to(
+            route_id, str(target_identity_pk), path[-1]
+        ):
+            return
+        # At the origin the slot is taken only once the nack matched our
+        # record (:meth:`_consume_nacked`): a bad nack from the first hop
+        # never burns it for the genuine one (Fable M2).
+        now = time.monotonic()
+        self._prune_expired(now)
+        if position - 1 == 0:
+            if route_id in self._seen_nacks:
+                log.debug(
+                    "SPACE_ROUTE_STALE route_id=%s: already acted on; ignoring",
+                    route_id[:8],
+                )
+                return
+            if hop_down:
+                await self._on_hop_down_at_origin(
+                    event=event, route_id=route_id, path=path, stale_eph_pk=stale_eph_pk
+                )
+                return
+            await self._on_route_stale_at_origin(
+                event=event,
+                route_id=route_id,
+                path=path,
+                target_identity_pk=str(target_identity_pk),
+                stale_eph_pk=stale_eph_pk,
+                sig=str(sig),
+                sig_suite=str(sig_suite),
             )
             return
-        if derived != path[-1]:
-            log.warning(
-                "SPACE_ROUTE_STALE route_id=%s: target_identity_pk derives to %s,"
-                " not path[-1]=%s; dropping",
-                route_id[:8],
-                derived,
-                path[-1],
-            )
-            return
-        # Dedup AFTER every structural check, on purpose. Everything
+        # Relays: dedup AFTER every structural check, on purpose. Everything
         # above is a deterministic reject of input the legitimate
         # previous hop would never send, so no genuine nack is lost by
         # checking it first — and only that authenticated previous hop
@@ -1946,8 +2479,6 @@ class SpaceRoutedHandler:
         # that learned the route_id (a relay further down the path,
         # say, which is also paired with us) burn the slot with a
         # malformed nack and suppress the real one that follows.
-        now = time.monotonic()
-        self._prune_expired(now)
         if route_id in self._seen_nacks:
             log.debug(
                 "SPACE_ROUTE_STALE route_id=%s: already forwarded; ignoring duplicate",
@@ -1956,69 +2487,41 @@ class SpaceRoutedHandler:
             return
         self._seen_nacks[route_id] = now + _SEEN_NACKS_TTL_S
 
-        if position - 1 == 0:
-            await self._on_route_stale_at_origin(
-                event=event,
-                route_id=route_id,
-                path=path,
-                target_identity_pk=target_identity_pk,
-                stale_eph_pk=stale_eph_pk,
-                sig=sig,
-                sig_suite=sig_suite,
-            )
-            return
-
         next_hop = path[position - 2]
-        if await self._touches_seat(next_hop, None):
-            # A ``space_session`` seat is never a mesh origin: it sends only
-            # host hops, sealed to a static key, and has no route to repair.
-            # The nack is not in its vocabulary — it ends here.
-            log.info(
-                "SPACE_ROUTE_STALE route_id=%s: the next hop is a seat; nack ends here",
-                route_id[:8],
-            )
-            return
-        if not await self._federation.peer_supports(
-            next_hop, min_version=FederationCapability.MIN_FOR_ROUTE_STALE_NACK
-        ):
-            # Degrades to today's behaviour for that leg: the origin
-            # never learns, and re-seals until its route cache expires.
-            log.debug(
-                "SPACE_ROUTE_STALE route_id=%s: next hop %s is pre-v_28;"
-                " nack ends here",
+        if (refused := await self._refuses_nack(next_hop)) is not None:
+            # A seat is never a mesh origin (host hops only, nothing to
+            # repair) and a pre-v_28 hop cannot parse it: the nack ends
+            # here — for that leg, the behaviour before v_28.
+            log.log(
+                logging.INFO if refused == "a seat" else logging.DEBUG,
+                "SPACE_ROUTE_STALE route_id=%s: next hop %s is %s; nack ends here",
                 route_id[:8],
                 next_hop,
+                refused,
             )
             return
-        try:
-            result = await self._federation.send_event(
-                to_instance_id=next_hop,
-                event_type=FederationEventType.SPACE_ROUTE_STALE,
-                payload={
-                    "route_id": route_id,
-                    "path": list(path),
-                    "position": position - 1,
-                    "target_identity_pk": target_identity_pk,
-                    "stale_eph_pk": stale_eph_pk,
-                    "sig": sig,
-                    "sig_suite": sig_suite,
-                },
-            )
-        except Exception:
-            log.warning(
-                "SPACE_ROUTE_STALE route_id=%s: forward to %s failed",
-                route_id[:8],
-                next_hop,
-                exc_info=True,
-            )
-            return
-        if not result.ok:
-            log.warning(
-                "SPACE_ROUTE_STALE route_id=%s: forward to %s not delivered (%s)",
-                route_id[:8],
-                next_hop,
-                result.error or "delivery failed",
-            )
+        onward: dict[str, object] = {
+            "route_id": route_id,
+            "path": list(path),
+            "position": position - 1,
+            "stale_eph_pk": stale_eph_pk,
+        }
+        if hop_down:
+            onward["reason"] = ROUTE_STALE_REASON_HOP_DOWN
+        else:
+            onward |= {
+                "target_identity_pk": target_identity_pk,
+                "sig": sig,
+                "sig_suite": sig_suite,
+            }
+        await self._relay_onward(
+            next_hop=next_hop,
+            event_type=FederationEventType.SPACE_ROUTE_STALE,
+            payload=onward,
+            space_id=None,
+            label=f"SPACE_ROUTE_STALE route_id={route_id[:8]}",
+            report_undelivered=True,
+        )
 
     async def _on_route_stale_at_origin(
         self,
@@ -2037,8 +2540,9 @@ class SpaceRoutedHandler:
         :meth:`_on_route_stale` has already checked the structural
         invariants (path cap, position, ``path[position] == sender``,
         ``path[0] == self``, ``derive_instance_id(pk) == path[-1]``,
-        hop-level dedup). This method does the origin-only work, in
-        order, each step a fail-closed drop:
+        no slot taken yet for ``route_id``). This method does the
+        origin-only work, in order, each step a fail-closed drop; the dedup
+        slot is taken only when it passes (:meth:`_consume_nacked`):
 
         1. ``route_id`` names a live :class:`_PendingRouted` — bounds
            replay to the pending window (:data:`_PENDING_ROUTED_TTL_S`);
@@ -2171,8 +2675,56 @@ class SpaceRoutedHandler:
                 target,
             )
             return
-        # Verified. One nack per envelope: consume the record before any
-        # await so a concurrent duplicate finds nothing.
+        await self._consume_nacked(route_id, pending, stale_eph_pk, kind="stale")
+
+    async def _on_hop_down_at_origin(
+        self,
+        *,
+        event: FederationEvent,
+        route_id: str,
+        path: list[str],
+        stale_eph_pk: str,
+    ) -> None:
+        """Origin-side handling of a relay's ``hop_down`` nack: a hop
+        further along the route could not take our envelope. There is no
+        signature to verify (see :meth:`_send_hop_nack`); it is honoured
+        only for a live pending record whose target, sealed-under key AND
+        whole path it names — so only a household on that very path can
+        have started it — then handled exactly like a verified stale nack
+        (:meth:`_act_on_verified_nack`). ``stale_eph_pk`` here means "the
+        key the envelope was sealed under" (nothing is stale; it binds the
+        nack to our send). Never raises."""
+        now = time.monotonic()
+        pending = self._pending_routed.get(route_id)
+        if pending is None or pending.expires_at <= now:
+            log.debug(
+                "SPACE_ROUTE_STALE hop_down route_id=%s from %s: no pending"
+                " routed send for this route_id; ignoring",
+                route_id[:8],
+                event.from_instance,
+            )
+            return
+        if (
+            path[-1] != pending.target_instance_id
+            or stale_eph_pk != pending.target_eph_pk
+            or tuple(path) != pending.path
+        ):
+            log.debug(
+                "SPACE_ROUTE_STALE hop_down route_id=%s: names another route,"
+                " target or key than we sent; ignoring",
+                route_id[:8],
+            )
+            return
+        await self._consume_nacked(route_id, pending, stale_eph_pk, kind="hop_down")
+
+    async def _consume_nacked(
+        self, route_id: str, pending: _PendingRouted, stale_eph_pk: str, *, kind: str
+    ) -> None:
+        """A nack checked against *pending* (*kind*: ``stale`` or
+        ``hop_down``): take the dedup slot, consume the record and act."""
+        # One nack per envelope: consume the record before any await so a
+        # concurrent duplicate finds nothing.
+        self._seen_nacks[route_id] = time.monotonic() + _SEEN_NACKS_TTL_S
         self._pending_routed.pop(route_id, None)
         # A kept large inner stays counted in the budget while its nack is
         # handled (and while a deferred attempt holds it).
@@ -2181,14 +2733,19 @@ class SpaceRoutedHandler:
             self._held_large_bytes[route_id] = len(kept)
         try:
             await self._act_on_verified_nack(
-                route_id=route_id, pending=pending, stale_eph_pk=stale_eph_pk
+                route_id=route_id, pending=pending, stale_eph_pk=stale_eph_pk, kind=kind
             )
         finally:
             if route_id not in self._deferred_retransmits:
                 self._held_large_bytes.pop(route_id, None)
 
     async def _act_on_verified_nack(
-        self, *, route_id: str, pending: _PendingRouted, stale_eph_pk: str
+        self,
+        *,
+        route_id: str,
+        pending: _PendingRouted,
+        stale_eph_pk: str,
+        kind: str = "stale",
     ) -> None:
         """Invalidate, rediscover and retransmit for a verified nack whose
         record was already consumed (steps 6–9 of :meth:`_on_route_stale`).
@@ -2261,7 +2818,7 @@ class SpaceRoutedHandler:
                     pending=pending,
                     route_service=route_service,
                     state=state,
-                    reason="no route on rediscovery",
+                    reason=f"{kind} nack, no route on rediscovery",
                 )
                 return
             new_route_id = await self._retransmit_pending(
@@ -2269,6 +2826,7 @@ class SpaceRoutedHandler:
                 inner_payload_json=pending.inner_payload_json,
                 discovery=discovery,
                 route_service=route_service,
+                retry_of=route_id,
             )
         except Exception:
             log.warning(
@@ -2284,17 +2842,18 @@ class SpaceRoutedHandler:
                 pending=pending,
                 route_service=route_service,
                 state=state,
-                reason="rediscover/retransmit failed",
+                reason=f"{kind} nack, rediscover/retransmit failed",
             )
             return
         log.info(
             "SPACE_ROUTE_STALE route_id=%s: route to %s %s, rediscovered,"
-            " retransmitted %s as route_id=%s",
+            " retransmitted %s as route_id=%s (%s nack)",
             route_id[:8],
             target,
             state,
             pending.inner_event_type.value,
             new_route_id[:8],
+            kind,
         )
 
     async def _report_lost_inner(
@@ -2320,11 +2879,13 @@ class SpaceRoutedHandler:
         inner_payload_json: bytes,
         discovery: tuple[list[str], str],
         route_service: RouteDiscoveryService,
+        retry_of: str,
     ) -> str:
         """Re-ship ``pending``'s inner event over ``discovery`` as the
-        single ``is_retry`` retransmit; returns the new route_id. Shared by
-        the immediate and the deferred path so both seal the identical
-        retained wire bytes under the identity pk the cache pins now."""
+        single ``is_retry`` retransmit of route *retry_of*; returns the new
+        route_id. Shared by the immediate and the deferred path so both
+        seal the identical retained wire bytes under the identity pk the
+        cache pins now."""
         new_path, new_eph = discovery
         target = pending.target_instance_id
         # A large one holds several copies while it is sealed and encrypted:
@@ -2340,6 +2901,7 @@ class SpaceRoutedHandler:
                 or "",
                 is_retry=True,
                 raw_body_ok=pending.raw_body_ok,
+                retry_of=retry_of,
             )
 
     @staticmethod
@@ -2442,6 +3004,7 @@ class SpaceRoutedHandler:
                 inner_payload_json=inner_payload_json,
                 discovery=discovery,
                 route_service=route_service,
+                retry_of=route_id,
             )
         except Exception:
             log.warning(

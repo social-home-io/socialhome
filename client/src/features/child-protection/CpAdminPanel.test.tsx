@@ -100,4 +100,39 @@ describe('CpAdminPanel', () => {
       'sh-cp-table__name', 'sh-cp-table__user', 'sh-cp-table__status', 'sh-cp-table__actions',
     ])
   })
+
+  // Migration 0165: a protected account is nobody's guardian, so the picker
+  // never offers one (the server would refuse it with a 422).
+  it('offers no protected account as a guardian', async () => {
+    apiGet.mockImplementation((path: string) => {
+      if (path === '/api/users') {
+        return Promise.resolve([
+          { user_id: 'u-mom', username: 'mom', display_name: 'Mom' },
+          { user_id: 'u-mia', username: 'mia', display_name: 'Mia' },
+          { user_id: 'u-leo', username: 'leo', display_name: 'Leo' },
+        ])
+      }
+      if (path === '/api/cp/protection') {
+        return Promise.resolve({
+          users: [
+            { user_id: 'u-mom', username: 'mom', is_minor: false, declared_age: 0 },
+            { user_id: 'u-mia', username: 'mia', is_minor: true, declared_age: 8 },
+            { user_id: 'u-leo', username: 'leo', is_minor: true, declared_age: 15 },
+          ],
+        })
+      }
+      return Promise.resolve({ guardians: [] })
+    })
+    const { default: CpAdminPanel } = await import('./CpAdminPanel')
+    const { container, getAllByText } = render(<CpAdminPanel />)
+    await tick()
+    await tick()
+    // Open Mia's guardians.
+    ;(getAllByText('Guardians')[0] as HTMLButtonElement).click()
+    await tick()
+    const options = Array.from(container.querySelectorAll('select option'))
+      .map(o => (o as HTMLOptionElement).value)
+      .filter(Boolean)
+    expect(options).toEqual(['u-mom'])
+  })
 })

@@ -3607,6 +3607,7 @@
   "error.dm_blocked": "Diese Person hat dich blockiert, du kannst ihr keine Nachricht schicken.",
   "error.dm_you_blocked": "Du hast diese Person blockiert. Heb die Blockierung in den Einstellungen auf, um weiterzuschreiben.",
   "error.dm_not_allowed": "Du kannst dieser Person keine Nachricht schicken.",
+  "error.dm_needs_guardian": "Frag Erwachsene, deinen Haushalt direkt mit ihrem zu koppeln.",
   "error.dm_group_not_allowed": "Eine dieser Personen kann nicht zu dieser Gruppe hinzugefügt werden. Entferne sie und versuch es erneut.",
   "error.group_member.legacy_group": "Zu dieser Gruppe können keine Personen aus anderen Haushalten hinzukommen. Starte eine neue Gruppe, um sie hinzuzufügen.",
   "error.group_member.not_paired": "{name} kann beitreten, sobald der Haushalt mit deinem gekoppelt ist.",

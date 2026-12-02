@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from socialhome.domain.events import (
     CommentAdded,
     GalleryAlbumCreated,
+    GalleryItemUploaded,
     PollCreated,
     SpaceCommentSynced,
     SpacePostCreated,
@@ -17,6 +18,7 @@ from socialhome.domain.post import Comment, CommentType, Post, PostType
 from socialhome.federation.pending_parent_buffer import (
     PARENT_ALBUM,
     PARENT_COMMENT,
+    PARENT_GALLERY_ITEM,
     PARENT_POLL,
     PARENT_POST,
     AwaitingParent,
@@ -321,3 +323,29 @@ async def test_an_album_landing_replays_the_items_that_waited_for_it() -> None:
     assert rec.calls == []
     await bus.publish(GalleryAlbumCreated(album_id="alb", space_id="sp", owner_id="u"))
     assert rec.calls == ["item"] and len(buf) == 0
+
+
+async def test_a_gallery_item_landing_replays_its_held_edits_and_deletes() -> None:
+    """An edit or a delete of a photo not held here waits for the photo
+    itself (F7); a household upload (no space) or another space's
+    releases nothing."""
+    bus = EventBus()
+    buf = PendingParentBuffer()
+    buf.attach_bus(bus)
+    rec = _Recorder()
+    assert _hold(buf, rec, "edit", kind=PARENT_GALLERY_ITEM, parent="gi", space="sp-1")
+
+    def _uploaded(space_id):
+        return GalleryItemUploaded(
+            item_id="gi",
+            album_id="alb",
+            item_type="photo",
+            uploader="u",
+            space_id=space_id,
+        )
+
+    await bus.publish(_uploaded(None))
+    await bus.publish(_uploaded("sp-2"))
+    assert rec.calls == []
+    await bus.publish(_uploaded("sp-1"))
+    assert rec.calls == ["edit"] and len(buf) == 0

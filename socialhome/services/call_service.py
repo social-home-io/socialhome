@@ -48,6 +48,7 @@ import orjson
 
 from ..domain.call import CallQualitySample, CallSession
 from ..domain.conversation import ConversationMessage, ConversationType
+from ..domain.errors import DmNeedsGuardianError
 from ..domain.events import CallMissed, CallRinging, CallRingStopped
 from ..domain.federation import FederationEventType
 from ..domain.federation_capabilities import FederationCapability
@@ -296,6 +297,9 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
                 )
             local_callees = [u for u in local_callees if u.user_id not in blocked]
             remote_callees = [r for r in remote_callees if r[1] not in blocked]
+        # §CP.F3: a protected caller rings no household the DM rule keeps
+        # it from — a call is a message too.
+        await self._require_may_call(caller_user_id, {r[0] for r in remote_callees})
         # §Privacy: a 1:1 call follows the 1:1 DM rule — neither side of a
         # personal block rings the other (group calls ignore personal
         # blocks, as group DMs do).
@@ -470,6 +474,12 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
         if await self._guardian_blocked(answerer_user_id, target):
             # §CP.F2 — no leg across a guardian block, answered either way.
             raise PermissionError(GUARDIAN_BLOCK_CALL_DETAIL)
+        # §CP.F3 — nor to a household the DM rule keeps a protected
+        # answerer from.
+        if await self._user_repo.get_by_user_id(target) is None:
+            target_home = await self._instance_of(target)
+            if target_home:
+                await self._require_may_call(answerer_user_id, {target_home})
         record.last_activity = time.time()
         signed = sign_rtc_offer(sdp_answer, "answer", identity_seed=self._own_seed)
         signed_dict = signed_sdp_to_dict(signed)
@@ -606,6 +616,7 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
         else:
             others = [u for u in record.participants if u != from_user_id]
         record.last_activity = time.time()
+        protected = await self._is_protected(from_user_id)
 
         for other in others:
             other_instance = await self._instance_of(other)
@@ -614,6 +625,15 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
                 and self._federation is not None
                 and other_instance != self._federation.own_instance_id
             ):
+                # No leg is ever opened to such a household (§CP.F2 / §CP.F3):
+                # its candidates don't go there either.
+                if await self._guardian_blocked(from_user_id, other) or (
+                    protected
+                    and not await self._may_message_household(
+                        from_user_id, other_instance
+                    )
+                ):
+                    continue
                 payload: dict[str, Any] = {
                     "call_id": call_id,
                     "from_user": from_user_id,
@@ -834,6 +854,17 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
             if not already and await self._is_protected(joiner_user_id):
                 raise PermissionError(GUARDIAN_BLOCK_CALL_DETAIL)
             sdp_offers = {u: o for u, o in sdp_offers.items() if u not in blocked}
+        # §CP.F3: a protected account opens no leg to a household the DM
+        # rule keeps it from.
+        await self._require_may_call(
+            joiner_user_id,
+            {
+                seat.instance_id
+                for seat in await self._conv_repo.list_remote_members(
+                    session.conversation_id
+                )
+            },
+        )
         participants = set(session.participant_user_ids) | {joiner_user_id}
         if len(participants) > MAX_CALL_PARTICIPANTS:
             raise CallTooLargeError(
@@ -1189,6 +1220,15 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
         be on a household we only share a space with)."""
         conv = await self._conv_repo.get(conversation_id)
         return conv is not None and not conv.federates_as_dm
+
+    async def _require_may_call(self, user_id: str, households: set[str]) -> None:
+        """§CP.F3: a protected account rings, answers or joins no household
+        the DM rule keeps it from — 403 ``DM_NEEDS_GUARDIAN``, as a message."""
+        if not households or not await self._is_protected(user_id):
+            return
+        for household in households:
+            if not await self._may_message_household(user_id, household):
+                raise DmNeedsGuardianError()
 
     async def _refuse_system_chat(self, conversation_id: str) -> None:
         """No call starts or grows inside a system chat — it is not a DM."""
@@ -1621,6 +1661,9 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
             return "caller is not a user of the sending household"
         if await self._guardian_blocked(callee_user_id, caller_user_id):
             return "guardian block"
+        if not await self._may_message_household(callee_user_id, from_instance):
+            # §CP.F3 — one rule for sending holds on the way in too.
+            return "dm rule"
         if not conversation_id:
             return "missing conversation_id"
         conv = await self._conv_repo.get(conversation_id)

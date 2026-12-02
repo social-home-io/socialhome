@@ -889,6 +889,35 @@ describe('ConversationView — typing on a phone', () => {
     await waitFor(() => { expect(apiPost).toHaveBeenCalled() })
     expect(document.activeElement).toBe(ta)
   })
+
+  it('a send the DM rule refuses says what helps, never "try again"', async () => {
+    const { render, waitFor, fireEvent, ConversationView } = await setup()
+    const refused = Object.assign(
+      new Error('Ask a grown-up to pair your household with theirs directly.'),
+      { code: 'DM_NEEDS_GUARDIAN', status: 403 },
+    )
+    apiPost.mockRejectedValue(refused)
+    const { container } = render(<ConversationView conversationId="conv-a" />)
+    await waitFor(() => {
+      expect(container.textContent ?? '').toContain('BOB-conv-a')
+    }, { timeout: RENDER_WAIT })
+    const ta = container.querySelector('textarea') as HTMLTextAreaElement
+    ta.value = 'hello'
+    fireEvent.input(ta)
+    fireEvent.click(container.querySelector('form.sh-composer button[type=submit]')!)
+    const failed = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('.sh-message-send-failed')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(failed.getAttribute('aria-label')).toBe(
+      'Ask a grown-up to pair your household with theirs directly.',
+    )
+    const { toasts } = await import('@/components/Toast')
+    expect(toasts.value.map(x => x.message)).toContain(
+      'Ask a grown-up to pair your household with theirs directly.',
+    )
+  })
 })
 
 describe('ConversationView — people open the person sheet', () => {

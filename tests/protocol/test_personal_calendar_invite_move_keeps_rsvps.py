@@ -187,6 +187,7 @@ async def _move(anna: Household, event_id: str) -> None:
         event_id,
         start=MOVED.isoformat(),
         end=(MOVED + timedelta(hours=2)).isoformat(),
+        actor_user_id="u-anna",
     )
 
 

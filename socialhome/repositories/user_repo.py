@@ -256,6 +256,11 @@ class SqliteUserRepo:
                 ?,?
             )
             ON CONFLICT(username) DO UPDATE SET
+                -- Never the protection columns (``date_of_birth``,
+                -- ``declared_age``, ``is_minor``, ``child_protection_enabled``):
+                -- ``SqliteCpRepo`` alone writes them, so a save of a row read
+                -- before a protection toggle can't undo it (migration 0165's
+                -- triggers would end guardianships on such a stale write).
                 display_name=excluded.display_name,
                 is_admin=excluded.is_admin,
                 picture_hash=excluded.picture_hash,
@@ -274,10 +279,6 @@ class SqliteUserRepo:
                 tz=excluded.tz,
                 email=excluded.email,
                 phone=excluded.phone,
-                date_of_birth=excluded.date_of_birth,
-                declared_age=excluded.declared_age,
-                is_minor=excluded.is_minor,
-                child_protection_enabled=excluded.child_protection_enabled,
                 deleted_at=excluded.deleted_at,
                 grace_until=excluded.grace_until,
                 source=excluded.source,

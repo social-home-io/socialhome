@@ -828,6 +828,31 @@ retried briefly for the pair-window race (`PAIR_WINDOW_404_ATTEMPTS`).
 Treating 429 as permanent once turned a single echo storm into the silent
 loss of unrelated envelopes (an `UNPAIR`, a replayed highlight).
 
+**A relay answers before it passes a leg on.** A household relaying a
+`SPACE_ROUTED` leg (or a `SPACE_ROUTE_STALE` nack walking back) returns from
+its handler as soon as the leg is validated and queued; the forward runs as
+its own task, in order per next hop while held in memory
+(`SpaceRoutedHandler._relay_onward`; a leg sent through the outbox may be
+overtaken — routed legs are independent per `route_id`, and parallel inline
+forwards were never ordered either). An
+HTTPS-inbox POST answers only once its handler returns, so a relay that
+awaited its forward held the sender's POST open on the next household's
+handler — two relays forwarding toward each other waited on each other until
+the senders' 10 s timeouts (F5). What is held in memory is bounded per next
+hop (64 legs, 4 MiB) and overall (16 MiB); a leg past a bound goes to the
+relay's durable outbox instead (`FederationService.queue_relayed`, a
+payload-ref row sealed when it goes, so a large leg to a GFS-seated hop still
+leaves as a binary frame), so the
+handler never waits and a dead hop holds only its share. A failed forward
+lands in the outbox as before. `stop()` gives queued forwards 2 s and hands
+the rest to the outbox — each was answered to its sender already. Only a
+crash between answering and sending loses the legs held in memory (before,
+the sender's unanswered POST was retried and met the replay cache, which
+counted it as held — lost all the same). Any inbox request whose validation + handlers take longer
+than `INBOX_SLOW_WARN_S` (5 s) is logged at WARNING with its event type (a
+routed envelope's inner type too), sender and the time each half took —
+never content or the inbox id.
+
 **The mesh path has no outbox.** A space broadcast to a mesh-only member
 (`broadcast_to_space_members` → `send_with_mesh_fallback` →
 `SPACE_ROUTED`) that the mesh cannot reach right now is **deferred, not

@@ -3371,19 +3371,25 @@ async def test_an_album_then_an_item_by_a_remote_member_both_land(
     assert [i.uploaded_by for i in gallery.created] == ["u-remote"]
 
 
-def _album_wait_handlers(bus, repos):
+def _album_wait_handlers(bus, repos, buffer=None):
     """Gallery handlers wired to a real parent-wait buffer, whose replay
     re-runs the held event through its handler (as
     ``FederationService.replay_held`` dispatches it)."""
     gallery = _FakeGalleryRepo()
-    buffer = PendingParentBuffer()
+    buffer = buffer if buffer is not None else PendingParentBuffer()
     buffer.attach_bus(bus)
     replayed: list[str] = []
 
     class _Fed(_FakeFederationService):
         async def replay_held(self, event, *, reason):
             replayed.append(reason)
-            await h._on_gallery_item_saved(event)
+            match event.event_type:
+                case FederationEventType.SPACE_GALLERY_ITEM_UPDATED:
+                    await h._on_gallery_item_updated(event)
+                case FederationEventType.SPACE_GALLERY_ITEM_DELETED:
+                    await h._on_gallery_item_deleted(event)
+                case _:
+                    await h._on_gallery_item_saved(event)
 
     h = SpaceContentInboundHandlers(
         bus=bus,
@@ -3423,19 +3429,9 @@ async def test_a_gallery_item_ahead_of_its_album_waits_for_it(bus, repos):
 
 async def test_a_delete_of_a_held_item_waits_with_it(bus, repos):
     """Fable F7 I1: the uploader deletes the photo while its create waits
-    for the album. The delete (which names the album) waits too and
-    replays after the create, so the photo does not come back."""
+    for the album. The delete waits for the photo and replays right after
+    the create, so the photo does not come back."""
     h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
-    real = h._on_gallery_item_saved
-
-    async def _replay(event, *, reason):
-        replayed.append(reason)
-        if event.event_type is FederationEventType.SPACE_GALLERY_ITEM_DELETED:
-            await h._on_gallery_item_deleted(event)
-        else:
-            await real(event)
-
-    h._federation.replay_held = _replay
     item = {"id": "gi-late", "album_id": "alb-late", "uploaded_by": "u-remote"}
     await h._on_gallery_item_saved(
         _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
@@ -3457,6 +3453,135 @@ async def test_a_delete_of_a_held_item_waits_with_it(bus, repos):
     )
     assert len(replayed) == 2 and len(buffer) == 0
     assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+
+
+def _late_item_create(h, album_id="alb-late", item_id="gi-late"):
+    return h._on_gallery_item_saved(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+            {"id": item_id, "album_id": album_id, "uploaded_by": "u-remote"},
+            space_id="sp-1",
+        )
+    )
+
+
+def _late_album(h, album_id):
+    return h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id=album_id),
+            space_id="sp-1",
+        )
+    )
+
+
+def _late_move(to_album, item_id="gi-late"):
+    return _event(
+        FederationEventType.SPACE_GALLERY_ITEM_UPDATED,
+        {
+            "id": item_id,
+            "actor_user_id": "u-remote",
+            "caption": "moved",
+            "album_id": to_album,
+        },
+        space_id="sp-1",
+    )
+
+
+async def test_a_move_of_a_held_item_lands_when_the_new_album_comes_first(bus, repos):
+    """F7: the photo waits for album A, the edit moves it to album B. B
+    lands first — the edit waits for the photo, not for B, so it is not
+    replayed (and lost) before the photo exists."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    await _late_item_create(h)
+    await h._on_gallery_item_updated(_late_move("alb-new"))
+    assert len(buffer) == 2
+    await _late_album(h, "alb-new")
+    assert gallery.item_edits == [] and len(buffer) == 2
+    await _late_album(h, "alb-late")
+    got = gallery.items_by_id["gi-late"]
+    assert (got.album_id, got.caption) == ("alb-new", "moved")
+    assert len(buffer) == 0
+
+
+async def test_a_move_of_a_held_item_lands_when_the_old_album_comes_first(bus, repos):
+    """A lands, the photo and its edit replay — B is still missing, so the
+    edit waits again for B and the move lands once B does."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    await _late_item_create(h)
+    await h._on_gallery_item_updated(_late_move("alb-new"))
+    await _late_album(h, "alb-late")
+    assert gallery.items_by_id["gi-late"].album_id == "alb-late"
+    assert gallery.item_edits == [] and len(buffer) == 1
+    await _late_album(h, "alb-new")
+    got = gallery.items_by_id["gi-late"]
+    assert (got.album_id, got.caption) == ("alb-new", "moved")
+    assert len(buffer) == 0
+
+
+async def test_a_move_of_a_held_item_into_an_album_held_here_waits(bus, repos):
+    """The edit names an album this household already holds: it still
+    waits for the photo (it used to be dropped as "no such item")."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    await _late_item_create(h)
+    await h._on_gallery_item_updated(_late_move("alb-2"))
+    assert len(buffer) == 2
+    await _late_album(h, "alb-late")
+    got = gallery.items_by_id["gi-late"]
+    assert (got.album_id, got.caption) == ("alb-2", "moved")
+    assert len(buffer) == 0
+
+
+async def test_a_delete_waits_for_its_photo_while_the_albums_bucket_is_full(bus, repos):
+    """The album's share of the buffer is full (other senders' items): the
+    delete waits under the photo instead, so the photo does not come back
+    when its album lands."""
+    h, gallery, buffer, _ = _album_wait_handlers(
+        bus, repos, PendingParentBuffer(max_per_key=1)
+    )
+    await _late_item_create(h)
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-late"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 2
+    await _late_album(h, "alb-late")
+    assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+    assert len(buffer) == 0
+
+
+async def test_an_edit_or_delete_of_a_deleted_item_is_not_held(bus, repos):
+    """A photo deleted here never comes back, so nothing waits for it."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    gallery.tombstoned_items.add("gi-late")
+    await h._on_gallery_item_updated(_late_move("alb-late"))
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-late"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 0
+
+
+async def test_an_edit_or_delete_naming_an_album_deleted_here_is_not_held(bus, repos):
+    """Its create can never land (the album is gone here), so nothing waits
+    for the item: refused as before, no slot taken."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    gallery.tombstoned_albums["alb-gone"] = ("sp-1", "u-remote")
+    await h._on_gallery_item_updated(_late_move("alb-gone"))
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-gone"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 0
 
 
 async def test_an_album_of_another_space_releases_nothing(bus, repos):

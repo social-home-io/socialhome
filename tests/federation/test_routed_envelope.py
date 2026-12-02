@@ -43,6 +43,10 @@ from socialhome.crypto import (
     generate_identity_keypair,
 )
 from socialhome.domain.federation import (
+    DELIVERY_ERROR_DROPPED,
+    DELIVERY_ERROR_QUEUED,
+    DELIVERY_ERROR_RELAY_THROTTLED,
+    DELIVERY_ERROR_RELAY_TOO_LARGE,
     DeliveryResult,
     FederationEvent,
     FederationEventType,
@@ -50,11 +54,13 @@ from socialhome.domain.federation import (
     PairingStatus,
 )
 from socialhome.domain.federation_capabilities import FederationCapability
+from socialhome.domain.federation_retention import BACKOFF_SECONDS
 from socialhome.domain.media_chunking import ADVERTISED_MAX_MESSAGE_BYTES
 from socialhome.domain.relay_media_frame import RELAY_MEDIA_MAX_PLAINTEXT_BYTES
 from socialhome.federation import routed_crypto
 from socialhome.federation import routed_envelope as routed_envelope_mod
 from socialhome.federation.encoder import FederationEncoder
+from socialhome.federation.inbound_validator import RELAY_TIMESTAMP_SKEW_SECONDS
 from socialhome.federation.route_discovery import (
     ROUTE_CACHE_TTL_S,
     RouteDiscoveryService,
@@ -184,7 +190,7 @@ class _LinkedFederationService:
             # An unwired peer means "don't deliver in this test", not
             # "delivery failed": the transport accepted the envelope.
             # Tests that want ``ok=False`` patch ``send_event`` directly.
-            return SimpleNamespace(ok=True, instance_id=to_instance_id, error=None)
+            return DeliveryResult(ok=True, instance_id=to_instance_id)
         ev = FederationEvent(
             msg_id=f"m-{len(self.sent)}",
             event_type=event_type,
@@ -202,7 +208,7 @@ class _LinkedFederationService:
                 await dest._on_routed(ev)
 
         asyncio.create_task(_deliver())
-        return SimpleNamespace(ok=True, instance_id=to_instance_id, error=None)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
 
 @dataclass
@@ -1017,6 +1023,7 @@ async def test_forward_send_event_failure_is_logged(caplog):
         logging.WARNING, logger="socialhome.federation.routed_envelope"
     ):
         await handler_b._on_routed(ev)
+        await _settle()
     assert any("forward to c failed" in r.message for r in caplog.records)
 
 
@@ -1532,6 +1539,7 @@ async def test_route_stale_relay_forwards_toward_origin():
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
     )
+    await _settle()
     fwd = _stale_sends(b)
     assert len(fwd) == 1
     assert fwd[0]["to"] == a.instance_id
@@ -1720,7 +1728,9 @@ async def test_route_stale_duplicate_is_forwarded_once():
     b.fed.peers.clear()
     ev = _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
     await b.handler._on_route_stale(ev)
+    await _settle()
     await b.handler._on_route_stale(ev)
+    await _settle()
     assert len(_stale_sends(b)) == 1
 
 
@@ -1736,10 +1746,12 @@ async def test_route_stale_forged_structural_reject_does_not_poison_dedup():
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance="zzz", to_instance=b.instance_id)
     )
+    await _settle()
     assert _stale_sends(b) == []
     await b.handler._on_route_stale(
         _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
     )
+    await _settle()
     assert len(_stale_sends(b)) == 1
 
 
@@ -1758,6 +1770,7 @@ async def test_route_stale_relay_forward_failure_is_logged(caplog):
         await b.handler._on_route_stale(
             _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
         )
+        await _settle()
     assert any(
         r.levelno == logging.WARNING
         and "SPACE_ROUTE_STALE" in r.message
@@ -3563,6 +3576,7 @@ async def test_route_stale_relay_forward_not_delivered_is_a_warning(caplog):
         await b.handler._on_route_stale(
             _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
         )
+        await _settle()
     assert failed.await_count == 1
     assert any(
         r.levelno == logging.WARNING
@@ -4489,3 +4503,1057 @@ def test_only_a_minted_route_id_is_claimed_durably():
     assert not routed_envelope_mod._is_route_id("x" * 4000)
     assert not routed_envelope_mod._is_route_id("")
     assert not routed_envelope_mod._is_route_id("é" * 8)
+
+
+# ── F5: a relay answers before its forward is taken ─────────────────────
+
+
+class _InboxLikeFederationService(_LinkedFederationService):
+    """``send_event`` the way an HTTPS-inbox POST behaves: it answers only
+    once the receiver's handler returned, and each household has ONE
+    outbound connection (a full aiohttp pool), held for the whole POST."""
+
+    def __init__(self, *, own_instance_id: str) -> None:
+        super().__init__(own_instance_id=own_instance_id)
+        self.pool = asyncio.Semaphore(1)
+
+    async def send_event(
+        self,
+        *,
+        to_instance_id: str,
+        event_type: FederationEventType,
+        payload: dict,
+        space_id: str | None = None,
+        queue: bool = True,
+    ) -> Any:
+        self.sent.append({"to": to_instance_id, "payload": payload})
+        async with self.pool:
+            await asyncio.sleep(0.01)  # the network
+            dest = self.peers.get(to_instance_id)
+            if dest is not None:
+                await dest._on_routed(
+                    FederationEvent(
+                        msg_id=f"m-{len(self.sent)}",
+                        event_type=event_type,
+                        from_instance=self._own_instance_id,
+                        to_instance=to_instance_id,
+                        timestamp="2026-05-22T00:00:00Z",
+                        payload=payload,
+                    )
+                )
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
+
+
+async def test_two_relays_forwarding_toward_each_other_do_not_wait_on_each_other():
+    """F5 (demo run 2): a's inbox handler awaited its forward to d while d's
+    awaited its forward back through a — every household's handler waited on
+    another's, until the senders' 10 s timeouts. Here b relays a→d traffic
+    to c and c relays d→a traffic to b, each holding its one connection for
+    the POST: with the forward awaited inside the handler both relays wait
+    for each other forever."""
+    feds = {n: _InboxLikeFederationService(own_instance_id=n) for n in "bc"}
+    handlers = {
+        n: SpaceRoutedHandler(
+            federation_service=feds[n],  # type: ignore[arg-type]
+            federation_repo=_FakeFederationRepo(),  # type: ignore[arg-type]
+            event_dispatcher=AsyncMock(),
+            target_eph_lookup=lambda _pub: None,
+        )
+        for n in "bc"
+    }
+    feds["b"].peers["c"] = handlers["c"]
+    feds["c"].peers["b"] = handlers["b"]
+    # b's own POST to c is under way and holds b's one connection …
+    to_d = _make_envelope(route_id="rid-to-d", path=["a", "b", "c", "d"], position=0)
+    # … while c relays a d→a envelope to b, holding c's.
+    to_a = _make_envelope(
+        route_id="rid-to-a",
+        path=["d", "c", "b", "a"],
+        position=0,
+        from_instance="d",
+        to_instance="c",
+    )
+    await asyncio.wait_for(
+        asyncio.gather(handlers["b"]._on_routed(to_d), handlers["c"]._on_routed(to_a)),
+        timeout=2.0,
+    )
+    for _ in range(50):
+        if {"d", "a"} <= {s["to"] for f in feds.values() for s in f.sent}:
+            break
+        await asyncio.sleep(0.01)
+    assert {s["to"] for s in feds["c"].sent} == {"d", "b"}
+    assert {s["to"] for s in feds["b"].sent} == {"c", "a"}
+    for h in handlers.values():
+        await h.stop()
+
+
+async def test_a_relay_handler_returns_before_its_forward_is_taken():
+    nodes = _build_chain(["a", "b", "c"])
+    gate = asyncio.Event()
+    sent: list[dict] = []
+
+    async def _slow(**kwargs):
+        sent.append(kwargs)
+        await gate.wait()
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    nodes["b"].fed.send_event = _slow  # type: ignore[method-assign]
+    ev = _make_envelope(route_id="rid-slow", path=["a", "b", "c", "d"], position=0)
+    await asyncio.wait_for(nodes["b"].handler._on_routed(ev), timeout=1.0)
+    await _settle()
+    assert [s["to_instance_id"] for s in sent] == ["c"]
+    gate.set()
+    await nodes["b"].handler.stop()
+
+
+async def test_forwards_to_one_next_hop_leave_in_the_order_they_came():
+    """Off the request path, but in order: the second forward to c goes out
+    only once the first one is done."""
+    nodes = _build_chain(["a", "b", "c"])
+    first_gate = asyncio.Event()
+    order: list[str] = []
+
+    async def _send(**kwargs):
+        rid = kwargs["payload"]["route_id"]
+        order.append(f"start {rid}")
+        if rid == "rid-1":
+            await first_gate.wait()
+        order.append(f"done {rid}")
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    nodes["b"].fed.send_event = _send  # type: ignore[method-assign]
+    for rid in ("rid-1", "rid-2"):
+        await asyncio.wait_for(
+            nodes["b"].handler._on_routed(
+                _make_envelope(route_id=rid, path=["a", "b", "c", "d"], position=0)
+            ),
+            timeout=1.0,
+        )
+    await _settle()
+    assert order == ["start rid-1"]
+    first_gate.set()
+    await _settle()
+    assert order == ["start rid-1", "done rid-1", "start rid-2", "done rid-2"]
+    await nodes["b"].handler.stop()
+
+
+def _recording_queue(node: _Node) -> list[dict]:
+    """Give *node*'s fake a ``queue_relayed`` (the outbox) that records."""
+    queued: list[dict] = []
+
+    async def _queue_relayed(to_instance_id, **kwargs):
+        queued.append({"to_instance_id": to_instance_id, **kwargs})
+        return True
+
+    node.fed.queue_relayed = _queue_relayed  # type: ignore[attr-defined]
+    return queued
+
+
+def _gated_send(node: _Node, gate: asyncio.Event, *, only: str | None = None):
+    sent: list[str] = []
+
+    async def _send(**kwargs):
+        if only is None or kwargs["to_instance_id"] == only:
+            sent.append(kwargs["payload"]["route_id"])
+            await gate.wait()
+        return SimpleNamespace(
+            ok=True, instance_id=kwargs["to_instance_id"], error=None
+        )
+
+    node.fed.send_event = _send  # type: ignore[method-assign]
+    return sent
+
+
+async def _relay(handler: SpaceRoutedHandler, rid: str, hop: str = "c") -> None:
+    await asyncio.wait_for(
+        handler._on_routed(
+            _make_envelope(route_id=rid, path=["a", "b", hop, "d"], position=0)
+        ),
+        timeout=1.0,
+    )
+
+
+async def test_past_the_per_hop_budget_a_leg_goes_to_the_outbox(monkeypatch):
+    """Bounded (Fable I1): past ``_MAX_QUEUED_FORWARDS_PER_HOP`` nothing more
+    is held in memory for that hop — the leg is queued in the outbox, and
+    the handler still answers at once."""
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARDS_PER_HOP", 2)
+    nodes = _build_chain(["a", "b", "c"])
+    gate = asyncio.Event()
+    sent = _gated_send(nodes["b"], gate)
+    queued = _recording_queue(nodes["b"])
+    handler = nodes["b"].handler
+    for i in range(10):
+        await _relay(handler, f"rid-{i}")
+    await _settle()
+    assert len(handler._forwards) == 2
+    assert [q["payload"]["route_id"] for q in queued] == [
+        f"rid-{i}" for i in range(2, 10)
+    ]
+    assert all(q["to_instance_id"] == "c" for q in queued)
+    assert all(q["event_type"] is FederationEventType.SPACE_ROUTED for q in queued)
+    gate.set()
+    await _settle()
+    assert sent == ["rid-0", "rid-1"]
+    assert handler._forward_load == {} and handler._forward_bytes == [0]
+    await handler.stop()
+
+
+async def test_a_stuck_next_hop_does_not_spill_legs_to_another_hop(monkeypatch):
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARDS_PER_HOP", 1)
+    nodes = _build_chain(["a", "b", "c", "x"])
+    gate = asyncio.Event()
+    _gated_send(nodes["b"], gate, only="x")
+    queued = _recording_queue(nodes["b"])
+    handler = nodes["b"].handler
+    await _relay(handler, "rid-x1", hop="x")
+    await _relay(handler, "rid-x2", hop="x")
+    await _relay(handler, "rid-c", hop="c")
+    await _settle()
+    assert [q["payload"]["route_id"] for q in queued] == ["rid-x2"]
+    gate.set()
+    await handler.stop()
+
+
+async def test_past_the_byte_budget_a_leg_goes_to_the_outbox(monkeypatch):
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARD_BYTES", 1)
+    nodes = _build_chain(["a", "b", "c"])
+    gate = asyncio.Event()
+    sent = _gated_send(nodes["b"], gate)
+    queued = _recording_queue(nodes["b"])
+    await _relay(nodes["b"].handler, "rid-big")
+    await _settle()
+    assert sent == [] and [q["payload"]["route_id"] for q in queued] == ["rid-big"]
+    assert nodes["b"].handler._forwards == {}
+    gate.set()
+
+
+async def test_stop_hands_the_forwards_still_waiting_to_the_outbox(monkeypatch):
+    """Fable I2: each leg was answered to its sender already, so a stop
+    never just cancels it — what did not go out in the grace is queued."""
+    monkeypatch.setattr(routed_envelope_mod, "_FORWARD_STOP_GRACE_S", 0.05)
+    nodes = _build_chain(["a", "b", "c"])
+    _gated_send(nodes["b"], asyncio.Event())  # never answers
+    queued = _recording_queue(nodes["b"])
+    handler = nodes["b"].handler
+    await _relay(handler, "rid-1")
+    await _relay(handler, "rid-2")
+    await _settle()
+    await asyncio.wait_for(handler.stop(), timeout=5.0)
+    # In the order they came (Fable N2), whatever order the waits end in.
+    assert [q["payload"]["route_id"] for q in queued] == ["rid-1", "rid-2"]
+    assert handler._forwards == {} and handler._forward_bytes == [0]
+
+
+async def test_after_stop_a_leg_goes_to_the_outbox():
+    nodes = _build_chain(["a", "b", "c"])
+    sent = _gated_send(nodes["b"], asyncio.Event())
+    queued = _recording_queue(nodes["b"])
+    handler = nodes["b"].handler
+    await handler.stop()
+    await _relay(handler, "rid-late")
+    assert sent == [] and [q["payload"]["route_id"] for q in queued] == ["rid-late"]
+    assert handler._forwards == {}
+
+
+async def test_a_leg_the_outbox_cannot_take_is_a_warning(monkeypatch, caplog):
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARD_BYTES", 1)
+    nodes = _build_chain(["a", "b", "c"])
+
+    async def _no_row(to_instance_id, **kwargs):
+        return False
+
+    nodes["b"].fed.queue_relayed = _no_row  # type: ignore[attr-defined]
+    with caplog.at_level(
+        logging.WARNING, logger="socialhome.federation.routed_envelope"
+    ):
+        await _relay(nodes["b"].handler, "rid-gone")
+    assert any("not queued" in r.message for r in caplog.records)
+
+
+# ── A first leg that was only queued keeps its record for the queue's life ──
+
+
+async def _send_with_first_leg(
+    a: _Node, path: list[str], result: DeliveryResult
+) -> tuple[str, str, float]:
+    """``send_routed`` under a dead key whose first leg answers *result*
+    (the transport double is restored for the retransmit). Returns
+    ``(route_id, dead_pub, t0)``."""
+    calls: list[dict[str, Any]] = []
+
+    async def _first_leg(**kw: Any) -> DeliveryResult:
+        calls.append(kw)
+        a.fed.sent.append(
+            {
+                "to": kw["to_instance_id"],
+                "event_type": kw["event_type"],
+                "payload": kw["payload"],
+                "queue": kw.get("queue", True),
+            }
+        )
+        return result
+
+    t0 = time.monotonic()
+    with patch.object(a.fed, "send_event", _first_leg):
+        route_id, dead_pub, _ = await _send_under_dead_key(
+            a, path, pin=path_pin(a, path)
+        )
+    assert len(calls) == 1
+    return route_id, dead_pub, t0
+
+
+def path_pin(a: _Node, path: list[str]) -> str:
+    rs = a.handler._route_service
+    assert isinstance(rs, _FakeRouteService)
+    return rs.pins[path[-1]]
+
+
+_QUEUED_FIRST_LEGS = [
+    pytest.param(
+        DeliveryResult(instance_id="b", ok=True, via="gfs_relay"), id="gfs_relay_202"
+    ),
+    pytest.param(
+        DeliveryResult(
+            instance_id="b",
+            ok=False,
+            status_code=429,
+            error=DELIVERY_ERROR_RELAY_THROTTLED,
+            via="gfs_relay",
+        ),
+        id="relay_throttled",
+    ),
+    pytest.param(
+        DeliveryResult(
+            instance_id="b",
+            ok=False,
+            status_code=429,
+            error=DELIVERY_ERROR_QUEUED,
+        ),
+        id="inbox_429_queued",
+    ),
+    pytest.param(
+        DeliveryResult(
+            instance_id="b",
+            ok=False,
+            status_code=503,
+            error=DELIVERY_ERROR_QUEUED,
+        ),
+        id="queued_in_outbox",
+    ),
+]
+
+
+@pytest.mark.parametrize("first_leg", _QUEUED_FIRST_LEGS)
+async def test_queued_first_leg_keeps_its_record_for_the_queue_lifetime(
+    first_leg: DeliveryResult, caplog
+):
+    """A first leg that was only queued (at the GFS, or in our outbox) can
+    reach the target hours later, after its ephemeral expired. The target's
+    nack must still find the record: it lives as long as the queue, and the
+    nack at t0+1h invalidates the route and retransmits once."""
+    a, b, c, rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    rs.discovery = (list(path), _mint_target_eph(c))
+    route_id, dead_pub, t0 = await _send_with_first_leg(a, path, first_leg)
+    pending = a.handler._pending_routed[route_id]
+    assert pending.expires_at == pytest.approx(
+        t0 + routed_envelope_mod._QUEUED_PENDING_ROUTED_TTL_S, abs=0.5
+    )
+    late = 3600.0
+    assert late > _PENDING_ROUTED_TTL_S
+    nack = _origin_nack(target=c, path=path, route_id=route_id, stale_pub=dead_pub)
+    with (
+        patch.object(routed_envelope_mod.time, "monotonic", lambda: t0 + late),
+        caplog.at_level(logging.DEBUG, logger=_RS_LOGGER),
+    ):
+        await _deliver_to_origin(a, nack)
+    assert rs.invalidated == [c.instance_id]
+    assert len(_routed_sends(a)) == 2, "the original + one retransmit"
+    assert route_id not in a.handler._pending_routed
+    assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+async def test_live_first_leg_keeps_the_normal_pending_window():
+    """A first leg delivered live (no queue anywhere) keeps the route-cache
+    window — and a nack an hour later is dropped as before."""
+    a, b, c, rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    rs.discovery = (list(path), _mint_target_eph(c))
+    live = DeliveryResult(instance_id=b.instance_id, ok=True, via="https")
+    route_id, dead_pub, t0 = await _send_with_first_leg(a, path, live)
+    pending = a.handler._pending_routed[route_id]
+    assert pending.expires_at == pytest.approx(t0 + _PENDING_ROUTED_TTL_S, abs=0.5)
+    nack = _origin_nack(target=c, path=path, route_id=route_id, stale_pub=dead_pub)
+    with patch.object(routed_envelope_mod.time, "monotonic", lambda: t0 + 3600.0):
+        await _deliver_to_origin(a, nack)
+    assert rs.invalidated == []
+    assert len(_routed_sends(a)) == 1
+
+
+def test_queued_pending_window_covers_the_relay_queue_and_the_outbox_ladder():
+    """The extended window covers the GFS queue (and its skew) and our own
+    outbox's whole retry ladder; the nack dedup outlives every record."""
+    queued = routed_envelope_mod._QUEUED_PENDING_ROUTED_TTL_S
+    assert queued == RELAY_TIMESTAMP_SKEW_SECONDS
+    assert queued >= sum(BACKOFF_SECONDS)
+    assert _SEEN_NACKS_TTL_S >= queued
+
+
+# ── A down hop further along the route: the relay's hop_down nack ──────
+
+
+def _forward_answers(
+    relay: _Node, down_hop: str, result: DeliveryResult | None
+) -> None:
+    """Make *relay*'s forwards to *down_hop* answer *result* (``None`` =
+    raise); every other send goes through the linked double as before."""
+    original = relay.fed.send_event
+
+    async def _send(**kw: Any) -> Any:
+        if (
+            kw["to_instance_id"] == down_hop
+            and kw["event_type"] is FederationEventType.SPACE_ROUTED
+        ):
+            relay.fed.sent.append(
+                {
+                    "to": kw["to_instance_id"],
+                    "event_type": kw["event_type"],
+                    "payload": kw["payload"],
+                    "queue": kw.get("queue", True),
+                }
+            )
+            if result is None:
+                raise RuntimeError("transport down")
+            return result
+        return await original(**kw)
+
+    relay.fed.send_event = _send  # type: ignore[method-assign]
+
+
+def _hop_down_nack(
+    *, path: list[str], route_id: str, stale_pub: str, position: int = 1
+) -> dict[str, Any]:
+    return {
+        "route_id": route_id,
+        "path": list(path),
+        "position": position,
+        "reason": "hop_down",
+        "stale_eph_pk": stale_pub,
+    }
+
+
+def _dropped(to: str, error: str = DELIVERY_ERROR_DROPPED) -> DeliveryResult:
+    return DeliveryResult(instance_id=to, ok=False, error=error)
+
+
+async def test_origin_flags_its_forward_for_hop_nacks_and_a_host_hop_does_not():
+    """A send that keeps a record flags its forward ``hop_nack``; one that
+    keeps none (``retain=False``, a host hop) does not — a hop nack could
+    change nothing there, and its forward keeps today's queued delivery."""
+    a, b, c = _build_identity_chain(3)
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    await a.handler.send_routed(
+        path=path,
+        target_eph_pk_b64=_mint_target_eph(c),
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
+    )
+    await a.handler.send_routed(
+        path=path,
+        target_eph_pk_b64=_mint_target_eph(c),
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p2"},
+        retain=False,
+    )
+    first, second = _routed_sends(a)
+    assert first["payload"]["hop_nack"] is True
+    assert "hop_nack" not in second["payload"]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param(_dropped("c", "unknown_instance"), id="unknown_instance"),
+        pytest.param(
+            DeliveryResult(
+                instance_id="c",
+                ok=False,
+                error=DELIVERY_ERROR_RELAY_TOO_LARGE,
+                via="gfs_relay",
+            ),
+            id="relay_too_large",
+        ),
+        pytest.param(None, id="raised"),
+    ],
+)
+async def test_flagged_forward_to_a_down_hop_nacks_the_previous_hop(
+    result: DeliveryResult | None, caplog
+):
+    """A forward that can never be delivered and was not queued (no such
+    household, a frame the relay can never carry, a send that raised) is
+    hop-nacked back; the forward itself still asks for the outbox like any
+    other (``queue=True``)."""
+    a, b, c = _build_identity_chain(3)
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    _forward_answers(b, c.instance_id, result)
+    a.fed.peers.pop(b.instance_id)  # deliver a's leg to b by hand
+    eph = _mint_target_eph(c)
+    route_id = await a.handler.send_routed(
+        path=path,
+        target_eph_pk_b64=eph,
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
+    )
+    leg = _routed_sends(a)[0]["payload"]
+    a.fed.peers[b.instance_id] = b.handler
+    b.fed.peers.pop(a.instance_id)  # observe b's nack, don't deliver it
+    with caplog.at_level(logging.INFO, logger=_RS_LOGGER):
+        await b.handler._on_routed(
+            FederationEvent(
+                msg_id="m-1",
+                event_type=FederationEventType.SPACE_ROUTED,
+                from_instance=a.instance_id,
+                to_instance=b.instance_id,
+                timestamp="2026-05-22T00:00:00Z",
+                payload=leg,
+            )
+        )
+        await _settle()
+    forward = _routed_sends(b)
+    assert len(forward) == 1
+    assert forward[0]["queue"] is True
+    assert forward[0]["payload"]["hop_nack"] is True
+    why = "raised" if result is None else str(result.error)
+    assert any(
+        r.levelno == logging.INFO
+        and "hop_down" in r.message
+        and route_id[:8] in r.message
+        and c.instance_id in r.message
+        and why in r.message
+        for r in caplog.records
+    )
+    nacks = _stale_sends(b)
+    assert len(nacks) == 1
+    assert nacks[0]["to"] == a.instance_id
+    assert nacks[0]["payload"] == {
+        "route_id": route_id,
+        "path": path,
+        "position": 1,
+        "reason": "hop_down",
+        "stale_eph_pk": eph,
+    }
+
+
+async def _relay_leg(
+    a: _Node, b: _Node, c: _Node, *, drop_flag: bool = False
+) -> tuple[str, dict[str, Any]]:
+    """a sends along [a, b, c]; the leg is handed to b by hand (with the
+    flag stripped, as an older origin or relay sends it, when asked)."""
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.pop(b.instance_id)
+    route_id = await a.handler.send_routed(
+        path=path,
+        target_eph_pk_b64=_mint_target_eph(c),
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
+    )
+    leg = dict(_routed_sends(a)[0]["payload"])
+    if drop_flag:
+        leg.pop("hop_nack")
+    b.fed.peers.pop(a.instance_id)
+    await b.handler._on_routed(
+        FederationEvent(
+            msg_id="m-1",
+            event_type=FederationEventType.SPACE_ROUTED,
+            from_instance=a.instance_id,
+            to_instance=b.instance_id,
+            timestamp="2026-05-22T00:00:00Z",
+            payload=leg,
+        )
+    )
+    await _settle()
+    return route_id, leg
+
+
+async def test_unflagged_forward_is_queued_and_never_hop_nacked():
+    """An envelope without the flag (an older origin, or an older relay
+    behind us stripped it) keeps today's delivery: queued, no nack."""
+    a, b, c = _build_identity_chain(3)
+    _forward_answers(b, c.instance_id, _dropped("c", DELIVERY_ERROR_QUEUED))
+    await _relay_leg(a, b, c, drop_flag=True)
+    forward = _routed_sends(b)
+    assert [f["queue"] for f in forward] == [True]
+    assert "hop_nack" not in forward[0]["payload"]
+    assert _stale_sends(b) == []
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param(
+            DeliveryResult(
+                instance_id="c",
+                ok=False,
+                status_code=429,
+                error=DELIVERY_ERROR_QUEUED,
+            ),
+            id="inbox_429",
+        ),
+        pytest.param(
+            DeliveryResult(
+                instance_id="c",
+                ok=False,
+                status_code=429,
+                error=DELIVERY_ERROR_RELAY_THROTTLED,
+                via="gfs_relay",
+            ),
+            id="relay_throttled",
+        ),
+        pytest.param(
+            DeliveryResult(
+                instance_id="c", ok=False, status_code=503, error=DELIVERY_ERROR_QUEUED
+            ),
+            id="queued_in_outbox",
+        ),
+        pytest.param(
+            DeliveryResult(instance_id="c", ok=True, via="gfs_relay"), id="gfs_202"
+        ),
+        pytest.param(
+            DeliveryResult(instance_id="c", ok=True, via="https"), id="delivered"
+        ),
+    ],
+)
+async def test_flagged_forward_back_pressure_or_delivery_sends_no_nack(
+    result: DeliveryResult,
+):
+    """Back-pressure, a failure our outbox took, a GFS 202, a delivery: no
+    nack — the outbox heals a queued leg, as before."""
+    a, b, c = _build_identity_chain(3)
+    _forward_answers(b, c.instance_id, result)
+    await _relay_leg(a, b, c)
+    assert [f["queue"] for f in _routed_sends(b)] == [True]
+    assert _stale_sends(b) == []
+
+
+async def test_hop_down_at_origin_invalidates_and_retransmits_once(caplog):
+    a, b, c, rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    rs.discovery = (list(path), _mint_target_eph(c))
+    route_id, eph, _ = await _send_under_dead_key(
+        a, path, pin=c.fed.own_identity_pk.hex()
+    )
+    nack = _hop_down_nack(path=path, route_id=route_id, stale_pub=eph)
+    with caplog.at_level(logging.DEBUG, logger=_RS_LOGGER):
+        await _deliver_to_origin(a, nack)
+        # A replay of the same nack changes nothing.
+        await _deliver_to_origin(a, nack)
+    assert any(
+        "hop_down" in r.message and "rediscovered, retransmitted" in r.message
+        for r in caplog.records
+    )
+    assert rs.invalidate_eph_calls == [(c.instance_id, eph)]
+    assert len(_routed_sends(a)) == 2, "the original + one retransmit"
+    assert route_id not in a.handler._pending_routed
+    assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+async def test_hop_down_at_origin_mismatches_are_ignored():
+    """Only a nack naming exactly our send — its route_id, the key we sealed
+    under and the very path we sent along — touches the route."""
+    a, b, c, d = _build_identity_chain(4)
+    rs = _FakeRouteService(discovery=None)
+    a.handler.attach_route_service(rs)  # type: ignore[arg-type]
+    a.fed.peers.clear()
+    path = [a.instance_id, b.instance_id, c.instance_id, d.instance_id]
+    route_id, eph, _ = await _send_under_dead_key(a, path)
+    _other_priv, other_pub = routed_crypto.generate_ephemeral_keypair()
+    for nack in (
+        _hop_down_nack(path=path, route_id=route_id, stale_pub=other_pub),
+        _hop_down_nack(path=path, route_id="f" * 32, stale_pub=eph),
+        _hop_down_nack(
+            path=[a.instance_id, b.instance_id, d.instance_id],
+            route_id=route_id,
+            stale_pub=eph,
+        ),
+    ):
+        # Each mismatch alone; a fresh dedup slot each time.
+        a.handler._seen_nacks.clear()
+        await _deliver_to_origin(a, nack)
+    assert rs.invalidate_eph_calls == []
+    assert rs.discover_calls == []
+    assert route_id in a.handler._pending_routed
+    assert len(_routed_sends(a)) == 1
+
+
+@pytest.mark.parametrize("reason", ["bogus", "", 1, None])
+async def test_nack_with_an_unknown_reason_is_rejected(reason: object):
+    """``reason`` absent → the target's signed nack; ``"hop_down"`` → a
+    relay's; anything else is dropped (no fallback) — even when the rest
+    is a perfectly signed stale nack."""
+    a, b, c, rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    rs.discovery = (list(path), _mint_target_eph(c))
+    route_id, dead_pub, _ = await _send_under_dead_key(
+        a, path, pin=c.fed.own_identity_pk.hex()
+    )
+    nack = _origin_nack(target=c, path=path, route_id=route_id, stale_pub=dead_pub)
+    nack["reason"] = reason
+    await _deliver_to_origin(a, nack)
+    assert rs.invalidate_eph_calls == []
+    assert route_id in a.handler._pending_routed
+    # Nor does a relay pass it on.
+    b.fed.peers.clear()
+    relay_nack = _signed_nack(
+        target=c, path=path, route_id=route_id, stale_pub=dead_pub
+    ) | {"reason": reason}
+    await b.handler._on_route_stale(
+        _nack_event(relay_nack, from_instance=c.instance_id, to_instance=b.instance_id)
+    )
+    await _settle()
+    assert _stale_sends(b) == []
+
+
+async def test_relay_walks_a_hop_down_nack_back_without_a_signature():
+    a, b, c, d = _build_identity_chain(4)
+    path = [a.instance_id, b.instance_id, c.instance_id, d.instance_id]
+    b.fed.peers.clear()
+    nack = _hop_down_nack(path=path, route_id="e" * 32, stale_pub="x" * 43, position=2)
+    await b.handler._on_route_stale(
+        _nack_event(nack, from_instance=c.instance_id, to_instance=b.instance_id)
+    )
+    await _settle()
+    sent = _stale_sends(b)
+    assert len(sent) == 1
+    assert sent[0]["to"] == a.instance_id
+    assert sent[0]["payload"] == nack | {"position": 1}
+
+
+async def test_a_down_hop_mid_route_makes_the_origin_reroute():
+    """End to end over four households: c cannot reach d (unpaired since),
+    so c nacks hop_down; b walks it back; a invalidates and re-sends the
+    same item over a fresh route [a, b, d] — d gets it once."""
+    a, b, c, d = _build_identity_chain(4)
+    rs = _FakeRouteService()
+    a.handler.attach_route_service(rs)  # type: ignore[arg-type]
+    _forward_answers(c, d.instance_id, _dropped("d", "unknown_instance"))
+    rs.discovery = ([a.instance_id, b.instance_id, d.instance_id], _mint_target_eph(d))
+    route_id = await a.handler.send_routed(
+        path=[a.instance_id, b.instance_id, c.instance_id, d.instance_id],
+        target_eph_pk_b64=_mint_target_eph(d),
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
+    )
+    await _settle(80)
+    assert [n["payload"]["reason"] for n in _stale_sends(c)] == ["hop_down"]
+    assert len(_stale_sends(b)) == 1
+    assert rs.discover_calls == [d.instance_id]
+    assert route_id not in a.handler._pending_routed
+    assert len(d.dispatched) == 1
+    assert d.dispatched[0].payload == {"post_id": "p1"}
+    assert d.dispatched[0].routed_path == [a.instance_id, b.instance_id, d.instance_id]
+
+
+@pytest.mark.parametrize("queued", [True, False])
+async def test_flagged_leg_past_the_budget_nacks_only_when_the_outbox_refuses(
+    monkeypatch, queued: bool
+):
+    """Past the relay's in-memory budget a flagged leg goes to the outbox:
+    back-pressure, no nack. Only when the outbox cannot take it (no such
+    household) is the previous hop told."""
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARD_BYTES", 1)
+    a, b, c = _build_identity_chain(3)
+    rows: list[tuple[str, FederationEventType, dict[str, Any]]] = []
+
+    async def _queue_relayed(
+        to_instance_id: str,
+        *,
+        event_type: FederationEventType,
+        payload: dict,
+        **kw: Any,
+    ) -> bool:
+        rows.append((to_instance_id, event_type, payload))
+        return queued
+
+    b.fed.queue_relayed = _queue_relayed  # type: ignore[attr-defined]
+    await _relay_leg(a, b, c)
+    assert _routed_sends(b) == []
+    assert rows[0][:2] == (c.instance_id, FederationEventType.SPACE_ROUTED)
+    if queued:
+        assert len(rows) == 1
+    else:
+        # Still over budget: the nack itself goes the outbox's way too.
+        assert [(r[0], r[1], r[2]["reason"]) for r in rows[1:]] == [
+            (a.instance_id, FederationEventType.SPACE_ROUTE_STALE, "hop_down")
+        ]
+
+
+# ── Review round: duplicates, the queued-window cap, nack slots ────────
+
+
+def _four_with_route_service() -> tuple[_Node, _Node, _Node, _Node, _FakeRouteService]:
+    a, b, c, d = _build_identity_chain(4)
+    rs = _FakeRouteService()
+    rs.pins[d.instance_id] = d.fed.own_identity_pk.hex()
+    a.handler.attach_route_service(rs)  # type: ignore[arg-type]
+    return a, b, c, d, rs
+
+
+async def test_a_hop_down_after_the_hop_took_it_does_not_dispatch_twice():
+    """Fable E1: c passed the envelope on to d (d dispatched it), and then
+    a hop_down nack still reached a (an on-path relay lying, or a forward
+    that timed out after d took it). a retransmits — the retry names the
+    route it repeats inside its seal, and d, which took that route, drops
+    it: the item is dispatched once, not twice."""
+    a, b, c, d, rs = _four_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id, d.instance_id]
+    eph = _mint_target_eph(d)
+    rs.discovery = ([a.instance_id, b.instance_id, d.instance_id], eph)
+    route_id = await a.handler.send_routed(
+        path=path,
+        target_eph_pk_b64=eph,
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
+        target_identity_pk=d.fed.own_identity_pk.hex(),
+    )
+    await _settle(80)
+    assert len(d.dispatched) == 1
+    await b.handler._on_route_stale(
+        _nack_event(
+            _hop_down_nack(path=path, route_id=route_id, stale_pub=eph, position=2),
+            from_instance=c.instance_id,
+            to_instance=b.instance_id,
+        )
+    )
+    await _settle(80)
+    assert len(_routed_sends(a)) == 2, "the retransmit went out"
+    assert len(d.dispatched) == 1
+
+
+async def test_a_late_original_after_its_retransmit_is_not_dispatched_again():
+    """The other order: the retransmit reaches d first, the original copy
+    (held up on c) later. d claimed both route ids with the retransmit, so
+    the original is dropped."""
+    a, b, c, d, rs = _four_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id, d.instance_id]
+    eph = _mint_target_eph(d)
+    rs.discovery = ([a.instance_id, b.instance_id, d.instance_id], eph)
+    held: list[dict[str, Any]] = []
+    original = c.fed.send_event
+
+    async def _hold(**kw: Any) -> Any:
+        if kw["to_instance_id"] == d.instance_id:
+            held.append(kw["payload"])
+            return DeliveryResult(instance_id=d.instance_id, ok=True, via="https")
+        return await original(**kw)
+
+    c.fed.send_event = _hold  # type: ignore[method-assign]
+    route_id = await a.handler.send_routed(
+        path=path,
+        target_eph_pk_b64=eph,
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
+        target_identity_pk=d.fed.own_identity_pk.hex(),
+    )
+    await _settle(80)
+    assert len(held) == 1 and d.dispatched == []
+    await b.handler._on_route_stale(
+        _nack_event(
+            _hop_down_nack(path=path, route_id=route_id, stale_pub=eph, position=2),
+            from_instance=c.instance_id,
+            to_instance=b.instance_id,
+        )
+    )
+    await _settle(80)
+    assert len(d.dispatched) == 1
+    await d.handler._on_routed(
+        FederationEvent(
+            msg_id="m-late",
+            event_type=FederationEventType.SPACE_ROUTED,
+            from_instance=c.instance_id,
+            to_instance=d.instance_id,
+            timestamp="2026-05-22T00:00:00Z",
+            payload=held[0],
+        )
+    )
+    await _settle()
+    assert len(d.dispatched) == 1
+
+
+async def test_the_queued_window_has_a_cap_so_live_records_survive(monkeypatch):
+    """Fable I3: records held for a day must not crowd out the live ones.
+    Past ``_MAX_QUEUED_PENDING_ROUTED`` a queued send keeps the normal
+    window; with the cap full, a live send's record survives the pending
+    cap and its nack is honoured."""
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_PENDING_ROUTED", 2)
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_PENDING_ROUTED", 4)
+    a, b, c, rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    rs.discovery = (list(path), _mint_target_eph(c))
+    queued = DeliveryResult(instance_id=b.instance_id, ok=True, via="gfs_relay")
+    ids = [(await _send_with_first_leg(a, path, queued))[0] for _ in range(3)]
+    windows = [a.handler._pending_routed[r].expires_at for r in ids]
+    assert windows[2] < windows[0], "the third queued send keeps the normal window"
+    live = DeliveryResult(instance_id=b.instance_id, ok=True, via="https")
+    route_id, dead_pub, _t0 = await _send_with_first_leg(a, path, live)
+    # The next send prunes to the cap: the live record must be kept.
+    await _send_with_first_leg(a, path, live)
+    assert route_id in a.handler._pending_routed
+    await _deliver_to_origin(
+        a, _origin_nack(target=c, path=path, route_id=route_id, stale_pub=dead_pub)
+    )
+    assert rs.invalidated == [c.instance_id]
+
+
+async def test_a_large_queued_inner_keeps_the_normal_window():
+    """Only the always-kept class (≤ 64 KiB) gets the queued window."""
+    a, b, c, _rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    queued = DeliveryResult(instance_id=b.instance_id, ok=True, via="gfs_relay")
+
+    async def _first_leg(**kw: Any) -> DeliveryResult:
+        return queued
+
+    t0 = time.monotonic()
+    with patch.object(a.fed, "send_event", _first_leg):
+        route_id, _dead, _ = await _send_under_dead_key(
+            a,
+            path,
+            payload={"post_id": "p1", "body": "x" * (_MAX_RETAINED_INNER_BYTES + 1)},
+        )
+    assert a.handler._pending_routed[route_id].expires_at == pytest.approx(
+        t0 + _PENDING_ROUTED_TTL_S, abs=0.5
+    )
+
+
+async def test_a_relay_too_large_first_leg_is_not_read_as_queued():
+    """A GFS-relay refusal (too large: never sent, never queued) carries
+    ``via="gfs_relay"`` with ``ok=False`` — not a 202, so no queued window."""
+    a, b, c, _rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    refused = DeliveryResult(
+        instance_id=b.instance_id,
+        ok=False,
+        error=DELIVERY_ERROR_RELAY_TOO_LARGE,
+        via="gfs_relay",
+    )
+    route_id, _dead, t0 = await _send_with_first_leg(a, path, refused)
+    assert a.handler._pending_routed[route_id].expires_at == pytest.approx(
+        t0 + _PENDING_ROUTED_TTL_S, abs=0.5
+    )
+
+
+async def test_a_bad_nack_at_the_origin_does_not_burn_the_slot_for_the_real_one():
+    """Fable M2: a forged stale nack, or a hop_down naming another key, must
+    not take the origin's dedup slot — the genuine nack after it is
+    honoured."""
+    a, b, c, rs = _origin_with_route_service()
+    path = [a.instance_id, b.instance_id, c.instance_id]
+    a.fed.peers.clear()
+    rs.discovery = (list(path), _mint_target_eph(c))
+    route_id, dead_pub, _ = await _send_under_dead_key(
+        a, path, pin=c.fed.own_identity_pk.hex()
+    )
+    forged = _origin_nack(
+        target=c,
+        path=path,
+        route_id=route_id,
+        stale_pub=dead_pub,
+        sig=routed_crypto.sign_route_stale(
+            seed=generate_identity_keypair().private_key,
+            route_id=route_id,
+            stale_eph_pk_b64=dead_pub,
+        ),
+    )
+    _p, other_pub = routed_crypto.generate_ephemeral_keypair()
+    await _deliver_to_origin(a, forged)
+    await _deliver_to_origin(
+        a, _hop_down_nack(path=path, route_id=route_id, stale_pub=other_pub)
+    )
+    assert rs.invalidated == []
+    await _deliver_to_origin(
+        a, _origin_nack(target=c, path=path, route_id=route_id, stale_pub=dead_pub)
+    )
+    assert rs.invalidated == [c.instance_id]
+    assert len(_routed_sends(a)) == 2
+
+
+@pytest.mark.parametrize("route_id", ["x" * 65, "bad\nid"])
+async def test_a_nack_with_an_implausible_route_id_takes_no_slot(route_id: str):
+    """Fable M3: a route id ``send_routed`` could never have minted is
+    dropped before any dedup slot is taken."""
+    a, b, c, d = _build_identity_chain(4)
+    path = [a.instance_id, b.instance_id, c.instance_id, d.instance_id]
+    b.fed.peers.clear()
+    await b.handler._on_route_stale(
+        _nack_event(
+            _hop_down_nack(path=path, route_id=route_id, stale_pub="k", position=2),
+            from_instance=c.instance_id,
+            to_instance=b.instance_id,
+        )
+    )
+    await _settle()
+    assert route_id not in b.handler._seen_nacks
+    assert _stale_sends(b) == []
+
+
+async def _one_hop_retry(retry_of: str) -> tuple[_Node, dict[str, Any], str]:
+    """a sends a retransmit naming *retry_of* straight to c ([a, c]); the
+    leg is captured (not delivered). Returns ``(c, leg, route_id)``."""
+    a, _b, c = _build_identity_chain(3)
+    a.fed.peers.clear()
+    route_id = await a.handler.send_routed(
+        path=[a.instance_id, c.instance_id],
+        target_eph_pk_b64=_mint_target_eph(c),
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
+        is_retry=True,
+        retry_of=retry_of,
+    )
+    return c, _routed_sends(a)[0]["payload"], route_id
+
+
+async def _deliver_leg(c: _Node, leg: dict[str, Any]) -> None:
+    await c.handler._on_routed(
+        FederationEvent(
+            msg_id="m-leg",
+            event_type=FederationEventType.SPACE_ROUTED,
+            from_instance=leg["path"][0],
+            to_instance=c.instance_id,
+            timestamp="2026-05-22T00:00:00Z",
+            payload=leg,
+        )
+    )
+
+
+async def test_a_tampered_retry_of_is_dropped_and_claims_nothing():
+    c, leg, _route_id = await _one_hop_retry("a" * 32)
+    sealed = dict(leg["sealed"])
+    retry = sealed[routed_crypto.ROUTED_RETRY_OF_FIELD]
+    sealed[routed_crypto.ROUTED_RETRY_OF_FIELD] = retry[:-2] + (
+        "AA" if not retry.endswith("AA") else "BB"
+    )
+    await _deliver_leg(c, leg | {"sealed": sealed})
+    assert c.dispatched == []
+    assert not c.fed.__dict__.get("claimed")
+
+
+async def test_an_implausible_retry_of_is_dropped_before_any_claim():
+    """A ``retry_of`` ``send_routed`` could never have minted (too long) is
+    dropped before the envelope's own route id is claimed."""
+    c, leg, _route_id = await _one_hop_retry("x" * 65)
+    await _deliver_leg(c, leg)
+    assert c.dispatched == []
+    assert not c.fed.__dict__.get("claimed")
