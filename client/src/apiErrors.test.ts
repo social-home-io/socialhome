@@ -11,14 +11,29 @@ describe('apiErrorMessage — known codes', () => {
     })).toBe("You can't start a conversation with yourself. Pick someone else.")
   })
 
-  it('tells a protected account how a refused DM can work (DM rule, §CP.F3)', async () => {
+  it('tells a protected account why a DM is refused and who decides (DM rule, §CP.F3)', async () => {
+    // The rule is per-pair visibility now: pairing directly doesn't help,
+    // an admin allowing her to be seen there does.
     expect(apiErrorMessage(403, '/api/conversations/dm', {
       code: 'DM_NEEDS_GUARDIAN', detail: 'x',
-    })).toBe('Ask a grown-up to pair your household with theirs directly.')
+    })).toBe("This household can't see you. A grown-up decides who can.")
+    expect(apiErrorMessage(403, '/api/calendars/events/e/rsvp', {
+      code: 'INVITE_ANSWER_NEEDS_GUARDIAN', detail: 'x',
+    })).toBe("This household can't see you. A grown-up decides who can.")
     await setLocale('de')
     expect(apiErrorMessage(403, '/api/conversations/c/messages', {
       code: 'DM_NEEDS_GUARDIAN', detail: 'x',
-    })).toBe('Frag Erwachsene, deinen Haushalt direkt mit ihrem zu koppeln.')
+    })).toBe('Dieser Haushalt kann dich nicht sehen. Erwachsene entscheiden, wer das kann.')
+  })
+
+  it('no locale still tells a protected account to pair directly', async () => {
+    for (const loc of ['en', 'de', 'nl', 'fr', 'es'] as const) {
+      await setLocale(loc)
+      for (const code of ['DM_NEEDS_GUARDIAN', 'INVITE_ANSWER_NEEDS_GUARDIAN']) {
+        const text = apiErrorMessage(403, '/x', { code, detail: 'x' })
+        expect(text).not.toMatch(/directly|direkt|rechtstreeks|directement|directamente|koppel|jumel|vincul|\bpair/i)
+      }
+    }
   })
 
   it('names an oversized or undownloadable app bundle, not a generic failure', () => {

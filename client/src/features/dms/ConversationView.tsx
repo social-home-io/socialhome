@@ -63,6 +63,7 @@ import { createLiveThrottle, type LiveThrottle } from '@/utils/liveThrottle'
 import { useTitle, useTitleAvatar, type PageAvatar } from '@/store/pageTitle'
 import { normaliseTimestamp } from '@/utils/relativeTime'
 import { addBase } from '@/baseUrl'
+import { apiErrorMessage } from '@/apiErrors'
 import { safeHref } from '@/utils/safeHref'
 import { visibleArea } from '@/utils/popoverPlacement'
 import { growTextarea, isSendKey } from '@/utils/autoGrow'
@@ -327,6 +328,10 @@ interface ThreadInfo {
   muted_until: string | null
   /** Groups: the viewer's own level — every message, or only @-mentions. */
   notif_level: 'all' | 'mentions'
+  /** Why the viewer may not send here — the server's code (``send_refused``
+   *  when ``can_send`` is false: a protected account and a household not
+   *  allowed to see her, or a guardian block) — or ``null`` when she may. */
+  send_refused: string | null
 }
 
 /** One conversation's row as ``GET /api/conversations/{id}`` ships it —
@@ -341,6 +346,9 @@ interface ConversationRow {
   muted_until?: string | null
   notif_level?: string
   bazaar_listing?: ListingThreadInfo | null
+  /** May the viewer send here? Absent on older servers (read: yes). */
+  can_send?: boolean
+  send_refused?: string | null
 }
 
 /** A thread's metadata handed in by the host instead of fetched — for a
@@ -371,6 +379,7 @@ function toThreadInfo(row: ConversationRow | null | undefined): ThreadInfo | nul
     managed_here: row.managed_here === true,
     muted_until: row.muted_until ?? null,
     notif_level: row.notif_level === 'mentions' ? 'mentions' : 'all',
+    send_refused: row.can_send === false ? (row.send_refused || 'DM_NOT_ALLOWED') : null,
   }
 }
 
@@ -382,6 +391,7 @@ function metaToThreadInfo(meta: ConversationMeta): ThreadInfo {
     managed_here: meta.managed_here === true,
     muted_until: meta.muted_until,
     notif_level: meta.notif_level,
+    send_refused: null,
   }
 }
 
@@ -826,11 +836,19 @@ export function ConversationView({
   // read-only once it closed — the server refuses the rest anyway.
   const listingCard = threadInfo.value?.bazaar_listing ?? null
   const listingClosed = listingCard !== null && !listingCard.writable
+  // The server says the viewer may not send here (``can_send: false``):
+  // the thread reads, its reason in place of the composer — never a
+  // composer whose first send fails. Calls go by the same rule.
+  const sendRefused = threadInfo.value?.send_refused ?? null
   const allowAttachments = allowAttachmentsProp && listingCard === null
-  const allowCalls = allowCallsProp && listingCard === null
+  const allowCalls = allowCallsProp && listingCard === null && sendRefused === null
   const allowChanges = listingCard === null
-  const readOnly = readOnlyProp || listingClosed
-  const readOnlyNote = listingClosed ? t('bazaar.ask.closed_note') : readOnlyNoteProp
+  const readOnly = readOnlyProp || listingClosed || sendRefused !== null
+  const readOnlyNote = sendRefused !== null
+    ? apiErrorMessage(403, `/api/conversations/${convId}/messages`, {
+      code: sendRefused, detail: t('error.dm_not_allowed'),
+    })
+    : listingClosed ? t('bazaar.ask.closed_note') : readOnlyNoteProp
   // "Add to FAQ" (v_75): the seller turns a buyer's question into an entry
   // of the listing's questions and answers — pre-filled, reworded before
   // anything is published, never naming the buyer. Only while the listing
@@ -1949,7 +1967,13 @@ export function ConversationView({
         || errMsg.toLowerCase().includes('directly-paired')
       // The DM rule (§CP.F3) refused a protected account: retrying won't
       // help, the translated reason says what will.
-      const needsGuardian = (err as { code?: string })?.code === 'DM_NEEDS_GUARDIAN'
+      const errCode = (err as { code?: string })?.code
+      const needsGuardian = errCode === 'DM_NEEDS_GUARDIAN'
+      // Refused by the DM rule or a guardian block: the row now says so,
+      // and the composer gives way to the reason.
+      if ((needsGuardian || errCode === 'DM_NOT_ALLOWED') && !metaRef.current) {
+        void fetchThreadInfo(s, convId)
+      }
       messages.value = messages.value.map(m =>
         m.id === tempId
           ? {

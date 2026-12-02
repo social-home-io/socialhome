@@ -134,6 +134,29 @@ describe('GroupInfoDialog', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
   })
 
+  it("a person she can't message is greyed with the server's reason, never added", async () => {
+    get.mockResolvedValue({
+      ...FRIENDS,
+      households: [
+        FRIENDS.households[1],
+        {
+          instance_id: 'inst-o', display_name: 'The Okafors', supports_group_dm: true,
+          members: [{
+            user_id: 'u-ada', remote_username: 'ada', display_name: 'Ada', picture_url: null,
+            can_message: false, message_refused: 'DM_NEEDS_GUARDIAN',
+          }],
+        },
+      ],
+    })
+    const { getByText, findByText } = await mount({ managedHere: true })
+    fireEvent.click(getByText('Add people'))
+    const ada = (await findByText('Ada')).closest('button') as HTMLButtonElement
+    expect(ada.disabled).toBe(true)
+    expect(ada.textContent).toContain("This household can't see you. A grown-up decides who can.")
+    const kim = (await findByText('Kim')).closest('button') as HTMLButtonElement
+    expect(kim.disabled).toBe(false)
+  })
+
   it('shows a way forward when people can’t be loaded', async () => {
     get.mockRejectedValue(new Error('offline'))
     const { getByText, findByRole } = await mount({ managedHere: true })

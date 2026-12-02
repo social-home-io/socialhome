@@ -226,7 +226,7 @@ describe('InviteAnswers — a protected account (the DM rule)', () => {
     })
     const u = render(<InviteAnswers event={event} mode="answer" ended={false} />)
     const reason = await u.findByText(
-      'Ask a grown-up to pair your household with this one directly.',
+      "This household can't see you. A grown-up decides who can.",
     )
     for (const name of [/Going/, /Maybe/, /Can't make it/]) {
       const button = u.getByRole('button', { name }) as HTMLButtonElement
