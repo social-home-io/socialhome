@@ -191,6 +191,14 @@ async def _households(
     await _seed_peer(kiki.db, ORG, "u-anna", relay_via=relay_via)
     if kiki_hidden:
         await _hide_kiki(kiki)
+    else:
+        # A protected account is hidden from a household until its admin
+        # allows her (owner 2026-12-02): the explicit allow.
+        await kiki.db.enqueue(
+            "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+            " VALUES(?, 'u-kiki', 1)",
+            (ORG,),
+        )
     await anna.cal.create_calendar(name="Anna", owner_username="anna")
     await kiki.cal.create_calendar(name="Kiki", owner_username="kiki")
     await kiki.cp.enable_protection(

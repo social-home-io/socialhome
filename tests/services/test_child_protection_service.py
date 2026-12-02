@@ -596,6 +596,16 @@ async def _hide(db, iid: str, user_id: str) -> None:
     )
 
 
+async def _allow(db, iid: str, user_id: str) -> None:
+    """The admin allows *user_id* on the pair — a protected account is
+    hidden from a household until then (owner 2026-12-02)."""
+    await db.enqueue(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, ?, 1)",
+        (iid, user_id),
+    )
+
+
 async def _protect_lila_only(svc) -> None:
     await svc.enable_protection(
         minor_username="lila",
@@ -612,7 +622,19 @@ async def test_dm_allowed_for_minor_to_a_paired_household_that_sees_her(env):
     svc, db = env
     await _protect_lila_only(svc)
     await _pair(db, "paired-iid")
+    await _allow(db, "paired-iid", "lila-id")
     assert await _dm_ok(svc, "lila-id", "paired-iid") is True
+
+
+async def test_dm_refused_for_minor_to_a_pair_nobody_allowed_her_on(env):
+    """Owner 2026-12-02: no switch set — a protected account is hidden from
+    the household, so it is refused until an admin allows her; an adult
+    is visible by default."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "new-iid")
+    assert await _dm_ok(svc, "lila-id", "new-iid") is False
+    assert await _dm_ok(svc, "mom-id", "new-iid") is True
 
 
 async def test_dm_allowed_for_minor_to_a_trust_relay_household_that_sees_her(env):
@@ -622,6 +644,7 @@ async def test_dm_allowed_for_minor_to_a_trust_relay_household_that_sees_her(env
     svc, db = env
     await _protect_lila_only(svc)
     await _pair(db, "intro-iid", via="introducer-iid")
+    await _allow(db, "intro-iid", "lila-id")
     assert await _dm_ok(svc, "lila-id", "intro-iid") is True
 
 
@@ -1721,6 +1744,7 @@ async def test_dm_refused_senders_names_the_refused_households_people(env):
     svc, db = env
     await _protect_lila_only(svc)
     await _pair(db, "seen-iid")
+    await _allow(db, "seen-iid", "lila-id")
     await _pair(db, "hidden-iid")
     await _hide(db, "hidden-iid", "lila-id")
     for user_id, iid in (("u-seen", "seen-iid"), ("u-hid", "hidden-iid")):

@@ -186,7 +186,8 @@ class AbstractCpRepo(Protocol):
 
     # DM gate (§CP.F3): ``{status, source, visible}`` — ``visible`` is
     # whether *user_id* is visible to the household (the per-pair
-    # ``peer_user_visibility`` switch; no row → visible).
+    # ``peer_user_visibility`` switch; no row → visible for an adult,
+    # hidden for a protected account).
     async def get_remote_instance_status(
         self,
         instance_id: str,
@@ -555,23 +556,30 @@ class SqliteCpRepo:
         """The pair with *instance_id* and whether *user_id* is visible to
         it — ``None`` when there is no such pair."""
         row = await self._db.fetchone(
-            "SELECT r.status, r.source, v.visible"
+            "SELECT r.status, r.source, v.visible,"
+            " (SELECT child_protection_enabled FROM users WHERE user_id = ?)"
+            "   AS protected"
             " FROM remote_instances r"
             " LEFT JOIN peer_user_visibility v"
             " ON v.instance_id = r.id AND v.user_id = ?"
             " WHERE r.id = ?",
-            (user_id, instance_id),
+            (user_id, user_id, instance_id),
         )
         if row is None:
             return None
+        # No row: visible for an adult, hidden for a protected account until
+        # an admin allows it (owner 2026-12-02). Twin of
+        # ``SqlitePeerUserVisibilityRepo.is_visible`` — keep the two in step
+        # (the DM rule must read the switch the way every outbound
+        # visibility gate does).
+        if row["visible"] is None:
+            visible = not bool(int(row["protected"] or 0))
+        else:
+            visible = bool(int(row["visible"]))
         return {
             "status": row["status"],
             "source": row["source"] or "manual",
-            # Default-visible: no row means the household may see the user.
-            # Twin of ``SqlitePeerUserVisibilityRepo.is_visible`` — keep the
-            # two in step (the DM rule must read the switch the way every
-            # outbound visibility gate does).
-            "visible": row["visible"] is None or bool(int(row["visible"])),
+            "visible": visible,
         }
 
     # ── admin check ────────────────────────────────────────────────────

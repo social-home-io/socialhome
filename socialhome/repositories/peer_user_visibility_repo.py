@@ -1,8 +1,14 @@
 """Peer-user visibility (outbound) — admin-controlled allow / deny list
 of which local users surface to a given paired peer.
 
-Default behaviour (no row) = visible. A row with ``visible=0`` hides the
-user from the named peer's federation events.
+Default behaviour (no row) = visible for an adult, **hidden for a
+protected account** (``users.child_protection_enabled``; owner decision
+2026-12-02): a newly paired or re-paired household sees a protected
+account only once a household admin allows it (an explicit ``visible=1``
+row). A row with ``visible=0`` hides anyone. This module is the one place
+the default is decided — every outbound gate (``VisibilityMixin``), the
+roster snapshot, the admin's toggle and the DM rule
+(``SqliteCpRepo.get_remote_instance_status``, the SQL twin) read it.
 
 See ``docs/superpowers/specs/2026-05-10-peer-user-visibility-design.md``
 for the design rationale.
@@ -20,8 +26,8 @@ from ..db import AsyncDatabase
 class PeerUserVisibilityRow:
     """One ``peer_user_visibility`` row — used by the route layer when
     rendering the per-pair admin view alongside the local users list.
-    Rows for default-visible users (no DB row) are not represented; the
-    service synthesises a default row at query time.
+    Users without a DB row are not represented; their effective value is
+    the default (visible for an adult, hidden for a protected account).
     """
 
     instance_id: str
@@ -55,14 +61,18 @@ class SqlitePeerUserVisibilityRepo:
         self._db = db
 
     async def is_visible(self, instance_id: str, user_id: str) -> bool:
-        """Default-visible: a missing row means *visible*."""
+        """A missing row means visible for an adult, hidden for a protected
+        account (the module docstring)."""
         row = await self._db.fetchone(
-            "SELECT visible FROM peer_user_visibility "
-            "WHERE instance_id=? AND user_id=?",
-            (instance_id, user_id),
+            "SELECT v.visible, u.child_protection_enabled AS protected"
+            " FROM (SELECT ? AS user_id) k"
+            " LEFT JOIN peer_user_visibility v"
+            "   ON v.instance_id = ? AND v.user_id = k.user_id"
+            " LEFT JOIN users u ON u.user_id = k.user_id",
+            (user_id, instance_id),
         )
-        if row is None:
-            return True
+        if row is None or row["visible"] is None:
+            return not (row is not None and bool(row["protected"]))
         return bool(row["visible"])
 
     async def list_for_peer(self, instance_id: str) -> list[PeerUserVisibilityRow]:
@@ -85,14 +95,21 @@ class SqlitePeerUserVisibilityRepo:
     async def hidden_user_ids_for_peer(self, instance_id: str) -> frozenset[str]:
         """Hot-path lookup for the federation outbound filter.
 
-        Returns only the *hidden* user_ids — the default-visible case is
-        empty, which is the common case (most pairs have no rows). The
-        outbound filter then short-circuits with ``user_id in hidden``.
+        Returns only the *hidden* user_ids: those hidden by a row, and every
+        protected account no row allows (hidden by default). Empty in the
+        common case (no rows, no protected accounts). The outbound filter
+        then short-circuits with ``user_id in hidden``.
         """
         rows = await self._db.fetchall(
-            "SELECT user_id FROM peer_user_visibility "
-            "WHERE instance_id=? AND visible=0",
-            (instance_id,),
+            "SELECT user_id FROM peer_user_visibility"
+            " WHERE instance_id=? AND visible=0"
+            " UNION"
+            " SELECT u.user_id FROM users u"
+            " WHERE u.child_protection_enabled = 1"
+            "   AND NOT EXISTS ("
+            "     SELECT 1 FROM peer_user_visibility v"
+            "      WHERE v.instance_id=? AND v.user_id=u.user_id AND v.visible=1)",
+            (instance_id, instance_id),
         )
         return frozenset(str(r["user_id"]) for r in rows)
 

@@ -107,8 +107,10 @@ async def test_remote_instance_status_reads_whether_the_household_sees_the_user(
 ):
     """The DM rule (§CP.F3, owner 2026-12-02): a paired household may
     message a protected account it is allowed to see. The read carries the
-    per-pair visibility for that one account (no row → visible); how the
-    pair came about (QR or the §11 trust relay) no longer matters."""
+    per-pair visibility for that one account; how the pair came about (QR
+    or the §11 trust relay) no longer matters. No row: hidden for a
+    protected account until an admin allows it (owner 2026-12-02),
+    visible for an adult."""
     await _pair(db, "qr-iid")
     await _pair(db, "intro-iid", via="introducer-iid")
     await db.enqueue(
@@ -125,7 +127,9 @@ async def test_remote_instance_status_reads_whether_the_household_sees_the_user(
         "source": "manual",
         "visible": True,
     }
-    # Hidden from one person is not hidden from another (no row: visible).
+    # No row: a protected account (Sis) is hidden, an adult (Bob) visible.
     status = await repo.get_remote_instance_status("qr-iid", user_id="u-sis")
+    assert status is not None and status["visible"] is False
+    status = await repo.get_remote_instance_status("qr-iid", user_id="u-bob")
     assert status is not None and status["visible"] is True
     assert await repo.get_remote_instance_status("nope", user_id="u-kid") is None

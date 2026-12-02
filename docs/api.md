@@ -1348,11 +1348,19 @@ to another household. Owner rule 2026-12-02: protected accounts can get
 DMs from connected households that are allowed to see them — a confirmed
 pair the household admin has not hidden the account from (`PATCH
 /api/pairing/connections/{instance_id}/visible-users`); how the pair came
-about (QR or the §11 trust relay) does not matter. An account is visible
-to a household by default (no row = visible): a newly paired household can
-message her until an admin hides her, and an unpair deletes the pair's
-visibility rows, so a re-pair starts visible again (hide her again after
-re-pairing). Hiding a protected
+about (QR or the §11 trust relay) does not matter. A protected account
+is **hidden** from a household until a household admin allows it there
+(owner decision 2026-12-02; an adult stays visible by default): a newly
+paired household, and one re-paired after an unpair (which deletes the
+pair's switches), neither sees nor can message her until the admin turns
+her on (`visible: true` writes the allow and sends her profile). Existing
+pairs get no migration: wherever no admin set her switch she is hidden
+at once (nothing of hers goes there); a household that still holds her
+old profile drops it with our next roster snapshot (`complete: true`).
+Turning protection on tells every household that had no switch for her to
+forget her (`USER_REMOVED`, as a hide does); turning it off sends those
+households her profile again. `GET …/visible-users` reports the effective
+value. Hiding a protected
 account from a household, or unpairing it, steps the account out of every
 group, game table and live call still seating that household. If one can't
 be left, the hide is still saved but the PATCH answers `422` ("… Try

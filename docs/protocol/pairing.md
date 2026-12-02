@@ -818,11 +818,17 @@ restarts every few seconds costs one snapshot, not one per restart.
 ## Per-pair user visibility
 
 The admin Connection-Detail modal toggles which **local** users
-surface to a paired peer. Default-visible: a household member shows
-up unless an admin has explicitly hidden them via
-`PATCH /api/pairing/connections/{instance_id}/visible-users`. State
-lives in `peer_user_visibility`; the sender-side gates read it
-through the `VisibilityMixin` on each outbound service.
+surface to a paired peer. Default-visible for adults: a household
+member shows up unless an admin has explicitly hidden them via
+`PATCH /api/pairing/connections/{instance_id}/visible-users`. A
+**protected account is hidden by default** (owner decision 2026-12-02):
+it surfaces to a household only once an admin allows it there (an
+explicit `visible=1` row). State lives in `peer_user_visibility`; the
+one reader is `SqlitePeerUserVisibilityRepo` (`hidden_user_ids_for_peer`,
+which joins `users.child_protection_enabled`), and every sender-side gate
+reads it through the `VisibilityMixin` on each outbound service, as do
+the roster snapshot (`USERS_SYNC`), the admin's toggle and the DM rule
+(`SqliteCpRepo.get_remote_instance_status`, its SQL twin).
 
 **Semantic: hide = remove.** A hide flips three things in one
 admin click:
@@ -844,11 +850,16 @@ pair only while it is visible there (owner rule 2026-12-02). Hiding a
 protected account steps it out of every group, game table and live call
 still seating that household (a step-out that fails answers `422`;
 re-sending the hide retries it), through the same hook an unpair runs
-(`ProtectionGateMixin.on_households_refused`). Visible is the default here
-too (no row = visible, owner decision to keep it): a newly paired household
-can message a protected account until an admin hides her from it. An unpair
-deletes the pair's visibility rows, so a re-pair starts visible again —
-hide her again after re-pairing.
+(`ProtectionGateMixin.on_households_refused`). Hidden is her default: a
+newly paired household, or one re-paired after an unpair (which deletes
+the pair's rows), gets neither her profile nor her messages until an
+admin allows her there; allowing writes the explicit row and sends her
+profile (`USER_UPDATED`). Turning protection on sends `USER_REMOVED` to
+every confirmed household without a row for her (she was visible there
+only as an adult); turning it off sends those households her profile
+again. Existing pairs need no migration: where no row exists the new
+default applies, and the next roster snapshot (`complete: true`) drops
+her on the receiver.
 
 Un-hide fires `USER_UPDATED`, which un-sets `deprovisioned_at` on
 the peer's `remote_users` row. The user re-appears, but the

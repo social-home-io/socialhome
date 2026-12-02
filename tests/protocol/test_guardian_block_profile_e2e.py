@@ -112,6 +112,13 @@ async def world(aiohttp_client, tmp_path, monkeypatch):
     # The picture upload fans USER_UPDATED (bio + hash + bytes) to B.
     await a[user_service_key].set_picture(kid, _png())
 
+    # The admin allowed the child on this pair: a protected account is
+    # hidden from a household until then (owner 2026-12-02).
+    await a[db_key].enqueue(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, ?, 1)",
+        (b_id, kid),
+    )
     cp = a[child_protection_service_key]
     await cp.enable_protection(
         minor_username="kid", declared_age=12, actor_user_id=admin

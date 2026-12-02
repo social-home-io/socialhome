@@ -47,6 +47,7 @@ from socialhome.app_keys import (
     peer_unpair_service_key,
     typing_service_key,
     user_repo_key,
+    users_sync_outbound_key,
 )
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
@@ -87,9 +88,11 @@ class _Outbound:
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, Any]] = []
+        self.payloads: list[tuple[str, Any, dict]] = []
 
     async def send_event(self, *, to_instance_id, event_type, payload, **_kw):
         self.sent.append((to_instance_id, event_type))
+        self.payloads.append((to_instance_id, event_type, payload))
 
     async def peer_supports(self, _instance_id, *, min_version) -> bool:
         return True
@@ -101,6 +104,7 @@ class Household:
     db: Any
     sent: list
     client: Any
+    payloads: list
 
     @property
     def dm(self):
@@ -112,7 +116,12 @@ class Household:
 
 
 async def _household(
-    aiohttp_client, tmp_dir, monkeypatch, *, relay_via: str | None, kiki_hidden: bool
+    aiohttp_client,
+    tmp_dir,
+    monkeypatch,
+    *,
+    relay_via: str | None,
+    kiki_hidden: bool | None,
 ) -> Household:
     """Kiki's household paired with Anna's — by QR (``relay_via`` None) or
     by the §11 trust relay (``relay_via`` the introducer) — with Kiki
@@ -166,20 +175,30 @@ async def _household(
             " display_name) VALUES(?,?,?,?)",
             (user_id, ORG, user_id, user_id),
         )
-    if kiki_hidden:
+    if kiki_hidden is not None:
+        # The admin's switch for Kiki on this pair: hidden, or allowed. No
+        # row (``None``): the default — hidden while she is protected
+        # (owner 2026-12-02), visible for an adult.
         await db.enqueue(
             "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
-            " VALUES(?, 'u-kiki', 0)",
-            (ORG,),
+            " VALUES(?, 'u-kiki', ?)",
+            (ORG, 0 if kiki_hidden else 1),
         )
 
     async def _record(self, *, to_instance_id, event_type, payload, **_kw):
         outbound.sent.append((to_instance_id, event_type))
+        outbound.payloads.append((to_instance_id, event_type, payload))
 
     # The admin's visible-users switch and the unpair talk to the peer
     # through the federation service; only what is handed to it matters.
     monkeypatch.setattr(type(app[federation_service_key]), "send_event", _record)
-    return Household(app=app, db=db, sent=outbound.sent, client=client)
+    return Household(
+        app=app,
+        db=db,
+        sent=outbound.sent,
+        client=client,
+        payloads=outbound.payloads,
+    )
 
 
 async def _protect_kiki(h: Household) -> None:
@@ -198,8 +217,17 @@ async def refused(aiohttp_client, tmp_dir, monkeypatch):
 
 
 @pytest.fixture
+async def fresh(aiohttp_client, tmp_dir, monkeypatch):
+    """A new pair: nobody set Kiki's switch for Anna's household yet."""
+    return await _household(
+        aiohttp_client, tmp_dir, monkeypatch, relay_via=None, kiki_hidden=None
+    )
+
+
+@pytest.fixture
 async def allowed(aiohttp_client, tmp_dir, monkeypatch):
-    """Introduced by the §11 trust relay, and Kiki is visible to it."""
+    """Introduced by the §11 trust relay, and the admin allowed Kiki there
+    (a protected account is hidden until then)."""
     return await _household(
         aiohttp_client, tmp_dir, monkeypatch, relay_via=INTRODUCER, kiki_hidden=False
     )
@@ -1158,3 +1186,73 @@ async def test_a_hidden_message_does_not_hush_the_next_alert(refused):
     kiki = await h.app[user_repo_key].get("kiki")
     event = SimpleNamespace(conversation_id=group.id, message_id="m-new")
     assert await notif._chat_alerts(event, kiki) is True
+
+
+# ─── Owner 2026-12-02: a protected account is hidden until allowed ──────
+
+
+def _profile_users(h: Household, event_type) -> list[str]:
+    """Whose profile went to Anna's household in *event_type* envelopes."""
+    out: list[str] = []
+    for to, etype, payload in h.payloads:
+        if to != ORG or etype != event_type:
+            continue
+        if etype == FederationEventType.USERS_SYNC:
+            out.extend(u["user_id"] for u in payload["users"])
+        else:
+            out.append(payload["user_id"])
+    return out
+
+
+async def test_a_new_pair_sees_no_protected_account_until_allowed(fresh):
+    """No switch set for this pair: an adult is visible, a protected
+    account is hidden — refused by the DM rule, left out of the roster
+    snapshot, and reported hidden to the admin's toggle."""
+    h = fresh
+    await _protect_kiki(h)
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    await h.app[users_sync_outbound_key].send_snapshot(ORG)
+    roster = _profile_users(h, FederationEventType.USERS_SYNC)
+    assert "u-mum" in roster and "u-kiki" not in roster
+    resp = await h.client.get(
+        f"/api/pairing/connections/{ORG}/visible-users",
+        headers={"Authorization": "Bearer mum-tok"},
+    )
+    users = {u["user_id"]: u["visible"] for u in (await resp.json())["users"]}
+    assert users["u-kiki"] is False and users["u-mum"] is True
+
+
+async def test_allowing_the_child_lets_her_message_and_sends_her_profile(fresh):
+    h = fresh
+    await _protect_kiki(h)
+    h.payloads.clear()
+    await _set_visible(h, "u-kiki", True)
+    assert "u-kiki" in _profile_users(h, FederationEventType.USER_UPDATED)
+    row = await h.db.fetchone(
+        "SELECT visible FROM peer_user_visibility WHERE user_id='u-kiki'", ()
+    )
+    assert row["visible"] == 1
+    await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+
+
+async def test_turning_protection_on_removes_her_where_nobody_allowed_her(fresh):
+    """Anna's household had Kiki's profile (an adult's default); protection
+    hides her there, so it is told to forget her. Off again: her profile
+    goes back."""
+    h = fresh
+    h.payloads.clear()
+    await _protect_kiki(h)
+    assert "u-kiki" in _profile_users(h, FederationEventType.USER_REMOVED)
+    h.payloads.clear()
+    await h.app[child_protection_service_key].disable_protection(
+        minor_username="kiki", actor_user_id="u-mum"
+    )
+    assert "u-kiki" in _profile_users(h, FederationEventType.USER_UPDATED)
+
+
+async def test_an_allowed_child_stays_where_she_was_allowed(allowed):
+    h = allowed
+    h.payloads.clear()
+    await _protect_kiki(h)
+    assert "u-kiki" not in _profile_users(h, FederationEventType.USER_REMOVED)

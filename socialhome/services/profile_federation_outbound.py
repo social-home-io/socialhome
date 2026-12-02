@@ -52,7 +52,12 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
-from ..domain.events import UserDeprovisioned, UserProfileUpdated, UserProvisioned
+from ..domain.events import (
+    CpProtectionDisabled,
+    UserDeprovisioned,
+    UserProfileUpdated,
+    UserProvisioned,
+)
 from ..domain.federation import FederationEventType
 from ..infrastructure.event_bus import EventBus
 from .peer_outbound import ConfirmedPeerBroadcaster, SingleTargetSender
@@ -148,6 +153,25 @@ class ProfileFederationOutbound(
         self._bus.subscribe(UserProfileUpdated, self._on_updated)
         self._bus.subscribe(UserProvisioned, self._on_provisioned)
         self._bus.subscribe(UserDeprovisioned, self._on_deprovisioned)
+        self._bus.subscribe(CpProtectionDisabled, self._on_protection_disabled)
+
+    async def _on_protection_disabled(self, event: CpProtectionDisabled) -> None:
+        """Protection is off: a household no admin set the account's switch
+        for sees it again (it was hidden there only by the protected
+        default) and gets its profile back. One with an explicit allow
+        kept it all along (a lifted guardian block resends there,
+        :meth:`on_guardian_block_lifted`); one with a hide stays without."""
+        if self._user_repo is None:
+            return
+        user = await self._user_repo.get(event.minor_username)
+        if user is None:
+            return
+        for instance_id in await self.list_confirmed_peer_ids():
+            if user.user_id in await self.hidden_for_peer(instance_id):
+                continue
+            if await self._has_switch(instance_id, user.user_id):
+                continue
+            await self.send_profile(instance_id, user, with_picture=True)
 
     async def _on_deprovisioned(self, event: UserDeprovisioned) -> None:
         """A member left the household: ``USER_REMOVED`` to every paired
@@ -290,8 +314,31 @@ class ProfileFederationOutbound(
         await self._name_only_on_blocked_households(minor_user_id)
 
     async def on_account_protected(self, user_id: str) -> None:
-        """Blocks kept from an earlier protection count again."""
+        """A protected account is hidden from every household no admin
+        allowed it on (owner 2026-12-02): each is told to forget it
+        (``USER_REMOVED``, as a hide does). A household an admin hid it
+        from was told when it was hidden, so only those without a row hear
+        it now. Blocks kept from an earlier protection count again where it
+        stays visible."""
+        for instance_id in await self.list_confirmed_peer_ids():
+            if user_id not in await self.hidden_for_peer(instance_id):
+                continue
+            if await self._has_switch(instance_id, user_id):
+                continue
+            await self.send_to_instance(
+                instance_id,
+                FederationEventType.USER_REMOVED,
+                {"user_id": user_id},
+            )
         await self._name_only_on_blocked_households(user_id)
+
+    async def _has_switch(self, instance_id: str, user_id: str) -> bool:
+        """Whether an admin set *user_id*'s per-pair switch for the
+        household (a row, either way)."""
+        if self._visibility_repo is None:
+            return False
+        rows = await self._visibility_repo.list_for_peer(instance_id)
+        return any(r.user_id == user_id for r in rows)
 
     async def on_guardian_block_lifted(
         self, minor_user_id: str, instance_ids: frozenset[str]

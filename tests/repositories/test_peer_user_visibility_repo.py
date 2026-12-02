@@ -117,3 +117,25 @@ async def test_list_for_peer_empty_for_unknown_peer(repo):
 
 async def test_hidden_user_ids_for_peer_empty_when_no_rows(repo):
     assert await repo.hidden_user_ids_for_peer("peer-1") == frozenset()
+
+
+async def test_a_protected_account_is_hidden_until_an_admin_allows_it(repo):
+    """Owner 2026-12-02: no row hides a protected account (an adult stays
+    visible); an explicit allow shows it, an explicit hide hides it."""
+    await repo._db.enqueue(
+        "UPDATE users SET child_protection_enabled=1 WHERE user_id='uid-lily'"
+    )
+    assert await repo.is_visible("peer-1", "uid-lily") is False
+    assert await repo.is_visible("peer-1", "uid-alice") is True
+    assert await repo.is_visible("peer-1", "uid-nobody") is True
+    assert await repo.hidden_user_ids_for_peer("peer-1") == {"uid-lily"}
+    await repo.set_visibility(
+        instance_id="peer-1", user_id="uid-lily", visible=True, set_by="uid-alice"
+    )
+    assert await repo.is_visible("peer-1", "uid-lily") is True
+    assert await repo.hidden_user_ids_for_peer("peer-1") == frozenset()
+    await repo.set_visibility(
+        instance_id="peer-1", user_id="uid-lily", visible=False, set_by="uid-alice"
+    )
+    assert await repo.is_visible("peer-1", "uid-lily") is False
+    assert await repo.hidden_user_ids_for_peer("peer-1") == {"uid-lily"}
