@@ -129,30 +129,3 @@ def test_without_a_per_key_share_one_sender_may_fill_a_key() -> None:
     h = _hold(max_per_key=5, max_per_sender=100)
     key = ("sp", "post", "p")
     assert all(h.hold(key, n, token=n, sender="a", size=1) for n in range(5))
-
-
-def test_the_per_key_share_counts_the_share_key_not_the_sender() -> None:
-    """``share_key`` — the entry's verified origin — is what the per-key
-    share counts: a relay passing on many origins' entries for one key is
-    not capped by it, one origin is whoever relays it. The per-sender total
-    still charges the relay."""
-    h = _hold(
-        max_entries=100, max_per_key=50, max_per_sender=30, max_per_key_per_sender=2
-    )
-    key = ("sp", "post", "p")
-    assert all(
-        h.hold(key, n, token=n, sender="relay", size=1, share_key=f"o{n}")
-        for n in range(20)
-    )
-    assert h.hold(key, "x1", token="x1", sender="relay", size=1, share_key="x")
-    assert h.hold(key, "x2", token="x2", sender="other", size=1, share_key="x")
-    assert not h.hold(key, "x3", token="x3", sender="relay", size=1, share_key="x")
-    # Without a share key the sender is the origin, as before.
-    assert h.hold(key, "s1", token="s1", sender="s", size=1)
-    assert h.hold(key, "s2", token="s2", sender="s", size=1)
-    assert not h.hold(key, "s3", token="s3", sender="s", size=1)
-    # The relay's per-sender total is unchanged (21 held, cap 30).
-    assert not all(
-        h.hold(("sp", "post", "q"), f"r{n}", token=f"r{n}", sender="relay", size=1)
-        for n in range(10)
-    )

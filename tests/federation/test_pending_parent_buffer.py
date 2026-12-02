@@ -64,24 +64,13 @@ def _comment(cid: str) -> Comment:
     )
 
 
-def _hold(
-    buf,
-    rec,
-    name,
-    *,
-    kind=PARENT_POST,
-    parent="p",
-    sender="s",
-    space="sp",
-    share_key=None,
-):
+def _hold(buf, rec, name, *, kind=PARENT_POST, parent="p", sender="s", space="sp"):
     return buf.hold(
         space_id=space,
         kind=kind,
         parent_id=parent,
         token=name,
         sender=sender,
-        share_key=share_key,
         size=10,
         replay=rec.replay(name),
         label=name,
@@ -178,28 +167,6 @@ async def test_one_household_cannot_crowd_others_out_of_a_parent(
                 _hold(buf, rec, f"{s}{n}", kind=kind, sender=s) for n in range(16)
             ) == (16 if s != "e" else 0)
         assert len(buf) == DEFAULT_MAX_PER_KEY == 64
-
-
-async def test_a_host_passing_on_many_members_items_is_not_capped_by_the_share() -> (
-    None
-):
-    """The per-parent share counts the item's verified origin household,
-    not the household that passed it on: a host (or a mesh relay) carrying
-    20 different members' items for one parent holds all 20, while one
-    author flooding — through the host or directly — still gets 16."""
-    buf = PendingParentBuffer()
-    rec = _Recorder()
-    assert all(
-        _hold(buf, rec, f"m{n}", sender="host", share_key=f"member{n}")
-        for n in range(20)
-    )
-    held = sum(
-        _hold(buf, rec, f"junk{n}", sender="host", share_key="flooder")
-        for n in range(40)
-    )
-    assert held == DEFAULT_MAX_PER_KEY_PER_SENDER == 16
-    assert not _hold(buf, rec, "direct", sender="flooder", share_key="flooder")
-    assert len(buf) == 36
 
 
 async def test_unknown_kinds_and_empty_ids_are_not_held() -> None:

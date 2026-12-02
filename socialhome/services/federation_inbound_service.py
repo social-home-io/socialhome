@@ -3420,14 +3420,7 @@ class FederationInboundService(ProtectionGateMixin):
             kind=kind,
             parent_id=parent_id,
             token=f"{event.event_type}:{row_id}:{event.from_instance}:{event.msg_id}",
-            # ``from_instance`` is the verified origin on every path but
-            # one: the envelope's signer, a SPACE_ROUTED inner's signed
-            # path[0], a SPACE_ITEM's proven origin. The host's resume /
-            # resync replay and a moderation release carry a member's row
-            # with no origin of its own that anyone signed: there the
-            # per-parent share falls back to the relaying household.
             sender=event.from_instance,
-            share_key=event.from_instance,
             size=len(orjson.dumps(event.payload or {})),
             replay=functools.partial(federation.replay_held, event, reason=reason),
             label=f"{event.event_type} from {event.from_instance} ({what} {row_id})",

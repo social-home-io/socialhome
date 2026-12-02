@@ -45,19 +45,9 @@ caller checks before it holds. A parent that never arrives drops the item
 when its entry expires, logged at DEBUG. Bounded the same way as the seat
 buffer (:class:`~socialhome.federation.bounded_hold.BoundedHold`): entries,
 entries per sending household, entries per parent, entries per parent from
-one origin household (:data:`DEFAULT_MAX_PER_KEY_PER_SENDER` — one
+one sending household (:data:`DEFAULT_MAX_PER_KEY_PER_SENDER` — one
 household cannot crowd the others' items for a parent out), bytes, bytes per
-sending household, bytes per item, TTL. The per-parent share counts the
-item's **verified origin** (``share_key``): the household whose signature
-the inbound path checked — a ``space_item``'s signed origin, a
-``SPACE_ROUTED`` inner's signed ``path[0]``, a ``SPACE_ITEM``'s proven
-origin, a direct envelope's signer — so a host or mesh relay passing on many
-members' items for one parent is not held to one household's 16. Where the
-item carries no origin of its own that anyone verified (the host's §25.6
-resume / §319.6 resync replay of a member's row and a moderation release,
-both sent as ``from_instance`` = the relaying household; an authority
-notice on the opaque channel, charged to the host) the share falls back to
-the sending household. The per-sender totals always charge the sender. Each entry is charged its payload plus a
+sending household, bytes per item, TTL. Each entry is charged its payload plus a
 fixed :data:`ENTRY_OVERHEAD_BYTES` for the closure and token it keeps.
 
 **Replays drain iteratively.** A replayed comment lands and publishes
@@ -221,16 +211,13 @@ class PendingParentBuffer:
         size: int,
         replay: Replay,
         label: str,
-        share_key: str | None = None,
     ) -> bool:
         """Hold ``replay`` until ``kind`` ``parent_id`` lands in ``space_id``.
 
         ``token`` identifies the delivery (a second copy of the same item
         over another GFS takes no second slot — a short digest, not the
         payload); ``sender`` is the household the per-sender caps charge;
-        ``share_key`` the item's verified origin household, which the
-        per-parent share counts (``None`` — no verified origin — counts
-        ``sender``); ``size`` the bytes the replay keeps alive (the frame or payload),
+        ``size`` the bytes the replay keeps alive (the frame or payload),
         charged with :data:`ENTRY_OVERHEAD_BYTES` on top. ``False`` when it
         cannot be held — the caller then refuses the item as before."""
         if not space_id or not parent_id or kind not in _PARENT_KINDS:
@@ -241,7 +228,6 @@ class PendingParentBuffer:
             token=token,
             sender=sender,
             size=size + ENTRY_OVERHEAD_BYTES,
-            share_key=share_key,
         ):
             log.debug(
                 "%s: %s %s not held here yet — holding until it lands",

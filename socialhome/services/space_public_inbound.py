@@ -650,12 +650,7 @@ class SpacePublicInbound:
                     wait,
                     space_id=space_id,
                     token=_digest("item", payload),
-                    # The origin household the author signature and the
-                    # writer cert just proved — the sender's and the
-                    # per-parent share's key (a SPACE_ITEM comes from its
-                    # origin only; a channel frame names no household).
                     sender=origin_instance_id,
-                    share_key=origin_instance_id,
                     size=_retained_bytes(frame),
                     replay=functools.partial(self._on_space_item, frame),
                     label=f"space_item {item_type} {item_id} from {origin_instance_id}",
@@ -1069,12 +1064,9 @@ class SpacePublicInbound:
         size: int,
         replay: Replay,
         label: str,
-        share_key: str | None = None,
     ) -> None:
         """Hold a frame whose parent is not here yet; dropped (logged at
-        INFO — by the buffer when it is full) when it cannot be held.
-        ``share_key`` is the verified origin the per-parent share counts
-        (``None``: ``sender``)."""
+        INFO — by the buffer when it is full) when it cannot be held."""
         if self._pending_parents is None:
             log.info("%s: %s — dropped", label, wait)
             return
@@ -1084,7 +1076,6 @@ class SpacePublicInbound:
             parent_id=wait.parent_id,
             token=token,
             sender=sender,
-            share_key=share_key,
             size=size,
             replay=replay,
             label=label,
