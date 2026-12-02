@@ -137,3 +137,20 @@ def test_a_second_run_after_an_unrecorded_one_succeeds(tmp_path):
     c.executescript(_script())
     apply_through(c, _VERSION)
     assert [r[6] for r in _rows(c)] == ["sp-a"]
+
+
+def test_an_unstamped_row_takes_its_arrival_as_its_stamp(tmp_path):
+    """A row buffered unstamped (``''``) before this change keeps its
+    place in the one stamp order: its arrival (``received_at``) as a UTC
+    instant, as a new unstamped answer is stamped (``answer_stamp``) — not
+    the flush time, which would let it overwrite a newer stored answer."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    c.execute(
+        "INSERT INTO pending_federated_rsvps(event_id, user_id, occurrence_at,"
+        " status, updated_at, space_id, received_at)"
+        " VALUES('ev', 'u-b', ?, 'going', '', 'sp-a', '2099-01-01 10:00:01')",
+        (OCC,),
+    )
+    apply_through(c, _VERSION)
+    assert [r[4] for r in _rows(c)] == ["2099-01-01T10:00:01+00:00"]

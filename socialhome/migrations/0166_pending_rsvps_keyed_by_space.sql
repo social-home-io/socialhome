@@ -38,7 +38,8 @@
 --       write 0056 fenced off); keeping the refusal (the bug). The key is
 --       the invariant, so it lives in the schema.
 --   (3) Smallest possible change: one key, every row and value kept as
---       is, no new column. The rows dropped are 0056's legacy NULL-space
+--       is (an unstamped row takes its own ``received_at`` as its stamp),
+--       no new column. The rows dropped are 0056's legacy NULL-space
 --       rows, which no flush ever applies and gc removes anyway.
 
 -- One transaction: the runner's ``executescript`` runs in autocommit, so
@@ -66,7 +67,14 @@ CREATE TABLE pending_federated_rsvps_0166 (
 INSERT INTO pending_federated_rsvps_0166(
     event_id, user_id, occurrence_at, status, updated_at, received_at, space_id
 )
-SELECT event_id, user_id, occurrence_at, status, updated_at, received_at, space_id
+-- A row buffered unstamped ('') takes its arrival as its stamp, as a new
+-- unstamped answer is stamped now (``answer_stamp``) — the flush would
+-- otherwise stamp it at flush time and let it beat a newer stored answer.
+SELECT event_id, user_id, occurrence_at, status,
+       CASE WHEN updated_at = ''
+            THEN replace(received_at, ' ', 'T') || '+00:00'
+            ELSE updated_at END,
+       received_at, space_id
   FROM pending_federated_rsvps
  WHERE space_id IS NOT NULL;
 

@@ -337,7 +337,12 @@ writes this household's card as for a live create; open calendars get
 the `calendar.created` frame; the notification service and the HA bridge
 skip a `synced` create — **no bell, no HA event**, as for a post learned
 by sync. A one-off event that has already ended gets no card (a joiner
-catching up on the past); a series always counts as upcoming. Live and
+catching up on the past); a series always counts as upcoming. The card is
+dated no later than the event's start (in UTC): a series running since
+long ago lands back at its start, not on top of the feed; an event still
+to come is dated now. The record carries no creation time, and the host's
+own card, with its original date, is the card whenever the host's stream
+brings it. Live and
 sync in either order — or racing each other — give one card: the bridge
 inserts the card with one conditional statement (`insert_event_card`,
 only while no post links the event) and announces it only when that

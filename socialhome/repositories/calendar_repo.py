@@ -1561,9 +1561,9 @@ class SqliteSpaceCalendarRepo:
         )
         # Oldest instant first (unstamped first, then by arrival): two
         # buffered answers of one person can resolve to the same occurrence
-        # of a one-off event, and the newer must win. Compared as instants,
-        # never as strings — a row buffered before stamps were stored as UTC
-        # may carry any offset spelling.
+        # of a one-off event, and the newer must win. Compared as instants
+        # (every row holds one UTC instant since 0166; parsing keeps any
+        # older spelling in order too).
         rows = sorted(
             fetched,
             key=lambda r: (
