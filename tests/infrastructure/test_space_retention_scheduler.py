@@ -7,17 +7,29 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from socialhome.config import Config
 from socialhome.db.database import AsyncDatabase
+from socialhome.domain.events import SpacePostCreated
+from socialhome.domain.post import Post, PostType
+from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.space_retention_scheduler import (
     SpaceRetentionScheduler,
 )
 from socialhome.repositories.conversation_repo import SqliteConversationRepo
+from socialhome.repositories.gallery_repo import SqliteGalleryRepo
 from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
+from socialhome.repositories.search_repo import SqliteSearchRepo
 from socialhome.repositories.space_post_repo import SqliteSpacePostRepo
+from socialhome.repositories.space_repo import SqliteSpaceRepo
+from socialhome.services.gallery_service import GalleryService
+from socialhome.services.search_service import SearchService
+from socialhome.services.system_album_bridge import SystemAlbumBridge
 
 
 def _sched(db, **kw) -> SpaceRetentionScheduler:
-    return SpaceRetentionScheduler(db, space_post_repo=SqliteSpacePostRepo(db), **kw)
+    return SpaceRetentionScheduler(
+        space_repo=SqliteSpaceRepo(db), space_post_repo=SqliteSpacePostRepo(db), **kw
+    )
 
 
 @pytest.fixture
@@ -53,7 +65,7 @@ async def test_prune_deletes_old_posts(env):
     db = env
     await _seed_post(db, "old", days_old=10)
     await _seed_post(db, "fresh", days_old=1)
-    sched = _sched(db, own_instance_id="iid")
+    sched = _sched(db)
     n = await sched._prune_once()
     assert n == 1
     rows = {
@@ -73,7 +85,7 @@ async def test_exempt_types_are_kept(env):
     )
     await _seed_post(db, "old-poll", days_old=10, type_="poll")
     await _seed_post(db, "old-text", days_old=10, type_="text")
-    sched = _sched(db, own_instance_id="iid")
+    sched = _sched(db)
     n = await sched._prune_once()
     assert n == 1
     rows = {
@@ -90,14 +102,14 @@ async def test_no_retention_means_no_prune(env):
     db = env
     await db.enqueue("UPDATE spaces SET retention_days=NULL WHERE id='sp-1'")
     await _seed_post(db, "old", days_old=10)
-    sched = _sched(db, own_instance_id="iid")
+    sched = _sched(db)
     n = await sched._prune_once()
     assert n == 0
 
 
 async def test_scheduler_lifecycle_safe(env):
     db = env
-    s = _sched(db, own_instance_id="iid", interval_seconds=10.0)
+    s = _sched(db, interval_seconds=10.0)
     await s.start()
     await s.start()  # idempotent
     await s.stop()
@@ -105,7 +117,7 @@ async def test_scheduler_lifecycle_safe(env):
 
 async def test_scheduler_loop_ticks(env):
     db = env
-    s = _sched(db, own_instance_id="iid", interval_seconds=0.05)
+    s = _sched(db, interval_seconds=0.05)
     await s.start()
     await asyncio.sleep(0.12)
     await s.stop()
@@ -134,7 +146,7 @@ async def test_prune_handles_tz_aware_created_at_on_the_boundary_day(env):
     cutoff_day = (now - timedelta(days=7)).date().isoformat()
     await _seed_iso_post(db, "old", created_at=f"{cutoff_day}T00:00:00.000001+00:00")
     await _seed_iso_post(db, "fresh", created_at=now.isoformat())
-    n = await _sched(db, own_instance_id="iid")._prune_once()
+    n = await _sched(db)._prune_once()
     assert n == 1
     rows = {
         r["id"]: r["deleted"]
@@ -158,7 +170,7 @@ async def test_prune_boundary_day_respects_exempt_types(env):
         "VALUES('old-poll', 'sp-1', 'u-author', 'poll', 'hi', ?)",
         (stamp,),
     )
-    n = await _sched(db, own_instance_id="iid")._prune_once()
+    n = await _sched(db)._prune_once()
     assert n == 1
     rows = {
         r["id"]: r["deleted"]
@@ -167,31 +179,51 @@ async def test_prune_boundary_day_respects_exempt_types(env):
     assert rows == {"old-text": 1, "old-poll": 0}
 
 
-async def test_mirrored_space_is_never_pruned_here(env):
-    """Retention settings federate so a member household's copy shows the
-    host's real values, but the host alone enforces them. A space hosted on
-    another household is skipped, so a mirror never deletes posts on its own."""
+async def test_a_member_household_prunes_its_own_copy_too(env):
+    """Owner decision 2026-12-02: every household that holds the space
+    enforces its retention on its own copy — a space hosted on another
+    household is pruned here by the same horizon and exemptions."""
     db = env
     await db.enqueue(
         "INSERT INTO spaces(id, name, owner_instance_id, owner_username, "
         "identity_public_key, retention_days, retention_exempt_json) "
-        "VALUES('sp-mirror', 't', 'other-iid', 'u', ?, 7, '[]')",
+        "VALUES('sp-mirror', 't', 'other-iid', 'u', ?, 7, '[\"poll\"]')",
         ("bb" * 32,),
     )
     old = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%d %H:%M:%S")
-    await db.enqueue(
-        "INSERT INTO space_posts(id, space_id, author, type, content, created_at) "
-        "VALUES('mirror-old', 'sp-mirror', 'u-author', 'text', 'hi', ?)",
-        (old,),
-    )
+    fresh = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    for pid, type_, created in (
+        ("mirror-old", "text", old),
+        ("mirror-old-poll", "poll", old),
+        ("mirror-fresh", "text", fresh),
+    ):
+        await db.enqueue(
+            "INSERT INTO space_posts(id, space_id, author, type, content,"
+            " created_at) VALUES(?, 'sp-mirror', 'u-author', ?, 'hi', ?)",
+            (pid, type_, created),
+        )
     await _seed_post(db, "hosted-old", days_old=10)
-    n = await _sched(db, own_instance_id="iid")._prune_once()
-    assert n == 1
+    n = await _sched(db)._prune_once()
+    assert n == 2
     rows = {
         r["id"]: r["deleted"]
         for r in await db.fetchall("SELECT id, deleted FROM space_posts")
     }
-    assert rows == {"mirror-old": 0, "hosted-old": 1}
+    assert rows == {
+        "mirror-old": 1,
+        "mirror-old-poll": 0,
+        "mirror-fresh": 0,
+        "hosted-old": 1,
+    }
+
+
+async def test_zero_retention_days_keeps_everything(env):
+    """``retention_days`` <= 0 means keep forever, as the sync window reads
+    it — never "everything is expired"."""
+    db = env
+    await db.enqueue("UPDATE spaces SET retention_days=0 WHERE id='sp-1'")
+    await _seed_post(db, "old", days_old=10)
+    assert await _sched(db)._prune_once() == 0
 
 
 def _chat_scheduler(db, pruned: list[str]) -> SpaceRetentionScheduler:
@@ -200,7 +232,6 @@ def _chat_scheduler(db, pruned: list[str]) -> SpaceRetentionScheduler:
 
     return _sched(
         db,
-        own_instance_id="iid",
         conversation_repo=SqliteConversationRepo(db),
         on_chat_pruned=_on_pruned,
     )
@@ -285,7 +316,7 @@ async def test_space_chat_without_retention_and_dms_are_untouched(env):
 async def test_without_a_conversation_repo_no_chat_is_pruned(env):
     db = env
     await _seed_chat(db, "sp-1", "chat-1", [("c-old", 10)])
-    assert await _sched(db, own_instance_id="iid")._prune_once() == 0
+    assert await _sched(db)._prune_once() == 0
     assert await _chat_rows(db) == {"c-old": (0, "hi")}
 
 
@@ -319,7 +350,6 @@ async def test_an_expired_post_frees_its_pictures_and_descriptor_rows(env, tmp_d
     )
     sched = _sched(
         db,
-        own_instance_id="iid",
         media_dir=media,
         media_refs=SqliteMediaReferenceRepo(db),
     )
@@ -330,3 +360,102 @@ async def test_an_expired_post_frees_its_pictures_and_descriptor_rows(env, tmp_d
     assert not (media / copy).exists()
     assert await db.fetchall("SELECT 1 FROM space_media_refs") == []
     assert (media / "fresh.webp").exists()
+
+
+class _RecordingBus(EventBus):
+    """An event bus that records every publish — the only way anything
+    reaches the wire (outbound federation, channel, GFS relay all listen
+    on it)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.published: list[object] = []
+
+    async def publish(self, event) -> None:  # type: ignore[override]
+        self.published.append(event)
+        await super().publish(event)
+
+
+@pytest.mark.parametrize("owner", ["iid", "other-iid"], ids=["host", "member"])
+async def test_an_expired_picture_post_leaves_album_and_search_and_sends_nothing(
+    env, tmp_dir, owner
+):
+    """On the host and on a member alike, an expired picture post drops its
+    Posts-album copy (so its file is freed) and its search entry — and the
+    prune publishes nothing: no PostDeleted, so no SPACE_POST_DELETED, no
+    channel removal and no GFS relay can follow from it."""
+    db = env
+    await db.enqueue("UPDATE spaces SET owner_instance_id=? WHERE id='sp-1'", (owner,))
+    media = tmp_dir / "media"
+    media.mkdir()
+    (media / "pic.webp").write_bytes(b"x")
+    bus = _RecordingBus()
+    cfg = Config(
+        data_dir=str(tmp_dir),
+        db_path=str(tmp_dir / "t.db"),
+        media_path=str(media),
+        mode="standalone",
+    )
+    refs = SqliteMediaReferenceRepo(db)
+    gallery = GalleryService(
+        SqliteGalleryRepo(db), SqliteSpaceRepo(db), bus, cfg, media_refs=refs
+    )
+    search = SearchService(bus, SqliteSearchRepo(db))
+    search.wire()
+    SystemAlbumBridge(gallery, bus).wire()
+    old = datetime.now(UTC) - timedelta(days=10)
+    await db.enqueue(
+        "INSERT INTO space_posts(id, space_id, author, type, content, created_at,"
+        " image_urls_json) VALUES('old', 'sp-1', 'u-author', 'image', 'sunset',"
+        " ?, '[\"api/media/pic.webp\"]')",
+        (old.strftime("%Y-%m-%d %H:%M:%S"),),
+    )
+    post = Post(
+        id="old",
+        author="u-author",
+        type=PostType.IMAGE,
+        content="sunset",
+        created_at=old,
+        image_urls=("api/media/pic.webp",),
+    )
+    # The post arrived here as any post does: Posts album + search entry.
+    await bus.publish(SpacePostCreated(post=post, space_id="sp-1"))
+    assert await gallery._repo.list_items_by_source_post("old")
+    assert await search.search("sunset")
+    bus.published.clear()
+
+    sched = _sched(
+        db,
+        media_dir=media,
+        media_refs=refs,
+        unmirror_post=gallery.unmirror_post,
+        on_posts_pruned=search.remove_space_posts,
+    )
+    assert await sched._prune_once() == 1
+
+    assert bus.published == []
+    assert await gallery._repo.list_items_by_source_post("old") == []
+    assert await search.search("sunset") == []
+    assert not (media / "pic.webp").exists()
+
+
+async def test_a_failing_album_or_search_cleanup_does_not_stop_the_prune(env):
+    """The posts are already expired: a cleanup hook that fails is logged
+    and the rest of the pass goes on."""
+    db = env
+    await _seed_post(db, "old-1", days_old=10)
+    await _seed_post(db, "old-2", days_old=11)
+    unmirrored: list[str] = []
+
+    async def _unmirror(post_id: str) -> None:
+        unmirrored.append(post_id)
+        raise RuntimeError("gallery down")
+
+    async def _search(_ids: list[str]) -> None:
+        raise RuntimeError("search down")
+
+    sched = _sched(db, unmirror_post=_unmirror, on_posts_pruned=_search)
+    assert await sched._prune_once() == 2
+    assert sorted(unmirrored) == ["old-1", "old-2"]
+    rows = await db.fetchall("SELECT deleted FROM space_posts")
+    assert [r["deleted"] for r in rows] == [1, 1]

@@ -21,10 +21,11 @@ on ``posts`` records, so an older receiver drops it as unknown instead of
 reading a tombstone as a live post. Ships before ``posts`` in
 :data:`~..exporter.RESOURCE_ORDER`.
 
-No retention window: every tombstone streams, page by page. Only the host
-runs the retention sweep, which soft-deletes expired posts; their
-tombstones are how that expiry reaches the member households, which never
-sweep on their own. A tombstone is a few dozen bytes.
+No retention window: every tombstone streams, page by page. Every
+household that holds the space runs the retention sweep on its own copy
+(:mod:`socialhome.infrastructure.space_retention_scheduler`); the
+tombstones still carry an expiry to a household that has not swept yet. A
+tombstone is a few dozen bytes.
 """
 
 from __future__ import annotations

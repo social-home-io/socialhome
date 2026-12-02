@@ -1606,7 +1606,7 @@ async def test_delegated_admin_without_seed_forwards(stack):
 
 
 async def test_delegated_admin_retention_edit_also_forwards_to_host(stack):
-    """The host alone enforces retention and pins it against inbound config
+    """The host's retention is the space's: it pins it against inbound config
     snapshots (a delegated admin's mirror may be stale). So a seed-holding
     delegated admin's retention change is applied to its mirror AND forwarded
     to the host as a remote-admin ``update_config`` carrying ONLY the

@@ -69,6 +69,29 @@ async def test_post_deleted_event_removes_index_entry(env):
     assert await svc.search("removed") == []
 
 
+async def test_a_deleted_space_post_leaves_the_index(env):
+    """A space post is indexed under the space scope, so its delete must
+    drop that entry (it used to drop only the household-feed scope)."""
+    svc, bus, _ = env
+    await bus.publish(
+        SpacePostCreated(post=_post("sp1", "secret recipe"), space_id="sp-A")
+    )
+    await bus.publish(PostDeleted(post_id="sp1", space_id="sp-A"))
+    assert await svc.search("recipe") == []
+
+
+async def test_remove_space_posts_drops_them_without_an_event(env):
+    """The retention sweep clears expired space posts with no event: it
+    hands their ids over and they leave search; others stay."""
+    svc, bus, _ = env
+    for pid in ("sp1", "sp2"):
+        await bus.publish(
+            SpacePostCreated(post=_post(pid, f"recipe {pid}"), space_id="sp-A")
+        )
+    await svc.remove_space_posts(["sp1"])
+    assert [h.ref_id for h in await svc.search("recipe")] == ["sp2"]
+
+
 async def test_space_post_created_indexes_with_space_scope(env):
     svc, bus, _ = env
     await bus.publish(

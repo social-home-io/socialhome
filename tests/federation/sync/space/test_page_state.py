@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import orjson
 import pytest
@@ -36,6 +36,9 @@ from socialhome.federation.sync.space.exporter import (
 )
 from socialhome.federation.sync.space.page_state import PageStateHasher
 from socialhome.federation.sync.space.window import SyncWindows
+from socialhome.infrastructure.space_retention_scheduler import (
+    SpaceRetentionScheduler,
+)
 from socialhome.services.inbound_media_store import (
     media_basename,
     space_direct_media_name,
@@ -45,6 +48,7 @@ from socialhome.sync_page import (
     VectorBuilder,
     differing_buckets,
     fetched_record,
+    is_superseded,
     record_leaf,
     row_key,
 )
@@ -356,3 +360,64 @@ async def test_known_content_names_hash_without_their_bytes(homes):  # noqa: F81
     known = await state.rows_in(SPACE, [index], cutoff=None, known={"sc-new.webp": h})
     ((row,),) = [known.rows[index]]
     assert row.row_id == "post-1"
+
+
+# ── Retention: every household prunes its own copy (2026-12-02) ──────────
+
+
+async def _set_retention(h: Home, days: int) -> None:
+    space = await h.repos.space.get(SPACE)
+    assert space is not None
+    await h.repos.space.save(replace(space, retention_days=days))
+
+
+def _sweep(h: Home) -> SpaceRetentionScheduler:
+    return SpaceRetentionScheduler(
+        space_repo=h.repos.space, space_post_repo=h.repos.space_post
+    )
+
+
+async def test_a_member_s_own_retention_prune_agrees_with_sync(homes):  # noqa: F811
+    """A member expires its copy of a post before the host does. Sync then
+    neither re-delivers nor re-creates it: the member's catch-up export cuts
+    at the horizon, a host stream that still carries it leaves it deleted,
+    and against a page sealed before the expiry the member's tombstone reads
+    as "gone here" (delete wins), so nothing is fetched. Once the host
+    expires it too, both commit the same tombstone: one vector."""
+    host, member = homes
+    await _post(host)  # created T0 — past a 7-day retention
+    await _post(host, "post-2", created_at=datetime.now(UTC))  # fresh
+    await _stream(host, member)
+    for h in (host, member):
+        await _set_retention(h, 7)
+    # The host's page, sealed before anyone swept (a cutoff before T0).
+    page_cutoff = "2026-10-01 00:00:00"
+    h_vec, _ = await _state(host).vector(SPACE, cutoff=page_cutoff)
+
+    assert await _sweep(member)._prune_once() == 1
+    held = await member.repos.space_post.get("post-1")
+    assert held is not None and held[1].deleted
+
+    # The member, as a catch-up provider, streams only the fresh post.
+    exported = await collect_batches(record_batches(member.exporters["posts"], SPACE))
+    assert [r["id"] for r in exported] == ["post-2"]
+
+    # A host stream that still carries the live post does not revive it.
+    await _stream(host, member)
+    held = await member.repos.space_post.get("post-1")
+    assert held is not None and held[1].deleted
+
+    # Against the older page, the live post is "gone here", not lacking.
+    bucket = row_key("posts", "post-1")[0]
+    m_vec, _ = await _state(member).vector(SPACE, cutoff=page_cutoff)
+    assert bucket in differing_buckets(h_vec, m_vec)
+    local = await _state(member).rows_in(SPACE, [bucket], cutoff=page_cutoff)
+    assert is_superseded("posts", "post-1", local.gone)
+
+    # The host sweeps too: both hold the same tombstone, one vector.
+    assert await _sweep(host)._prune_once() == 1
+    for cutoff in (page_cutoff, await _state(host).cutoff(SPACE)):
+        h_vec, h_rows = await _state(host).vector(SPACE, cutoff=cutoff)
+        m_vec, m_rows = await _state(member).vector(SPACE, cutoff=cutoff)
+        assert differing_buckets(h_vec, m_vec) == []
+        assert (h_rows, h_vec) == (m_rows, m_vec)

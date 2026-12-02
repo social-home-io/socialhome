@@ -635,7 +635,7 @@ async def test_a_post_the_hosts_retention_expired_is_deleted_on_a_member(houses)
     await h[db_key].enqueue("UPDATE spaces SET retention_days=7 WHERE id=?", (SPACE,))
     old = _post(_pid(CORA), CORA, days=30)
     await _hold((h, c), old)
-    # What the host's retention sweep does (only the host sweeps).
+    # What the host's retention sweep does, before this member's own sweep.
     await h[db_key].enqueue("UPDATE space_posts SET deleted=1 WHERE id=?", (old.id,))
     await _sync(h, c, provider=HOST)
     assert not await _live(c, old.id)

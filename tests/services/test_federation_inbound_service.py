@@ -3616,7 +3616,7 @@ async def test_config_changed_never_resets_host_local_state_on_the_host(
     """A delegated admin's authority-signed config snapshot lands on the host
     as a whole ``Space`` rebuilt from meta. The host's own state that never
     federates (join code, geo-gate, bot toggle) and its
-    retention policy (which the host alone enforces) must survive it — even
+    retention policy (the space's, which every household enforces) must survive it — even
     when the admin's possibly-stale mirror ships different retention values."""
     from socialhome.crypto import generate_space_keypair
 

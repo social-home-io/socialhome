@@ -3970,9 +3970,10 @@ class SpaceService(
             ):
                 return space
 
-        # Retention is enforced by the host alone, and the host pins its own
-        # values against an inbound config snapshot (our mirror may be stale —
-        # see ``keep_local_space_state``). So a seed-holding delegated admin's
+        # Every household enforces retention on its own copy, but the host's
+        # values are the space's: the host pins them against an inbound
+        # config snapshot (our mirror may be stale — see
+        # ``keep_local_space_state``). So a seed-holding delegated admin's
         # retention change, applied to our mirror below, ALSO travels to the
         # host as a forwarded edit carrying just those fields.
         if (
@@ -11857,10 +11858,11 @@ def space_metadata_fields(space: Space) -> dict:
         # Retention policy ("delete posts older than N days" + the kept post
         # types). Config, not content: member households mirror it so a
         # co-admin seated on another household sees — and doesn't blindly
-        # re-save — the host's real values. Only the host enforces it (the
-        # sweep skips mirrored spaces) and the host pins its own values
-        # against an inbound snapshot. An older receiver ignores the keys; an
-        # older sender omits them and the receiver keeps what it has.
+        # re-save — the host's real values. Every household that holds the
+        # space enforces them on its own copy (the retention sweep), and the
+        # host pins its own values against an inbound snapshot. An older
+        # receiver ignores the keys; an older sender omits them and the
+        # receiver keeps what it has.
         "retention_days": space.retention_days,
         "retention_exempt_types": list(space.retention_exempt_types),
     }

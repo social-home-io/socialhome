@@ -121,6 +121,26 @@ async def test_get_drops_legacy_non_post_type_exemptions(env):
     assert fetched.retention_exempt_types == ("poll",)
 
 
+async def test_list_with_retention_returns_every_held_space_with_a_limit(env):
+    """The retention sweep's read: every space this household holds with a
+    retention limit — hosted here or mirrored from another household."""
+    await env.repo.save(replace(_space("sp-hosted"), retention_days=7))
+    await env.repo.save(
+        replace(
+            _space("sp-mirror"),
+            owner_instance_id="inst-other",
+            retention_days=30,
+            retention_exempt_types=("poll",),
+        )
+    )
+    await env.repo.save(_space("sp-forever"))
+    spaces = {s.id: s for s in await env.repo.list_with_retention()}
+    assert set(spaces) == {"sp-hosted", "sp-mirror"}
+    assert spaces["sp-hosted"].retention_days == 7
+    assert spaces["sp-mirror"].retention_days == 30
+    assert spaces["sp-mirror"].retention_exempt_types == ("poll",)
+
+
 async def test_save_round_trips_allow_subscribers(env):
     """Migration 0051's ``spaces.allow_subscribers`` persists through
     ``save`` (both INSERT and the ON CONFLICT update) and comes back on

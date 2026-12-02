@@ -81,8 +81,8 @@ FEDERATED_ROUNDTRIP: frozenset[str] = frozenset(
         "category",
         # Retention is config, not content: member households mirror it so a
         # remote admin's settings show (and re-save) the host's real values.
-        # The host alone enforces it (the sweep skips mirrored spaces) and
-        # pins it against an inbound snapshot.
+        # Every household enforces it on its own copy; the host pins it
+        # against an inbound snapshot.
         "retention_days",
         "retention_exempt_types",
     }

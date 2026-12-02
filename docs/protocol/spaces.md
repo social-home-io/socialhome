@@ -4069,15 +4069,22 @@ host's. An edit with nothing left to forward sends nothing.
 **Retention** (`retention_days`, `retention_exempt_types`) is config, not
 content. It rides `space_meta` so every member household mirrors the host's
 values (a co-admin's settings page shows them instead of "Forever"). An older
-sender omits the keys, and the receiver then keeps what it already had. Only
-the host **enforces** retention: the sweep skips spaces hosted elsewhere, so a
-mirror never deletes posts on its own. An expired post is soft-deleted as a
-post delete is (content and media cleared, the row kept as its tombstone), and
-the files it showed go at once with their `space_media_refs` rows
-(`unlink_space_item_media`) unless another row — such as the post's copy in the
-space's Posts album — still names them. The expiry is not announced: no event
-goes over the mesh or the channel, and member households learn it from the
-host's §25.6 `posts_deleted` stream. On the host, an inbound
+sender omits the keys, and the receiver then keeps what it already had.
+**Every household that holds the space enforces** retention on its own local
+copy — the host and each member alike, with the same horizon and exemptions
+(owner decision 2026-12-02; `SpaceRetentionScheduler`, one code path). An
+expired post is soft-deleted as a post delete is (content and media cleared,
+the row kept as its tombstone); its copy in the space's Posts album and its
+search entry go with it, and the files it showed go at once with their
+`space_media_refs` rows (`unlink_space_item_media`). The expiry is not
+announced: the sweep publishes no event, so nothing goes over the mesh, the
+channel or the GFS — each household reaches the same state on its own, and a
+household that missed a sweep still learns it from the host's §25.6
+`posts_deleted` stream. Comments are not swept on their own. A member's
+tombstone commits exactly as the host's does in a sync page (identity and
+`created_at` only), and against a page sealed before the expiry it reads as
+"deleted here" (delete wins), so sync neither re-delivers nor re-creates the
+post. On the host, an inbound
 `SPACE_CONFIG_CHANGED` snapshot never overwrites the host's retention (a
 delegated admin's mirror may be stale). It also never overwrites the host's
 other local state: join code, geo-gate, bot toggle and dissolve bookkeeping.
@@ -4091,8 +4098,8 @@ retention keeps (exempt post types at any age), a space without it streams
 everything — there is no fixed size limit. Gallery items and every
 tombstone resource (post / comment, and the sticky / calendar-event /
 gallery / zone tombstones of migration 0085) always stream in full; the
-post tombstones are how the host's retention expiry reaches member
-households, which never sweep. See
+post tombstones also carry the host's retention expiry to a household that
+has not swept yet. See
 [`sync.md`](./sync.md#what-a-sync-streams).
 
 ```mermaid
