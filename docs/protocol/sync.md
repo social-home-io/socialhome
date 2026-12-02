@@ -1652,6 +1652,16 @@ spawns a 15-second `wait_ready` watcher (`SyncRtcSession.wait_ready`):
   decided by the originating direction of DIRECT_FAILED (see
   `_handle_space_sync_direct_failed`); the provider only owns the retry when
   it was the one that sent DIRECT_FAILED (e.g. rate-limited).
+- An OFFER the requester holds no request for — a BEGIN its outbox
+  redelivered after a restart, or one it gave up on — is not answered, but
+  the requester sends `SPACE_SYNC_DIRECT_FAILED {reason: "not_requested"}`
+  back at once (not put in the outbox when the provider is unreachable) so
+  the provider closes that session; not while it still holds a session under
+  that id.
+  Otherwise each such session held one of the requester's three slots
+  (`MAX_ACTIVE_SESSIONS_PER_INSTANCE`) until the provider's 30-min reaper,
+  and three of them refused its next BEGINs `too_many_sessions` — a
+  rejoined space's sync among them.
 - A provider that refuses a BEGIN from a household seated from an invite
   link for capacity (`too_many_sessions` / `node_capacity` /
   `rate_limited`) answers it with that `SPACE_SYNC_DIRECT_FAILED` once the

@@ -56,6 +56,12 @@ def _event(
 def svc():
     """Construct a FederationService without running create_app — enough
     for the inbound handlers, which don't need a real DB."""
+    return _bare_svc()
+
+
+def _bare_svc(own_instance_id: str = "self-iid") -> FederationService:
+    """The :func:`svc` fixture's service; a test playing both households of
+    one exchange builds the second with its own id."""
     s = FederationService.__new__(FederationService)
     # Minimal state for the handlers we test.
     s._bus = MagicMock()
@@ -77,7 +83,7 @@ def svc():
     s._route_service = None
     s._routed_handler = None
     s._last_mesh_begin_at = {}
-    s._own_instance_id = "self-iid"
+    s._own_instance_id = own_instance_id
     s._own_identity_seed = b"\x00" * 32
     s._ice_servers = []
     # Paired by default: ``is_confirmed_peer`` / ``send_with_mesh_fallback``
@@ -2059,13 +2065,14 @@ async def test_handle_space_sync_offer_refuses_an_unsolicited_sync_id(svc):
     svc._sync_manager = MagicMock()
     svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
     svc._sync_manager.apply_offer = AsyncMock()
-    await svc._handle_space_sync_offer(
-        _event(
-            "SPACE_SYNC_OFFER",
-            {"sync_id": "never-asked", "sdp_offer": "x"},
-            space_id="sp",
-        ),
-    )
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock):
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "never-asked", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
     svc._sync_manager.apply_offer.assert_not_awaited()
 
 
@@ -2087,16 +2094,137 @@ async def test_unsolicited_offer_shortly_after_a_restart_logs_info(
     svc._sync_manager.restarted_recently = MagicMock(return_value=recent)
     svc._sync_manager.apply_offer = AsyncMock()
     caplog.set_level(logging.DEBUG, logger=LOGGER)
-    await svc._handle_space_sync_offer(
-        _event(
-            "SPACE_SYNC_OFFER",
-            {"sync_id": "old-one", "sdp_offer": "x"},
-            space_id="sp",
-        ),
-    )
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock):
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "old-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
     svc._sync_manager.apply_offer.assert_not_awaited()
     [record] = [r for r in caplog.records if "old-one" in r.getMessage()]
     assert record.levelno == level
+
+
+@pytest.mark.parametrize("recent", [False, True])
+async def test_unsolicited_offer_releases_the_providers_session(svc, recent):
+    """An OFFER we will not answer still holds a session on its provider —
+    one of the 3 it allows our household — until its 30-min reaper: a
+    BEGIN we queued before a restart and the outbox redelivered after it
+    got three such answers in the federation demo, and our next BEGIN (a
+    rejoin) was refused ``too_many_sessions`` for minutes. Tell the
+    provider at once, as the ICE watcher does, and never from the outbox
+    (the session lives only in the provider's memory)."""
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
+    svc._sync_manager.restarted_recently = MagicMock(return_value=recent)
+    svc._sync_manager.has_session = MagicMock(return_value=False)
+    svc._sync_manager.apply_offer = AsyncMock()
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "old-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
+    svc._sync_manager.apply_offer.assert_not_awaited()
+    send.assert_awaited_once_with(
+        to_instance_id="peer-1",
+        event_type=FederationEventType.SPACE_SYNC_DIRECT_FAILED,
+        payload={"sync_id": "old-one", "reason": "not_requested"},
+        space_id="sp",
+        queue=False,
+    )
+
+
+async def test_unsolicited_offer_from_an_unpaired_household_is_not_answered(svc):
+    """An OFFER only ever comes from a paired provider; one from a household
+    we hold no CONFIRMED row for gets nothing back."""
+    _unpair(svc)
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
+    svc._sync_manager.restarted_recently = MagicMock(return_value=False)
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "old-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
+    send.assert_not_awaited()
+
+
+async def test_offer_for_a_session_we_still_hold_is_not_released(svc):
+    """A duplicate OFFER arriving after its pending request aged out must
+    not end the stream we still receive under that id."""
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
+    svc._sync_manager.restarted_recently = MagicMock(return_value=False)
+    svc._sync_manager.has_session = MagicMock(return_value=True)
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "live-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
+    send.assert_not_awaited()
+
+
+async def test_stale_begins_no_longer_block_a_rejoin_sync():
+    """Regression (federation demo ``space-rejoin``): household c's BEGINs
+    of three spaces, queued while host a was down and redelivered after c
+    restarted, were admitted by a; c dropped the three OFFERs (it never
+    issued them), so a held c's 3 session slots and refused c's rejoin sync
+    ``too_many_sessions`` until the 30-min reaper. c's answer to each
+    OFFER now frees the slot on a, and the rejoin BEGIN is admitted."""
+    host = _bare_svc("host-a")
+    host._sync_manager = SyncSessionManager(MagicMock())
+    for i in range(3):
+        decision = await host._sync_manager.begin_session(
+            sync_id=f"stale-{i}",
+            space_id=f"sp-{i}",
+            requester_instance_id="house-c",
+            provider_instance_id="host-a",
+            sync_mode="incremental",
+        )
+        assert decision.accepted
+    member = _bare_svc("house-c")
+    member._sync_manager = SyncSessionManager(MagicMock())
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        for i in range(3):
+            await member._handle_space_sync_offer(
+                _event(
+                    "SPACE_SYNC_OFFER",
+                    {"sync_id": f"stale-{i}", "sdp_offer": "x"},
+                    from_instance="host-a",
+                    space_id=f"sp-{i}",
+                ),
+            )
+    assert send.await_count == 3
+    for call in send.await_args_list:
+        assert call.kwargs["to_instance_id"] == "host-a"
+        await host._handle_space_sync_direct_failed(
+            _event(
+                str(call.kwargs["event_type"]),
+                call.kwargs["payload"],
+                from_instance="house-c",
+                space_id=call.kwargs["space_id"],
+            ),
+        )
+    assert host._sync_manager.active_sessions_for_instance("house-c") == 0
+    rejoin = await host._sync_manager.begin_session(
+        sync_id="rejoin",
+        space_id="sp-rejoined",
+        requester_instance_id="house-c",
+        provider_instance_id="host-a",
+        sync_mode="initial",
+    )
+    assert rejoin.accepted
 
 
 async def test_relay_retry_for_a_provider_unpaired_meanwhile_logs_info(svc, caplog):
