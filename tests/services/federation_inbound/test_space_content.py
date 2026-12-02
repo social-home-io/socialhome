@@ -41,7 +41,7 @@ from socialhome.domain.events import (
 )
 from socialhome.domain.federation import FederationEvent, FederationEventType
 from socialhome.domain.file_hashes import space_content_media_name
-from socialhome.domain.gallery import GalleryItem
+from socialhome.domain.gallery import GalleryItem, SpaceItemInsert
 from socialhome.domain.page import Page
 from socialhome.domain.post import (
     BID_STATES,
@@ -3004,12 +3004,14 @@ class _FakeGalleryRepo:
         if await self.get_album(item.album_id) is None or not self._album_in(
             item.album_id, space_id
         ):
-            return False
+            return SpaceItemInsert.REFUSED
+        if item.id in self.items_by_id:
+            return SpaceItemInsert.HELD_ALREADY
         self.created.append(item)
         self.items_by_id[item.id] = item
         if bump_count:
             self.counts[item.album_id] = self.counts.get(item.album_id, 0) + 1
-        return True
+        return SpaceItemInsert.INSERTED
 
     async def edit_item_in_space(self, item_id, *, space_id, patch, to_album_id=None):
         item = self.items_by_id.get(item_id)

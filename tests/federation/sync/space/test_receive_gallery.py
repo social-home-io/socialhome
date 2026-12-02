@@ -10,6 +10,7 @@ from socialhome.domain.events import (
     GalleryItemSynced,
     GalleryItemUploaded,
 )
+from socialhome.domain.gallery import GalleryAlbum
 from socialhome.federation.pending_parent_buffer import (
     PARENT_GALLERY_ITEM,
     PendingParentBuffer,
@@ -50,7 +51,6 @@ async def test_persist_album_failure_is_logged_not_swallowed(receiver, caplog):
 async def test_persist_gallery_item_failure_is_logged_not_swallowed(receiver, caplog):
     """Same for items — a missing parent album must not be silent."""
     r, _space_repo, _ = receiver
-    r._gallery_repo.get_item = AsyncMock(return_value=None)
     r._gallery_repo.create_item_in_space = AsyncMock(side_effect=RuntimeError("boom"))
     held_back = HeldBack()
 
@@ -319,3 +319,38 @@ async def test_an_item_the_stream_creates_releases_the_edits_held_for_it(setup, 
     assert len(synced) == 1
     assert replayed == ["edit"]
     assert uploaded == []
+
+
+async def test_whether_an_item_is_new_comes_from_the_insert_itself(setup, bus):
+    """A member's stream does not read each item before inserting it: the
+    insert says whether it landed a row. A real insert announces
+    :class:`GalleryItemSynced` once; a redelivery announces nothing."""
+    r, c, _kp = setup
+    c.gallery_albums.append(
+        GalleryAlbum(id="a-1", space_id="sp-1", owner_user_id="u-1", name="Trip")
+    )
+    reads: list[str] = []
+
+    async def _counting_get_item(item_id):
+        reads.append(item_id)
+
+    r._gallery_repo.get_item = _counting_get_item
+    synced: list[GalleryItemSynced] = []
+
+    async def _keep_synced(event: GalleryItemSynced) -> None:
+        synced.append(event)
+
+    bus.subscribe(GalleryItemSynced, _keep_synced)
+    item = {
+        "id": "i-1",
+        "album_id": "a-1",
+        "uploaded_by": "u-1",
+        "thumbnail_url": "api/media/t.webp",
+    }
+    for _ in range(2):  # the second is a redelivery
+        assert await r._persist_gallery_item(
+            dict(item), "sp-1", HeldBack(), from_host=False, provider="peer-b"
+        )
+    assert [(e.item_id, e.space_id) for e in synced] == [("i-1", "sp-1")]
+    assert [i.id for i in c.gallery_items] == ["i-1"]
+    assert reads == []

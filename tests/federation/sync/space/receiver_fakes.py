@@ -10,6 +10,7 @@ import orjson
 
 from socialhome.crypto import generate_identity_keypair
 from socialhome.domain.federation import InstanceSource, PairingStatus, RemoteInstance
+from socialhome.domain.gallery import SpaceItemInsert
 from socialhome.domain.space_media_ref import SpaceMediaLocalization
 from socialhome.federation.encoder import FederationEncoder
 from socialhome.federation.sync.space.exporter import (
@@ -133,7 +134,7 @@ class _Stub:
 
     async def create_item_in_space(self, item, *, space_id, bump_count=True):
         self.saved.append(("item", item))
-        return True
+        return SpaceItemInsert.INSERTED
 
     async def get_system_album(self, space_id):
         return None
@@ -252,7 +253,7 @@ class _FakeRepos:
 
     async def create_item_in_space(self, item, *, space_id, bump_count=True):
         self.gallery_items.append(item)
-        return True
+        return SpaceItemInsert.INSERTED
 
 
 class _PostRepoStub:
@@ -374,9 +375,11 @@ class _GalleryRepoStub:
         return next((i for i in self._c.gallery_items if i.id == item_id), None)
 
     async def create_item_in_space(self, item, *, space_id, bump_count=True):
-        if await self.get_item(item.id) is None:
-            self._c.gallery_items.append(item)
-        return True
+        # As the SQL: ``ON CONFLICT DO NOTHING`` on a redelivered id.
+        if any(i.id == item.id for i in self._c.gallery_items):
+            return SpaceItemInsert.HELD_ALREADY
+        self._c.gallery_items.append(item)
+        return SpaceItemInsert.INSERTED
 
     async def edit_item_in_space(self, item_id, *, space_id, patch, to_album_id=None):
         self._c.item_edits.append((item_id, patch, to_album_id))
