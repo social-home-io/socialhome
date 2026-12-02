@@ -21,7 +21,7 @@ from typing import Protocol, runtime_checkable
 import orjson
 
 from ..db import AsyncDatabase
-from ..domain.errors import LastAdminError
+from ..domain.errors import AdminCannotBeProtectedError, LastAdminError
 from ..domain.move_errors import StaleMoveLink
 from ..domain.user import RemoteUser, User, UserStatus
 from .base import bool_col, row_to_dict, rows_to_dicts
@@ -45,6 +45,7 @@ ACTIVE_USER_SQL = active_user_sql()
 
 #: The message of migration 0167's ``users_keep_a_usable_admin`` abort.
 _LAST_ADMIN_ABORT = "the last usable admin stays"
+_PROTECTED_ADMIN_ABORT = "a protected account is not an admin"
 
 
 @runtime_checkable
@@ -393,15 +394,18 @@ class SqliteUserRepo:
         )
 
     async def _write_keeping_an_admin(self, sql: str, params: tuple) -> None:
-        """A write migration 0167 may refuse for taking away the last
-        usable admin — surfaced as :class:`LastAdminError` (409), the same
-        answer the service's own check gives, whichever of two concurrent
-        changes lands second."""
+        """A write migration 0167 may refuse — for taking away the last
+        usable admin (:class:`LastAdminError`, 409) or for making a
+        protected account an admin (:class:`AdminCannotBeProtectedError`,
+        422) — surfaced as the same answer the service's own check gives,
+        whichever of two concurrent changes lands second."""
         try:
             await self._db.enqueue(sql, params)
         except sqlite3.IntegrityError as exc:
             if _LAST_ADMIN_ABORT in str(exc):
                 raise LastAdminError() from exc
+            if _PROTECTED_ADMIN_ABORT in str(exc):
+                raise AdminCannotBeProtectedError() from exc
             raise
 
     async def count_usable_admins(self) -> int:

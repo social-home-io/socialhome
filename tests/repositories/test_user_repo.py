@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import orjson
 import pytest
 
+from socialhome.domain.errors import AdminCannotBeProtectedError
 from socialhome.domain.user import RemoteUser, UserStatus
 
 
@@ -1153,3 +1154,15 @@ async def test_count_usable_admins(env):
         " child_protection_enabled) VALUES('f', 'f-id', 'F', 1, 1)"
     )
     assert await env.user_repo.count_usable_admins() == 2  # a, d
+
+
+async def test_a_racing_promotion_of_a_protected_row_answers_the_coded_error(env):
+    """The service refuses first; a promotion racing a protection hits
+    migration 0167's trigger and still answers ADMIN_PROTECTED (422), not
+    a raw IntegrityError (500)."""
+    await env.user_svc.provision(username="kid", display_name="Kid")
+    await env.db.enqueue(
+        "UPDATE users SET child_protection_enabled=1 WHERE username='kid'"
+    )
+    with pytest.raises(AdminCannotBeProtectedError):
+        await env.user_repo.set_admin("kid", True)
