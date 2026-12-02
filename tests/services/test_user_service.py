@@ -1197,3 +1197,19 @@ async def test_reactivate_never_takes_the_last_admin_away(stack):
     await _admin(stack, "pascal")
     with pytest.raises(LastAdminError):
         await stack.user_repo.reactivate("pascal", is_admin=False)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [HA_INTEGRATION_TOKEN_LABEL, "  ha integration (AUTO) ", "HA INTEGRATION (AUTO)"],
+)
+async def test_nobody_mints_a_token_under_the_ha_integration_label(stack, label):
+    """The label marks the HA owner (who can't be deprovisioned): a person
+    who could mint one would make themselves undeprovisionable."""
+    await stack.provision_user("anna")
+    with pytest.raises(ValueError, match="reserved"):
+        await stack.user_svc.create_api_token("anna", label=label)
+    anna = await stack.user_repo.get("anna")
+    assert not await stack.user_repo.holds_live_token(
+        anna.user_id, HA_INTEGRATION_TOKEN_LABEL
+    )

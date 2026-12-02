@@ -268,17 +268,6 @@ class HaBootstrap:
         written to ``<data_dir>/integration_token.txt`` (mode ``0o600``)
         so :meth:`_push_discovery` can read it on every boot.
         """
-        existing = await self._db.fetchone(
-            """
-            SELECT token_id FROM api_tokens
-             WHERE label=? AND revoked_at IS NULL
-            """,
-            (INTEGRATION_TOKEN_LABEL,),
-        )
-        if existing is not None:
-            log.debug("ha_bootstrap: integration token already exists")
-            return
-
         user = await self._db.fetchone(
             "SELECT user_id FROM users WHERE username=?",
             (username,),
@@ -288,6 +277,19 @@ class HaBootstrap:
                 "ha_bootstrap: user %r not found — cannot create token",
                 username,
             )
+            return
+
+        # Only the owner's own live token counts: a token someone else
+        # holds under the label is not the integration's.
+        existing = await self._db.fetchone(
+            """
+            SELECT token_id FROM api_tokens
+             WHERE user_id=? AND label=? AND revoked_at IS NULL
+            """,
+            (user["user_id"], INTEGRATION_TOKEN_LABEL),
+        )
+        if existing is not None:
+            log.debug("ha_bootstrap: integration token already exists")
             return
 
         raw_token = secrets.token_urlsafe(48)

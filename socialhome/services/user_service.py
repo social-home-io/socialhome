@@ -799,6 +799,10 @@ class UserService(ProtectionGateMixin):
         await self._require_unrestricted(user.user_id, ProtectedCapability.API_TOKENS)
         if not label.strip():
             raise ValueError("token label must not be empty")
+        if label.strip().casefold() == HA_INTEGRATION_TOKEN_LABEL.casefold():
+            # The label marks the HA owner, whom nobody can deprovision
+            # (``deprovision_ha_user``): only the HAOS bootstrap mints it.
+            raise ValueError("token label is reserved")
         raw_token = secrets.token_urlsafe(48)
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         token_id = await self._repo.create_api_token(

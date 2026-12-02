@@ -600,3 +600,20 @@ async def test_a_deprovisioned_owner_is_whole_again_after_a_reboot(env):
     }
     strategy = HaIngressStrategy(SqliteUserRepo(env.db))
     assert await strategy.authenticate(_IngressReq("ha_admin")) is not None
+
+
+async def test_another_persons_token_under_the_label_is_not_the_integrations(env):
+    """Only the owner's live token counts as "already minted": a token
+    another person holds under the label (an older build let anyone pick
+    it) never stands in for the HA integration's."""
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES('anna', 'anna-id', 'Anna')"
+    )
+    await SqliteUserRepo(env.db).create_api_token(
+        "anna-id", "hash-anna", INTEGRATION_TOKEN_LABEL
+    )
+    await _make_bootstrap(env).run()
+    owner = await SqliteUserRepo(env.db).get("ha_owner")
+    assert await SqliteUserRepo(env.db).holds_live_token(
+        owner.user_id, INTEGRATION_TOKEN_LABEL
+    )
