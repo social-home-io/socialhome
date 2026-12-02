@@ -80,8 +80,8 @@ class HaBootstrap:
     user_service:
         :class:`UserService` used to follow a HA-side person rename onto
         the local row (matched by ``external_id``) so the rename cascades
-        and federates. Optional so early-boot/test wiring can build a bare
-        bootstrap; when absent the rename-follow step is skipped.
+        and federates, and to bring a deprovisioned owner back the one way
+        every path does (:meth:`UserService.provision`).
     """
 
     __slots__ = (
@@ -100,7 +100,7 @@ class HaBootstrap:
         users: HaUserDirectory,
         supervisor: SupervisorClient,
         data_dir: str,
-        user_service: UserService | None = None,
+        user_service: UserService,
     ) -> None:
         self._db = db
         self._instance_config = instance_config
@@ -118,16 +118,18 @@ class HaBootstrap:
         HA-side person rename drifts the HA username away from the stored
         ``users.username``, and :meth:`_mirror_owner` follows it onto the
         local row. The one-off steps (integration token, ``ha_bootstrap_done``
-        flag) stay gated by :meth:`_is_done`.
+        flag) stay gated by :meth:`_is_done` — except that an owner brought
+        back from a deprovision starts with no tokens, so the integration
+        gets a fresh one.
         """
         owner = await self._users.get_owner()
         if owner is not None:
-            await self._mirror_owner(
+            came_back = await self._mirror_owner(
                 username=owner.username,
                 display_name=owner.display_name,
                 external_id=owner.external_id,
             )
-            if not await self._is_done():
+            if came_back or not await self._is_done():
                 await self._generate_integration_token(owner.username)
                 await self._mark_done()
                 log.info(
@@ -145,7 +147,7 @@ class HaBootstrap:
         username: str,
         display_name: str,
         external_id: str | None,
-    ) -> None:
+    ) -> bool:
         """Reconcile the local HA owner row with HA's current person record.
 
         Runs every boot. Matches the existing row by the stable
@@ -156,10 +158,12 @@ class HaBootstrap:
           :meth:`UserService.apply_ha_username` (cascades + federates);
         * existing row found, name unchanged → no-op;
         * no row for this ``external_id`` → first provision (INSERT).
+
+        Returns whether a deprovisioned owner was brought back.
         """
-        if external_id is not None and self._user_service is not None:
+        if external_id is not None:
             existing = await self._db.fetchone(
-                "SELECT username FROM users WHERE external_id=? AND source='ha'",
+                "SELECT user_id FROM users WHERE external_id=? AND source='ha'",
                 (external_id,),
             )
             if existing is not None:
@@ -167,17 +171,17 @@ class HaBootstrap:
                 # the name is unchanged). Keeps is_admin/source/external_id via
                 # the cascade-preserving repo rename; never inserts a dupe.
                 await self._user_service.apply_ha_username(external_id, username)
+                came_back = await self._bring_back(existing["user_id"])
                 await self._db.enqueue(
                     # A protected account is not an admin (migration 0167).
                     "UPDATE users SET is_admin=CASE WHEN child_protection_enabled"
-                    " = 1 THEN is_admin ELSE 1 END, state='active',"
-                    " deleted_at=NULL, grace_until=NULL, source='ha'"
+                    " = 1 THEN is_admin ELSE 1 END, source='ha'"
                     " WHERE external_id=? AND source='ha'",
                     (external_id,),
                 )
-                return
+                return came_back
 
-        await self._provision_admin(
+        return await self._provision_admin(
             username=username,
             display_name=display_name,
             external_id=external_id,
@@ -191,7 +195,7 @@ class HaBootstrap:
         username: str,
         display_name: str,
         external_id: str | None,
-    ) -> None:
+    ) -> bool:
         """Insert or re-enable the HA owner as a SH admin.
 
         Persists ``external_id`` — the HA ``user_id`` from
@@ -207,7 +211,7 @@ class HaBootstrap:
         ``external_id`` is known. :meth:`_mirror_owner` handles the
         rename-follow before this is reached, so the existing-row branch
         here just re-asserts ``is_admin`` / ``source`` without inserting
-        a duplicate.
+        a duplicate. Returns whether a deprovisioned owner was brought back.
         """
         existing = None
         if external_id is not None:
@@ -224,15 +228,15 @@ class HaBootstrap:
             # Already provisioned — ensure is_admin=1 in case it was demoted
             # and stamp source='ha' + the latest external_id so the row
             # tracks any HA-side rotation.
+            came_back = await self._bring_back(existing["user_id"])
             await self._db.enqueue(
                 # A protected account is not an admin (migration 0167).
                 "UPDATE users SET is_admin=CASE WHEN child_protection_enabled"
-                " = 1 THEN is_admin ELSE 1 END, state='active',"
-                " deleted_at=NULL, grace_until=NULL, source='ha',"
+                " = 1 THEN is_admin ELSE 1 END, source='ha',"
                 " external_id=? WHERE user_id=?",
                 (external_id, existing["user_id"]),
             )
-            return
+            return came_back
 
         # HAOS owners are username-anchored (not uuid-anchored like
         # standalone users): the bootstrap re-mirrors HA persons on every
@@ -260,6 +264,23 @@ class HaBootstrap:
                 username,
             ),
         )
+        return False
+
+    async def _bring_back(self, user_id: str) -> bool:
+        """Reactivate a deprovisioned owner the way every path does
+        (:meth:`UserService.provision` → ``SqliteUserRepo.reactivate``):
+        a fresh sign-in, so no token from before comes alive with them.
+        Returns whether the owner was brought back."""
+        user = await self._user_service.get_by_user_id(user_id)
+        if user is None or user.is_active():
+            return False
+        await self._user_service.provision(
+            username=user.username,
+            display_name=user.display_name,
+            is_admin=True,
+            source="ha",
+        )
+        return True
 
     async def _generate_integration_token(self, username: str) -> None:
         """Create (or reuse) a no-expiry API token for the HA integration.

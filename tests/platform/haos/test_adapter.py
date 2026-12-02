@@ -597,6 +597,7 @@ async def test_on_startup_releases_the_ice_gate_after_the_first_attempt(
         federation_service_key,
         http_session_key,
         instance_config_repo_key,
+        user_service_key,
     )
     from socialhome.db.database import AsyncDatabase
     from socialhome.infrastructure.event_bus import EventBus
@@ -619,6 +620,7 @@ async def test_on_startup_releases_the_ice_gate_after_the_first_attempt(
         app[instance_config_repo_key] = SqliteInstanceConfigRepo(db)
         app[event_bus_key] = EventBus()
         app[http_session_key] = session
+        app[user_service_key] = object()  # the stubbed bootstrap's
         fed = _PrimingFederation()
         app[federation_service_key] = fed
         adapter = _build_haos_adapter(ha_client=_IceHaClient(result=[]))

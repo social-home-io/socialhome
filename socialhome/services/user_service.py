@@ -208,7 +208,6 @@ class UserService(ProtectionGateMixin):
         compatibility but ignored — pictures are now stored as WebP
         bytes via :meth:`set_picture` (§23 profile).
         """
-        _validate_username(username)
         if source not in ("manual", "ha"):
             raise ValueError(f"invalid source {source!r}")
         display = display_name.strip() or username
@@ -269,6 +268,10 @@ class UserService(ProtectionGateMixin):
             )
             return reactivated
 
+        # Only a new row picks a name; bringing a person back keeps theirs
+        # (the HAOS owner's row mirrors HA's name, which may be one Social
+        # Home reserves).
+        _validate_username(username)
         user = User(
             user_id=user_id,
             username=username,
