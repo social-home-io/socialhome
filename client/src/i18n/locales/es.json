@@ -3642,7 +3642,7 @@
   "error.dm_not_allowed": "No puedes enviar mensajes a esta persona.",
   "error.dm_needs_guardian": "Este hogar no puede verte. Un adulto decide quién puede.",
   "error.last_admin": "El último admin del hogar no se puede quitar ni volver miembro normal.",
-  "error.ha_owner": "El propietario de Home Assistant no se puede quitar de Social Home.",
+  "error.ha_owner": "Es la cuenta del propietario de Home Assistant. No se puede quitar ni proteger.",
   "error.admin_protected": "Un admin no se puede proteger. Quita primero los permisos de admin.",
   "error.dm_group_not_allowed": "Una de estas personas no se puede añadir a este grupo. Quítala y vuelve a intentarlo.",
   "error.group_member.legacy_group": "Este grupo no puede incluir a personas de otros hogares. Crea un grupo nuevo para añadirlas.",

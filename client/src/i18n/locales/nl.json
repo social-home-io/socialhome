@@ -3615,7 +3615,7 @@
   "error.dm_not_allowed": "Je kunt deze persoon geen bericht sturen.",
   "error.dm_needs_guardian": "Dit huishouden kan je niet zien. Een volwassene bepaalt wie dat kan.",
   "error.last_admin": "De laatste beheerder van het huishouden kan niet worden verwijderd of een gewoon lid worden.",
-  "error.ha_owner": "De eigenaar van Home Assistant kan niet uit Social Home worden verwijderd.",
+  "error.ha_owner": "Dit is het account van de eigenaar van Home Assistant. Het kan niet worden verwijderd of beschermd.",
   "error.admin_protected": "Een beheerder kan niet beschermd worden. Haal eerst de beheerdersrechten weg.",
   "error.dm_group_not_allowed": "Een van deze mensen kan niet aan deze groep worden toegevoegd. Haal diegene weg en probeer het opnieuw.",
   "error.group_member.legacy_group": "Deze groep kan geen mensen uit andere huishoudens bevatten. Begin een nieuwe groep om ze toe te voegen.",

@@ -3615,7 +3615,7 @@
   "error.dm_not_allowed": "Vous ne pouvez pas écrire à cette personne.",
   "error.dm_needs_guardian": "Ce foyer ne peut pas vous voir. Un adulte décide qui le peut.",
   "error.last_admin": "Le dernier admin du foyer ne peut pas être retiré ni redevenir simple membre.",
-  "error.ha_owner": "Le propriétaire de Home Assistant ne peut pas être retiré de Social Home.",
+  "error.ha_owner": "C’est le compte du propriétaire de Home Assistant. Il ne peut pas être retiré ni protégé.",
   "error.admin_protected": "Un admin ne peut pas être protégé. Retirez d’abord les droits d’admin.",
   "error.dm_group_not_allowed": "L'une de ces personnes ne peut pas être ajoutée à ce groupe. Retirez-la et réessayez.",
   "error.group_member.legacy_group": "Ce groupe ne peut pas inclure de personnes d'autres foyers. Créez un nouveau groupe pour les ajouter.",

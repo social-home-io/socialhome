@@ -30,7 +30,7 @@ describe('apiErrorMessage — known codes', () => {
     expect(apiErrorMessage(409, '/api/users/u', { code: 'LAST_ADMIN', detail: 'x' }))
       .toBe("The household's last admin can't be removed or made a regular member.")
     expect(apiErrorMessage(409, '/api/admin/ha-users/a/provision', { code: 'HA_OWNER', detail: 'x' }))
-      .toBe("The Home Assistant owner can't be removed from Social Home.")
+      .toBe("This is the Home Assistant owner's account. It can't be removed or protected.")
     await setLocale('de')
     expect(apiErrorMessage(422, '/api/cp/protection', { code: 'ADMIN_PROTECTED', detail: 'x' }))
       .toBe('Ein Admin kann nicht geschützt werden. Entferne zuerst die Admin-Rechte.')
