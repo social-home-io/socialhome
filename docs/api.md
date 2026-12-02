@@ -1379,7 +1379,10 @@ household without a new allow to forget her (`USER_REMOVED`, as a hide
 does — the hide cascade runs there); turning it off sends those households
 her profile again. Every `visible: false` sends `USER_REMOVED` again
 (idempotent). `GET …/visible-users` reports the effective
-value. Hiding a protected
+value. Both answer `404` for a household that is not a pair (a space
+seat, `source='space_session'`, or one still pending): no switch is set
+on a seat, so none survives its upgrade to a pair and pre-answers the
+new pair's hidden default. Hiding a protected
 account from a household, or unpairing it, steps the account out of every
 group, game table and live call still seating that household. If one can't
 be left, the hide is still saved but the PATCH answers `422` ("… Try

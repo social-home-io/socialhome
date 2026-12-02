@@ -28,6 +28,7 @@ from socialhome.app_keys import (
     peer_gfs_relay_service_key,
     peer_home_sharing_service_key,
     peer_unpair_service_key,
+    peer_user_visibility_repo_key,
     platform_adapter_key,
 )
 from socialhome.app_keys import (
@@ -1017,6 +1018,27 @@ async def test_visible_users_404_for_unknown_peer(client):
         headers=_auth(client._tok),
     )
     assert r.status == 404
+
+
+async def test_visible_users_404_for_a_space_seat(client):
+    """A household seated through a space isn't a pair: no switch is set
+    there, so none survives an upgrade to a pair and pre-answers its
+    "a new pair starts hidden" default for a protected account."""
+    await _seed_peer(client, "peer-seat", source=InstanceSource.SPACE_SESSION)
+    extra_uid = await _seed_extra_user(client, "lily")
+    r = await client.get(
+        "/api/pairing/connections/peer-seat/visible-users",
+        headers=_auth(client._tok),
+    )
+    assert r.status == 404
+    r = await client.patch(
+        "/api/pairing/connections/peer-seat/visible-users",
+        json={"updates": [{"user_id": extra_uid, "visible": True}]},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 404
+    vis = client.app[peer_user_visibility_repo_key]
+    assert await vis.list_for_peer("peer-seat") == []
 
 
 async def test_visible_users_requires_admin(client):

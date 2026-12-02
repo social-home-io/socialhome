@@ -56,6 +56,7 @@ from ..domain.federation import (
     PairingStatus,
     RemoteInstance,
     gfs_relay_available,
+    is_paired,
     is_relay_only,
     is_space_seat,
     pending_kind,
@@ -828,8 +829,11 @@ class PairingConnectionVisibleUsersView(BaseView):
         instance_id = self.match("instance_id")
         fed_repo = self.svc(federation_repo_key)
         inst = await fed_repo.get_instance(instance_id)
-        if inst is None or inst.status is not PairingStatus.CONFIRMED:
-            return error_response(404, "NOT_FOUND", "Confirmed peer not found.")
+        if not is_paired(inst):
+            # A space seat isn't a pair: no switch is set there, so none
+            # survives an upgrade to a pair and pre-answers its "a new pair
+            # starts hidden" default for a protected account.
+            return error_response(404, "NOT_FOUND", "Paired household not found.")
 
         users_repo = self.svc(user_repo_key)
         vis_repo = self.svc(peer_user_visibility_repo_key)
@@ -857,8 +861,11 @@ class PairingConnectionVisibleUsersView(BaseView):
         instance_id = self.match("instance_id")
         fed_repo = self.svc(federation_repo_key)
         inst = await fed_repo.get_instance(instance_id)
-        if inst is None or inst.status is not PairingStatus.CONFIRMED:
-            return error_response(404, "NOT_FOUND", "Confirmed peer not found.")
+        if not is_paired(inst):
+            # A space seat isn't a pair: no switch is set there, so none
+            # survives an upgrade to a pair and pre-answers its "a new pair
+            # starts hidden" default for a protected account.
+            return error_response(404, "NOT_FOUND", "Paired household not found.")
 
         body = await self.body()
         updates = body.get("updates")
