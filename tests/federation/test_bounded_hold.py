@@ -102,3 +102,30 @@ def test_the_per_sender_byte_budget_and_entry_cap() -> None:
     capped = _hold(max_entry_bytes=50)
     assert not capped.hold(("sp", "k", "p"), 1, token=1, sender="s", size=51)
     assert capped.hold(("sp", "k", "p"), 2, token=2, sender="s", size=50)
+
+
+def test_one_sender_takes_at_most_its_share_of_a_key() -> None:
+    """``max_per_key_per_sender``: one household cannot fill a key's slots
+    and crowd out the others' entries for the same state; the key's own
+    cap still bounds the total."""
+    h = _hold(max_per_key=5, max_per_sender=100, max_per_key_per_sender=2)
+    key = ("sp", "post", "p")
+    assert h.hold(key, "a1", token="a1", sender="a", size=1)
+    assert h.hold(key, "a2", token="a2", sender="a", size=1)
+    assert not h.hold(key, "a3", token="a3", sender="a", size=1)
+    # Its share is per key: another key still takes it.
+    assert h.hold(("sp", "post", "q"), "a4", token="a4", sender="a", size=1)
+    # A duplicate delivery of what it holds is still accepted.
+    assert h.hold(key, "a1", token="a1", sender="a", size=1)
+    for s in ("b", "c"):
+        assert h.hold(key, f"{s}1", token=f"{s}1", sender=s, size=1)
+    assert h.hold(key, "b2", token="b2", sender="b", size=1)
+    # Five held under the key: its total cap is unchanged.
+    assert not h.hold(key, "c2", token="c2", sender="c", size=1)
+    assert h.release(key) == ["a1", "a2", "b1", "c1", "b2"]
+
+
+def test_without_a_per_key_share_one_sender_may_fill_a_key() -> None:
+    h = _hold(max_per_key=5, max_per_sender=100)
+    key = ("sp", "post", "p")
+    assert all(h.hold(key, n, token=n, sender="a", size=1) for n in range(5))

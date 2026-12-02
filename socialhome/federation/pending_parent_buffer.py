@@ -44,8 +44,10 @@ row (a tombstone) or in another space is a refusal, never a hold — the
 caller checks before it holds. A parent that never arrives drops the item
 when its entry expires, logged at DEBUG. Bounded the same way as the seat
 buffer (:class:`~socialhome.federation.bounded_hold.BoundedHold`): entries,
-entries per sending household, entries per parent, bytes, bytes per sending
-household, bytes per item, TTL. Each entry is charged its payload plus a
+entries per sending household, entries per parent, entries per parent from
+one sending household (:data:`DEFAULT_MAX_PER_KEY_PER_SENDER` — one
+household cannot crowd the others' items for a parent out), bytes, bytes per
+sending household, bytes per item, TTL. Each entry is charged its payload plus a
 fixed :data:`ENTRY_OVERHEAD_BYTES` for the closure and token it keeps.
 
 **Replays drain iteratively.** A replayed comment lands and publishes
@@ -105,6 +107,12 @@ _PARENT_KINDS = (
 DEFAULT_TTL_SECONDS = 600.0
 DEFAULT_MAX_ENTRIES = 512
 DEFAULT_MAX_PER_KEY = 64
+#: One household's share of one parent's slots: a quarter, so a household
+#: flooding junk at a parent leaves 48 slots to the others (at least three
+#: more households fill theirs), while 16 items from one household waiting
+#: on the same parent within the TTL is already a burst (what does not fit
+#: is refused as before and heals on the next §25.6 sync). For every kind.
+DEFAULT_MAX_PER_KEY_PER_SENDER = DEFAULT_MAX_PER_KEY // 4
 DEFAULT_MAX_PER_SENDER = 128
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024
 #: One household's share of the byte budget — so no single sender can fill
@@ -151,6 +159,7 @@ class PendingParentBuffer:
         max_entries: int = DEFAULT_MAX_ENTRIES,
         max_per_key: int = DEFAULT_MAX_PER_KEY,
         max_per_sender: int = DEFAULT_MAX_PER_SENDER,
+        max_per_key_per_sender: int = DEFAULT_MAX_PER_KEY_PER_SENDER,
         max_bytes: int = DEFAULT_MAX_BYTES,
         max_bytes_per_sender: int = DEFAULT_MAX_BYTES_PER_SENDER,
         max_item_bytes: int = DEFAULT_MAX_ITEM_BYTES,
@@ -161,6 +170,7 @@ class PendingParentBuffer:
             max_entries=max_entries,
             max_per_key=max_per_key,
             max_per_sender=max_per_sender,
+            max_per_key_per_sender=max_per_key_per_sender,
             max_bytes=max_bytes,
             max_bytes_per_sender=max_bytes_per_sender,
             max_entry_bytes=max_item_bytes + ENTRY_OVERHEAD_BYTES,

@@ -1359,7 +1359,7 @@ member household, not only on the host:
   `SPACE_POST_UPDATED` / `_DELETED` its post. When that parent is **absent**
   here (no row at all), the write is held in a second bounded, expiring
   buffer (`socialhome/federation/pending_parent_buffer.py`: 512 entries, at
-  most 128 and 512 KiB from any one sending household, 64 per parent, 64 KiB
+  most 128 and 512 KiB from any one sending household, 64 per parent (16 of them from any one household), 64 KiB
   per item, 4 MiB in all, 10 min; each entry is charged its payload plus a
   fixed 512 B; both buffers share `socialhome/federation/bounded_hold.py`)
   and replayed through the same post-decrypt gates and handlers

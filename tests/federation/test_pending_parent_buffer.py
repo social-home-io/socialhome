@@ -17,6 +17,8 @@ from socialhome.domain.events import (
 )
 from socialhome.domain.post import Comment, CommentType, Post, PostType
 from socialhome.federation.pending_parent_buffer import (
+    DEFAULT_MAX_PER_KEY,
+    DEFAULT_MAX_PER_KEY_PER_SENDER,
     PARENT_ALBUM,
     PARENT_COMMENT,
     PARENT_GALLERY_ITEM,
@@ -141,6 +143,30 @@ async def test_a_flood_from_one_household_cannot_fill_the_buffer() -> None:
     assert held == 8
     assert _hold(buf, rec, "honest", sender="other")
     assert len(buf) == 9
+
+
+async def test_one_household_cannot_crowd_others_out_of_a_parent(
+    caplog,
+) -> None:
+    """One household fills at most its share (16) of a parent's 64 slots,
+    whatever kind it waits for; another household still gets slots for the
+    same parent, and the parent's total cap stays 64. Over its share an
+    item is refused as before (logged at INFO)."""
+    for kind in (PARENT_POST, PARENT_GALLERY_ITEM):
+        buf = PendingParentBuffer()
+        rec = _Recorder()
+        with caplog.at_level(logging.INFO):
+            held = sum(_hold(buf, rec, f"junk{n}", kind=kind) for n in range(100))
+        assert held == DEFAULT_MAX_PER_KEY_PER_SENDER == 16
+        assert any(
+            r.levelno == logging.INFO and "buffer is full" in r.getMessage()
+            for r in caplog.records
+        )
+        for s in ("b", "c", "d", "e"):
+            assert sum(
+                _hold(buf, rec, f"{s}{n}", kind=kind, sender=s) for n in range(16)
+            ) == (16 if s != "e" else 0)
+        assert len(buf) == DEFAULT_MAX_PER_KEY == 64
 
 
 async def test_unknown_kinds_and_empty_ids_are_not_held() -> None:
