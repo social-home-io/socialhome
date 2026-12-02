@@ -6993,6 +6993,9 @@ class _NoRefs:
     async def referenced_basenames(self):
         return set()
 
+    async def forget_space_media_refs(self, names):
+        return None
+
 
 def _created(**over):
     return _event(

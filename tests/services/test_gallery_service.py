@@ -2587,3 +2587,73 @@ async def test_a_private_file_is_refused_to_outsiders(env):
     assert not await env.may_open_file(name, user_id="a-id")
     assert await env.may_open_file(name, user_id="b-id")
     assert await env.may_open_file("other.webp", user_id="e-id")
+
+
+# ─── GFS reader copies: a delete takes their descriptor rows too ─────────
+
+_SG_FREED = "sg-" + "c3" * 20 + ".webp"
+_SG_SHARED = "sg-" + "d4" * 20 + ".webp"
+
+
+async def _gfs_photo(
+    env, album_id: str, item_id: str, name: str, thumb: str | None = None
+) -> None:
+    """A space photo as a GFS reader household holds it: its files are
+    ``sg-`` reader copies, each with a ``space_media_refs`` row saying where
+    it lives."""
+    thumb = thumb or name
+    await env._repo.create_item(  # type: ignore[attr-defined]
+        GalleryItem(
+            id=item_id,
+            album_id=album_id,
+            uploaded_by="b-id",
+            item_type="photo",
+            url=f"api/media/{name}",
+            thumbnail_url=f"api/media/{thumb}",
+            width=1,
+            height=1,
+        )
+    )
+    media_dir = env._media_dir  # type: ignore[attr-defined]
+    media_dir.mkdir(parents=True, exist_ok=True)
+    for n in {name, thumb}:
+        (media_dir / n).write_bytes(b"x")
+        await env._repo._db.enqueue(  # type: ignore[attr-defined]
+            "INSERT OR IGNORE INTO space_media_refs(local_name, filename,"
+            " space_id, blob_id, suite, epoch, size, scope, addr_suite,"
+            " item_id, origin) VALUES(?, 'f.webp', 'sp-1', ?,"
+            " 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1', ?, 'o')",
+            (n, hashlib.sha256(n.encode()).hexdigest(), item_id),
+        )
+
+
+async def _ref_names(env) -> set[str]:
+    rows = await env._repo._db.fetchall(  # type: ignore[attr-defined]
+        "SELECT local_name FROM space_media_refs"
+    )
+    return {r["local_name"] for r in rows}
+
+
+async def test_deleting_a_space_photo_drops_its_gfs_descriptor_rows(env):
+    """A live delete of a space photo takes the ``space_media_refs`` row of
+    the reader copy it freed with it — else the host's archive scan would
+    fetch the deleted photo back from the GFS — while a copy another photo
+    still shows keeps its file and its row."""
+    album = await env.create_album(space_id="sp-1", owner_user_id="b-id", name="T")
+    await _gfs_photo(env, album.id, "i1", _SG_FREED, thumb=_SG_SHARED)
+    await _gfs_photo(env, album.id, "i2", _SG_SHARED)
+    await env.delete_item("i1", actor_user_id="b-id")
+    media_dir = env._media_dir  # type: ignore[attr-defined]
+    assert await _ref_names(env) == {_SG_SHARED}
+    assert not (media_dir / _SG_FREED).exists()
+    assert (media_dir / _SG_SHARED).exists()
+
+
+async def test_deleting_a_space_album_drops_its_photos_gfs_descriptor_rows(env):
+    """An album delete tombstones its photos: their freed reader copies'
+    rows go with them."""
+    album = await env.create_album(space_id="sp-1", owner_user_id="b-id", name="T")
+    await _gfs_photo(env, album.id, "i1", _SG_FREED)
+    await _gfs_photo(env, album.id, "i2", _SG_SHARED)
+    await env.delete_album(album.id, actor_user_id="b-id")
+    assert await _ref_names(env) == set()
