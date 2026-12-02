@@ -825,6 +825,7 @@ async def test_hiding_the_child_ends_her_call_with_that_household(allowed):
     """Fable F5: a live call with a household that becomes refused ends
     for the protected account."""
     h = allowed
+    await _protect_kiki(h)
     conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
     calls = h.app[call_signaling_service_key]
     started = await calls.initiate_call(
@@ -833,9 +834,27 @@ async def test_hiding_the_child_ends_her_call_with_that_household(allowed):
         call_type="audio",
         sdp_offer="v=0",
     )
-    await _protect_kiki(h)
     assert calls.get_call(started["call_id"]) is not None
     await _set_visible(h, "u-kiki", False)
+    assert calls.get_call(started["call_id"]) is None
+
+
+async def test_protecting_the_child_ends_her_call_with_another_household(allowed):
+    """Turning protection on drops every allow, so every other household
+    is refused at that moment: a live call with one ends, as a hide ends
+    it — the one refusal path runs for every gate (calls included)."""
+    h = allowed
+    conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    calls = h.app[call_signaling_service_key]
+    started = await calls.initiate_call(
+        caller_user_id="u-kiki",
+        conversation_id=conv.id,
+        call_type="audio",
+        sdp_offer="v=0",
+    )
+    await h.app[child_protection_service_key].enable_protection(
+        minor_username="kiki", declared_age=10, actor_user_id="u-mum"
+    )
     assert calls.get_call(started["call_id"]) is None
 
 

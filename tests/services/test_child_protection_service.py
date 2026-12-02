@@ -685,9 +685,9 @@ async def test_dm_blocked_for_minor_to_an_unpair_tombstone(env):
 
 async def test_households_refused_runs_the_gate_hook_for_protected_accounts(env):
     svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
     gate = _Gate()
     svc.register_gate(gate)
-    await _protect_lila_only(svc)
     await svc.households_refused(["lila-id", "admin-id", "nobody-id"])
     assert gate.refused == ["lila-id"]
 
@@ -696,19 +696,20 @@ async def test_households_refused_reports_a_failed_gate(env):
     """Fable F1: a gate that could not step the account out is reported
     (the admin retries; every hook is idempotent)."""
     svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
 
     class _Failing(_Gate):
         async def on_households_refused(self, user_id):
             raise RuntimeError("boom")
 
     svc.register_gate(_Failing())
-    await _protect_lila_only(svc)
     with pytest.raises(ProtectionIncompleteError, match="Try again"):
         await svc.households_refused(["lila-id"])
 
 
 async def test_an_unpair_with_a_failed_gate_logs_a_warning(env, caplog):
     svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
 
     class _Failing(_Gate):
         async def on_households_refused(self, user_id):
@@ -716,7 +717,6 @@ async def test_an_unpair_with_a_failed_gate_logs_a_warning(env, caplog):
 
     svc.register_gate(_Failing())
     svc.wire()
-    await _protect_lila_only(svc)
     with caplog.at_level(logging.WARNING):
         await svc._bus.publish(PeerUnpaired(instance_id="gone-iid"))
     assert any(
@@ -729,10 +729,10 @@ async def test_an_unpair_runs_the_gate_hook_for_every_protected_account(env):
     """A household we unpaired is refused for every protected account here:
     each steps out of what still seats it."""
     svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
     gate = _Gate()
     svc.register_gate(gate)
     svc.wire()
-    await _protect_lila_only(svc)
     await svc._bus.publish(PeerUnpaired(instance_id="gone-iid"))
     assert gate.refused == ["lila-id"]
 
@@ -743,9 +743,9 @@ async def test_the_startup_reconcile_steps_every_protected_account_out(env):
     stepped it out. Each start runs the (idempotent) step-out for every
     protected account; adults are skipped."""
     svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
     gate = _Gate()
     svc.register_gate(gate)
-    await _protect_lila_only(svc)
     await svc.reconcile_on_startup()
     assert gate.refused == ["lila-id"]
 
@@ -754,19 +754,44 @@ async def test_a_failed_startup_reconcile_logs_a_warning(env, caplog):
     """Nobody to answer at startup: a failed step-out is a WARNING (the next
     start, hide or unpair retries it), never a failed boot."""
     svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
 
     class _Failing(_Gate):
         async def on_households_refused(self, user_id):
             raise RuntimeError("boom")
 
     svc.register_gate(_Failing())
-    await _protect_lila_only(svc)
     with caplog.at_level(logging.WARNING):
         await svc.reconcile_on_startup()
     assert any(
         "could not step" in r.getMessage() and r.levelno == logging.WARNING
         for r in caplog.records
     )
+
+
+async def test_protection_runs_the_refusal_hook_on_every_gate(env):
+    """Protection drops every allow, so every household is refused at that
+    moment: enable_protection runs the one refusal path (calls, groups,
+    app tables step out), after the protection hooks."""
+    svc, _ = env
+    gate = _Gate()
+    svc.register_gate(gate)
+    await _protect_lila_only(svc)
+    assert gate.protected == ["lila-id"]
+    assert gate.refused == ["lila-id"]
+
+
+async def test_a_failed_refusal_on_protection_is_reported(env):
+    svc, _ = env
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    with pytest.raises(ProtectionIncompleteError):
+        await _protect_lila_only(svc)
+    assert await svc.is_protected("lila-id")
 
 
 # ─── Guardian audit log ────────────────────────────────────────────────────

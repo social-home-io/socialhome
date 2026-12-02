@@ -1965,11 +1965,6 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         super().attach_child_protection(child_protection_service)
         self._groups.attach_child_protection(child_protection_service)
 
-    async def on_account_protected(self, user_id: str) -> None:
-        """§CP.F3: a newly protected account steps out of every group that
-        seats a household the DM rule keeps it from."""
-        await self.on_households_refused(user_id)
-
     async def on_households_refused(self, user_id: str) -> None:
         """§CP.F3: the protected account steps out of every group that seats
         a household the DM rule keeps it from (as a guardian block steps it

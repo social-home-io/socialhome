@@ -33,7 +33,8 @@ what was set up *before* a change reacts too:
   send them what they were kept from.
 * :meth:`on_households_refused` — a household the protected account could
   message is now one the DM rule (§CP.F3) refuses (the admin hid the
-  account from it, or the pairing ended): step out of what still seats it.
+  account from it, the pairing ended, or protection was just turned on —
+  which drops every allow): step out of what still seats it.
 
 All default to no-ops; a service overrides the ones it owns.
 """

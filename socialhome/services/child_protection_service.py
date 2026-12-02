@@ -254,6 +254,11 @@ class ChildProtectionService:
                 "account_protected",
                 lambda gate: gate.on_account_protected(minor_id),
             )
+            # Protection drops every allow (review A2), so every household
+            # is one the DM rule refuses right now: each gate steps out of
+            # what still seats one — DM groups, app tables, live calls —
+            # through the one refusal path a hide or an unpair takes.
+            failed += await self._refuse_for(minor_id)
         await self._bus.publish(
             CpProtectionEnabled(
                 minor_username=minor_username,

@@ -2980,11 +2980,6 @@ class AppGroupService(ProtectionGateMixin):
             self._budgets.pop(table.session_id, None)
             self._seen.pop(table.session_id, None)
 
-    async def on_account_protected(self, user_id: str) -> None:
-        """§CP: *user_id* just became protected — the children's rule now
-        holds at every table they have a place at."""
-        await self._recheck_person(user_id)
-
     async def on_households_refused(self, user_id: str) -> None:
         """§CP.F3: a household may now be refused for *user_id* (hidden
         from it, or unpaired) — the children's rule holds again at every

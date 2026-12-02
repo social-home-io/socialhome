@@ -2156,11 +2156,6 @@ class NotificationService(ProtectionGateMixin):
             until=this.created_at if this is not None else None,
         )
 
-    async def on_account_protected(self, user_id: str) -> None:
-        """§CP.F3: a newly protected account's bell stops counting what the
-        DM rule now hides from it (:meth:`on_households_refused`)."""
-        await self.on_households_refused(user_id)
-
     async def on_households_refused(self, user_id: str) -> None:
         """§CP.F3: a household the protected account could message is now
         refused, so the messages it stored are hidden from her — a
