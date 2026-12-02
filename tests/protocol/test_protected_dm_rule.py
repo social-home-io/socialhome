@@ -1402,3 +1402,23 @@ async def test_a_relayed_invite_still_reaches_an_adult(refused):
         (),
     )
     assert int(row["n"]) == 1
+
+
+async def test_unpairing_ends_the_childs_call_with_that_household(allowed):
+    """Final review S1: the unpair purges that household's people before it
+    tells the gates, so a participant's home is no longer known when the
+    call gate asks. A participant of no known household counts as refused
+    (fail closed): the call ends."""
+    h = allowed
+    await _protect_kiki(h)
+    conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    calls = h.app[call_signaling_service_key]
+    started = await calls.initiate_call(
+        caller_user_id="u-kiki",
+        conversation_id=conv.id,
+        call_type="audio",
+        sdp_offer="v=0",
+    )
+    assert calls.get_call(started["call_id"]) is not None
+    await h.app[peer_unpair_service_key].forget(ORG)
+    assert calls.get_call(started["call_id"]) is None

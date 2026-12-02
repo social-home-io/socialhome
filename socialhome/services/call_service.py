@@ -1232,12 +1232,18 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
         for record in self.list_calls_for_user(user_id):
             if user_id not in record.present:
                 continue
+            # A participant homed nowhere we know counts as refused (fail
+            # closed): an unpair purges that household's people before the
+            # gates are told, so its people no longer resolve to it.
             households: set[str] = set()
+            unknown = False
             for other in record.present - {user_id}:
                 home = await self._instance_of(other)
-                if home and home != own:
+                if not home:
+                    unknown = True
+                elif home != own:
                     households.add(home)
-            if await self._may_message_all(user_id, households):
+            if not unknown and await self._may_message_all(user_id, households):
                 continue
             try:
                 await self.hangup(call_id=record.call_id, hanger_user_id=user_id)
