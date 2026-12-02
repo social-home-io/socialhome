@@ -23,6 +23,7 @@ from socialhome.domain.errors import (
     InviteAnswerNeedsGuardianError,
     InviteAnswerRefusedError,
     InviteNeedsGuardianError,
+    NotFoundError,
 )
 from socialhome.domain.events import (
     CalendarEventCreated,
@@ -96,6 +97,46 @@ async def env(tmp_dir):
     e.cal_svc = CalendarService(e.cal_repo)
     yield e
     await db.shutdown()
+
+
+async def test_get_event_or_series_resolves_an_occurrence_id_to_its_series(env):
+    """The id a range read gives a later occurrence of a series names the
+    series; a one-off event's ``@`` id, a malformed suffix and an unknown
+    id are not found."""
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("anna", "uid-anna", "Anna"),
+    )
+    cal = await env.cal_svc.create_calendar(name="Home", owner_username="anna")
+    start = datetime(2027, 3, 1, 18, tzinfo=UTC)
+    series = await env.cal_svc.create_event(
+        calendar_id=cal.id,
+        summary="Training",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-anna",
+        rrule="FREQ=WEEKLY",
+    )
+    one_off = await env.cal_svc.create_event(
+        calendar_id=cal.id,
+        summary="Once",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-anna",
+    )
+    later = (start + timedelta(weeks=1)).isoformat()
+    assert (await env.cal_svc.get_event_or_series(one_off.id)).id == one_off.id
+    assert (await env.cal_svc.get_event_or_series(f"{series.id}@{later}")).id == (
+        series.id
+    )
+    for missing in (
+        f"{one_off.id}@{later}",
+        f"{series.id}@not-a-date",
+        f"{series.id}@2027-03-08T18:00:00",  # no offset: no instant
+        "nope",
+    ):
+        with pytest.raises(NotFoundError):
+            await env.cal_svc.get_event_or_series(missing)
 
 
 async def test_personal_calendar_crud(env):

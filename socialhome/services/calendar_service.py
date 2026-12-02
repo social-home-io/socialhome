@@ -25,6 +25,7 @@ from ..domain.calendar import (
     INVITE_STATUS_FOR_ANSWER,
     MAX_REMINDER_MINUTES,
     MAX_REMINDERS_PER_OCCURRENCE,
+    OCCURRENCE_ID_SEPARATOR,
     Calendar,
     CalendarEvent,
     CalendarEventCopy,
@@ -901,6 +902,22 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             raise NotFoundError(f"calendar event {event_id!r} not found")
         return result
 
+    async def get_event_or_series(self, event_id: str) -> CalendarEvent:
+        """The stored event ``event_id`` names: the row itself, or — for the
+        id a range read gives a later occurrence of a series,
+        ``<series id>@<its start>`` — that series (rule and all). Anything
+        else, an ``@`` id of a one-off event included, is
+        :class:`NotFoundError`."""
+        held = await self._repo.get_event(event_id)
+        if held is not None:
+            return held
+        series_id, sep, at = event_id.partition(OCCURRENCE_ID_SEPARATOR)
+        if sep and series_id:
+            series = await self._repo.get_event(series_id)
+            if series is not None and series.rrule and _is_instant(at):
+                return series
+        raise NotFoundError(f"calendar event {event_id!r} not found")
+
     async def list_events_in_range(
         self,
         calendar_id: str,
@@ -1474,6 +1491,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 evt_type,
                 event.remote_instance_id,
             )
+
+
+def _is_instant(value: str) -> bool:
+    """Does ``value`` spell a tz-aware ISO-8601 instant (an occurrence's
+    start, as an occurrence id carries it)?"""
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
 
 
 def _refuse_if_ended(invite: CalendarEvent) -> None:

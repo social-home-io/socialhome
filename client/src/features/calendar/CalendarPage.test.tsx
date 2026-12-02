@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { t } from '@/i18n/i18n'
 
 // Mock the API module before importing the page. Per-test mocks
 // override the default no-op shape via ``vi.mocked(api.get).mockImplementation``.
@@ -23,6 +24,7 @@ vi.mock('@/store/auth', () => ({
 
 // Title hook + household users + WS are out-of-scope for these tests.
 vi.mock('@/store/pageTitle', () => ({ useTitle: vi.fn() }))
+vi.mock('@/utils/download', () => ({ downloadFile: vi.fn(async () => {}) }))
 vi.mock('@/store/householdUsers', () => ({
   householdUsers: { value: new Map() },
   loadHouseholdUsers: vi.fn().mockResolvedValue(undefined),
@@ -207,7 +209,7 @@ describe('CalendarPage', () => {
     expect(header.getAttribute('aria-controls')).toBe(detail.id)
   })
 
-  it('an opened household event offers no reminders or .ics save: those routes serve space events only', async () => {
+  it('an opened household event offers "Add to my calendar" in its ⋯ menu, and no reminders', async () => {
     // Regression: the opened row mounted ``ReminderPicker``, whose
     // ``/api/calendars/events/{id}/reminders`` route resolves the id
     // against space events only — a household event always got a 404
@@ -253,12 +255,20 @@ describe('CalendarPage', () => {
     expect(container.querySelector('.sh-reminder-picker')).toBeNull()
     const urls = vi.mocked(api.get).mock.calls.map(c => String(c[0]))
     expect(urls.filter(u => u.includes('/reminders'))).toEqual([])
-    // Same for the ⋯ menu: its only item, "Add to my calendar", saves
-    // ``/api/calendars/events/{id}/export.ics`` — space events only, so
-    // it failed with a toast on every household event.
-    expect(container.querySelector('.sh-post-overflow')).toBeNull()
-    // The rest of the detail is still there.
-    expect(container.querySelector('.sh-event-admin')).not.toBeNull()
+    // The ⋯ menu's "Add to my calendar" saves the event through the
+    // id-only ``export.ics`` route, which serves household events too.
+    const kebab = container.querySelector('.sh-event-admin .sh-post-overflow') as HTMLElement
+    expect(kebab).not.toBeNull()
+    fireEvent.click(kebab)
+    const item = container.querySelector('.sh-post-menu [role="menuitem"]') as HTMLElement
+    expect(item.textContent).toBe(t('event.add_to_calendar'))
+    const { downloadFile } = await import('@/utils/download')
+    fireEvent.click(item)
+    await waitFor(() => {
+      expect(vi.mocked(downloadFile)).toHaveBeenCalledWith(
+        '/api/calendars/events/ev-remind/export.ics', 'event.ics',
+      )
+    })
   })
 
   it('does not open the detail from a click on the row wrapper outside the header button', async () => {
