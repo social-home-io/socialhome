@@ -1683,8 +1683,9 @@ from __future__ import annotations
 #:   page suite bump); v_97 is a ``SYNC_RECORD_LINES`` entry because a GFS
 #:   space's streamed records now carry their files' descriptors.
 #:   **Fallback**: a member household below v_97 gets the legacy event
-#:   (``broadcast_to_space_members`` splits the audience) for one release
-#:   window; v_98 removes the legacy fan-out. Space-scoped. Labelled
+#:   (``broadcast_to_space_members`` splits the audience); the legacy
+#:   fan-out stays until a minimum-version floor exists (none today).
+#:   Space-scoped. Labelled
 #:   "Space content travels as one space item". Same release (owner
 #:   2026-11-28): households met only through a GFS and seated together in
 #:   a shared space may open a direct WebRTC link on demand (its RTC
@@ -3203,7 +3204,7 @@ SPACE_SCOPED_MIN_VERSIONS: frozenset[int] = frozenset(
         # cannot follow.
         FederationCapability.MIN_FOR_SUBSCRIBER_SEATS,
         # A behind member household gets every change of the space as the
-        # legacy event, one release window long; it cannot read a GFS
+        # legacy event (no version floor ends that today); it cannot read a GFS
         # space's items on its channel.
         FederationCapability.MIN_FOR_SPACE_ITEMS,
         # A behind member household is never dialled without a row: a file

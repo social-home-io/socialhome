@@ -31,24 +31,42 @@ handshake.
 
 ## Scope
 
-- **Point-to-point only.** The binary channel exists between two
-  **CONFIRMED direct peers**. A non-CONFIRMED or mesh-only space member
-  (reachable only via a `SPACE_ROUTED` relay) never uses it — that
-  member keeps receiving the JSON `SPACE_MEDIA_BLOB` over the mesh,
-  in smaller 384 KiB chunks so the routed envelope fits the first hop's
-  inbox (see [DM media → Chunking](dm-media.md#chunking)).
-- **The HTTPS leg (v_81)** follows the same rule: a CONFIRMED direct
-  peer with an inbox URL (never a household seated from an invite link,
-  which has none) advertising `proto_version ≥ 81`
-  (`FederationCapability.MIN_FOR_MEDIA_HTTPS`). Mesh (`SPACE_ROUTED`) and
-  GFS-relay targets stay JSON.
-- **Capability-gated.** The sender uses the binary channel only when
-  the peer advertises `proto_version ≥ 14`
-  (`FederationCapability.MIN_FOR_MEDIA_CHANNEL`) **and** is CONFIRMED
-  **and** the channel is currently open. Any miss falls back
-  transparently to the JSON path.
+`FederationService.send_media_chunk` tries the legs below in order for
+every media chunk; a leg that does not apply or does not land falls
+through to the next, so the chunk always delivers:
+
+1. **The `fed-media-v1` DataChannel** — point to point, over a live
+   WebRTC link: to a CONFIRMED household we hold a row for (paired, or —
+   v_97, `FederationCapability.MIN_FOR_DIRECT_SEAT_LINK` — a seat met
+   through a GFS that holds a direct link with us) advertising
+   `proto_version ≥ 14` (`FederationCapability.MIN_FOR_MEDIA_CHANNEL`),
+   or (v_98, `MIN_FOR_MESH_DIRECT`) to a member household we hold **no**
+   row for that asked us for the file with a reply key
+   ([Direct links without a seat](#direct-links-without-a-seat-v_98)) —
+   only while the channel is open and the chunk fits its negotiated
+   message size.
+2. **A binary body over HTTPS (v_81)** — to a paired household's inbox
+   URL (`proto_version ≥ 81`, `FederationCapability.MIN_FOR_MEDIA_HTTPS`;
+   not while it is known to be away or its inbox keeps refusing binary
+   bodies), or to the **web address** a household met through a GFS (or,
+   v_98, one we hold no row for) announced in its sealed request, once
+   that address proved the household
+   ([Direct exchange](#direct-exchange-transport-order-and-limits-owner-2026-11-28)).
+   A seat's row never carries an inbox URL.
+3. **The GFS relay as one binary frame (v_87)** — to a seat
+   (`InstanceSource.SPACE_SESSION`) whose GFS proves `envelope_media`
+   (`relay_media_ok`), 512 KiB chunks
+   ([gfs-relay](./gfs-relay.md#binary-media-frames-v_87)); otherwise JSON
+   chunks of `RELAY_JSON_CHUNK_BYTES` (96 KiB). Never for a reply-key
+   answer (it has no row and no relay).
+4. **The JSON `SPACE_MEDIA_BLOB`** — every older peer's wire shape; a
+   mesh-only member gets it through `SPACE_ROUTED` in 384 KiB chunks
+   (`ROUTED_CHUNK_BYTES`), so the routed envelope fits the first hop's
+   inbox (see [DM media → Chunking](dm-media.md#chunking)).
+
 - **Encryption-first (§25.8.21).** The raw chunk is AES-256-GCM
-  encrypted under the directional session key; nothing media-bearing
+  encrypted under the directional session key (a reply-key answer: under
+  its reply key, used as the session key); nothing media-bearing
   ever crosses the wire in cleartext.
 
 ## Frame format
@@ -919,8 +937,11 @@ request goes to one provider at a time and the answer to the one
 requester; a global space with 10 000 followers adds nothing (followers
 never send it).
 
-It replaces the never-released v_87 relay media refill (a
-`SPACE_SYNC_RESUME` narrowed to one resource, host-only).
+It replaced the v_87 relay media refill (a `refill` field narrowing
+`SPACE_SYNC_RESUME` to one resource, sent only to the host), which was
+dropped before any release (v_87 first shipped in 2026.11.19 without it):
+no build sends it, and a stray `refill` field is ignored — the request is
+an ordinary resume (`tests/federation/sync/space/test_resume.py`).
 
 ## Space media via the GFS cache (v_80)
 
@@ -1529,6 +1550,14 @@ households of a space that hold **no row** for each other — neither paired
 nor seated through a GFS, they reach each other only over the mesh — take
 the same direct exchange as everyone else, without any row being made.
 
+**The two key sources are final** (owner decision 2026-12-02): a household
+we hold a row for (paired, or seated through a GFS) keeps the pair's
+session key; a reply key is used only where no row exists. Seats do not
+move to reply keys — there is nothing on their row to delete, and their
+direct legs already have forward secrecy from DTLS (the link) and TLS (the
+web address); the GFS relay leg is left out of the reply-key lookup on
+purpose (it carries no reply-key answer).
+
 | | Household we hold a row for (paired / seat) | Member we hold no row for (v_98) |
 |---|---|---|
 | RTC signalling | its own sealed events (seat: through the GFS relay) | `SPACE_ROUTED` inners over the mesh (sealed to it, origin-signed) |
@@ -1555,7 +1584,10 @@ the event is a media chunk or the address probe; the unchanged §24.11 chain
 then checks timestamp, signature, replay, decrypt, ban and gates. A wrong
 routing field opens nothing (another request, another key). Forward secrecy:
 the holder's ephemeral is fresh per request; the reader's key lives at most
-15 min after its last request to that holder. Bounds: 256 reader keys (one per holder, renewed by each
+15 min (plus a 2 min grace) after its last request to that holder. The
+reader derives an answer's key once per holder ephemeral (`reply_eph_pk`),
+not per frame: its request entry keeps the last one derived, and a frame
+naming another ephemeral derives anew. Bounds: 256 reader keys (one per holder, renewed by each
 request — so its address stays the same and stays proven), 512 holder
 keys (one per requester), each for 15 min after its last request; a full table refuses a new key (the fetch keeps the mesh
 route), it never evicts a live one.
