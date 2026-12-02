@@ -1388,3 +1388,52 @@ async def test_a_protected_organiser_stores_an_allowed_answer(env):
         )
     )
     assert [r.status for r in cal_repo.rsvps.values()] == ["accepted"]
+
+
+# ── A guardian block that lands while an answer or invite is in flight ──
+
+
+async def test_an_answer_written_as_a_guardian_block_lands_is_taken_back(env):
+    """#1469 race: the block's drop of Bob's answers ran between this
+    answer's rule check and its write, so the write landed after the drop
+    and stayed. The handler asks the rule again after the write and takes
+    the answer back — whichever of the two runs last, no answer stays."""
+    _, cal_repo, _ = env
+    cp = _Protection(protected={"u-anna"}, may_message={("u-anna", "i_remote")})
+    handlers = _gated(env, cp)
+    now = _organiser_event(cal_repo)
+    write = cal_repo.upsert_rsvp
+
+    async def block_lands_then_write(rsvp):
+        cp.blocks.add(frozenset({"u-anna", "u-bob"}))  # block + its drop
+        return await write(rsvp)
+
+    cal_repo.upsert_rsvp = block_lands_then_write
+    await handlers[FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED](
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+            _rsvp_payload("u-bob", now),
+        )
+    )
+    assert cal_repo.rsvps == {}
+
+
+async def test_an_invite_saved_as_a_guardian_block_lands_is_taken_back(env):
+    """The invite half of the same race: a copy saved after the block's
+    drop of the organiser's invites ran is removed again."""
+    _, cal_repo, _ = env
+    cp = _Protection(protected={"u-anna"}, may_message={("u-anna", "i_remote")})
+    handlers = _gated(env, cp)
+    save = cal_repo.save_event
+
+    async def block_lands_then_save(event):
+        cp.blocks.add(frozenset({"u-anna", "u-bob"}))
+        return await save(event)
+
+    cal_repo.save_event = block_lands_then_save
+    await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED](
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED, _invite_payload()
+        )
+    )
+    assert cal_repo.events == {}

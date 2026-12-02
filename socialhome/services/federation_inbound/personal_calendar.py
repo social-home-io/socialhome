@@ -308,6 +308,17 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
             # No answer is stored on receipt: the invitee gives one
             # (``CalendarService.set_rsvp``, which tells the organiser).
             await self._calendar_repo.save_event(mirrored)
+            # A guardian block set while the invite was in flight: its drop
+            # of the organiser's invites may have run between the check
+            # above and this save. Asked again after the save, whichever
+            # runs last, no copy the rule refuses stays.
+            if not await self._may_exchange(
+                recipient_user_id, organizer_user_id, event.from_instance
+            ):
+                await self._calendar_repo.delete_event(mirrored.id)
+                await self._bus.publish(
+                    CalendarEventDeleted(event_id=mirrored.id, summary=mirrored.summary)
+                )
 
     async def _on_event_deleted(self, event: FederationEvent) -> None:
         p = event.payload
@@ -452,6 +463,14 @@ class PersonalCalendarInboundHandlers(ProtectionGateMixin):
                 occurrence_at=occurrence_at,
             )
         ):
+            # A guardian block set while this answer was in flight: its drop
+            # of the answerer's answers may have run between the check above
+            # and this write. Asked again after the write, whichever runs
+            # last, no answer the rule refuses stays.
+            if not await self._may_exchange(
+                existing.created_by, user_id, event.from_instance
+            ):
+                await self._calendar_repo.remove_rsvp(local_event_id, user_id)
             await self._answers_changed(existing)
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
