@@ -31,7 +31,8 @@ API tokens (sign-ins included) are revoked and their pending password
 resets dropped — bringing them back is a fresh sign-in, and it revokes any
 token again — their open `/api/ws`
 sockets are closed (code 1008, also for a socket that opened as the
-deprovision landed), and their calendar feed links stop resolving. A
+deprovision landed), and their calendar feed links are revoked (a
+reactivation brings none back — they make new ones). A
 protected account is never an admin: migration 0167 repaired the rows that
 were both, and a session of a protected account carries no admin rights on
 any route.

@@ -1166,3 +1166,78 @@ async def test_a_racing_promotion_of_a_protected_row_answers_the_coded_error(env
     )
     with pytest.raises(AdminCannotBeProtectedError):
         await env.user_repo.set_admin("kid", True)
+
+
+async def _feed_token_for(env, username: str) -> str:
+    """A space calendar feed link (``.ics`` URL token) of *username*."""
+    user = await env.user_repo.get(username)
+    await env.db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username,"
+        " identity_public_key) VALUES('sp-feed', 'S', 'inst-x', ?, ?)",
+        (username, "aabb" * 16),
+    )
+    await env.db.enqueue(
+        "INSERT INTO space_calendar_feed_tokens(user_id, space_id, token_hash)"
+        " VALUES(?, 'sp-feed', 'feed-hash')",
+        (user.user_id,),
+    )
+    return user.user_id
+
+
+async def _live_feed_tokens(env, user_id: str) -> int:
+    return int(
+        await env.db.fetchval(
+            "SELECT COUNT(*) FROM space_calendar_feed_tokens"
+            " WHERE user_id=? AND revoked_at IS NULL",
+            (user_id,),
+        )
+    )
+
+
+async def test_end_sessions_revokes_calendar_feed_links(env):
+    """Final review N3: a feed link is a credential like a token — ending
+    the sessions revokes it, so a reactivated person's old ``.ics`` URLs
+    stay dead (coming back is a fresh start)."""
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    alice = await env.user_repo.get("alice")
+    await env.user_repo.create_api_token(alice.user_id, "hash-a", "laptop")
+    uid = await _feed_token_for(env, "alice")
+    await env.user_repo.end_sessions(uid, "alice")
+    assert await _live_feed_tokens(env, uid) == 0
+    assert await env.user_repo.get_user_by_token_hash("hash-a") is None
+
+
+async def test_deprovision_then_reactivate_brings_no_feed_link_back(env):
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    await env.user_svc.provision(username="boss", display_name="Boss")
+    await env.user_repo.set_admin("boss", True)
+    uid = await _feed_token_for(env, "alice")
+    await env.user_svc.deprovision("alice")
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    assert (await env.user_repo.get("alice")).is_active()
+    assert await _live_feed_tokens(env, uid) == 0
+
+
+async def test_reactivate_revokes_tokens_in_the_same_write(env):
+    """Final review N2: reactivating and revoking the tokens from before
+    are one transaction — a token is never live on an active row in
+    between."""
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    alice = await env.user_repo.get("alice")
+    await env.user_repo.create_api_token(alice.user_id, "hash-old", "laptop")
+    await env.user_repo.soft_delete("alice")
+    calls: list[str] = []
+    real_enqueue = env.db.enqueue
+
+    async def _spy(sql, *args, **kw):
+        calls.append(sql)
+        return await real_enqueue(sql, *args, **kw)
+
+    env.db.enqueue = _spy
+    try:
+        await env.user_repo.reactivate("alice", is_admin=False)
+    finally:
+        env.db.enqueue = real_enqueue
+    assert calls == []
+    assert (await env.user_repo.get("alice")).is_active()
+    assert await env.user_repo.get_user_by_token_hash("hash-old") is None
