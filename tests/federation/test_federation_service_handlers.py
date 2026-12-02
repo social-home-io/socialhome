@@ -2119,6 +2119,7 @@ async def test_unsolicited_offer_releases_the_providers_session(svc, recent):
     svc._sync_manager = MagicMock()
     svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
     svc._sync_manager.restarted_recently = MagicMock(return_value=recent)
+    svc._sync_manager.has_session = MagicMock(return_value=False)
     svc._sync_manager.apply_offer = AsyncMock()
     with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
         await svc._handle_space_sync_offer(
@@ -2150,6 +2151,24 @@ async def test_unsolicited_offer_from_an_unpaired_household_is_not_answered(svc)
             _event(
                 "SPACE_SYNC_OFFER",
                 {"sync_id": "old-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
+    send.assert_not_awaited()
+
+
+async def test_offer_for_a_session_we_still_hold_is_not_released(svc):
+    """A duplicate OFFER arriving after its pending request aged out must
+    not end the stream we still receive under that id."""
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
+    svc._sync_manager.restarted_recently = MagicMock(return_value=False)
+    svc._sync_manager.has_session = MagicMock(return_value=True)
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "live-one", "sdp_offer": "x"},
                 space_id="sp",
             ),
         )

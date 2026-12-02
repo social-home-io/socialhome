@@ -7543,7 +7543,11 @@ class FederationService:
         the session on the provider (a party to it), on every version.
         Only to a paired household (an OFFER never comes over the mesh) and
         never from the outbox: the session lives in the provider's memory,
-        so a late answer means nothing."""
+        so a late answer means nothing. Never while we still hold a session
+        under that id (a duplicate OFFER after its request aged out): that
+        stream is ours and stays."""
+        if self._sync_manager is not None and self._sync_manager.has_session(sync_id):
+            return
         if not await self.is_confirmed_peer(provider_instance_id):
             return
         try:

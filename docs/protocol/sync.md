@@ -1655,7 +1655,9 @@ spawns a 15-second `wait_ready` watcher (`SyncRtcSession.wait_ready`):
 - An OFFER the requester holds no request for — a BEGIN its outbox
   redelivered after a restart, or one it gave up on — is not answered, but
   the requester sends `SPACE_SYNC_DIRECT_FAILED {reason: "not_requested"}`
-  back at once (direct, never queued) so the provider closes that session.
+  back at once (not put in the outbox when the provider is unreachable) so
+  the provider closes that session; not while it still holds a session under
+  that id.
   Otherwise each such session held one of the requester's three slots
   (`MAX_ACTIVE_SESSIONS_PER_INSTANCE`) until the provider's 30-min reaper,
   and three of them refused its next BEGINs `too_many_sessions` — a
