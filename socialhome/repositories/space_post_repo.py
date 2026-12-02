@@ -153,7 +153,7 @@ class AbstractSpacePostRepo(Protocol):
     ) -> list[Post]:
         """Soft-delete the live posts of ``space_id`` created before
         ``cutoff`` (naive UTC) whose type is not in ``exempt_types`` — the
-        host's retention prune — as :meth:`soft_delete` does. Returns them
+        retention prune every household runs on its copy — as :meth:`soft_delete` does. Returns them
         as held before, so the caller can free the files they showed."""
         ...
 

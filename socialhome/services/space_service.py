@@ -13041,8 +13041,9 @@ def keep_local_space_state(
 
     * Host-local state (join code, geo-gate, bot toggle, dissolve bookkeeping)
       never federates; the stored value always wins.
-    * Retention is mirrored (it rides ``space_meta``) but enforced by the host
-      alone, so the host pins its own values — a co-admin's mirror may be
+    * Retention is mirrored (it rides ``space_meta``) and every household
+      enforces it on its own copy, but the host's values are the space's, so
+      the host pins them — a co-admin's mirror may be
       stale, and a co-admin's retention edit reaches the host as a forwarded
       ``update_config`` instead. A member household takes the host's values
       when the snapshot carries them, and keeps what it has when an older
