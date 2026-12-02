@@ -3021,6 +3021,7 @@
   "capability.moment_reach": "Choose how far your moments go",
   "capability.space_items": "Space content travels as one space item",
   "capability.mesh_direct": "Files directly between unpaired space members",
+  "capability.safer_routing": "Safer message routing between households",
   "settings.tab.security": "Security",
   "settings.security.signing_in": "Signing in",
   "settings.security.signing_in_hint": "Only you use this. Nobody else sees your sign-in username.",

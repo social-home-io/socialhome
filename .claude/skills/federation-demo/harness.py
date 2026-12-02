@@ -13552,6 +13552,25 @@ def cmd_verify() -> None:
         )
     else:
         print("  v_98 direct links without a seat + routed sent_at gate in place ✓")
+    # v_99 — mesh hardening: a routed retransmit carries retry_of only to a
+    # target at >= v_99, always bound into the body's AAD, and route claims
+    # are per origin; the OURS round-trip above proves every pair is at v_99.
+    if int(_Cap.MIN_FOR_ROUTED_RETRY_BOUND) != 99 or _OURS < 99:
+        failures.append(
+            "MIN_FOR_ROUTED_RETRY_BOUND moved off v_99 (or OURS fell below it) "
+            "— a relay could strip a retransmit's retry_of again"
+        )
+    else:
+        print("  v_99 routed retry_of bound into the AAD gate in place ✓")
+    # v_99 — a relay's queued leg of a flagged envelope walks hop_queued back
+    # so the origin keeps its record for the target's late stale nack.
+    if int(_Cap.MIN_FOR_ROUTE_QUEUED_NACK) != 99 or _OURS < 99:
+        failures.append(
+            "MIN_FOR_ROUTE_QUEUED_NACK moved off v_99 (or OURS fell below it) "
+            "— a late nack after a relay's queued leg would be lost again"
+        )
+    else:
+        print("  v_99 hop_queued nack gate in place ✓")
     # v_97 — every space change travels as one space item: between v_97
     # households a mesh space's changes go as SPACE_ITEM, applied by the one
     # receiver, which claims each item id in the durable replay table

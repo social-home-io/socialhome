@@ -10,7 +10,9 @@ a member household was offline sits in the sender's outbox while the item
 uploaded into it right after reaches that household first. An edit or a
 delete of a gallery item not held here waits for that item itself
 (:data:`PARENT_GALLERY_ITEM`, released on
-:class:`~socialhome.domain.events.GalleryItemUploaded`) — not for the album
+:class:`~socialhome.domain.events.GalleryItemUploaded`, or
+:class:`~socialhome.domain.events.GalleryItemSynced` for an item a §25.6
+stream inserts) — not for the album
 it names: a move names only its new album, and the album's share of the
 buffer may be full. A replayed create publishes ``GalleryItemUploaded``, so
 the drain replays its edits and deletes right after it.
@@ -42,9 +44,22 @@ row (a tombstone) or in another space is a refusal, never a hold — the
 caller checks before it holds. A parent that never arrives drops the item
 when its entry expires, logged at DEBUG. Bounded the same way as the seat
 buffer (:class:`~socialhome.federation.bounded_hold.BoundedHold`): entries,
-entries per sending household, entries per parent, bytes, bytes per sending
-household, bytes per item, TTL. Each entry is charged its payload plus a
+entries per sending household, entries per parent, entries per parent from
+one sending household (:data:`DEFAULT_MAX_PER_KEY_PER_SENDER` — one
+household cannot crowd the others' items for a parent out), bytes, bytes per
+sending household, bytes per item, TTL. Each entry is charged its payload plus a
 fixed :data:`ENTRY_OVERHEAD_BYTES` for the closure and token it keeps.
+
+The "sending household" every cap charges (``sender``) is the one the
+inbound pipeline hands the caller. On a ``SPACE_ROUTED`` inner, a
+``SPACE_ITEM`` and a GFS ``space_item`` / channel frame that is the
+**verified origin** (the route's origin-signed ``path[0]``; the origin the
+author signature and writer cert prove), so a mesh relay or a GFS that
+only passed a write on is never charged for it. On the host's §25.6 resume
+/ resync replay of a member's row and on a moderation release it is the
+host / the approving household — no origin anyone signed exists per item
+there. That is acceptable: the replay sends parents before their children,
+and a write refused at a cap heals on the next sync.
 
 **Replays drain iteratively.** A replayed comment lands and publishes
 :class:`~socialhome.domain.events.CommentAdded`, which releases the replies
@@ -67,6 +82,7 @@ from typing import TYPE_CHECKING
 from ..domain.events import (
     CommentAdded,
     GalleryAlbumCreated,
+    GalleryItemSynced,
     GalleryItemUploaded,
     PollCreated,
     SpaceCommentSynced,
@@ -102,6 +118,12 @@ _PARENT_KINDS = (
 DEFAULT_TTL_SECONDS = 600.0
 DEFAULT_MAX_ENTRIES = 512
 DEFAULT_MAX_PER_KEY = 64
+#: One household's share of one parent's slots: a quarter, so a household
+#: flooding junk at a parent leaves 48 slots to the others (at least three
+#: more households fill theirs), while 16 items from one household waiting
+#: on the same parent within the TTL is already a burst (what does not fit
+#: is refused as before and heals on the next §25.6 sync). For every kind.
+DEFAULT_MAX_PER_KEY_PER_SENDER = DEFAULT_MAX_PER_KEY // 4
 DEFAULT_MAX_PER_SENDER = 128
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024
 #: One household's share of the byte budget — so no single sender can fill
@@ -148,6 +170,7 @@ class PendingParentBuffer:
         max_entries: int = DEFAULT_MAX_ENTRIES,
         max_per_key: int = DEFAULT_MAX_PER_KEY,
         max_per_sender: int = DEFAULT_MAX_PER_SENDER,
+        max_per_key_per_sender: int = DEFAULT_MAX_PER_KEY_PER_SENDER,
         max_bytes: int = DEFAULT_MAX_BYTES,
         max_bytes_per_sender: int = DEFAULT_MAX_BYTES_PER_SENDER,
         max_item_bytes: int = DEFAULT_MAX_ITEM_BYTES,
@@ -158,6 +181,7 @@ class PendingParentBuffer:
             max_entries=max_entries,
             max_per_key=max_per_key,
             max_per_sender=max_per_sender,
+            max_per_key_per_sender=max_per_key_per_sender,
             max_bytes=max_bytes,
             max_bytes_per_sender=max_bytes_per_sender,
             max_entry_bytes=max_item_bytes + ENTRY_OVERHEAD_BYTES,
@@ -185,6 +209,7 @@ class PendingParentBuffer:
         bus.subscribe(PollCreated, self._on_poll_created)
         bus.subscribe(GalleryAlbumCreated, self._on_album_created)
         bus.subscribe(GalleryItemUploaded, self._on_gallery_item_uploaded)
+        bus.subscribe(GalleryItemSynced, self._on_gallery_item_synced)
 
     def hold(
         self,
@@ -293,6 +318,13 @@ class PendingParentBuffer:
                 kind=PARENT_GALLERY_ITEM,
                 parent_id=event.item_id,
             )
+
+    async def _on_gallery_item_synced(self, event: GalleryItemSynced) -> None:
+        await self.release(
+            space_id=event.space_id,
+            kind=PARENT_GALLERY_ITEM,
+            parent_id=event.item_id,
+        )
 
     async def _on_comment_synced(self, event: SpaceCommentSynced) -> None:
         await self.release(

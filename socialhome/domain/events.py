@@ -1079,6 +1079,22 @@ class GalleryItemUploaded(DomainEvent):
 
 
 @dataclass(slots=True, frozen=True)
+class GalleryItemSynced(DomainEvent):
+    """A space gallery item was inserted by a §25.6 sync stream.
+
+    Not :class:`GalleryItemUploaded`: catch-up history notifies, broadcasts
+    and fans out nothing. Its one consumer is the parent-wait buffer
+    (:class:`~socialhome.federation.pending_parent_buffer.PendingParentBuffer`),
+    which replays the edits and deletes held for this item. Published only
+    when the row was really inserted — never for a redelivered item."""
+
+    item_id: str
+    album_id: str
+    space_id: str
+    occurred_at: datetime = field(default_factory=_now)
+
+
+@dataclass(slots=True, frozen=True)
 class GalleryItemsAdded(DomainEvent):
     """One upload batch (D9): someone added ``photos`` photos and
     ``videos`` videos to one album, then went quiet.

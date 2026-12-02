@@ -43,6 +43,7 @@ from ..domain.federation_retention import (
     NEVER_DROP,
     RELAYED_DELETE_KEY_PREFIX,
     RELAYED_MOMENT_KEY_PREFIX,
+    RELAYED_ROUTE_KEY_PREFIX,
     RETENTION_DAYS,
     capped_delete_key,
     retention_expires_at,
@@ -71,11 +72,16 @@ _EVICT_FIRST_PARAMS: tuple[object, ...] = tuple(
 
 def is_droppable_relay_key(key: str | None) -> bool:
     """Whether a row keyed *key* is a moment create or totals update this
-    household only relays (v_96): it may evict only another relayed row, and
-    is dropped rather than evict one of our own. A relayed *delete* is not —
-    it is content-free and already capped per origin
+    household only relays (v_96), or a route leg it passes on as pure
+    transit (``routed-relay:``, a nack or a leg of a space it holds no seat
+    in): it may evict only another relayed row, and is dropped rather than
+    evict one of our own — a dropped route leg is hop_down-nacked
+    (``relayed_row_dropped``), so its origin re-routes. A relayed *delete*
+    is not — it is content-free and already capped per origin
     (``MAX_LONG_LIVED_RELAYED_PER_ORIGIN``), so it makes room as any row."""
-    return key is not None and key.startswith(RELAYED_MOMENT_KEY_PREFIX)
+    return key is not None and key.startswith(
+        (RELAYED_MOMENT_KEY_PREFIX, RELAYED_ROUTE_KEY_PREFIX)
+    )
 
 
 #: Default batch size for :meth:`SqliteOutboxRepo.purge_terminal`. Exported so

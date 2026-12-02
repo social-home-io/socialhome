@@ -92,7 +92,12 @@ from ...domain.events import (
 )
 from ...domain.federation import FederationEventType
 from ...domain.file_hashes import parse_file_hashes
-from ...domain.gallery import GalleryAlbum, GalleryItem, valid_taken_day
+from ...domain.gallery import (
+    GalleryAlbum,
+    GalleryItem,
+    SpaceItemInsert,
+    valid_taken_day,
+)
 from ...domain.item_merge import change_stamp
 from ...domain.media_constraints import CAPTION_MAX, space_media_ref
 from ...domain.page import MAX_PAGE_TITLE_LENGTH, Page
@@ -2890,7 +2895,6 @@ class SpaceContentInboundHandlers:
                 event, space_id=space_id, what="gallery album", row_id=album_id
             )
             return
-        is_new = await self._gallery_repo.get_item(item_id) is None
         media = await self._localize_media(
             event,
             space_id,
@@ -2899,9 +2903,10 @@ class SpaceContentInboundHandlers:
         )
         item = media.item("gallery", item)
         try:
-            if not await self._gallery_repo.create_item_in_space(
+            landed = await self._gallery_repo.create_item_in_space(
                 item, space_id=space_id
-            ):
+            )
+            if landed is SpaceItemInsert.REFUSED:
                 log_cross_space_refusal(
                     event, space_id=space_id, what="gallery album", row_id=album_id
                 )
@@ -2918,7 +2923,8 @@ class SpaceContentInboundHandlers:
             )
             return
         await self._keep_media(media)
-        if is_new:
+        if landed is SpaceItemInsert.INSERTED:
+            # A redelivered id lands nothing and announces nothing.
             await self._bus.publish(
                 GalleryItemUploaded(
                     item_id=item_id,
