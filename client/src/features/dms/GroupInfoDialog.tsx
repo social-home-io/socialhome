@@ -27,6 +27,7 @@ import { Modal } from '@/components/Modal'
 import { showToast } from '@/components/Toast'
 import {
   flattenFriends,
+  messageRefusedText,
   type FriendsResponse,
   type Pickable,
 } from '@/components/NewDmDialog'
@@ -284,8 +285,12 @@ export function GroupInfoDialog({
                 <div class="sh-newdm-userlist" role="listbox" aria-multiselectable="true">
                   {addable.map(c => {
                     const checked = picked.value.has(c.user_id)
-                    const disabled = !c.supports_group
-                    const note = t('dms.group.needs_update', { household: c.household_name ?? t('dms.new_dialog.their_household') })
+                    // The server's verdict first: someone the viewer may
+                    // not message can't be added to her group either.
+                    const disabled = c.message_refused !== null || !c.supports_group
+                    const note = c.message_refused !== null
+                      ? messageRefusedText(c.message_refused)
+                      : t('dms.group.needs_update', { household: c.household_name ?? t('dms.new_dialog.their_household') })
                     return (
                       <button
                         key={c.user_id}

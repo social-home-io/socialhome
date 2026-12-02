@@ -2554,6 +2554,12 @@ button.sh-mention:hover { text-decoration: underline; text-underline-offset: 2px
   gap: 8px;
   min-height: 44px;
 }
+.sh-person-sheet__refused {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--sh-text-muted);
+  font-size: var(--sh-font-size-sm);
+}
 .sh-person-sheet__rows { border-top: 1px solid var(--sh-border); }
 .sh-person-sheet__row {
   display: grid;

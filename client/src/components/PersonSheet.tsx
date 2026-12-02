@@ -13,7 +13,12 @@
  *     photo instead of a lonely pill. Someone known only from their
  *     public moments (a GFS-followed author) keeps the public bio the
  *     caller passed even though the household lookup finds nobody.
- *   • Message (primary), then Call for your own household.
+ *   • Message (primary), then Call for your own household. When the
+ *     server says the viewer may not message them (``can_message:
+ *     false`` — a protected account and a household not allowed to see
+ *     her) Message stays visible but off, with the server's reason
+ *     (``message_refused``) under it. A protected viewer always asks the
+ *     server, even with a full hint; the rule is never re-derived here.
  *   • Rows: Household, Follow, Edit nickname.
  *   • One Follow (decision 7), labelled "Follow" for everyone, with a line
  *     that says what it does. Someone the household knows — its own people
@@ -67,6 +72,7 @@ import { openCallTypePicker } from './CallTypePickerDialog'
 import { openStatusEditor } from './StatusEditor'
 import { isRestricted } from './ProtectedNotice'
 import { LinkifiedText } from '@/components/LinkifiedText'
+import { messageRefusedText } from './NewDmDialog'
 
 /** Where a person lives, as ``GET /api/friends/{user_id}`` returns it. */
 export interface PersonHousehold {
@@ -97,6 +103,11 @@ export interface PersonView {
   /** Known only from their public moments on this GFS (Discover, a moment
    *  that came through it): their Follow is a GFS follow (decision 7). */
   public_via?: { gfs_id: string } | null
+  /** The server's verdict on messaging them (``GET /api/friends``):
+   *  absent → unknown (an older server, or a hint without it). */
+  can_message?: boolean
+  /** The code a send would get when ``can_message`` is false. */
+  message_refused?: string | null
 }
 
 export interface PersonContext {
@@ -125,7 +136,10 @@ const confirmBlock = signal(false)
 let openSeq = 0
 
 function isComplete(p: Partial<PersonView>): boolean {
-  return p.is_local !== undefined && !!p.household && !!p.display_name
+  // A protected viewer needs the server's ``can_message`` too: a hint
+  // without it would offer a Message the server refuses.
+  const needsVerdict = currentUser.value?.protected === true && p.can_message === undefined
+  return p.is_local !== undefined && !!p.household && !!p.display_name && !needsVerdict
 }
 
 /**
@@ -260,7 +274,12 @@ export function PersonSheet() {
   // the household can't vouch a DM would reach them, whatever the hint.
   const canMessage = !isSelf && !blocked && s.load !== 'unavailable'
     && (p.is_local === true ? !!p.username : p.is_local === false)
-  const canCall = canMessage && p.is_local === true
+  // The server says she may not message them: Message stays, off, with
+  // the reason (and no Call — the same rule refuses it).
+  const refused = p.can_message === false
+    ? messageRefusedText(p.message_refused || 'DM_NOT_ALLOWED')
+    : null
+  const canCall = canMessage && refused === null && p.is_local === true
 
   const openDm = async (): Promise<string> => {
     const body = p.is_local ? { username: p.username } : { user_id: p.user_id }
@@ -269,7 +288,7 @@ export function PersonSheet() {
   }
 
   const onMessage = async () => {
-    if (busy.value) return
+    if (busy.value || refused !== null) return
     busy.value = 'message'
     try {
       const id = await openDm()
@@ -483,6 +502,8 @@ export function PersonSheet() {
               <Button
                 onClick={onMessage}
                 loading={busy.value === 'message'}
+                disabled={refused !== null}
+                aria-describedby={refused !== null ? 'sh-person-message-refused' : undefined}
                 data-testid="person-message"
               >
                 <ConnIcon name="message" />
@@ -498,6 +519,15 @@ export function PersonSheet() {
                   <ConnIcon name="phone" />
                   {t('person.call')}
                 </Button>
+              )}
+              {refused !== null && (
+                <p
+                  id="sh-person-message-refused"
+                  class="sh-person-sheet__refused"
+                  data-testid="person-message-refused"
+                >
+                  {refused}
+                </p>
               )}
             </div>
           ))}
