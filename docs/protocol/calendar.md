@@ -225,9 +225,12 @@ remote user's home instance already prove it
 ### A protected account's invites follow the DM rule
 
 One rule decides whether a protected account (§CP) may send to a
-household: the DM rule (§CP.F3 — only a household its own household
-paired with directly, never one the §11 trust relay introduced, which
-the pair row marks with `relay_via`). An invite answer is a message to
+household: the DM rule (§CP.F3 — only a confirmed paired household the
+account is not hidden from by the admin's per-pair visibility,
+`peer_user_visibility`; owner rule 2026-12-02: "Protected accounts can
+get DMs from connected households that are allowed to see them". How the
+pair came about, QR or the §11 trust relay, does not matter). An invite
+answer is a message to
 the organiser's household, so it asks the same helper
 (`ProtectionGateMixin._may_message_household`, with the guardian block
 in `_may_exchange`) rather than a rule of its own (owner decision

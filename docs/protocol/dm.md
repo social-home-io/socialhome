@@ -162,9 +162,14 @@ either, and that 1:1 drops out of their list.
 
 ### The DM rule (§CP.F3)
 
-A protected account exchanges DMs only with households its own household
-paired with directly — not one the §11 trust relay introduced (the pair
-row's `relay_via`), a mesh-only or a space-session household. Like a
+A protected account exchanges DMs only with connected households that are
+allowed to see it (owner rule 2026-12-02): a confirmed pair
+(`remote_instances`, `source='manual'`) the household admin has not hidden
+the account from (`peer_user_visibility`, `PATCH
+/api/pairing/connections/{instance_id}/visible-users` — the household's
+consent). How the pair came about (QR or the §11 trust relay) does not
+matter; a mesh-only or a space-session household, an unpaired one or one
+the account is hidden from is refused. Like a
 guardian block it never leaves the household. On the way out the account
 can't start a DM or a group with such a household's people, add them,
 or send, edit, react, rename a group, type or call into a person-made
@@ -181,9 +186,13 @@ on steps it out of every group seating one (as a guardian block does),
 and a `DM_GROUP_ROSTER` that would seat it beside one — the authority
 included — leaves it out (WARNING `DM rule: a protected account is not
 seated`), ending an existing seat and telling the authority. A household
-that becomes refused later (unpaired, then introduced again by the trust
-relay) can still share an old group: the message list never shows a
-protected reader what such a household's people wrote there. A 1:1 from
+that becomes refused later steps the account out the same way: when the
+pairing ends (`PeerUnpaired`) every protected account here leaves each
+group still seating that household, and when the admin hides a protected
+account from a household it leaves each group seating that one
+(`ProtectionGateMixin.on_households_refused`). Should a seat escape
+anyway, the message list never shows a protected reader what such a
+household's people wrote there. A 1:1 from
 before protection stays, with nothing new passing either way.
 
 ### Guardian blocks (§CP.F2)

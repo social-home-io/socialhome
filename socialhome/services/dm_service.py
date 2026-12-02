@@ -1905,8 +1905,9 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
 
     async def _require_may_message(self, user_id: str, households: set[str]) -> None:
         """Refuse a protected account's send to a household the DM rule
-        (§CP.F3) doesn't let it message — 403 ``DM_NEEDS_GUARDIAN``, with
-        the one thing that helps: a grown-up pairing the households."""
+        (§CP.F3) doesn't let it message — 403 ``DM_NEEDS_GUARDIAN``: the
+        household can't see the account (not paired, or hidden from it),
+        and a grown-up decides who can."""
         if not await self._may_message_all(user_id, households):
             raise DmNeedsGuardianError()
 
@@ -1920,8 +1921,14 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
 
     async def on_account_protected(self, user_id: str) -> None:
         """§CP.F3: a newly protected account steps out of every group that
-        seats a household the DM rule keeps it from (as a guardian block
-        steps it out, :meth:`on_guardian_block`). A 1:1 stays — nothing new
+        seats a household the DM rule keeps it from."""
+        await self.on_households_refused(user_id)
+
+    async def on_households_refused(self, user_id: str) -> None:
+        """§CP.F3: the protected account steps out of every group that seats
+        a household the DM rule keeps it from (as a guardian block steps it
+        out, :meth:`on_guardian_block`) — on protection, on an unpair, and
+        when the admin hides it from a household. A 1:1 stays — nothing new
         passes either way."""
         user = await self._users.get_by_user_id(user_id)
         if user is None or not await self._is_protected(user_id):

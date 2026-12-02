@@ -668,8 +668,8 @@ The rules, each enforced where it can't be bypassed:
 - **Blocks stay unseen.** Someone here who blocked the person isn't in the
   sheet (a Send that then failed would reveal it).
 - **Protected accounts (D5).** The sheet lists only people the child can
-  already message — the DM rule (§CP.F3: households its own household paired
-  with directly), plus personal and guardian blocks. The same rule refuses
+  already message — the DM rule (§CP.F3: confirmed paired households the
+  child is not hidden from), plus personal and guardian blocks. The same rule refuses
   their opens and moves, keeps others out of their contacts, drops an
   invite or move from a household they can't message on receipt (per
   person and on an older household's fan-out), and — for an invite or a

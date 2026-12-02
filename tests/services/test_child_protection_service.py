@@ -20,7 +20,7 @@ from socialhome.domain.child_protection import (
     ProtectedCapability,
 )
 from socialhome.domain.conversation import Conversation, ConversationType
-from socialhome.domain.events import CpGuardianRemoved
+from socialhome.domain.events import CpGuardianRemoved, PeerUnpaired
 from socialhome.domain.preferences import HouseholdPreferences
 from socialhome.domain.space import SpacePermissionError
 from socialhome.infrastructure.event_bus import EventBus
@@ -578,65 +578,95 @@ async def test_dm_blocked_for_minor_to_unknown_remote(env):
     )
 
 
-async def test_dm_allowed_for_minor_to_directly_paired_remote(env):
-    svc, db = env
+async def _pair(db, iid: str, *, status: str = "confirmed", via=None) -> None:
+    await db.enqueue(
+        "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+        " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+        " local_inbox_id, status, source, relay_via)"
+        " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, ?, 'manual', ?)",
+        (iid, f"wh-{iid}", status, via),
+    )
+
+
+async def _hide(db, iid: str, user_id: str) -> None:
+    await db.enqueue(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, ?, 0)",
+        (iid, user_id),
+    )
+
+
+async def _protect_lila_only(svc) -> None:
     await svc.enable_protection(
         minor_username="lila",
         declared_age=12,
         actor_user_id="admin-id",
     )
-    await db.enqueue(
-        """
-        INSERT INTO remote_instances(
-            id, display_name, remote_identity_pk,
-            key_self_to_remote, key_remote_to_self,
-            remote_inbox_url, local_inbox_id, status, source
-        ) VALUES('paired-iid', 'P', 'aa', 'k', 'k', 'https://x', 'wh',
-                 'confirmed', 'manual')
-        """,
-    )
-    assert (
-        await svc.is_dm_allowed(
-            sender_user_id="lila-id",
-            target_instance_id="paired-iid",
-        )
-        is True
-    )
 
 
-async def test_dm_blocked_for_minor_to_a_trust_relay_pair(env):
-    """§CP.F3: a household another household introduced (the §11 trust
-    relay — ``source='manual'`` with ``relay_via`` naming the introducer)
-    is not one the minor's own household paired with directly, however
-    confirmed the pair is. Adults are unaffected."""
+async def _dm_ok(svc, user_id: str, iid: str) -> bool:
+    return await svc.is_dm_allowed(sender_user_id=user_id, target_instance_id=iid)
+
+
+async def test_dm_allowed_for_minor_to_a_paired_household_that_sees_her(env):
     svc, db = env
-    await svc.enable_protection(
-        minor_username="lila",
-        declared_age=12,
-        actor_user_id="admin-id",
-    )
-    await db.enqueue(
-        """
-        INSERT INTO remote_instances(
-            id, display_name, remote_identity_pk,
-            key_self_to_remote, key_remote_to_self,
-            remote_inbox_url, local_inbox_id, status, source, relay_via
-        ) VALUES('intro-iid', 'I', 'aa', 'k', 'k', 'https://x', 'wh',
-                 'confirmed', 'manual', 'introducer-iid')
-        """,
-    )
-    assert (
-        await svc.is_dm_allowed(
-            sender_user_id="lila-id", target_instance_id="intro-iid"
-        )
-        is False
-    )
-    assert (
-        await svc.is_dm_allowed(
-            sender_user_id="admin-id", target_instance_id="intro-iid"
-        )
-        is True
-    )
+    await _protect_lila_only(svc)
+    await _pair(db, "paired-iid")
+    assert await _dm_ok(svc, "lila-id", "paired-iid") is True
+
+
+async def test_dm_allowed_for_minor_to_a_trust_relay_household_that_sees_her(env):
+    """Owner 2026-12-02: how the pair came about no longer matters — a
+    household the §11 trust relay introduced (``relay_via`` set) that may
+    see the protected account may message it."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "intro-iid", via="introducer-iid")
+    assert await _dm_ok(svc, "lila-id", "intro-iid") is True
+
+
+async def test_dm_blocked_for_minor_to_a_household_she_is_hidden_from(env):
+    """§CP.F3: the per-pair visibility is the household's consent. A paired
+    household the protected account is hidden from is refused; adults (and
+    other accounts) are unaffected."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "paired-iid")
+    await _hide(db, "paired-iid", "lila-id")
+    await _hide(db, "paired-iid", "admin-id")
+    assert await _dm_ok(svc, "lila-id", "paired-iid") is False
+    assert await _dm_ok(svc, "admin-id", "paired-iid") is True
+
+
+async def test_dm_blocked_for_minor_to_a_pending_pair(env):
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "pending-iid", status="pending_sent")
+    assert await _dm_ok(svc, "lila-id", "pending-iid") is False
+
+
+# ─── A household becomes refused (§CP.F3) ───────────────────────────────
+
+
+async def test_households_refused_runs_the_gate_hook_for_protected_accounts(env):
+    svc, _ = env
+    gate = _Gate()
+    svc.register_gate(gate)
+    await _protect_lila_only(svc)
+    await svc.households_refused(["lila-id", "admin-id", "nobody-id"])
+    assert gate.refused == ["lila-id"]
+
+
+async def test_an_unpair_runs_the_gate_hook_for_every_protected_account(env):
+    """A household we unpaired is refused for every protected account here:
+    each steps out of what still seats it."""
+    svc, _ = env
+    gate = _Gate()
+    svc.register_gate(gate)
+    svc.wire()
+    await _protect_lila_only(svc)
+    await svc._bus.publish(PeerUnpaired(instance_id="gone-iid"))
+    assert gate.refused == ["lila-id"]
 
 
 # ─── Guardian audit log ────────────────────────────────────────────────────
@@ -1134,6 +1164,7 @@ class _Gate:
         self.protected: list[str] = []
         self.blocks: list[tuple[str, str]] = []
         self.lifted: list[tuple[str, frozenset[str]]] = []
+        self.refused: list[str] = []
         self._fail = fail
 
     async def on_account_protected(self, user_id):
@@ -1146,6 +1177,9 @@ class _Gate:
 
     async def on_guardian_block_lifted(self, minor_user_id, instance_ids):
         self.lifted.append((minor_user_id, instance_ids))
+
+    async def on_households_refused(self, user_id):
+        self.refused.append(user_id)
 
 
 class _OtherGate(_Gate):

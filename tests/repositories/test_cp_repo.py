@@ -92,23 +92,40 @@ async def test_counterparts_sql_takes_an_outer_column(repo, db):
     assert [r["username"] for r in rows] == ["kid"]
 
 
-async def test_remote_instance_status_names_the_trust_relay_introducer(repo, db):
-    """The DM rule (§CP.F3) tells a QR pair from a trust-relay one by
-    ``relay_via``; the read carries it (``None`` on a QR pair)."""
-    for iid, via in (("qr-iid", None), ("intro-iid", "introducer-iid")):
-        await db.enqueue(
-            "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
-            " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
-            " local_inbox_id, status, source, relay_via)"
-            " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, 'confirmed',"
-            " 'manual', ?)",
-            (iid, f"wh-{iid}", via),
-        )
-    assert await repo.get_remote_instance_status("qr-iid") == {
+async def _pair(db, iid: str, *, status: str = "confirmed", via=None) -> None:
+    await db.enqueue(
+        "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+        " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+        " local_inbox_id, status, source, relay_via)"
+        " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, ?, 'manual', ?)",
+        (iid, f"wh-{iid}", status, via),
+    )
+
+
+async def test_remote_instance_status_reads_whether_the_household_sees_the_user(
+    repo, db
+):
+    """The DM rule (§CP.F3, owner 2026-12-02): a paired household may
+    message a protected account it is allowed to see. The read carries the
+    per-pair visibility for that one account (no row → visible); how the
+    pair came about (QR or the §11 trust relay) no longer matters."""
+    await _pair(db, "qr-iid")
+    await _pair(db, "intro-iid", via="introducer-iid")
+    await db.enqueue(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES('qr-iid', 'u-kid', 0), ('intro-iid', 'u-kid', 1)"
+    )
+    assert await repo.get_remote_instance_status("qr-iid", user_id="u-kid") == {
         "status": "confirmed",
         "source": "manual",
-        "relay_via": None,
+        "visible": False,
     }
-    status = await repo.get_remote_instance_status("intro-iid")
-    assert status is not None and status["relay_via"] == "introducer-iid"
-    assert await repo.get_remote_instance_status("nope") is None
+    assert await repo.get_remote_instance_status("intro-iid", user_id="u-kid") == {
+        "status": "confirmed",
+        "source": "manual",
+        "visible": True,
+    }
+    # Hidden from one person is not hidden from another (no row: visible).
+    status = await repo.get_remote_instance_status("qr-iid", user_id="u-sis")
+    assert status is not None and status["visible"] is True
+    assert await repo.get_remote_instance_status("nope", user_id="u-kid") is None

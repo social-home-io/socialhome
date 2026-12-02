@@ -129,7 +129,7 @@ Coded refusals (`socialhome/domain/errors.py` `CodedError` subclasses):
 | `DM_YOU_BLOCKED` | 403 | — | You blocked the recipient |
 | `DM_NOT_ALLOWED` | 403 | — | A protected account messaging someone its guardian blocked |
 | `DM_GROUP_NOT_ALLOWED` | 403 | — | A group that a guardian block rules out, or one that would seat a protected account beside a household the DM rule (§CP.F3) keeps it from |
-| `DM_NEEDS_GUARDIAN` | 403 | — | A protected account starting a DM or a group with, adding to a group, or sending into a conversation with (a message, an edit, a reaction, a group name, a call: ringing, answering or joining), someone of a household the DM rule (§CP.F3) doesn't let it message — one its household didn't pair with directly, such as one the §11 trust relay introduced. Household and space chats are exempt |
+| `DM_NEEDS_GUARDIAN` | 403 | — | A protected account starting a DM or a group with, adding to a group, or sending into a conversation with (a message, an edit, a reaction, a group name, a call: ringing, answering or joining), someone of a household the DM rule (§CP.F3) doesn't let it message — one that isn't a confirmed pair, or that the household admin hid the account from (per-pair visible users). Household and space chats are exempt |
 | `GROUP_MEMBER_UNSUPPORTED` | 422 | `reason` (`legacy_group` / `not_paired` / `too_old`), `name` | Adding a remote person to a group |
 | `RSVP_PAST` | 422 | — | `POST /api/calendars/events/{id}/rsvp` for an occurrence that has ended |
 | `INVITE_ANSWER_REFUSED` | 403 | — | Answering a personal-calendar invite that isn't yours to answer (not your own copy, you're not invited, it asks for no answers, or a guardian block separates you from the organiser) |
@@ -1327,7 +1327,7 @@ or their guardian (household admins have an override).
 
 A household admin places a user under child protection
 (`POST /api/cp/users/{username}/protection`). On top of the space age gate
-(§CP.F1), guardian blocks (§CP.F2) and direct-pair-only DMs (§CP.F3), the
+(§CP.F1), guardian blocks (§CP.F2) and the DM rule (§CP.F3), the
 **server** refuses a fixed set of surfaces for that account — every refusal
 is `403 {"error": {"code": "ACCOUNT_PROTECTED", "capability": "<id>", "detail": …}}`,
 enforced in the owning service (so every route and API client gets the same
@@ -1344,9 +1344,13 @@ answer), and lifted the moment protection is disabled:
 | `ha_automations` | `PATCH /api/me` with `preferences.ha_automation_events: true`; an opt-in stored before protection is dropped, and the event bridge skips the account (every personal `socialhome.*` event) whatever is stored | Home Assistant keeps fired events in its database and shows them to anyone with HA admin, logbook or automation access. |
 
 **The DM rule (§CP.F3)** is the one rule for whether the account may send
-to another household: only one its own household paired with directly —
-a household the §11 trust relay introduced (the pair row's `relay_via`)
-does not count until the two households pair by QR. DMs, groups and calls
+to another household. Owner rule 2026-12-02: protected accounts can get
+DMs from connected households that are allowed to see them — a confirmed
+pair the household admin has not hidden the account from (`PATCH
+/api/pairing/connections/{instance_id}/visible-users`); how the pair came
+about (QR or the §11 trust relay) does not matter. Hiding a protected
+account from a household, or unpairing it, steps the account out of every
+group (and game table) still seating that household. DMs, groups and calls
 (`DM_NEEDS_GUARDIAN`: starting one, adding to one, or sending, editing,
 reacting, renaming or calling into one where another household is
 refused; typing just isn't sent there; a message, history catch-up,

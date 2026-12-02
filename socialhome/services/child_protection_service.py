@@ -47,6 +47,7 @@ from ..domain.events import (
     CpProtectionDisabled,
     CpProtectionEnabled,
     CpSpaceAgeGateChanged,
+    PeerUnpaired,
 )
 from ..domain.space import AgeRestrictedError, SpacePermissionError
 from ..infrastructure.event_bus import EventBus
@@ -928,14 +929,17 @@ class ChildProtectionService:
         sender_user_id: str,
         target_instance_id: str | None,
     ) -> bool:
-        """True iff a protected minor may DM the given target.
+        """True iff a protected account may message people of the target
+        household (and they it).
 
-        Local DMs (``target_instance_id is None``) are always allowed.
-        Cross-instance DMs require the target's instance to be a
-        directly-paired peer — no relay hops permitted, and no household
-        another household introduced (the §11 trust relay stores those as
-        ``source='manual'`` with ``relay_via`` naming the introducer; a
-        later QR pairing of the two clears it).
+        Owner rule 2026-12-02: protected accounts can get DMs from
+        connected households that are allowed to see them. So a
+        cross-household DM needs a confirmed pair (``source='manual'``)
+        that the account is not hidden from — the per-pair visibility
+        (``peer_user_visibility``) the admin sets is the household's
+        consent. How the pair came about (QR or the §11 trust relay) does
+        not matter. Fails closed: an unknown household is refused. Local
+        DMs (``target_instance_id is None``) and adults: always allowed.
 
         The one rule for whether a protected account may send to a
         household: DMs, app invites and personal-calendar invite answers
@@ -946,16 +950,41 @@ class ChildProtectionService:
             return True
         if not target_instance_id:
             return True
-        # Direct pair = a remote_instance row that exists and is
-        # confirmed (not via relay introduction).
-        info = await self._repo.get_remote_instance_status(target_instance_id)
+        info = await self._repo.get_remote_instance_status(
+            target_instance_id, user_id=sender_user_id
+        )
         if info is None:
             return False
         return (
             info["status"] == "confirmed"
             and info["source"] == "manual"
-            and not info.get("relay_via")
+            and bool(info["visible"])
         )
+
+    async def households_refused(self, user_ids: Iterable[str]) -> None:
+        """A household may have just become one the DM rule refuses for
+        *user_ids* (the admin hid them from it, or the pairing ended): every
+        gate steps each protected account among them out of what still
+        seats such a household (:meth:`ProtectionGateMixin.on_households_refused`).
+        Adults are skipped. Failures are logged by :meth:`_run_gates`."""
+        for user_id in user_ids:
+            if await self.is_protected(user_id):
+                await self._refuse_for(user_id)
+
+    async def _refuse_for(self, user_id: str) -> None:
+        await self._run_gates(
+            "households_refused",
+            lambda gate: gate.on_households_refused(user_id),
+        )
+
+    def wire(self) -> None:
+        """Subscribe to :class:`PeerUnpaired`: an ended pairing is a
+        household the DM rule now refuses for every protected account."""
+        self._bus.subscribe(PeerUnpaired, self._on_peer_unpaired)
+
+    async def _on_peer_unpaired(self, event: PeerUnpaired) -> None:
+        rows = await self._repo.list_protection_status()
+        await self.households_refused(row["user_id"] for row in rows if row["is_minor"])
 
     # ─── Internals ────────────────────────────────────────────────────────
 

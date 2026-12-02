@@ -4,17 +4,24 @@ rule (§CP.F3).
 Marked ``@pytest.mark.security``.
 
 One real application — Kiki's household, Kiki (10) a protected account and
-Mum her guardian — paired with Anna's household either by QR or through the
-§11 trust relay (``relay_via`` the introducer). #1465 made the one rule
-(``ChildProtectionService.is_dm_allowed``) refuse trust-relay households,
-and ``docs/api.md`` says DMs ask it — but the DM paths never did: a
-protected account could start a DM or a group with, and send to, anyone on
-a paired household. Now a protected account starts a DM, starts or grows a
-group, or sends a message only where every other household in it is one
-the rule lets it message; otherwise ``403 DM_NEEDS_GUARDIAN`` and nothing
-is stored or sent. A group someone else makes may not seat a protected
-account beside such a household (``403 DM_GROUP_NOT_ALLOWED``). Adults are
-unaffected.
+Mum her guardian — paired with Anna's household. Owner rule 2026-12-02:
+
+    Protected accounts can get DMs from connected households that are
+    allowed to see them.
+
+So the one rule (``ChildProtectionService.is_dm_allowed``) asks whether
+Anna's household is a confirmed pair and whether Kiki is visible to it
+(``peer_user_visibility``, the admin's per-pair switch); how the pair came
+about — by QR or through the §11 trust relay — no longer matters. The
+fixtures: ``refused`` is a household paired by QR that Kiki is hidden from;
+``allowed`` is one the trust relay introduced that may see her. A protected
+account starts a DM, starts or grows a group, or sends a message only where
+every other household in it is one the rule lets it message; otherwise
+``403 DM_NEEDS_GUARDIAN`` and nothing is stored or sent. A group someone
+else makes may not seat a protected account beside such a household
+(``403 DM_GROUP_NOT_ALLOWED``). A household that becomes refused later —
+unpaired, or the admin hides the child from it — steps her out of every
+group seating it. Adults are unaffected.
 """
 
 from __future__ import annotations
@@ -34,8 +41,11 @@ from socialhome.app_keys import (
     dm_history_receiver_key,
     dm_service_key,
     federation_inbound_service_key,
+    federation_service_key,
+    peer_unpair_service_key,
     typing_service_key,
 )
+from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.domain.errors import DmNeedsGuardianError
 from socialhome.domain.federation import FederationEvent, FederationEventType
@@ -87,6 +97,7 @@ class Household:
     app: Any
     db: Any
     sent: list
+    client: Any
 
     @property
     def dm(self):
@@ -97,9 +108,14 @@ class Household:
         return int(row["n"])
 
 
-async def _household(aiohttp_client, tmp_dir, *, relay_via: str | None) -> Household:
+async def _household(
+    aiohttp_client, tmp_dir, monkeypatch, *, relay_via: str | None, kiki_hidden: bool
+) -> Household:
+    """Kiki's household paired with Anna's — by QR (``relay_via`` None) or
+    by the §11 trust relay (``relay_via`` the introducer) — with Kiki
+    hidden from it or not (the admin's per-pair visibility)."""
     app = create_app(_config(tmp_dir, "kid"))
-    await aiohttp_client(app)
+    client = await aiohttp_client(app)
     db = app[db_key]
     outbound = _Outbound()
     dm = app[dm_service_key]
@@ -116,6 +132,11 @@ async def _household(aiohttp_client, tmp_dir, *, relay_via: str | None) -> House
             "INSERT INTO users(username, user_id, display_name, is_admin)"
             " VALUES(?,?,?,?)",
             (username, user_id, username.title(), admin),
+        )
+        await db.enqueue(
+            "INSERT INTO api_tokens(token_id, user_id, label, token_hash)"
+            " VALUES(?,?,?,?)",
+            (f"t-{username}", user_id, "web", sha256_token_hash(f"{username}-tok")),
         )
     await db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
@@ -142,7 +163,20 @@ async def _household(aiohttp_client, tmp_dir, *, relay_via: str | None) -> House
             " display_name) VALUES(?,?,?,?)",
             (user_id, ORG, user_id, user_id),
         )
-    return Household(app=app, db=db, sent=outbound.sent)
+    if kiki_hidden:
+        await db.enqueue(
+            "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+            " VALUES(?, 'u-kiki', 0)",
+            (ORG,),
+        )
+
+    async def _record(self, *, to_instance_id, event_type, payload, **_kw):
+        outbound.sent.append((to_instance_id, event_type))
+
+    # The admin's visible-users switch and the unpair talk to the peer
+    # through the federation service; only what is handed to it matters.
+    monkeypatch.setattr(type(app[federation_service_key]), "send_event", _record)
+    return Household(app=app, db=db, sent=outbound.sent, client=client)
 
 
 async def _protect_kiki(h: Household) -> None:
@@ -153,19 +187,47 @@ async def _protect_kiki(h: Household) -> None:
 
 
 @pytest.fixture
-async def trust_relay(aiohttp_client, tmp_dir):
-    return await _household(aiohttp_client, tmp_dir, relay_via=INTRODUCER)
+async def refused(aiohttp_client, tmp_dir, monkeypatch):
+    """Paired by QR, but Kiki is hidden from Anna's household."""
+    return await _household(
+        aiohttp_client, tmp_dir, monkeypatch, relay_via=None, kiki_hidden=True
+    )
 
 
 @pytest.fixture
-async def direct(aiohttp_client, tmp_dir):
-    return await _household(aiohttp_client, tmp_dir, relay_via=None)
+async def allowed(aiohttp_client, tmp_dir, monkeypatch):
+    """Introduced by the §11 trust relay, and Kiki is visible to it."""
+    return await _household(
+        aiohttp_client, tmp_dir, monkeypatch, relay_via=INTRODUCER, kiki_hidden=False
+    )
 
 
-async def test_a_protected_account_starts_no_dm_with_a_trust_relay_household(
-    trust_relay,
+async def test_a_paired_household_the_child_is_hidden_from_is_refused(refused):
+    h = refused
+    await _protect_kiki(h)
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    assert DmNeedsGuardianError().detail == (
+        "This household can't see you. A grown-up decides who can."
+    )
+
+
+async def test_a_trust_relay_household_that_may_see_the_child_is_allowed(allowed):
+    """Owner 2026-12-02: the trust relay is no reason to refuse — the
+    household may see Kiki, so it may message her and she it."""
+    h = allowed
+    await _protect_kiki(h)
+    conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    await h.dm.send_message(conv.id, sender_username="kiki", content="hi")
+    assert [to for to, _ in h.sent] == [ORG]
+    inbound = h.app[federation_inbound_service_key]
+    assert await inbound._guardian_withheld(conv.id, "u-anna", (), ORG) == frozenset()
+
+
+async def test_a_protected_account_starts_no_dm_with_a_household_she_is_hidden_from(
+    refused,
 ):
-    h = trust_relay
+    h = refused
     await _protect_kiki(h)
     with pytest.raises(DmNeedsGuardianError):
         await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
@@ -173,26 +235,26 @@ async def test_a_protected_account_starts_no_dm_with_a_trust_relay_household(
     assert rows == []
 
 
-async def test_a_protected_account_messages_a_household_paired_directly(direct):
-    h = direct
+async def test_a_protected_account_messages_a_household_that_may_see_her(allowed):
+    h = allowed
     await _protect_kiki(h)
     conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
     await h.dm.send_message(conv.id, sender_username="kiki", content="hi")
     assert [to for to, _ in h.sent] == [ORG]
 
 
-async def test_an_adult_messages_a_trust_relay_household(trust_relay):
-    h = trust_relay
+async def test_an_adult_messages_a_household_the_child_is_hidden_from(refused):
+    h = refused
     await _protect_kiki(h)
     conv = await h.dm.create_dm(creator_username="mum", other_user_id="u-anna")
     await h.dm.send_message(conv.id, sender_username="mum", content="hi")
     assert [to for to, _ in h.sent] == [ORG]
 
 
-async def test_a_dm_from_before_protection_takes_no_new_message(trust_relay):
+async def test_a_dm_from_before_protection_takes_no_new_message(refused):
     """A DM started before protection was turned on stays readable, but the
     protected account sends nothing more into it."""
-    h = trust_relay
+    h = refused
     conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
     await _protect_kiki(h)
     with pytest.raises(DmNeedsGuardianError):
@@ -201,10 +263,10 @@ async def test_a_dm_from_before_protection_takes_no_new_message(trust_relay):
     assert h.sent == []
 
 
-async def test_a_protected_account_starts_no_group_with_a_trust_relay_household(
-    trust_relay,
+async def test_a_protected_account_starts_no_group_with_a_refused_household(
+    refused,
 ):
-    h = trust_relay
+    h = refused
     await _protect_kiki(h)
     with pytest.raises(DmNeedsGuardianError):
         await h.dm.create_group_dm(
@@ -215,12 +277,12 @@ async def test_a_protected_account_starts_no_group_with_a_trust_relay_household(
     assert h.sent == []
 
 
-async def test_nobody_seats_a_protected_account_beside_a_trust_relay_household(
-    trust_relay,
+async def test_nobody_seats_a_protected_account_beside_a_refused_household(
+    refused,
 ):
     """Mum's group would carry Kiki's name and messages to a household the
     rule keeps Kiki from: refused, as a guardian block refuses a group."""
-    h = trust_relay
+    h = refused
     await _protect_kiki(h)
     with pytest.raises(RecipientBlockedError) as exc:
         await h.dm.create_group_dm(
@@ -245,11 +307,11 @@ async def _seat_kiki(h: Household, conversation_id: str) -> None:
     )
 
 
-async def test_protection_steps_the_account_out_of_such_a_group(trust_relay):
+async def test_protection_steps_the_account_out_of_such_a_group(refused):
     """Turning protection on steps the account out of every group seating a
     household the rule keeps it from (as a guardian block does); a group
     with only its own household stays."""
-    h = trust_relay
+    h = refused
     mixed = await h.dm.create_group_dm(
         creator_username="mum", member_usernames=["kiki"], member_user_ids=["u-anna"]
     )
@@ -262,8 +324,8 @@ async def test_protection_steps_the_account_out_of_such_a_group(trust_relay):
     assert home.id in groups
 
 
-async def test_a_group_seat_that_escaped_takes_no_new_message(trust_relay):
-    h = trust_relay
+async def test_a_group_seat_that_escaped_takes_no_new_message(refused):
+    h = refused
     await _protect_kiki(h)
     group = await h.dm.create_group_dm(
         creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
@@ -279,11 +341,11 @@ async def test_a_group_seat_that_escaped_takes_no_new_message(trust_relay):
 
 
 async def test_no_roster_seats_a_protected_account_beside_a_refused_household(
-    trust_relay,
+    refused,
 ):
     """A group's authority can't seat a protected account of ours beside a
     household the rule keeps it from — itself included."""
-    h = trust_relay
+    h = refused
     await _protect_kiki(h)
     groups = h.dm.groups
     event = SimpleNamespace(from_instance=ORG, msg_id="m", event_type="x")
@@ -295,12 +357,11 @@ async def test_no_roster_seats_a_protected_account_beside_a_refused_household(
     assert await groups._seatable_here(direct, "g", ["kiki"], {ORG}) == ([], ["u-kiki"])
 
 
-async def test_a_household_refused_later_is_hidden_from_the_reader(trust_relay):
+async def test_a_household_refused_later_is_hidden_from_the_reader(refused):
     """Fable round 4: a household can become refused while the account
-    sits in a group with it (unpaired, then re-introduced by the trust
-    relay). Whatever the group still stores from it, the protected reader
+    sits in a group with it (a seat no step-out reached). Whatever the group still stores from it, the protected reader
     isn't shown — the read path asks the rule itself."""
-    h = trust_relay
+    h = refused
     await _protect_kiki(h)
     group = await h.dm.create_group_dm(
         creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
@@ -338,11 +399,11 @@ async def _old_dm(h: Household):
 
 
 async def test_no_edit_reaction_or_group_name_reaches_a_refused_household(
-    trust_relay,
+    refused,
 ):
     """Review: an edit goes out as a new message, a reaction and a group
     name carry words too — each is a send under the same rule."""
-    h = trust_relay
+    h = refused
     _conv, msg = await _old_dm(h)
     with pytest.raises(DmNeedsGuardianError):
         await h.dm.edit_message(
@@ -369,8 +430,8 @@ async def test_no_edit_reaction_or_group_name_reaches_a_refused_household(
     assert stored["content"] == "hi"
 
 
-async def test_no_call_or_typing_reaches_a_refused_household(trust_relay):
-    h = trust_relay
+async def test_no_call_or_typing_reaches_a_refused_household(refused):
+    h = refused
     conv, _msg = await _old_dm(h)
     calls = h.app[call_signaling_service_key]
     with pytest.raises(DmNeedsGuardianError):
@@ -386,10 +447,10 @@ async def test_no_call_or_typing_reaches_a_refused_household(trust_relay):
     assert h.sent == []
 
 
-async def test_a_refused_household_rings_no_protected_account(trust_relay):
+async def test_a_refused_household_rings_no_protected_account(refused):
     """One rule holds on the way in too: no call offer from a household
     the protected account may not message rings it."""
-    h = trust_relay
+    h = refused
     conv, _msg = await _old_dm(h)
     calls = h.app[call_signaling_service_key]
     reason = await calls._reject_inbound_offer(
@@ -403,12 +464,12 @@ async def test_a_refused_household_rings_no_protected_account(trust_relay):
 
 
 async def test_a_refused_household_sends_a_protected_account_no_message(
-    trust_relay,
+    refused,
 ):
     """A message from a household the protected account may not message
     doesn't land — a 1:1 (or one not here yet) is refused outright; a group
     leaves the protected account out and still reaches the others."""
-    h = trust_relay
+    h = refused
     conv, _msg = await _old_dm(h)
     inbound = h.app[federation_inbound_service_key]
     assert await inbound._guardian_withheld(conv.id, "u-anna", (), ORG) is None
@@ -425,8 +486,8 @@ async def test_a_refused_household_sends_a_protected_account_no_message(
     assert await inbound._guardian_withheld(group.id, "u-anna", (), ORG) == {"u-kiki"}
 
 
-async def test_a_direct_household_still_reaches_a_protected_account(direct):
-    h = direct
+async def test_an_allowed_household_still_reaches_a_protected_account(allowed):
+    h = allowed
     conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
     await _protect_kiki(h)
     inbound = h.app[federation_inbound_service_key]
@@ -455,11 +516,11 @@ async def _old_group_call(h: Household):
 
 
 async def test_a_protected_account_opens_no_call_leg_to_a_refused_household(
-    trust_relay,
+    refused,
 ):
     """Answering Anna's mesh leg, or joining the call late, would open a
     leg to her household: refused. Answering Mum (at home) is fine."""
-    h = trust_relay
+    h = refused
     _group, calls, call_id = await _old_group_call(h)
     with pytest.raises(DmNeedsGuardianError):
         await calls.answer_call(
@@ -482,8 +543,8 @@ async def test_a_protected_account_opens_no_call_leg_to_a_refused_household(
     )
 
 
-async def test_a_protected_account_adds_nobody_of_a_refused_household(trust_relay):
-    h = trust_relay
+async def test_a_protected_account_adds_nobody_of_a_refused_household(refused):
+    h = refused
     group = await h.dm.create_group_dm(
         creator_username="kiki", member_usernames=["mum", "dad"]
     )
@@ -494,11 +555,11 @@ async def test_a_protected_account_adds_nobody_of_a_refused_household(trust_rela
         )
 
 
-async def test_dm_history_from_a_refused_household_does_not_land(trust_relay):
+async def test_dm_history_from_a_refused_household_does_not_land(refused):
     """The history catch-up is no way round the inbound rule: a 1:1's
     messages from a refused household are refused; a group's are kept for
     the others. Keyed on the sender's own household."""
-    h = trust_relay
+    h = refused
     conv, _msg = await _old_dm(h)
     receiver = h.app[dm_history_receiver_key]
     assert await receiver._guardian_blocked_here(conv.id, "u-anna") is True
@@ -516,18 +577,18 @@ async def test_dm_history_from_a_refused_household_does_not_land(trust_relay):
     assert await receiver._guardian_blocked_here(group.id, "u-anna") is False
 
 
-async def test_a_group_message_relayed_by_a_direct_household_is_keyed_on_its_sender(
-    trust_relay,
+async def test_a_group_message_relayed_by_an_allowed_household_is_keyed_on_its_sender(
+    refused,
 ):
     """A group's authority relays other households' members: the rule asks
-    the sender's own household, not the relaying one."""
-    h = trust_relay
+    the sender's own household, not the relaying one (an allowed one)."""
+    h = refused
     await _protect_kiki(h)
     group = await h.dm.create_group_dm(
         creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
     )
     await _seat_kiki(h, group.id)
-    # A household paired by QR relays it.
+    # A household that may see Kiki relays it.
     await h.db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
         " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
@@ -562,11 +623,11 @@ def _roster_from_org(h: Household, conv_id: str, version: int) -> FederationEven
     )
 
 
-async def test_a_refused_seat_is_declined_to_the_authority_every_time(trust_relay):
+async def test_a_refused_seat_is_declined_to_the_authority_every_time(refused):
     """A roster from a refused authority seats Mum but not Kiki, and tells
     the authority Kiki isn't there — on the first roster of a new group,
     and again on the next one (a lost leave is repeated)."""
-    h = trust_relay
+    h = refused
     await _protect_kiki(h)
     conv_id = mint_owner_bound_id(
         GROUP_CONVERSATION_KIND, space_id="", owner_user_id=ORG
@@ -577,3 +638,74 @@ async def test_a_refused_seat_is_declined_to_the_authority_every_time(trust_rela
         assert (ORG, FederationEventType.DM_GROUP_LEAVE) in h.sent
     seated = {m.username for m in await h.dm._convos.list_members(conv_id)}
     assert seated == {"mum"}
+
+
+# ─── A household becomes refused later (§CP.F3) ─────────────────────────
+
+
+async def _mixed_and_home_groups(h: Household):
+    """Mum's group with Kiki, Dad and Anna, and one with only her own
+    household — both from before anything changed."""
+    await _protect_kiki(h)
+    mixed = await h.dm.create_group_dm(
+        creator_username="mum",
+        member_usernames=["kiki", "dad"],
+        member_user_ids=["u-anna"],
+    )
+    home = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["kiki", "dad"]
+    )
+    return mixed, home
+
+
+async def _groups_of(h: Household, username: str) -> set[str]:
+    return {c.id for c in await h.dm._convos.list_for_user(username)}
+
+
+async def _set_visible(h: Household, user_id: str, visible: bool) -> None:
+    resp = await h.client.patch(
+        f"/api/pairing/connections/{ORG}/visible-users",
+        json={"updates": [{"user_id": user_id, "visible": visible}]},
+        headers={"Authorization": "Bearer mum-tok"},
+    )
+    assert resp.status == 200, await resp.text()
+
+
+async def test_hiding_the_child_from_a_household_steps_her_out_of_its_groups(
+    allowed,
+):
+    """The admin hides Kiki from Anna's household: the rule now refuses it,
+    so Kiki steps out of every group seating it (as when protection is
+    turned on). A group of her own household stays."""
+    h = allowed
+    mixed, home = await _mixed_and_home_groups(h)
+    assert mixed.id in await _groups_of(h, "kiki")
+    await _set_visible(h, "u-kiki", False)
+    groups = await _groups_of(h, "kiki")
+    assert mixed.id not in groups
+    assert home.id in groups
+    with pytest.raises(DmNeedsGuardianError):
+        await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+
+
+async def test_hiding_an_adult_steps_nobody_out(allowed):
+    h = allowed
+    mixed, _home = await _mixed_and_home_groups(h)
+    await _set_visible(h, "u-dad", False)
+    assert mixed.id in await _groups_of(h, "dad")
+    assert mixed.id in await _groups_of(h, "kiki")
+
+
+async def test_an_unpair_steps_the_child_out_of_a_group_we_own_with_that_household(
+    allowed,
+):
+    """The pairing ends: Mum's group (this household is its authority)
+    still seats Anna, so Kiki steps out of it. Mum and Dad, adults, stay."""
+    h = allowed
+    mixed, home = await _mixed_and_home_groups(h)
+    await h.app[peer_unpair_service_key].forget(ORG)
+    kiki = await _groups_of(h, "kiki")
+    assert mixed.id not in kiki
+    assert home.id in kiki
+    assert mixed.id in await _groups_of(h, "dad")
+    assert mixed.id in await _groups_of(h, "mum")

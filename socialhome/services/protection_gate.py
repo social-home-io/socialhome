@@ -31,6 +31,9 @@ what was set up *before* a change reacts too:
 * :meth:`on_guardian_block_lifted` — households a block kept things from
   are no longer covered (the block was removed, or protection turned off):
   send them what they were kept from.
+* :meth:`on_households_refused` — a household the protected account could
+  message is now one the DM rule (§CP.F3) refuses (the admin hid the
+  account from it, or the pairing ended): step out of what still seats it.
 
 All default to no-ops; a service overrides the ones it owns.
 """
@@ -74,6 +77,10 @@ class ProtectionGateMixin:
         """Hook: *minor_user_id*'s guardian blocks no longer cover the
         households *instance_ids* (no-op here)."""
 
+    async def on_households_refused(self, user_id: str) -> None:
+        """Hook: the DM rule (§CP.F3) may now refuse a household the
+        protected *user_id* could message before (no-op here)."""
+
     async def _is_protected(self, user_id: str) -> bool:
         """Whether *user_id* is a protected account."""
         if self._child_protection is None:
@@ -99,8 +106,9 @@ class ProtectionGateMixin:
 
     async def _may_message_household(self, user_id: str, instance_id: str) -> bool:
         """Whether *user_id* may message people of *instance_id* — the DM
-        rule (§CP.F3): a protected account only reaches households its own
-        household paired with directly. Everyone else: always."""
+        rule (§CP.F3): a protected account only reaches confirmed paired
+        households it is not hidden from (the per-pair visibility).
+        Everyone else: always."""
         if self._child_protection is None:
             return True
         return await self._child_protection.is_dm_allowed(

@@ -209,20 +209,21 @@ class InviteAnswerRefusedError(CodedError, PermissionError):
 
 class InviteAnswerNeedsGuardianError(CodedError, PermissionError):
     """A protected account's answer to a personal-calendar invite from a
-    household it may not message (§CP.F3, the DM rule: only households its
-    own household paired with directly). The answer is a message to the
-    organiser, so the one rule for sending decides it."""
+    household it may not message (§CP.F3, the DM rule: only confirmed
+    paired households the account is not hidden from). The answer is a
+    message to the organiser, so the one rule for sending decides it."""
 
     status = 403
     code = "INVITE_ANSWER_NEEDS_GUARDIAN"
-    detail = "Ask a grown-up to pair your household with this one directly."
+    detail = "This household can't see you. A grown-up decides who can."
 
 
 class InviteNeedsGuardianError(CodedError, PermissionError):
     """A protected account inviting someone to a personal-calendar event,
     or editing one so the change would go to them, whom the one sending rule
-    keeps it from: a household it may not message (§CP.F3) or a person a
-    guardian blocked (§CP.F2)."""
+    keeps it from: a household it may not message (§CP.F3 — not a confirmed
+    pair, or one the account is hidden from) or a person a guardian blocked
+    (§CP.F2)."""
 
     status = 403
     code = "INVITE_NEEDS_GUARDIAN"
@@ -232,12 +233,13 @@ class InviteNeedsGuardianError(CodedError, PermissionError):
 class DmNeedsGuardianError(CodedError, PermissionError):
     """A protected account starting a DM or a group with, adding to a group,
     or messaging into a conversation with, someone of a household the DM
-    rule (§CP.F3) doesn't let it message — one the §11 trust relay
-    introduced, never paired directly."""
+    rule (§CP.F3) doesn't let it message — one that isn't a confirmed pair,
+    or that the household admin hid the account from (the per-pair
+    visibility)."""
 
     status = 403
     code = "DM_NEEDS_GUARDIAN"
-    detail = "Ask a grown-up to pair your household with theirs directly."
+    detail = "This household can't see you. A grown-up decides who can."
 
 
 class DownloadTooLargeError(CodedError):

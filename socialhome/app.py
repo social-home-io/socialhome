@@ -4085,6 +4085,9 @@ def create_app(config: Config | None = None) -> web.Application:
     # ends a seat through the space service (attached at startup).
     child_protection_service.attach_space_repo(space_repo)
     child_protection_service.attach_conversation_repo(conversation_repo)
+    # An ended pairing is a household the DM rule (§CP.F3) now refuses:
+    # protected accounts step out of what still seats it.
+    child_protection_service.wire()
 
     # ── Personal user aliases (§4.1.6) ──────────────────────────────────
     # Viewer-private renames of other users (local or remote). Used by

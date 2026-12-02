@@ -31,6 +31,7 @@ from aiohttp import web
 from ..app_keys import (
     auto_pair_coordinator_key,
     auto_pair_inbox_key,
+    child_protection_service_key,
     dm_routing_service_key,
     federation_repo_key,
     federation_service_key,
@@ -938,6 +939,12 @@ class PairingConnectionVisibleUsersView(BaseView):
                         "visible-users: USER_REMOVED to %s failed",
                         instance_id,
                     )
+
+        # §CP.F3: a protected account just hidden from this household may no
+        # longer message it — it steps out of every group seating it.
+        await self.svc(child_protection_service_key).households_refused(
+            uid for uid, vis in normalized if not vis and uid not in prev_hidden
+        )
 
         # Re-read to return the post-update state — uniform shape with GET.
         hidden = await vis_repo.hidden_user_ids_for_peer(instance_id)

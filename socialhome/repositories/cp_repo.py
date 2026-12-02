@@ -184,11 +184,14 @@ class AbstractCpRepo(Protocol):
     async def get_user_protection(self, user_id: str) -> dict | None: ...
     async def list_protection_status(self) -> list[dict]: ...
 
-    # DM gate (§CP.F3): ``{status, source, relay_via}`` — ``relay_via`` is
-    # the introducer of a §11 trust-relay pair (``None`` for a QR pair).
+    # DM gate (§CP.F3): ``{status, source, visible}`` — ``visible`` is
+    # whether *user_id* is visible to the household (the per-pair
+    # ``peer_user_visibility`` switch; no row → visible).
     async def get_remote_instance_status(
         self,
         instance_id: str,
+        *,
+        user_id: str,
     ) -> dict | None: ...
 
     # Admin check
@@ -546,19 +549,26 @@ class SqliteCpRepo:
     async def get_remote_instance_status(
         self,
         instance_id: str,
+        *,
+        user_id: str,
     ) -> dict | None:
+        """The pair with *instance_id* and whether *user_id* is visible to
+        it — ``None`` when there is no such pair."""
         row = await self._db.fetchone(
-            "SELECT status, source, relay_via FROM remote_instances WHERE id=?",
-            (instance_id,),
+            "SELECT r.status, r.source, v.visible"
+            " FROM remote_instances r"
+            " LEFT JOIN peer_user_visibility v"
+            " ON v.instance_id = r.id AND v.user_id = ?"
+            " WHERE r.id = ?",
+            (user_id, instance_id),
         )
         if row is None:
             return None
         return {
             "status": row["status"],
             "source": row["source"] or "manual",
-            # Set on a ``manual`` row the §11 trust relay introduced: the
-            # introducer's instance id.
-            "relay_via": row["relay_via"],
+            # Default-visible: no row means the household may see the user.
+            "visible": row["visible"] is None or bool(int(row["visible"])),
         }
 
     # ── admin check ────────────────────────────────────────────────────

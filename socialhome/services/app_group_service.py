@@ -39,8 +39,8 @@ Security invariants
   they can't play with sits down. The hub is never told why.
 * **Children** (§CP, D8): a protected account sits only at a table where
   every player is someone it may already message (its own household, or a
-  household it paired with directly) — checked at the invite, at Join and
-  on every roster.
+  paired household it is not hidden from — the DM rule) — checked at the
+  invite, at Join, on every roster and when a household becomes refused.
 * People are seats to the app: :meth:`view` gives seat numbers, names and
   household names, never a username.
 
@@ -2983,6 +2983,12 @@ class AppGroupService(ProtectionGateMixin):
     async def on_account_protected(self, user_id: str) -> None:
         """§CP: *user_id* just became protected — the children's rule now
         holds at every table they have a place at."""
+        await self._recheck_person(user_id)
+
+    async def on_households_refused(self, user_id: str) -> None:
+        """§CP.F3: a household may now be refused for *user_id* (hidden
+        from it, or unpaired) — the children's rule holds again at every
+        table it has a place at."""
         await self._recheck_person(user_id)
 
     async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:

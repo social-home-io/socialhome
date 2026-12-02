@@ -838,6 +838,13 @@ admin click:
    different ways (sender + receiver, defence-in-depth — see
    below).
 
+**Protected accounts (§CP.F3).** The switch is also the household's
+consent for a protected account: the DM rule lets it message a confirmed
+pair only while it is visible there (owner rule 2026-12-02). Hiding a
+protected account steps it out of every group (and game table) still
+seating that household, through the same hook an unpair runs
+(`ChildProtectionService.households_refused`).
+
 Un-hide fires `USER_UPDATED`, which un-sets `deprovisioned_at` on
 the peer's `remote_users` row. The user re-appears, but the
 purged content does **not** come back — un-hiding is a fresh

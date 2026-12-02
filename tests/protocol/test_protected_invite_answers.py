@@ -9,13 +9,19 @@ invitee's (Kiki, a protected account) — with every
 inbound handlers. Owner decision 2026-12-01:
 
     One rule decides whether a protected account may send to a household
-    — the DM rule (§CP.F3: only households its own household paired with
-    directly, never one the §11 trust relay introduced). An invite and an
-    invite answer are such sends, so they ask the same rule; an invite from a household
-    the account may not message, or from an organiser a guardian blocked
-    (§CP.F2), does not land on its calendar; and the organiser's household
-    stores no answer the rule refuses. Nothing is sent back on a refusal —
-    the organiser's household never learns who is protected.
+    — the DM rule (§CP.F3). An invite and an invite answer are such sends,
+    so they ask the same rule; an invite from a household the account may
+    not message, or from an organiser a guardian blocked (§CP.F2), does not
+    land on its calendar; and the organiser's household stores no answer
+    the rule refuses. Nothing is sent back on a refusal — the organiser's
+    household never learns who is protected.
+
+Owner rule 2026-12-02 for the DM rule itself: "Protected accounts can get
+DMs from connected households that are allowed to see them." A confirmed
+pair Kiki is visible to (``peer_user_visibility``) is allowed, whether it
+was paired by QR or introduced by the §11 trust relay; one she is hidden
+from is refused. The fixtures: ``refused`` (QR pair, Kiki hidden) and
+``allowed`` (trust-relay pair, Kiki visible).
 """
 
 from __future__ import annotations
@@ -162,10 +168,13 @@ async def _household(aiohttp_client, tmp_dir, name: str) -> Household:
     return Household(app=app, db=app[db_key], sent=outbound.sent)
 
 
-async def _households(aiohttp_client, tmp_dir, *, relay_via: str | None):
+async def _households(
+    aiohttp_client, tmp_dir, *, relay_via: str | None, kiki_hidden: bool
+):
     """Anna's household and Kiki's. Kiki (10) is protected; Mum is the
     household admin and her guardian. ``relay_via``: how Kiki's household
-    paired with Anna's."""
+    paired with Anna's; ``kiki_hidden``: whether Kiki's admin hid her from
+    Anna's household."""
     anna = await _household(aiohttp_client, tmp_dir, "org")
     kiki = await _household(aiohttp_client, tmp_dir, "kid")
     await anna.db.enqueue(
@@ -180,6 +189,8 @@ async def _households(aiohttp_client, tmp_dir, *, relay_via: str | None):
             (username, user_id, username.title(), admin),
         )
     await _seed_peer(kiki.db, ORG, "u-anna", relay_via=relay_via)
+    if kiki_hidden:
+        await _hide_kiki(kiki)
     await anna.cal.create_calendar(name="Anna", owner_username="anna")
     await kiki.cal.create_calendar(name="Kiki", owner_username="kiki")
     await kiki.cp.enable_protection(
@@ -191,14 +202,28 @@ async def _households(aiohttp_client, tmp_dir, *, relay_via: str | None):
     return anna, kiki
 
 
-@pytest.fixture
-async def trust_relay(aiohttp_client, tmp_dir):
-    return await _households(aiohttp_client, tmp_dir, relay_via=INTRODUCER)
+async def _hide_kiki(kiki: Household) -> None:
+    """Kiki's admin hides her from Anna's household (the per-pair switch)."""
+    await kiki.db.enqueue(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, 'u-kiki', 0)"
+        " ON CONFLICT(instance_id, user_id) DO UPDATE SET visible=0",
+        (ORG,),
+    )
 
 
 @pytest.fixture
-async def direct(aiohttp_client, tmp_dir):
-    return await _households(aiohttp_client, tmp_dir, relay_via=None)
+async def refused(aiohttp_client, tmp_dir):
+    """Paired by QR, but Kiki is hidden from Anna's household."""
+    return await _households(aiohttp_client, tmp_dir, relay_via=None, kiki_hidden=True)
+
+
+@pytest.fixture
+async def allowed(aiohttp_client, tmp_dir):
+    """Introduced by the §11 trust relay, and Kiki is visible to it."""
+    return await _households(
+        aiohttp_client, tmp_dir, relay_via=INTRODUCER, kiki_hidden=False
+    )
 
 
 async def _deliver(src: Household, dst: Household, *, sender: str) -> None:
@@ -235,21 +260,21 @@ async def _held_copy(anna: Household, kiki: Household) -> str:
     return copy_id
 
 
-async def test_a_trust_relay_households_invite_never_lands(trust_relay):
-    anna, kiki = trust_relay
+async def test_an_invite_from_a_household_she_is_hidden_from_never_lands(refused):
+    anna, kiki = refused
     await _invite(anna, kiki)
     assert await kiki.invites() == []
     # Nothing goes back: Anna's household learns nothing of Kiki.
     assert kiki.sent == []
 
 
-async def test_a_protected_invitee_cannot_answer_a_trust_relay_household(
-    trust_relay,
+async def test_a_protected_invitee_cannot_answer_a_household_she_is_hidden_from(
+    refused,
 ):
     """Her copy from before protection stays, but neither an answer nor a
     withdrawal goes to a household the DM rule keeps her from; the SPA's
     buttons read the same refusal."""
-    anna, kiki = trust_relay
+    anna, kiki = refused
     copy_id = await _held_copy(anna, kiki)
     for call in (
         kiki.cal.answer_invite(event_id=copy_id, user_id="u-kiki", answer="going"),
@@ -270,8 +295,10 @@ async def test_a_protected_invitee_cannot_answer_a_trust_relay_household(
     )
 
 
-async def test_a_directly_paired_household_works_both_ways(direct):
-    anna, kiki = direct
+async def test_a_trust_relay_household_that_may_see_her_works_both_ways(allowed):
+    """Owner 2026-12-02: the trust relay is no reason to refuse — Anna's
+    household may see Kiki, so the invite lands and her answer goes back."""
+    anna, kiki = allowed
     await _invite(anna, kiki)
     (copy_id,) = await kiki.invites()
     assert await kiki.cal.invite_answer_refusal(copy_id, "u-kiki") is None
@@ -281,12 +308,12 @@ async def test_a_directly_paired_household_works_both_ways(direct):
 
 
 async def test_a_guardian_block_removes_and_keeps_out_the_organisers_invites(
-    direct,
+    allowed,
 ):
     """§CP.F2: the block takes the held invite off Kiki's calendar (the
     guardian-block hook), the next one never lands, and nothing tells
     Anna's household."""
-    anna, kiki = direct
+    anna, kiki = allowed
     await _invite(anna, kiki)
     assert len(await kiki.invites()) == 1
     await kiki.cp.block_user_for_minor(
@@ -298,13 +325,13 @@ async def test_a_guardian_block_removes_and_keeps_out_the_organisers_invites(
     assert kiki.sent == []
 
 
-async def test_a_protected_organiser_stores_no_answer_from_a_trust_relay_household(
-    trust_relay,
+async def test_a_protected_organiser_stores_no_answer_from_a_household_she_is_hidden_from(
+    allowed,
 ):
-    """The organiser's side asks the same rule: Kiki organises, the answer
-    comes from a household introduced by the trust relay — not stored. A
-    directly paired household's answer is."""
-    _anna, kiki = trust_relay
+    """The organiser's side asks the same rule: Kiki organises; while she
+    is visible to Anna's (trust-relay) household its answer is stored, once
+    her admin hides her from it the next answer is not."""
+    _anna, kiki = allowed
     cal = (await kiki.cal.list_calendars("kiki"))[0]
     await kiki.db.enqueue(
         "INSERT INTO calendar_events(id, calendar_id, summary, start_dt, end_dt,"
@@ -321,22 +348,25 @@ async def test_a_protected_organiser_stores_no_answer_from_a_trust_relay_househo
         "updated_at": datetime.now(UTC).isoformat(),
     }
     await kiki.receive(FET.PERSONAL_CALENDAR_RSVP_UPDATED, answer, sender=ORG)
-    assert await kiki.rsvps() == []
+    assert await kiki.rsvps() == [("u-anna", "accepted")]
 
-    await kiki.db.enqueue(
-        "UPDATE remote_instances SET relay_via=NULL WHERE id=?", (ORG,)
-    )
-    await kiki.receive(FET.PERSONAL_CALENDAR_RSVP_UPDATED, answer, sender=ORG)
+    await _hide_kiki(kiki)
+    declined = {
+        **answer,
+        "status": "declined",
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    await kiki.receive(FET.PERSONAL_CALENDAR_RSVP_UPDATED, declined, sender=ORG)
     assert await kiki.rsvps() == [("u-anna", "accepted")]
 
 
-async def test_a_protected_organiser_cannot_invite_a_trust_relay_household(
-    trust_relay,
+async def test_a_protected_organiser_cannot_invite_a_household_she_is_hidden_from(
+    refused,
 ):
     """Fable review H1: the invite is itself a send. Kiki can't invite
-    Anna, whose household the trust relay introduced: 403, nothing sent,
-    nothing lands at Anna's."""
-    anna, kiki = trust_relay
+    Anna, whose household she is hidden from: 403, nothing sent, nothing
+    lands at Anna's."""
+    anna, kiki = refused
     cal = (await kiki.cal.list_calendars("kiki"))[0]
     with pytest.raises(InviteNeedsGuardianError):
         await kiki.cal.create_event(
@@ -353,12 +383,12 @@ async def test_a_protected_organiser_cannot_invite_a_trust_relay_household(
     assert await anna.invites() == []
 
 
-async def test_a_held_copy_takes_no_new_content_from_a_trust_relay_household(
-    trust_relay,
+async def test_a_held_copy_takes_no_new_content_from_a_household_she_is_hidden_from(
+    refused,
 ):
     """Fable review M2: a copy held from before protection is no channel —
     Anna's next change to it removes it from Kiki's calendar."""
-    anna, kiki = trust_relay
+    anna, kiki = refused
     await _held_copy(anna, kiki)
     (event_id,) = [
         r["id"]
