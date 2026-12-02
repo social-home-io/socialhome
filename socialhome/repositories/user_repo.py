@@ -31,6 +31,12 @@ _PLAIN_KEY = re.compile(r"^[A-Za-z0-9_.:\-]{1,160}$")
 # ─── Abstract interface ───────────────────────────────────────────────────
 
 
+#: The one definition of an active local person — ``User.is_active`` in
+#: SQL: ``state`` alone can say 'active' on a row that is still marked
+#: deleted. Sign-in, the §CP admin gates and the admin count all use it.
+ACTIVE_USER_SQL = "state = 'active' AND deleted_at IS NULL"
+
+
 @runtime_checkable
 class AbstractUserRepo(Protocol):
     # Local users ---------------------------------------------------------
@@ -44,6 +50,10 @@ class AbstractUserRepo(Protocol):
     async def list_by_ids(self, user_ids: set[str]) -> list[User]: ...
     async def list_with_expired_status(self, now_iso: str) -> list[User]: ...
     async def set_admin(self, username: str, is_admin: bool) -> None: ...
+    async def count_usable_admins(self) -> int:
+        """Admins who can run the household: active and not protected."""
+        ...
+
     async def set_last_seen(self, user_id: str, at: str) -> None: ...
     async def set_tz(self, username: str, tz: str) -> None: ...
     async def set_preference_key(
@@ -324,8 +334,7 @@ class SqliteUserRepo:
 
     async def list_active(self) -> list[User]:
         rows = await self._db.fetchall(
-            "SELECT * FROM users WHERE state='active' AND deleted_at IS NULL "
-            "ORDER BY username",
+            f"SELECT * FROM users WHERE {ACTIVE_USER_SQL} ORDER BY username",
         )
         return [u for u in (_row_to_user(d) for d in rows_to_dicts(rows)) if u]
 
@@ -358,6 +367,13 @@ class SqliteUserRepo:
             "UPDATE users SET is_admin=? WHERE username=?",
             (int(is_admin), username),
         )
+
+    async def count_usable_admins(self) -> int:
+        n = await self._db.fetchval(
+            "SELECT COUNT(*) FROM users WHERE is_admin = 1"
+            f" AND child_protection_enabled = 0 AND {ACTIVE_USER_SQL}"
+        )
+        return int(n or 0)
 
     async def set_last_seen(self, user_id: str, at: str) -> None:
         """Persist the user's most recent active-session timestamp."""
@@ -976,7 +992,7 @@ class SqliteUserRepo:
             SELECT u.* FROM users u
              JOIN api_tokens t ON t.user_id = u.user_id
             WHERE t.token_hash=? AND t.revoked_at IS NULL
-              AND u.state='active'
+              AND u.state = 'active' AND u.deleted_at IS NULL
               AND (
                    t.expires_at IS NULL
                    OR datetime(t.expires_at) > datetime('now')

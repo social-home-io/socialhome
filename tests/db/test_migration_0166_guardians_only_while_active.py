@@ -151,16 +151,75 @@ def test_a_protected_account_cannot_become_an_admin(tmp_path):
     assert rows == []
 
 
-def test_a_legacy_protected_admin_row_still_takes_every_other_write(tmp_path):
-    """No destructive repair: a row that was both before 0166 keeps working
-    (the user upsert rewrites ``is_admin`` on every save)."""
+def _legacy_admin(c, uid: str) -> None:
+    """A protected admin as a released build allowed (before 0166)."""
+    c.execute("UPDATE users SET is_admin=1 WHERE user_id=?", (uid,))
+
+
+def _flags(c, uid: str) -> tuple:
+    r = c.execute(
+        "SELECT is_admin, child_protection_enabled, is_minor, declared_age"
+        " FROM users WHERE user_id=?",
+        (uid,),
+    ).fetchone()
+    return tuple(r)
+
+
+def test_repair_demotes_a_protected_admin_when_another_admin_remains(tmp_path):
     c = _fresh(tmp_path)
     apply_through(c, _VERSION - 1)
     _household(c)
-    c.execute("UPDATE users SET is_admin=1 WHERE user_id='kid'")
+    c.execute("UPDATE users SET declared_age=12 WHERE user_id='kid'")
+    _legacy_admin(c, "kid")
+    _legacy_admin(c, "mom")
+    _link(c, "kid", "dad")
     apply_through(c, _VERSION)
-    c.execute("UPDATE users SET display_name='Kid', is_admin=1 WHERE user_id='kid'")
-    # Demoting it is fine; promoting it back is not.
-    c.execute("UPDATE users SET is_admin=0 WHERE user_id='kid'")
-    with pytest.raises(sqlite3.IntegrityError):
-        c.execute("UPDATE users SET is_admin=1 WHERE user_id='kid'")
+    assert _flags(c, "kid") == (0, 1, 1, 12)  # still protected, not an admin
+    assert _flags(c, "mom")[0] == 1
+    assert _links(c) == [("kid", "dad")]
+
+
+def test_repair_lifts_protection_of_a_households_only_admins(tmp_path):
+    """With no other usable admin, demoting would leave the household with
+    none; the protection goes instead — as ``disable_protection`` does (and
+    the account could lift it itself on the released build)."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _household(c)
+    _legacy_admin(c, "kid")
+    c.execute("UPDATE users SET is_admin=1, state='inactive' WHERE user_id='mom'")
+    _link(c, "kid", "dad")
+    apply_through(c, _VERSION)
+    assert _flags(c, "kid") == (1, 0, 0, None)
+    assert _links(c) == []  # 0165: the lift ends the guardianships
+
+
+def test_repair_leaves_no_row_both_protected_and_admin(tmp_path):
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _household(c)
+    _legacy_admin(c, "kid")
+    _legacy_admin(c, "teen")
+    c.execute("UPDATE users SET state='inactive' WHERE user_id='teen'")
+    apply_through(c, _VERSION)
+    both = c.execute(
+        "SELECT user_id FROM users WHERE is_admin=1 AND child_protection_enabled=1"
+    ).fetchall()
+    assert both == []
+
+
+def test_repair_completes_a_half_reactivated_row(tmp_path):
+    """An older HAOS boot set ``state='active'`` and left ``deleted_at``:
+    one definition of active from here on."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _household(c)
+    c.execute(
+        "UPDATE users SET deleted_at='2026-01-01', grace_until='2026-02-01'"
+        " WHERE user_id='mom'"
+    )
+    apply_through(c, _VERSION)
+    row = c.execute(
+        "SELECT deleted_at, grace_until FROM users WHERE user_id='mom'"
+    ).fetchone()
+    assert tuple(row) == (None, None)

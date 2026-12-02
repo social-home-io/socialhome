@@ -112,3 +112,24 @@ async def test_remote_instance_status_names_the_trust_relay_introducer(repo, db)
     status = await repo.get_remote_instance_status("intro-iid")
     assert status is not None and status["relay_via"] == "introducer-iid"
     assert await repo.get_remote_instance_status("nope") is None
+
+
+async def test_is_admin_takes_one_definition_of_active(db):
+    for name, extra in (
+        ("ok", ""),
+        ("gone", ", state='inactive'"),
+        ("half", ", deleted_at='2026-01-01T00:00:00+00:00'"),
+    ):
+        await db.enqueue(
+            "INSERT INTO users(username, user_id, display_name, is_admin)"
+            " VALUES(?,?,?,1)",
+            (name, f"u-{name}", name),
+        )
+        if extra:
+            await db.enqueue(f"UPDATE users SET {extra[2:]} WHERE username=?", (name,))
+    r = SqliteCpRepo(db)
+    assert [await r.is_admin(f"u-{n}") for n in ("ok", "gone", "half")] == [
+        True,
+        False,
+        False,
+    ]

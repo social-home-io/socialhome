@@ -883,6 +883,54 @@ async def test_a_restore_that_brings_back_no_person_is_refused(empty, users, cap
         assert "users row" in caplog.text
 
 
+_KID = {
+    "username": "kid",
+    "user_id": "k",
+    "display_name": "Kid",
+    "is_admin": 1,
+    "child_protection_enabled": 1,
+    "is_minor": 1,
+    "declared_age": 15,
+}
+
+
+_ALICE_ROW = {
+    **_ALICE,
+    "is_admin": 0,
+    "child_protection_enabled": 0,
+    "is_minor": 0,
+    "declared_age": None,
+}
+
+
+async def _flags(db, uid: str) -> tuple:
+    r = await db.fetchone(
+        "SELECT is_admin, child_protection_enabled, is_minor, declared_age"
+        " FROM users WHERE user_id=?",
+        (uid,),
+    )
+    return tuple(r)
+
+
+async def test_a_restored_protected_admin_is_demoted_beside_another_admin(empty):
+    """A pre-0166 archive can't bring back a protected admin (the rule
+    migration 0166 repairs, applied to the restored rows)."""
+    db, svc = empty
+    await svc.restore_from_bytes(
+        # A real archive row carries every column (``SELECT *``).
+        _archive({"users": [{**_ALICE_ROW, "is_admin": 1}, _KID]})
+    )
+    assert await _flags(db, "k") == (0, 1, 1, 15)
+    assert (await _flags(db, "a"))[0] == 1
+
+
+async def test_a_restored_households_only_admin_loses_the_protection(empty):
+    db, svc = empty
+    await svc.restore_from_bytes(_archive({"users": [_ALICE_ROW, _KID]}))
+    assert await _flags(db, "k") == (1, 0, 0, None)
+    assert (await _flags(db, "a"))[0] == 0
+
+
 async def test_a_restore_whose_media_fails_imports_no_row(empty, monkeypatch):
     """Media goes first: a file without its row is harmless and a retry
     rewrites it; rows without their media would be a half restore."""

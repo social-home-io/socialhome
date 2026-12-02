@@ -24,6 +24,7 @@ from typing import Protocol, runtime_checkable
 import orjson
 
 from ..db import AsyncDatabase
+from .user_repo import ACTIVE_USER_SQL
 
 
 #: Every user a guardian block separates from a viewer, in either direction
@@ -569,7 +570,7 @@ class SqliteCpRepo:
         """An ACTIVE local admin — a deprovisioned row keeps its flag but
         no admin reach."""
         row = await self._db.fetchone(
-            "SELECT is_admin FROM users WHERE user_id=? AND state='active'",
+            f"SELECT is_admin FROM users WHERE user_id=? AND {ACTIVE_USER_SQL}",
             (user_id,),
         )
         return row is not None and bool(int(row["is_admin"] or 0))

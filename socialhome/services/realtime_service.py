@@ -143,6 +143,7 @@ from ..domain.events import (
     TimetableDeleted,
     TimetableSaved,
     UserCameOnline,
+    UserDeprovisioned,
     UserPreferencesChanged,
     UserProfileUpdated,
     UserResumedActive,
@@ -370,6 +371,7 @@ class RealtimeService:
         self._bus.subscribe(GalleryItemRestored, self._on_gallery_item_restored)
         self._bus.subscribe(GalleryItemUpdated, self._on_gallery_item_updated)
         self._bus.subscribe(UserStatusChanged, self._on_user_status)
+        self._bus.subscribe(UserDeprovisioned, self._on_user_deprovisioned)
         self._bus.subscribe(PresenceUpdated, self._on_presence_updated)
         # Online status (session presence) — orthogonal to physical
         # ``presence.updated``. Drives the green/amber dot on avatars.
@@ -1612,6 +1614,11 @@ class RealtimeService:
                 "changed": dict(event.changed),
             }
         )
+
+    async def _on_user_deprovisioned(self, event: UserDeprovisioned) -> None:
+        """A deprovisioned person's open tabs end with them: their token no
+        longer signs in, and a live socket must not keep the session."""
+        await self._ws.close_user(event.user_id)
 
     # ─── Child Protection (§23.107) ──────────────────────────────────────
 

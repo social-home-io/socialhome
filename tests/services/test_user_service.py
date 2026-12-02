@@ -26,7 +26,7 @@ from socialhome.domain.events import (
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.repositories.user_repo import SqliteUserRepo
-from socialhome.services.user_service import UserService
+from socialhome.services.user_service import LastAdminError, UserService
 
 
 @pytest.fixture
@@ -1031,3 +1031,50 @@ async def test_reprovisioning_a_protected_account_grants_no_admin(stack, caplog)
     user = await stack.user_repo.get("kid")
     assert user.state == "active" and user.is_admin is False
     assert "protected" in caplog.text
+
+
+async def test_provision_reactivates_a_row_still_marked_deleted(stack):
+    """A row with ``state='active'`` but a ``deleted_at`` (left by an older
+    HAOS boot) is not active: provisioning makes it whole."""
+    await stack.provision_user("kid")
+    await stack.db.enqueue(
+        "UPDATE users SET deleted_at='2026-01-01T00:00:00+00:00',"
+        " grace_until='2026-02-01T00:00:00+00:00' WHERE username='kid'"
+    )
+    user = await stack.provision_user("kid")
+    assert user.is_active() and user.deleted_at is None
+
+
+async def _admin(stack, username: str, **flags) -> None:
+    await stack.provision_user(username, is_admin=True)
+    if flags:
+        sets = ", ".join(f"{k}=?" for k in flags)
+        await stack.db.enqueue(
+            f"UPDATE users SET {sets} WHERE username=?",
+            (*flags.values(), username),
+        )
+
+
+async def test_the_last_usable_admin_cannot_be_demoted(stack):
+    """Fable 3: the guard counted inactive (and protected) admins."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "gone", state="inactive")
+    with pytest.raises(LastAdminError):
+        await stack.user_svc.set_admin("pascal", False)
+    assert (await stack.user_repo.get("pascal")).is_admin is True
+    await _admin(stack, "anna")
+    await stack.user_svc.set_admin("pascal", False)
+
+
+async def test_the_last_usable_admin_cannot_be_deprovisioned(stack):
+    """Fable 3: deprovisioning (now effective at once) had no last-admin
+    guard — on either path."""
+    await _admin(stack, "pascal")
+    await stack.db.enqueue("UPDATE users SET source='ha' WHERE username='pascal'")
+    for deprovision in (stack.user_svc.deprovision, stack.user_svc.deprovision_ha_user):
+        with pytest.raises(LastAdminError):
+            await deprovision("pascal")
+    assert (await stack.user_repo.get("pascal")).is_active()
+    await _admin(stack, "anna")
+    await stack.user_svc.deprovision_ha_user("pascal")
+    assert not (await stack.user_repo.get("pascal")).is_active()

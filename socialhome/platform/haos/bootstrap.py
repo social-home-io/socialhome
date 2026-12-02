@@ -169,7 +169,8 @@ class HaBootstrap:
                 await self._db.enqueue(
                     # A protected account is not an admin (migration 0166).
                     "UPDATE users SET is_admin=CASE WHEN child_protection_enabled"
-                    " = 1 THEN is_admin ELSE 1 END, state='active', source='ha'"
+                    " = 1 THEN is_admin ELSE 1 END, state='active',"
+                    " deleted_at=NULL, grace_until=NULL, source='ha'"
                     " WHERE external_id=? AND source='ha'",
                     (external_id,),
                 )
@@ -225,7 +226,8 @@ class HaBootstrap:
             await self._db.enqueue(
                 # A protected account is not an admin (migration 0166).
                 "UPDATE users SET is_admin=CASE WHEN child_protection_enabled"
-                " = 1 THEN is_admin ELSE 1 END, state='active', source='ha',"
+                " = 1 THEN is_admin ELSE 1 END, state='active',"
+                " deleted_at=NULL, grace_until=NULL, source='ha',"
                 " external_id=? WHERE user_id=?",
                 (external_id, existing["user_id"]),
             )

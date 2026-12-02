@@ -511,6 +511,7 @@ class BackupService:
                 raise BackupRestoreNotEmpty(_NOT_EMPTY)
             for table, rows in tables:
                 self._import_table(conn, table, rows, restored_at)
+            _apply_user_rules(conn)
             # A restore that brought back no person (none in the archive, or
             # each one refused) is no restore: marked, the still-empty
             # household would be set up anew and judged as backed up.
@@ -688,6 +689,35 @@ class BackupService:
             for fk in fks
             if fk["table"] not in restored and fk["on_delete"] == "SET NULL"
         )
+
+
+def _apply_user_rules(conn: sqlite3.Connection) -> None:
+    """Bring restored ``users`` rows to the rules migration 0166 repairs, so
+    a pre-0166 archive can't restore what the live schema refuses: one
+    definition of active (no ``state='active'`` row still marked deleted),
+    and no protected admin — demoted where another usable admin exists,
+    otherwise its protection lifted (as ``disable_protection`` does)."""
+    conn.execute(
+        "UPDATE users SET deleted_at = NULL, grace_until = NULL"
+        " WHERE state = 'active' AND deleted_at IS NOT NULL"
+    )
+    has_usable_admin = conn.execute(
+        "SELECT 1 FROM users WHERE is_admin = 1 AND child_protection_enabled = 0"
+        " AND state = 'active' AND deleted_at IS NULL LIMIT 1"
+    ).fetchone()
+    if has_usable_admin is None:
+        conn.execute(
+            "UPDATE users SET child_protection_enabled = 0, is_minor = 0,"
+            " declared_age = NULL WHERE is_admin = 1"
+            " AND child_protection_enabled = 1"
+            " AND state = 'active' AND deleted_at IS NULL"
+        )
+    demoted = conn.execute(
+        "UPDATE users SET is_admin = 0"
+        " WHERE is_admin = 1 AND child_protection_enabled = 1"
+    ).rowcount
+    if demoted or has_usable_admin is None:
+        log.info("backup: restored people brought to the admin rule (0166)")
 
 
 def _encode_bytes(value: object) -> dict[str, str]:

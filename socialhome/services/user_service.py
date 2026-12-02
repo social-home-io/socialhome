@@ -23,7 +23,7 @@ import orjson
 
 from ..crypto import derive_user_id, generate_identity_keypair
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import NotFoundError
+from ..domain.errors import LastAdminError, NotFoundError
 from ..domain.events import (
     UserBlocked,
     UserDeprovisioned,
@@ -219,7 +219,7 @@ class UserService(ProtectionGateMixin):
 
         existing = await self._repo.get(username)
         if existing is not None:
-            if existing.state == "active":
+            if existing.is_active():
                 return existing
             admin = is_admin or existing.is_admin
             if admin and existing.child_protection_enabled:
@@ -297,6 +297,7 @@ class UserService(ProtectionGateMixin):
         existing = await self._repo.get(username)
         if existing is None:
             raise NotFoundError(f"user {username!r} not found")
+        await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=grace_days)
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
@@ -319,6 +320,7 @@ class UserService(ProtectionGateMixin):
             raise PermissionError(
                 f"user {username!r} is not HA-synced (source={{existing.source!r}})",
             )
+        await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=0)
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
@@ -332,8 +334,19 @@ class UserService(ProtectionGateMixin):
             # A protected account is not an admin (migration 0166): an admin
             # it became, or one it promoted, could lift its protection.
             raise ValueError("A protected account can't be an admin")
+        if not is_admin:
+            await self._require_not_last_admin(user)
         await self._repo.set_admin(username, is_admin)
         return replace(user, is_admin=is_admin)
+
+    async def _require_not_last_admin(self, user: User) -> None:
+        """Refuse to demote or deprovision the household's last usable
+        admin — active and not protected, the one count every path uses."""
+        usable = (
+            user.is_admin and user.is_active() and not user.child_protection_enabled
+        )
+        if usable and await self._repo.count_usable_admins() <= 1:
+            raise LastAdminError()
 
     async def rename_username(self, username: str, new_username: str) -> None:
         """Rename a local user's ``username`` (the mutable login label).

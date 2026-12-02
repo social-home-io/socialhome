@@ -33,6 +33,7 @@ __all__ = [
     "InviteAnswerNeedsGuardianError",
     "InviteAnswerRefusedError",
     "InviteNeedsGuardianError",
+    "LastAdminError",
     "NotFoundError",
     "PayloadTooLargeError",
     "SpaceNotPublishableError",
@@ -92,6 +93,15 @@ class NotFoundError(CodedError, KeyError):
         super().__init__()
         # ``str()`` / ``args`` read as the plain ``KeyError(what)`` did.
         self.args = (what,)
+
+
+class LastAdminError(CodedError):
+    """The change would leave the household without a usable admin (an
+    active, unprotected one): demoting or deprovisioning the last one."""
+
+    status = 409
+    code = "LAST_ADMIN"
+    detail = "The household's last admin can't be removed or demoted."
 
 
 class ImageTooLargeError(CodedError):

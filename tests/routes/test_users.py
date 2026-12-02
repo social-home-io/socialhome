@@ -353,3 +353,25 @@ async def test_a_deprovisioned_users_token_is_refused_401(client):
     await svc.provision(username="bob", display_name="Bob")
     r = await client.get("/api/me", headers=_auth(client._bob_token))
     assert r.status == 200
+
+
+async def test_the_last_usable_admin_is_not_demoted_beside_a_protected_one(client):
+    """Fable 3: the last-admin guard counted a protected (or inactive) admin
+    as one who could still run the household."""
+    _bob_id, db = await _bob(client)
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES('boss', 'boss-id', 'Boss', 1, 1, 1, 15)",
+    )
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin, state)"
+        " VALUES('gone', 'gone-id', 'Gone', 1, 'inactive')",
+    )
+    r = await client.patch(
+        f"/api/users/{client._admin_uid}",
+        json={"is_admin": False},
+        headers=_auth(client._admin_token),
+    )
+    assert r.status == 409
+    assert (await r.json())["error"]["code"] == "LAST_ADMIN"

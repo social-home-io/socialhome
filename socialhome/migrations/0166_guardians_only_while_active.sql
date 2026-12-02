@@ -29,16 +29,35 @@
 -- person, protecting an admin). ``ChildProtectionService.enable_protection``
 -- and ``UserService.set_admin`` refuse first (422); ``provision`` and the
 -- platform bootstraps (standalone admin, HA owner, setup mirror) never
--- promote a protected row. The last admin can't be demoted, so a household
--- can't protect its way out of having an admin.
--- No repair of a row that is already both: demoting it could leave a
--- household without an admin. Such a legacy row keeps every other write
--- (the user upsert rewrites ``is_admin`` on each save, so the trigger only
--- fires on a new combination), and it carries no admin rights anywhere:
--- ``AuthContext.from_user`` gives a protected account no admin flag and the
--- §CP gates (``_is_household_admin``) refuse it. No INSERT trigger: a new
--- person is never created protected, and refusing such a row in a backup
--- restore would drop that person and everything that is theirs.
+-- promote a protected row. The last usable admin (active, not protected)
+-- can't be demoted or deprovisioned (409 ``LAST_ADMIN``), so a household
+-- always keeps one.
+--
+-- Repair of the rows that are already both (released builds allowed it):
+--   * where the household has another usable admin, the protected one is
+--     demoted (``is_admin = 0``) and stays protected;
+--   * where it has none, demoting would leave nobody to run the household,
+--     so the protection is lifted instead, as ``disable_protection`` does
+--     (``child_protection_enabled = 0``, ``is_minor = 0``,
+--     ``declared_age = NULL``; 0165's trigger ends the guardian links).
+--     Nothing enforceable is lost: on the released build that admin could
+--     lift its own protection at any time. What a migration can't do is
+--     what ``disable_protection`` does at runtime besides the columns —
+--     tell paired households the account's full profile again; that
+--     follows on the account's next profile update.
+--   * any row still both (an inactive one) is demoted.
+-- ``BackupService`` applies the same rule to a restored archive, so a
+-- pre-0166 backup can't bring the state back. The BEFORE UPDATE trigger
+-- still lets a row that is both keep its other writes (the user upsert
+-- rewrites ``is_admin`` on every save); after the repair none is left, and
+-- ``AuthContext.from_user`` / the §CP gates refuse one regardless. No
+-- INSERT trigger: a new person is never created protected, and refusing
+-- such a row in a restore would drop that person and all that is theirs.
+--
+-- One definition of active: ``state = 'active' AND deleted_at IS NULL``
+-- (``User.is_active``; sign-in, the admin count and the §CP gates use it).
+-- An older HAOS boot reactivated its owner with ``state = 'active'`` but
+-- left ``deleted_at`` / ``grace_until``; those rows are completed here.
 
 -- CLAUDE.md "audit before a migration":
 --
@@ -49,25 +68,49 @@
 --       see 0165. ``users.state`` is written by ``SqliteUserRepo.soft_delete``
 --       and by the full-row upsert ``SqliteUserRepo.save`` (``state =
 --       excluded.state``; the reactivation in ``UserService.provision``
---       goes through it), so a trigger on ``UPDATE OF state`` covers both.
+--       goes through it) and by the HAOS owner bootstrap, so a trigger on
+--       ``UPDATE OF state`` covers them. ``users.is_admin`` is written by
+--       ``SqliteUserRepo.set_admin`` / ``save``, the standalone admin
+--       bootstrap, the HAOS owner bootstrap and the setup admin mirror
+--       (each leaves a protected row's flag alone); it is read through
+--       ``AuthContext`` (sessions), ``SqliteCpRepo.is_admin`` (§CP gates)
+--       and ``SqliteUserRepo.count_usable_admins`` (the last-admin guard).
 --   (2) Non-migration alternatives considered and rejected: deleting the
 --       links in ``UserService.deprovision`` (two deprovision entry points
 --       plus the upsert, and ``UserService`` holds no CP repo); a "guardian
 --       still active" check in each ``is_guardian_of`` reader (the same
---       drift 0165 removed).
---       ``users.is_admin`` is written by ``SqliteUserRepo.set_admin`` / ``save``,
---       the standalone admin bootstrap, the HAOS owner bootstrap and the
---       setup admin mirror (each now leaves a protected row's flag alone);
---       the flag is read through ``AuthContext`` (sessions) and
---       ``SqliteCpRepo.is_admin`` (§CP gates). A "not protected" check in
---       those two readers is kept too — it covers the legacy rows.
---   (3) Smallest change: a DELETE of the links of inactive guardians, one
---       AFTER UPDATE trigger, an insert/update refusal mirroring 0165's, and
---       one BEFORE UPDATE refusal on ``users``. No table, column or index.
+--       drift 0165 removed); leaving protected admins in place behind
+--       read-side checks (``is_admin`` is read in many services — a
+--       household whose only admin was protected had no usable admin).
+--   (3) Smallest change: three repair UPDATEs and a DELETE, one AFTER
+--       UPDATE trigger, an insert/update refusal mirroring 0165's, and one
+--       BEFORE UPDATE refusal on ``users``. No table, column or index.
+
+UPDATE users SET deleted_at = NULL, grace_until = NULL
+ WHERE state = 'active' AND deleted_at IS NOT NULL;
 
 DELETE FROM cp_guardians
  WHERE guardian_user_id IN (
         SELECT user_id FROM users WHERE state <> 'active');
+
+-- Whether the household has a usable admin, decided once: the lift below
+-- makes rows usable, which must not change the answer for the next row.
+CREATE TEMP TABLE m0166_no_usable_admin AS
+SELECT NOT EXISTS (
+    SELECT 1 FROM users
+     WHERE is_admin = 1 AND child_protection_enabled = 0
+       AND state = 'active' AND deleted_at IS NULL) AS none_left;
+
+UPDATE users
+   SET child_protection_enabled = 0, is_minor = 0, declared_age = NULL
+ WHERE is_admin = 1 AND child_protection_enabled = 1
+   AND state = 'active' AND deleted_at IS NULL
+   AND (SELECT none_left FROM m0166_no_usable_admin) = 1;
+
+UPDATE users SET is_admin = 0
+ WHERE is_admin = 1 AND child_protection_enabled = 1;
+
+DROP TABLE m0166_no_usable_admin;
 
 CREATE TRIGGER users_inactive_ends_guardianships
 AFTER UPDATE OF state ON users
