@@ -16,6 +16,7 @@ Scope:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
@@ -147,6 +148,15 @@ class AbstractSpacePostRepo(Protocol):
         space_id: str,
         moderated_by: str | None = None,
     ) -> bool: ...
+    async def expire_posts(
+        self, space_id: str, *, cutoff: str, exempt_types: Iterable[str] = ()
+    ) -> list[Post]:
+        """Soft-delete the live posts of ``space_id`` created before
+        ``cutoff`` (naive UTC) whose type is not in ``exempt_types`` — the
+        host's retention prune — as :meth:`soft_delete` does. Returns them
+        as held before, so the caller can free the files they showed."""
+        ...
+
     async def edit(
         self,
         post_id: str,
@@ -296,6 +306,11 @@ class AbstractSpacePostRepo(Protocol):
         space_id: str,
         edited_at: str | None = None,
     ) -> bool: ...
+
+
+#: Ids per ``UPDATE … IN (…)`` of :meth:`SqliteSpacePostRepo.expire_posts`
+#: (well under SQLite's bound-parameter limit).
+_EXPIRE_BATCH: int = 500
 
 
 class SqliteSpacePostRepo:
@@ -559,6 +574,35 @@ class SqliteSpacePostRepo:
             )
             > 0
         )
+
+    async def expire_posts(
+        self, space_id: str, *, cutoff: str, exempt_types: Iterable[str] = ()
+    ) -> list[Post]:
+        """The retention prune: what :meth:`soft_delete` does, for every
+        live post of ``space_id`` past ``cutoff`` and not exempt.
+
+        ``created_at`` mixes the ISO ``T`` form and the naive form, so both
+        sides go through ``datetime()``."""
+        rows = rows_to_dicts(
+            await self._db.fetchall(
+                "SELECT * FROM space_posts WHERE space_id=? AND deleted=0"
+                " AND datetime(created_at) < datetime(?)"
+                " AND type NOT IN (SELECT value FROM json_each(?))",
+                (space_id, cutoff, orjson.dumps(sorted(set(exempt_types))).decode()),
+            )
+        )
+        posts = [_row_to_space_post(d) for d in rows]
+        ids = [p.id for p in posts]
+        for start in range(0, len(ids), _EXPIRE_BATCH):
+            chunk = ids[start : start + _EXPIRE_BATCH]
+            marks = ", ".join("?" for _ in chunk)
+            await self._db.enqueue(
+                "UPDATE space_posts SET deleted=1, content=NULL, media_url=NULL,"
+                " link_preview_json=NULL"
+                f" WHERE space_id=? AND deleted=0 AND id IN ({marks})",
+                (space_id, *chunk),
+            )
+        return posts
 
     async def edit(
         self,

@@ -12,6 +12,12 @@ from socialhome.infrastructure.space_retention_scheduler import (
     SpaceRetentionScheduler,
 )
 from socialhome.repositories.conversation_repo import SqliteConversationRepo
+from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
+from socialhome.repositories.space_post_repo import SqliteSpacePostRepo
+
+
+def _sched(db, **kw) -> SpaceRetentionScheduler:
+    return SpaceRetentionScheduler(db, space_post_repo=SqliteSpacePostRepo(db), **kw)
 
 
 @pytest.fixture
@@ -47,7 +53,7 @@ async def test_prune_deletes_old_posts(env):
     db = env
     await _seed_post(db, "old", days_old=10)
     await _seed_post(db, "fresh", days_old=1)
-    sched = SpaceRetentionScheduler(db, own_instance_id="iid")
+    sched = _sched(db, own_instance_id="iid")
     n = await sched._prune_once()
     assert n == 1
     rows = {
@@ -67,7 +73,7 @@ async def test_exempt_types_are_kept(env):
     )
     await _seed_post(db, "old-poll", days_old=10, type_="poll")
     await _seed_post(db, "old-text", days_old=10, type_="text")
-    sched = SpaceRetentionScheduler(db, own_instance_id="iid")
+    sched = _sched(db, own_instance_id="iid")
     n = await sched._prune_once()
     assert n == 1
     rows = {
@@ -84,14 +90,14 @@ async def test_no_retention_means_no_prune(env):
     db = env
     await db.enqueue("UPDATE spaces SET retention_days=NULL WHERE id='sp-1'")
     await _seed_post(db, "old", days_old=10)
-    sched = SpaceRetentionScheduler(db, own_instance_id="iid")
+    sched = _sched(db, own_instance_id="iid")
     n = await sched._prune_once()
     assert n == 0
 
 
 async def test_scheduler_lifecycle_safe(env):
     db = env
-    s = SpaceRetentionScheduler(db, own_instance_id="iid", interval_seconds=10.0)
+    s = _sched(db, own_instance_id="iid", interval_seconds=10.0)
     await s.start()
     await s.start()  # idempotent
     await s.stop()
@@ -99,7 +105,7 @@ async def test_scheduler_lifecycle_safe(env):
 
 async def test_scheduler_loop_ticks(env):
     db = env
-    s = SpaceRetentionScheduler(db, own_instance_id="iid", interval_seconds=0.05)
+    s = _sched(db, own_instance_id="iid", interval_seconds=0.05)
     await s.start()
     await asyncio.sleep(0.12)
     await s.stop()
@@ -128,7 +134,7 @@ async def test_prune_handles_tz_aware_created_at_on_the_boundary_day(env):
     cutoff_day = (now - timedelta(days=7)).date().isoformat()
     await _seed_iso_post(db, "old", created_at=f"{cutoff_day}T00:00:00.000001+00:00")
     await _seed_iso_post(db, "fresh", created_at=now.isoformat())
-    n = await SpaceRetentionScheduler(db, own_instance_id="iid")._prune_once()
+    n = await _sched(db, own_instance_id="iid")._prune_once()
     assert n == 1
     rows = {
         r["id"]: r["deleted"]
@@ -152,7 +158,7 @@ async def test_prune_boundary_day_respects_exempt_types(env):
         "VALUES('old-poll', 'sp-1', 'u-author', 'poll', 'hi', ?)",
         (stamp,),
     )
-    n = await SpaceRetentionScheduler(db, own_instance_id="iid")._prune_once()
+    n = await _sched(db, own_instance_id="iid")._prune_once()
     assert n == 1
     rows = {
         r["id"]: r["deleted"]
@@ -179,7 +185,7 @@ async def test_mirrored_space_is_never_pruned_here(env):
         (old,),
     )
     await _seed_post(db, "hosted-old", days_old=10)
-    n = await SpaceRetentionScheduler(db, own_instance_id="iid")._prune_once()
+    n = await _sched(db, own_instance_id="iid")._prune_once()
     assert n == 1
     rows = {
         r["id"]: r["deleted"]
@@ -192,7 +198,7 @@ def _chat_scheduler(db, pruned: list[str]) -> SpaceRetentionScheduler:
     async def _on_pruned(ids: list[str]) -> None:
         pruned.extend(ids)
 
-    return SpaceRetentionScheduler(
+    return _sched(
         db,
         own_instance_id="iid",
         conversation_repo=SqliteConversationRepo(db),
@@ -279,5 +285,48 @@ async def test_space_chat_without_retention_and_dms_are_untouched(env):
 async def test_without_a_conversation_repo_no_chat_is_pruned(env):
     db = env
     await _seed_chat(db, "sp-1", "chat-1", [("c-old", 10)])
-    assert await SpaceRetentionScheduler(db, own_instance_id="iid")._prune_once() == 0
+    assert await _sched(db, own_instance_id="iid")._prune_once() == 0
     assert await _chat_rows(db) == {"c-old": (0, "hi")}
+
+
+async def test_an_expired_post_frees_its_pictures_and_descriptor_rows(env, tmp_dir):
+    """A post the host's retention expires is deleted like any other: its
+    content goes, and the files it showed — with their ``space_media_refs``
+    rows — are freed at once, not at the next orphan sweep."""
+    db = env
+    media = tmp_dir / "media"
+    media.mkdir()
+    copy = "sg-" + "a1" * 20 + ".webp"
+    for name in ("own.webp", copy, "fresh.webp"):
+        (media / name).write_bytes(b"x")
+    await _seed_post(db, "old", days_old=10)
+    await _seed_post(db, "fresh", days_old=1)
+    await db.enqueue(
+        "UPDATE space_posts SET type='image', media_url='api/media/own.webp',"
+        " image_urls_json=? WHERE id='old'",
+        (f'["api/media/{copy}"]',),
+    )
+    await db.enqueue(
+        "UPDATE space_posts SET type='image', media_url='api/media/fresh.webp'"
+        " WHERE id='fresh'"
+    )
+    await db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+        " 'f.webp', 'sp-1', ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1',"
+        " 'old', 'o')",
+        (copy, "c" * 64),
+    )
+    sched = _sched(
+        db,
+        own_instance_id="iid",
+        media_dir=media,
+        media_refs=SqliteMediaReferenceRepo(db),
+    )
+    assert await sched._prune_once() == 1
+    row = await db.fetchone("SELECT deleted, content FROM space_posts WHERE id='old'")
+    assert row["deleted"] == 1 and row["content"] is None
+    assert not (media / "own.webp").exists()
+    assert not (media / copy).exists()
+    assert await db.fetchall("SELECT 1 FROM space_media_refs") == []
+    assert (media / "fresh.webp").exists()

@@ -1112,7 +1112,7 @@ row — in any space, the household feed, DMs, the gallery, a listing — still
 references it (`media/cleanup.py:unlink_unreferenced`,
 `repositories/media_reference_repo.py`). The same rule covers every other
 delete path and the space purge: a post, comment or calendar event deleted
-here, by a remote or relayed (`SPACE_ITEM`) delete, or by a §25.6
+here (a retention expiry included), by a remote or relayed (`SPACE_ITEM`) delete, or by a §25.6
 tombstone frees its files — and their `space_media_refs` rows — at once
 (`unlink_space_item_media`: only its space files and this space's GFS
 copies), not at the next orphan sweep.
@@ -4068,7 +4068,10 @@ content. It rides `space_meta` so every member household mirrors the host's
 values (a co-admin's settings page shows them instead of "Forever"). An older
 sender omits the keys, and the receiver then keeps what it already had. Only
 the host **enforces** retention: the sweep skips spaces hosted elsewhere, so a
-mirror never deletes posts on its own. On the host, an inbound
+mirror never deletes posts on its own. An expired post is deleted as any post
+delete is (content and media cleared, the row kept as its tombstone), and the
+files it showed go at once with their `space_media_refs` rows
+(`unlink_space_item_media`). On the host, an inbound
 `SPACE_CONFIG_CHANGED` snapshot never overwrites the host's retention (a
 delegated admin's mirror may be stale). It also never overwrites the host's
 other local state: join code, geo-gate, bot toggle and dissolve bookkeeping.

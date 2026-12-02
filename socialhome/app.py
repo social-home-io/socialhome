@@ -6760,6 +6760,9 @@ def create_app(config: Config | None = None) -> web.Application:
         space_retention_scheduler = SpaceRetentionScheduler(
             db,
             own_instance_id=real_instance_id,
+            space_post_repo=space_post_repo,
+            media_dir=pathlib.Path(config.media_path),
+            media_refs=repos.media_reference,
             # The space chats too (v_55); a pruned message leaves search.
             conversation_repo=conversation_repo,
             on_chat_pruned=app[K.search_service_key].remove_messages,
