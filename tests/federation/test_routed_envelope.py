@@ -55,7 +55,11 @@ from socialhome.domain.federation import (
     PairingStatus,
 )
 from socialhome.domain.federation_capabilities import FederationCapability
-from socialhome.domain.federation_retention import BACKOFF_SECONDS
+from socialhome.domain.federation_retention import (
+    BACKOFF_SECONDS,
+    EVICT_FIRST_KEY_PREFIXES,
+    RELAYED_ROUTE_KEY_PREFIX,
+)
 from socialhome.domain.media_chunking import ADVERTISED_MAX_MESSAGE_BYTES
 from socialhome.domain.relay_media_frame import RELAY_MEDIA_MAX_PLAINTEXT_BYTES
 from socialhome.federation import routed_crypto
@@ -126,6 +130,12 @@ class _LinkedFederationService:
         #: :meth:`peer_identity_public_key` when the routed unwrap
         #: authenticates a claimed origin.
         self.identity_pks: dict[str, bytes] = {}
+        #: The spaces this household holds a row for (a seat of ours) —
+        #: read by :meth:`holds_space`.
+        self.held_spaces: set[str] = set()
+
+    async def holds_space(self, space_id: str) -> bool:
+        return space_id in self.held_spaces
 
     async def peer_identity_public_key(self, instance_id: str) -> bytes | None:
         return self.identity_pks.get(instance_id)
@@ -174,6 +184,8 @@ class _LinkedFederationService:
         event_type: FederationEventType,
         payload: dict,
         space_id: str | None = None,
+        outbox_key: str | None = None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> Any:
         self.sent.append(
@@ -181,6 +193,8 @@ class _LinkedFederationService:
                 "to": to_instance_id,
                 "event_type": event_type,
                 "payload": payload,
+                "outbox_key": outbox_key,
+                "row_key": row_key,
                 "queue": queue,
             }
         )
@@ -4640,6 +4654,8 @@ class _InboxLikeFederationService(_LinkedFederationService):
         event_type: FederationEventType,
         payload: dict,
         space_id: str | None = None,
+        outbox_key: str | None = None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> Any:
         self.sent.append({"to": to_instance_id, "payload": payload})
@@ -5172,6 +5188,8 @@ async def test_flagged_forward_to_a_down_hop_nacks_the_previous_hop(
     nacks = _stale_sends(b)
     assert len(nacks) == 1
     assert nacks[0]["to"] == a.instance_id
+    # A nack carries no space content — route repair only: evict-first.
+    assert nacks[0]["row_key"].startswith(RELAYED_ROUTE_KEY_PREFIX)
     assert nacks[0]["payload"] == {
         "route_id": route_id,
         "path": path,
@@ -5182,7 +5200,12 @@ async def test_flagged_forward_to_a_down_hop_nacks_the_previous_hop(
 
 
 async def _relay_leg(
-    a: _Node, b: _Node, c: _Node, *, drop_flag: bool = False
+    a: _Node,
+    b: _Node,
+    c: _Node,
+    *,
+    drop_flag: bool = False,
+    space_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """a sends along [a, b, c]; the leg is handed to b by hand (with the
     flag stripped, as an older origin or relay sends it, when asked)."""
@@ -5206,10 +5229,72 @@ async def _relay_leg(
             to_instance=b.instance_id,
             timestamp="2026-05-22T00:00:00Z",
             payload=leg,
+            space_id=space_id,
         )
     )
     await _settle()
     return route_id, leg
+
+
+async def test_a_transit_leg_carries_its_own_evict_first_row_key():
+    """A leg a relay passes on for a space it holds no seat in (pure
+    transit) is queued (on a failed live send, or past the relay's budget)
+    under a row key of its own under :data:`RELAYED_ROUTE_KEY_PREFIX`: the
+    per-peer outbox cap then evicts it before any row of our own. One key
+    per leg — the same on the live send and the outbox — and never shared
+    by two legs (a key is latest-only per peer, so a shared one would drop
+    the other leg). It labels the row only: the live send claims no
+    latest-only state (``outbox_key`` stays unset)."""
+    a, b, c = _build_identity_chain(3)
+    await _relay_leg(a, b, c, space_id="sp-other")
+    (first,) = _routed_sends(b)
+    key = first["row_key"]
+    assert first["outbox_key"] is None
+    assert key.startswith(RELAYED_ROUTE_KEY_PREFIX)
+    assert key.startswith(EVICT_FIRST_KEY_PREFIXES)
+    a2, b2, c2 = _build_identity_chain(3)
+    await _relay_leg(a2, b2, c2, space_id="sp-other")
+    assert _routed_sends(b2)[0]["row_key"] not in (None, key)
+
+
+async def test_a_member_relaying_its_own_spaces_leg_labels_nothing():
+    """Members are equal on any path: a leg of a space this relay holds a
+    seat in carries content of a member of it, so it keeps the ordinary
+    row (no evict-first key) — never evicted before our own rows."""
+    a, b, c = _build_identity_chain(3)
+    b.fed.held_spaces.add("sp-ours")
+    await _relay_leg(a, b, c, space_id="sp-ours")
+    (first,) = _routed_sends(b)
+    assert first["row_key"] is None
+
+
+async def test_a_mesh_leg_naming_no_space_labels_nothing():
+    """A mesh leg carries no plaintext ``space_id`` (encryption-first: the
+    relay cannot tell whose space it is), so the relay cannot prove it is
+    pure transit: fail toward the ordinary row."""
+    a, b, c = _build_identity_chain(3)
+    await _relay_leg(a, b, c)
+    (first,) = _routed_sends(b)
+    assert first["row_key"] is None
+
+
+async def test_a_queued_transit_leg_keeps_its_row_key(monkeypatch):
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARD_BYTES", 1)
+    a, b, c = _build_identity_chain(3)
+    queued = _recording_queue(b)
+    await _relay_leg(a, b, c, space_id="sp-other")
+    (row,) = queued
+    assert row["row_key"].startswith(RELAYED_ROUTE_KEY_PREFIX)
+
+
+async def test_a_queued_member_leg_has_no_row_key(monkeypatch):
+    monkeypatch.setattr(routed_envelope_mod, "_MAX_QUEUED_FORWARD_BYTES", 1)
+    a, b, c = _build_identity_chain(3)
+    b.fed.held_spaces.add("sp-ours")
+    queued = _recording_queue(b)
+    await _relay_leg(a, b, c, space_id="sp-ours")
+    (row,) = queued
+    assert row["row_key"] is None
 
 
 async def test_unflagged_forward_is_queued_and_never_hop_nacked():

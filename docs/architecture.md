@@ -844,7 +844,18 @@ relay's durable outbox instead (`FederationService.queue_relayed`, a
 payload-ref row sealed when it goes, so a large leg to a GFS-seated hop still
 leaves as a binary frame), so the
 handler never waits and a dead hop holds only its share. A failed forward
-lands in the outbox as before. `stop()` gives queued forwards 2 s and hands
+lands in the outbox as before. Either way a leg that is pure transit
+carries its own outbox row key (`routed-relay:<leg id>`, `relayed_route_key`,
+one per leg so no two legs collapse — `send_event(row_key=…)` /
+`queue_relayed`, a row label only: no latest-only state is claimed for the
+live send), which the per-peer cap evicts before any row of the relay's own.
+Pure transit (`SpaceRoutedHandler._pure_transit`) means a `SPACE_ROUTE_STALE`
+nack (route repair, no content) or a `SPACE_ROUTED` leg naming a `space_id`
+this household holds no row for (`FederationService.holds_space`). A leg of a
+space we hold a seat in — the host passing on a member's host-hop leg, a
+member relaying on the mesh — keeps the ordinary row, so members stay equal
+on every path; a mesh leg names no `space_id` (the relay cannot tell whose
+space it is), so it keeps the ordinary row too. `stop()` gives queued forwards 2 s and hands
 the rest to the outbox — each was answered to its sender already. Only a
 crash between answering and sending loses the legs held in memory (before,
 the sender's unanswered POST was retried and met the replay cache, which

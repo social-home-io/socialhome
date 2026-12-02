@@ -57,7 +57,7 @@ from socialhome.config import Config
 from socialhome.domain.calendar import CalendarEvent
 from socialhome.domain.events import SpaceSyncComplete, SpaceSyncDeferred
 from socialhome.domain.federation import FederationEvent, FederationEventType
-from socialhome.domain.gallery import GalleryAlbum, GalleryItem
+from socialhome.domain.gallery import GalleryAlbum, GalleryItem, SpaceItemInsert
 from socialhome.domain.page import Page
 from socialhome.domain.post import Comment, CommentType, Post, PostType
 from socialhome.domain.task import Task, TaskList, TaskStatus
@@ -993,11 +993,17 @@ async def test_a_held_album_follows_the_hosts_edits_and_item_count(houses):
     h, c = houses
     aid = await _new_album(h)
     for n in range(2):
-        assert await _gallery(h).create_item_in_space(_photo(aid, n), space_id=SPACE)
+        assert (
+            await _gallery(h).create_item_in_space(_photo(aid, n), space_id=SPACE)
+            is SpaceItemInsert.INSERTED
+        )
     await _h_to_c(h, c)
     assert (await _album_row(c, aid))["item_count"] == 2
 
-    assert await _gallery(h).create_item_in_space(_photo(aid, 9), space_id=SPACE)
+    assert (
+        await _gallery(h).create_item_in_space(_photo(aid, 9), space_id=SPACE)
+        is SpaceItemInsert.INSERTED
+    )
     assert await _gallery(h).update_album_in_space(
         aid, {"name": "Trip 2026", "description": "sun"}, space_id=SPACE
     )
@@ -1008,7 +1014,10 @@ async def test_a_held_album_follows_the_hosts_edits_and_item_count(houses):
     # An item delete lowers it once, whatever order the album record and the
     # tombstone are applied in.
     item = _photo(aid, 10)
-    assert await _gallery(h).create_item_in_space(item, space_id=SPACE)
+    assert (
+        await _gallery(h).create_item_in_space(item, space_id=SPACE)
+        is SpaceItemInsert.INSERTED
+    )
     await _h_to_c(h, c)
     assert await _gallery(h).delete_item_in_space(item.id, space_id=SPACE)
     await _h_to_c(h, c, reorder=_tombstones_first)
@@ -1028,7 +1037,10 @@ async def test_an_item_tombstone_applied_before_its_album_streams_again(houses):
     await _baseline(h, c)
     aid = await _new_album(h, "New")
     gone = _photo(aid, 1)
-    assert await _gallery(h).create_item_in_space(gone, space_id=SPACE)
+    assert (
+        await _gallery(h).create_item_in_space(gone, space_id=SPACE)
+        is SpaceItemInsert.INSERTED
+    )
     assert await _gallery(h).delete_item_in_space(gone.id, space_id=SPACE)
 
     first = await _h_to_c(h, c, reorder=_tombstones_first)
@@ -1217,7 +1229,10 @@ async def test_the_hosts_system_album_items_are_refused_not_held(houses):
         )
     )
     mirror = replace(_photo("sys-h", 3), id=_bound(GALLERY_ITEM_KIND))
-    assert await gallery_h.create_item_in_space(mirror, space_id=SPACE)
+    assert (
+        await gallery_h.create_item_in_space(mirror, space_id=SPACE)
+        is SpaceItemInsert.INSERTED
+    )
     streamed = await _h_to_c(h, c)
     assert mirror.id not in _ids(streamed, "gallery")
     assert await gallery_h.delete_item_in_space(mirror.id, space_id=SPACE)
@@ -1316,7 +1331,10 @@ async def test_a_first_sync_cut_by_a_host_restart_is_asked_for_again(houses):
     in the mode it asked for, and the album lands."""
     h, c = houses
     aid = await _new_album(h, "Großeltern")
-    assert await _gallery(h).create_item_in_space(_photo(aid, 1), space_id=SPACE)
+    assert (
+        await _gallery(h).create_item_in_space(_photo(aid, 1), space_id=SPACE)
+        is SpaceItemInsert.INSERTED
+    )
 
     # H streams the first (full) session to C …
     sync_id = uuid.uuid4().hex

@@ -52,6 +52,11 @@ from socialhome.domain.space import JoinMode, SpaceMember, SpaceType
 from socialhome.domain.space_media_fields import SPACE_MEDIA_ITEMS
 from socialhome.domain.space_media_ref import SpaceMediaLocalization
 from socialhome.domain.user import UserStatus
+from socialhome.federation.pending_parent_buffer import (
+    DEFAULT_MAX_PER_KEY_PER_SENDER,
+    PARENT_POST,
+    PendingParentBuffer,
+)
 from socialhome.gfs_server_list_sig import sign_gfs_server_list
 from socialhome.repositories import (
     SqliteConversationRepo,
@@ -6102,3 +6107,43 @@ async def test_a_space_media_blob_lands_for_every_registered_field(
         )
         is not None
     )
+
+
+async def test_a_routed_write_held_for_its_parent_is_charged_to_its_origin(inbound):
+    """A ``SPACE_ROUTED`` inner reaches the handlers with ``from_instance`` =
+    the route's origin-signed ``path[0]`` (as ``SpaceRoutedHandler``
+    synthesises it), never the mesh relay that passed it on. So the
+    per-parent share (16 of 64) is charged to each origin: one relay
+    carrying two members' comments for one post holds both members' 16."""
+    inbound._pending_parents = PendingParentBuffer()
+    inbound._federation_service = SimpleNamespace(replay_held=lambda *_a, **_k: None)
+
+    def _routed(origin: str, n: int) -> FederationEvent:
+        return FederationEvent(
+            msg_id=f"m-{origin}-{n}",
+            event_type=FederationEventType.SPACE_COMMENT_CREATED,
+            from_instance=origin,
+            to_instance="self",
+            timestamp=datetime.now(UTC).isoformat(),
+            payload={"id": f"c-{origin}-{n}", "post_id": "p-1"},
+            space_id="sp-1",
+            epoch=0,
+            routed_path=[origin, "relay.home", "self"],
+        )
+
+    def _hold(origin: str, n: int) -> bool:
+        return inbound._hold_for_parent(
+            _routed(origin, n),
+            "sp-1",
+            PARENT_POST,
+            "p-1",
+            what="comment",
+            row_id=f"c-{origin}-{n}",
+        )
+
+    for origin in ("origin-a.home", "origin-b.home"):
+        assert all(_hold(origin, n) for n in range(DEFAULT_MAX_PER_KEY_PER_SENDER))
+    assert len(inbound._pending_parents) == 2 * DEFAULT_MAX_PER_KEY_PER_SENDER
+    # Each origin's own share is full; the relay was never charged.
+    assert not _hold("origin-a.home", DEFAULT_MAX_PER_KEY_PER_SENDER)
+    assert _hold("origin-c.home", 0)
