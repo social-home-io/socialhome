@@ -584,9 +584,10 @@ class SqliteCpRepo:
             return None
         # No row: visible for an adult, hidden for a protected account until
         # an admin allows it (owner 2026-12-02). Twin of
-        # ``SqlitePeerUserVisibilityRepo.is_visible`` — keep the two in step
-        # (the DM rule must read the switch the way every outbound
-        # visibility gate does).
+        # ``SqlitePeerUserVisibilityRepo.hidden_user_ids_for_peer`` — keep the
+        # two in step (the DM rule must read the switch the way every
+        # outbound visibility gate does; a parity test in
+        # ``tests/repositories/test_peer_user_visibility_repo.py`` holds them).
         if row["visible"] is None:
             visible = not bool(int(row["protected"] or 0))
         else:

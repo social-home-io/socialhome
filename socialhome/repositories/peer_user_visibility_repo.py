@@ -39,7 +39,6 @@ class PeerUserVisibilityRow:
 
 @runtime_checkable
 class AbstractPeerUserVisibilityRepo(Protocol):
-    async def is_visible(self, instance_id: str, user_id: str) -> bool: ...
     async def list_for_peer(self, instance_id: str) -> list[PeerUserVisibilityRow]: ...
     async def set_visibility(
         self,
@@ -59,21 +58,6 @@ class SqlitePeerUserVisibilityRepo:
 
     def __init__(self, db: AsyncDatabase) -> None:
         self._db = db
-
-    async def is_visible(self, instance_id: str, user_id: str) -> bool:
-        """A missing row means visible for an adult, hidden for a protected
-        account (the module docstring)."""
-        row = await self._db.fetchone(
-            "SELECT v.visible, u.child_protection_enabled AS protected"
-            " FROM (SELECT ? AS user_id) k"
-            " LEFT JOIN peer_user_visibility v"
-            "   ON v.instance_id = ? AND v.user_id = k.user_id"
-            " LEFT JOIN users u ON u.user_id = k.user_id",
-            (user_id, instance_id),
-        )
-        if row is None or row["visible"] is None:
-            return not (row is not None and bool(row["protected"]))
-        return bool(row["visible"])
 
     async def list_for_peer(self, instance_id: str) -> list[PeerUserVisibilityRow]:
         rows = await self._db.fetchall(
