@@ -844,7 +844,10 @@ relay's durable outbox instead (`FederationService.queue_relayed`, a
 payload-ref row sealed when it goes, so a large leg to a GFS-seated hop still
 leaves as a binary frame), so the
 handler never waits and a dead hop holds only its share. A failed forward
-lands in the outbox as before. `stop()` gives queued forwards 2 s and hands
+lands in the outbox as before. Either way the row carries the leg's own
+outbox key (`routed-relay:<leg id>`, `relayed_route_key`, one per leg so no
+two legs collapse), which the per-peer cap evicts before any row of the
+relay's own. `stop()` gives queued forwards 2 s and hands
 the rest to the outbox — each was answered to its sender already. Only a
 crash between answering and sending loses the legs held in memory (before,
 the sender's unanswered POST was retried and met the replay cache, which

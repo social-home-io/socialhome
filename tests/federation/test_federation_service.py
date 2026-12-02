@@ -53,6 +53,7 @@ from socialhome.domain.federation import (
     RemoteInstance,
 )
 from socialhome.domain.federation_capabilities import OURS, FederationCapability
+from socialhome.domain.federation_retention import relayed_route_key
 from socialhome.domain.media_chunking import (
     FRAME_OVERHEAD_BYTES,
     HTTPS_CHUNK_BYTES,
@@ -8818,9 +8819,13 @@ async def test_a_relayed_leg_is_queued_as_a_payload_ref_row():
         event_type=FederationEventType.SPACE_ROUTED,
         payload={"route_id": "r"},
         space_id="sp-1",
+        outbox_key=relayed_route_key("leg-1"),
     )
     (row,) = outbox_repo.enqueued
     assert row["payload_json"] == "" and row["payload_id"] is not None
+    # Evicted before our own rows at the per-peer cap (its own key: a
+    # key is latest-only per peer, so no two legs share one).
+    assert row["supersede_key"] == relayed_route_key("leg-1")
     assert outbox_repo.payloads[row["payload_id"]].space_id == "sp-1"
     assert woken == [True]
 
@@ -8843,6 +8848,7 @@ async def test_a_relayed_leg_to_a_household_without_a_live_row_is_not_queued():
             event_type=FederationEventType.SPACE_ROUTED,
             payload={"route_id": "r"},
             space_id=None,
+            outbox_key=relayed_route_key("leg"),
         )
     assert outbox_repo.enqueued == []
 
@@ -8892,7 +8898,11 @@ async def test_a_queued_routed_leg_never_goes_through_the_host_hop(event_type):
     hop.send = AsyncMock(side_effect=AssertionError("no host hop for a leg"))
     svc._host_hop = hop
     assert await svc.queue_relayed(
-        inst.id, event_type=event_type, payload={"route_id": "r"}, space_id="sp-1"
+        inst.id,
+        event_type=event_type,
+        payload={"route_id": "r"},
+        space_id="sp-1",
+        outbox_key=relayed_route_key("leg"),
     )
     (row,) = outbox_repo.enqueued
     entry = OutboxEntry(

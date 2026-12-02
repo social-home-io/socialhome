@@ -63,6 +63,7 @@ def _carry_space_id(node: _Node) -> None:
         event_type: FederationEventType,
         payload: dict,
         space_id: str | None = None,
+        outbox_key: str | None = None,
         queue: bool = True,
     ) -> Any:
         fed.sent.append(

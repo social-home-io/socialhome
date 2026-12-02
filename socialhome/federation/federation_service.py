@@ -2988,12 +2988,16 @@ class FederationService:
         event_type: FederationEventType,
         payload: dict,
         space_id: str | None,
+        outbox_key: str,
     ) -> bool:
         """Hand a relay's forward (F5: past its in-memory budget, or left
         at stop) to the outbox as a payload-ref row — sealed only when it
         goes, like a failed live send, so a large leg to a GFS-seated hop
         still leaves as a binary frame and a session-key change meanwhile
-        costs nothing. ``False`` when the hop holds no (live) row or the
+        costs nothing. ``outbox_key`` is the leg's own
+        :func:`~socialhome.domain.federation_retention.relayed_route_key`
+        (the one its live send used): the per-peer cap evicts it before any
+        row of our own. ``False`` when the hop holds no (live) row or the
         outbox refused the row."""
         if await self._federation_repo.get_instance(to_instance_id) is None:
             return False
@@ -3002,6 +3006,7 @@ class FederationService:
                 instance_id=to_instance_id,
                 event_type=event_type,
                 payload_json="",
+                supersede_key=outbox_key,
                 payload_ref=self._outbox_payload(event_type, space_id, payload),
             )
         except RelayedRowDropped:
