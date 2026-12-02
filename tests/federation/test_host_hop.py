@@ -68,7 +68,12 @@ def _carry_space_id(node: _Node) -> None:
         queue: bool = True,
     ) -> Any:
         fed.sent.append(
-            {"to": to_instance_id, "event_type": event_type, "space_id": space_id}
+            {
+                "to": to_instance_id,
+                "event_type": event_type,
+                "space_id": space_id,
+                "row_key": row_key,
+            }
         )
         dest = fed.peers.get(to_instance_id)
         if dest is None or event_type is not FederationEventType.SPACE_ROUTED:
@@ -127,6 +132,8 @@ def _wire(
     role = {origin: "origin", mid: "host", target: "target"}
     for node_id, node in nodes.items():
         _carry_space_id(node)
+        # Origin, host and target are all households of the space.
+        node.fed.held_spaces.add(SPACE)
         holds = cards_at.get(role[node_id], set())
 
         async def card_of(space_id, iid, holds=holds):
@@ -198,6 +205,9 @@ async def test_a_member_reaches_another_through_the_host_sealed_end_to_end():
     # Both legs carry the routing space id (the target's mailbox gate).
     assert {s["space_id"] for s in nodes[origin].fed.sent} == {SPACE}
     assert {s["space_id"] for s in nodes[host].fed.sent} == {SPACE}
+    # The host is a household of the space: the member's leg it passes on
+    # keeps the ordinary outbox row, never one evicted before its own.
+    assert {s["row_key"] for s in nodes[host].fed.sent} == {None}
 
 
 async def test_a_host_hop_send_keeps_no_inner_for_a_retransmit():

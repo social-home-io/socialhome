@@ -175,12 +175,14 @@ ANY_RELAYED_DELETE_KEY_PREFIX: str = "moment-delete:relay"
 #: queued for an offline peer never push out this household's own events.
 RELAYED_MOMENT_KEY_PREFIX: str = "moment-relay:"
 
-#: Outbox key prefix of a ``SPACE_ROUTED`` / ``SPACE_ROUTE_STALE`` leg this
-#: household only passes on for another origin (a mesh or host-hop relay):
+#: Outbox key prefix of a route leg this household passes on as pure
+#: transit — a ``SPACE_ROUTE_STALE`` nack, or a ``SPACE_ROUTED`` leg of a
+#: space it holds no seat in (``SpaceRoutedHandler._pure_transit``):
 #: ``routed-relay:<leg id>`` (:func:`relayed_route_key`). One key per leg —
 #: a key is latest-only per peer, so two legs must never share one — and
-#: evicted first under the per-peer cap, so legs relayed for others queued
-#: for an offline hop never push out this household's own events.
+#: evicted first under the per-peer cap, so transit legs queued for an
+#: offline hop never push out this household's own events. A leg of a
+#: space we are in (members are equal on any path) gets none.
 RELAYED_ROUTE_KEY_PREFIX: str = "routed-relay:"
 
 #: Key prefixes of the rows the per-peer cap evicts before any other (oldest

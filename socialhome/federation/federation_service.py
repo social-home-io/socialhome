@@ -2999,7 +2999,7 @@ class FederationService:
         event_type: FederationEventType,
         payload: dict,
         space_id: str | None,
-        row_key: str,
+        row_key: str | None,
     ) -> bool:
         """Hand a relay's forward (F5: past its in-memory budget, or left
         at stop) to the outbox as a payload-ref row — sealed only when it
@@ -3009,7 +3009,8 @@ class FederationService:
         :func:`~socialhome.domain.federation_retention.relayed_route_key`
         (the one its live send's failure queues under, so a leg queued
         both ways keeps one row): the per-peer cap evicts it before any
-        row of our own. ``False`` when the hop holds no (live) row or the
+        row of our own. ``None`` for a leg that is not pure transit — the
+        ordinary row. ``False`` when the hop holds no (live) row or the
         outbox refused the row."""
         if await self._federation_repo.get_instance(to_instance_id) is None:
             return False
@@ -5516,6 +5517,20 @@ class FederationService:
             # nobody else reaches the households we have no path for.
             return frozenset()
         return hosts
+
+    async def holds_space(self, space_id: str) -> bool:
+        """Does this household hold a row for ``space_id`` (a seat in it:
+        host, member or follower)? Decides whether a route leg we pass on
+        is pure transit (``SpaceRoutedHandler._pure_transit``). Fails
+        toward ``True`` (no space store wired, a lookup that raised): the
+        leg then keeps the ordinary outbox row."""
+        if self._space_repo is None:
+            return True
+        try:
+            return await self._space_repo.get(space_id) is not None
+        except Exception:
+            log.debug("space %s: holds lookup failed", space_id, exc_info=True)
+            return True
 
     async def reaches_host_directly(self, space_id: str) -> bool:
         """Does THIS household reach ``space_id``'s host other than through

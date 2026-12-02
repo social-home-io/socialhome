@@ -8122,6 +8122,36 @@ async def test_a_delegated_admin_serving_as_host_tries_everyone(monkeypatch):
     assert sorted(tried) == ["gfs-follower", "gfs-member", "mesh-follower"]
 
 
+class _HeldSpaces:
+    """A space repo holding the rows in *held* (``raises`` — every lookup
+    fails)."""
+
+    def __init__(self, held: set[str], *, raises: bool = False) -> None:
+        self.held = held
+        self.raises = raises
+
+    async def get(self, space_id):
+        if self.raises:
+            raise RuntimeError("db gone")
+        if space_id not in self.held:
+            return None
+        return types.SimpleNamespace(id=space_id)
+
+
+@pytest.mark.asyncio
+async def test_holds_space_is_true_only_for_a_space_we_hold_and_fails_toward_true():
+    """A route leg is pure transit (evicted first) only for a space we hold
+    no row for; anything we cannot decide reads as held (ordinary row)."""
+    km = _make_kek_manager()
+    svc, _ = _make_service(federation_repo=InMemoryFederationRepo(), key_manager=km)
+    assert await svc.holds_space("sp") is True  # no space store wired
+    svc.attach_space_write_gate(_HeldSpaces({"sp"}), _Seats(set()))
+    assert await svc.holds_space("sp") is True
+    assert await svc.holds_space("other") is False
+    svc.attach_space_write_gate(_HeldSpaces(set(), raises=True), _Seats(set()))
+    assert await svc.holds_space("other") is True
+
+
 @pytest.mark.parametrize(
     ("host", "row_source", "claim", "want"),
     [

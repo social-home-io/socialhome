@@ -561,11 +561,13 @@ class _RelayLeg:
     size: int
     #: The leg's own outbox row key (:func:`relayed_route_key`), for the row
     #: a failed live send or the stop / over-budget path queues alike (so
-    #: the leg keeps one row): a leg we only pass on is evicted before our
-    #: own rows under the per-peer cap, and — unique per leg — never
-    #: replaces another leg's row. It labels the row only: no latest-only
-    #: state is claimed for the live send.
-    row_key: str
+    #: the leg keeps one row): a leg we pass on as pure transit is evicted
+    #: before our own rows under the per-peer cap, and — unique per leg —
+    #: never replaces another leg's row. It labels the row only: no
+    #: latest-only state is claimed for the live send. ``None`` (the
+    #: ordinary row) for a leg that may carry a member's content of a space
+    #: we hold a seat in (:meth:`SpaceRoutedHandler._pure_transit`).
+    row_key: str | None
     #: Set for a flagged envelope (``hop_nack``): when the next hop can
     #: never take it (:data:`_UNDELIVERABLE_ERRORS`, a send that raised, the
     #: outbox refusing it), the previous hop is told. Queued like any other
@@ -804,7 +806,11 @@ class SpaceRoutedHandler:
             label=label,
             report_undelivered=report_undelivered,
             size=len(orjson.dumps(payload)),
-            row_key=relayed_route_key(secrets.token_hex(16)),
+            row_key=(
+                relayed_route_key(secrets.token_hex(16))
+                if await self._pure_transit(event_type, space_id)
+                else None
+            ),
             hop_nack=hop_nack,
         )
         load = self._forward_load.get(next_hop, (0, 0))
@@ -825,6 +831,28 @@ class SpaceRoutedHandler:
         self._forward_bytes[0] += leg.size
         self._forward_tail[next_hop] = task
         task.add_done_callback(self._forward_done)
+
+    async def _pure_transit(
+        self, event_type: FederationEventType, space_id: str | None
+    ) -> bool:
+        """Whether a leg we pass on provably carries nothing of a space we
+        hold a seat in — only then is its outbox row evicted before ours
+        (members are equal on any path: a member's content relayed by the
+        host, or by another member on the mesh, is never shed first).
+
+        * ``SPACE_ROUTE_STALE`` — route repair only, no space content, and
+          useless once its origin's pending window is over: yes.
+        * ``SPACE_ROUTED`` naming a ``space_id`` (the v_89 host hop and its
+          reply) — yes only when we hold no row for that space.
+        * ``SPACE_ROUTED`` naming none (a mesh leg: encryption-first keeps
+          its space from relays) — we cannot tell, so no.
+
+        Fails toward no: an unlabelled row is the ordinary one."""
+        if event_type is FederationEventType.SPACE_ROUTE_STALE:
+            return True
+        if not space_id:
+            return False
+        return not await self._federation.holds_space(space_id)
 
     def _forward_done(self, task: asyncio.Task[None]) -> None:
         leg = self._forwards.pop(task, None)
