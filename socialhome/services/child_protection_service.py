@@ -1023,17 +1023,30 @@ class ChildProtectionService:
         self._bus.subscribe(PeerUnpaired, self._on_peer_unpaired)
 
     async def _on_peer_unpaired(self, event: PeerUnpaired) -> None:
+        await self._refuse_for_every_protected(
+            f"the unpaired household {event.instance_id}"
+        )
+
+    async def reconcile_on_startup(self) -> None:
+        """At every start, step each protected account out of what seats a
+        household the DM rule refuses it (review A1). An account protected
+        before "hidden until an admin allows it" has no row on its
+        households: refused since the upgrade, yet no hide or unpair ever
+        ran the step-out. Idempotent, so it is a standing reconcile rather
+        than a one-time heal — it also retries a step-out that failed."""
+        await self._refuse_for_every_protected("a household it may not exchange with")
+
+    async def _refuse_for_every_protected(self, what: str) -> None:
         # ``is_minor`` is ``child_protection_enabled`` — already the filter
         # :meth:`households_refused` would re-read per account.
-        # Nobody to answer here: a failure is a WARNING; the next unpair or
-        # hide of the household retries (every hook is idempotent).
+        # Nobody to answer here: a failure is a WARNING; the next start,
+        # unpair or hide retries (every hook is idempotent).
         for row in await self._repo.list_protection_status():
             if row["is_minor"] and await self._refuse_for(str(row["user_id"])):
                 log.warning(
-                    "§CP.F3: %s could not step out of everything seating the "
-                    "unpaired household %s",
+                    "§CP.F3: %s could not step out of everything seating %s",
                     row["user_id"],
-                    event.instance_id,
+                    what,
                 )
 
     # ─── Internals ────────────────────────────────────────────────────────

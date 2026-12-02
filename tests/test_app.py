@@ -77,6 +77,10 @@ from socialhome.repositories.federation_repo import SqliteFederationRepo
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.instance_config_repo import SqliteInstanceConfigRepo
 from socialhome.services.app_federation_service import AppFederationService
+from socialhome.services.app_group_service import AppGroupService
+from socialhome.services.call_service import CallSignalingService
+from socialhome.services.child_protection_service import ChildProtectionService
+from socialhome.services.dm_service import DmService
 from socialhome.services.gfs_relay_inbound import GfsRelayInbound
 from socialhome.services.gfs_route_discovery_service import GfsRouteDiscoveryService
 from socialhome.services.space_media_wanted import SpaceMediaWanted
@@ -221,6 +225,31 @@ async def test_startup_hook_runs_without_error(tmp_dir):
 
         assert app[instance_id_key] != "unknown"
         assert len(app[instance_id_key]) > 0
+
+
+async def test_startup_steps_protected_accounts_out_after_every_gate(
+    tmp_dir, monkeypatch
+):
+    """Review A1: the §CP.F3 standing reconcile runs at startup, once the
+    gates that step an account out (groups, calls, game tables) are
+    attached."""
+    gates_seen: list[set[type]] = []
+
+    async def _reconcile(self):
+        gates_seen.append(set(self._gates))
+
+    monkeypatch.setattr(ChildProtectionService, "reconcile_on_startup", _reconcile)
+    cfg = Config(
+        data_dir=str(tmp_dir),
+        db_path=str(tmp_dir / "test.db"),
+        media_path=str(tmp_dir / "media"),
+        mode="standalone",
+        log_level="WARNING",
+    )
+    async with TestClient(TestServer(create_app(cfg))):
+        pass
+    assert len(gates_seen) == 1
+    assert {DmService, CallSignalingService, AppGroupService} <= gates_seen[0]
 
 
 async def test_shared_http_session_lifecycle(tmp_dir):

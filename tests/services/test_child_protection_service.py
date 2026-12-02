@@ -734,6 +734,38 @@ async def test_an_unpair_runs_the_gate_hook_for_every_protected_account(env):
     assert gate.refused == ["lila-id"]
 
 
+async def test_the_startup_reconcile_steps_every_protected_account_out(env):
+    """Review A1: an account protected before hidden-until-allowed shipped
+    has no row on its households — refused since the upgrade, yet nothing
+    stepped it out. Each start runs the (idempotent) step-out for every
+    protected account; adults are skipped."""
+    svc, _ = env
+    gate = _Gate()
+    svc.register_gate(gate)
+    await _protect_lila_only(svc)
+    await svc.reconcile_on_startup()
+    assert gate.refused == ["lila-id"]
+
+
+async def test_a_failed_startup_reconcile_logs_a_warning(env, caplog):
+    """Nobody to answer at startup: a failed step-out is a WARNING (the next
+    start, hide or unpair retries it), never a failed boot."""
+    svc, _ = env
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    await _protect_lila_only(svc)
+    with caplog.at_level(logging.WARNING):
+        await svc.reconcile_on_startup()
+    assert any(
+        "could not step" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
+    )
+
+
 # ─── Guardian audit log ────────────────────────────────────────────────────
 
 

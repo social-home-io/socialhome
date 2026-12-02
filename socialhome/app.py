@@ -6848,6 +6848,15 @@ def create_app(config: Config | None = None) -> web.Application:
         except Exception:
             log.exception("gfs: GFS-needed check failed at startup")
 
+        # 8d. §CP.F3: every protected account steps out of what seats a
+        #     household it may not exchange with — after every gate is
+        #     attached above. Idempotent; a failure is logged and retried at
+        #     the next start, hide or unpair.
+        try:
+            await child_protection_service.reconcile_on_startup()
+        except Exception:
+            log.exception("child protection: startup step-out reconcile failed")
+
         # 9. Tell paired households we're back — in the background, so the
         #    listen port opens now. Each step awaits one federation send per
         #    confirmed peer (RTC offer + inbox POST, 10 s each); awaited here,
