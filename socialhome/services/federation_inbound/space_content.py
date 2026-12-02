@@ -2058,6 +2058,10 @@ class SpaceContentInboundHandlers:
                 f"{event.event_type}:{parent_id}:{event.from_instance}:{event.msg_id}"
             ),
             sender=event.from_instance,
+            # The verified origin, as in FederationInboundService
+            # ._hold_for_parent (the host's replay of a member's row falls
+            # back to the host there too).
+            share_key=event.from_instance,
             size=len(orjson.dumps(event.payload or {})),
             replay=functools.partial(
                 federation.replay_held, event, reason=f"{kind} {parent_id} landed"

@@ -14,8 +14,13 @@ entries, entries per sending household, entries per key and bytes (optionally
 also bytes per sending household, entries per key from one sending household
 and bytes per entry), and every entry expires. The per-sender caps are checked
 before the shared ones, so no single household can take every slot or every
-byte — nor, with a per-key share, every slot of one key. In memory on purpose — a restart loses
-what was held, the same outcome as before the buffers existed.
+byte — nor, with a per-key share, every slot of one key. The per-key share
+counts an entry's ``share_key`` — the household that *originated* it, when
+the caller has verified that — rather than the household that delivered it,
+so a host or relay passing on many households' entries for one key is not
+held to one household's share; without one it counts the sender. In memory
+on purpose — a restart loses what was held, the same outcome as before the
+buffers existed.
 
 :class:`BoundedHold` owns exactly that bookkeeping; what a held entry *is*
 (a :class:`~socialhome.domain.federation.FederationEvent`, a replay
@@ -39,6 +44,7 @@ class _Held[T]:
     entry: T
     token: object
     sender: str
+    share_key: str
     size: int
     expires_at: float
 
@@ -84,7 +90,8 @@ class BoundedHold[T]:
         #: ``None`` = only the shared ``max_bytes`` budget applies.
         self._max_bytes_per_sender = max_bytes_per_sender
         self._max_entry_bytes = max_entry_bytes
-        #: ``None`` = one sender may fill a key up to ``max_per_key``.
+        #: Entries per key from one ``share_key`` (the origin, else the
+        #: sender); ``None`` = one may fill a key up to ``max_per_key``.
         self._max_per_key_per_sender = max_per_key_per_sender
         self._bytes = 0
         self._clock = clock
@@ -125,13 +132,22 @@ class BoundedHold[T]:
                 del self._by_key[key]
 
     def hold(
-        self, key: HoldKey, entry: T, *, token: object, sender: str, size: int
+        self,
+        key: HoldKey,
+        entry: T,
+        *,
+        token: object,
+        sender: str,
+        size: int,
+        share_key: str | None = None,
     ) -> bool:
         """Hold ``entry`` under ``key``. ``True`` when it is held — also when
         an entry with the same ``token`` already waits under ``key`` (a
         duplicate delivery takes no second slot); ``False`` when a bound is
-        hit."""
+        hit. ``sender`` is charged the per-sender caps; ``share_key`` (the
+        entry's verified origin, default ``sender``) its per-key share."""
         self.purge()
+        share = sender if share_key is None else share_key
         bucket = self._by_key.get(key, [])
         if any(h.token == token for h in bucket):
             return True
@@ -148,13 +164,15 @@ class BoundedHold[T]:
             or len(bucket) >= self._max_per_key
             or (
                 self._max_per_key_per_sender is not None
-                and sum(h.sender == sender for h in bucket)
+                and sum(h.share_key == share for h in bucket)
                 >= self._max_per_key_per_sender
             )
             or self._bytes + size > self._max_bytes
         ):
             return False
-        bucket.append(_Held(entry, token, sender, size, self._clock() + self._ttl))
+        bucket.append(
+            _Held(entry, token, sender, share, size, self._clock() + self._ttl)
+        )
         self._by_key[key] = bucket
         self._bytes += size
         return True

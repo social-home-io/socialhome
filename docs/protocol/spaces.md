@@ -1359,9 +1359,10 @@ member household, not only on the host:
   `SPACE_POST_UPDATED` / `_DELETED` its post. When that parent is **absent**
   here (no row at all), the write is held in a second bounded, expiring
   buffer (`socialhome/federation/pending_parent_buffer.py`: 512 entries, at
-  most 128 and 512 KiB from any one sending household, 64 per parent (16 of them from any one household), 64 KiB
-  per item, 4 MiB in all, 10 min; each entry is charged its payload plus a
-  fixed 512 B; both buffers share `socialhome/federation/bounded_hold.py`)
+  most 128 and 512 KiB from any one sending household, 64 per parent (16 of
+  them from any one origin household), 64 KiB per item, 4 MiB in all,
+  10 min; each entry is charged its payload plus a fixed 512 B; both buffers
+  share `socialhome/federation/bounded_hold.py`)
   and replayed through the same post-decrypt gates and handlers
   (`FederationService.replay_held`) when the parent lands
   (`SpacePostCreated`, `SpacePostSynced`, `CommentAdded`, and
@@ -1378,6 +1379,17 @@ member household, not only on the host:
   cannot be held (a cap hit) is refused as before, and a reply is never
   stored without its parent comment; a parent that never arrives drops the
   write when its entry expires (DEBUG, not WARNING).
+  The per-parent share of 16 counts the write's **verified origin**
+  household — the envelope's signer on a direct send, a `SPACE_ROUTED`
+  inner's signed `path[0]`, a `SPACE_ITEM`'s or a `space_item`'s origin
+  proven by its author signature and writer cert — never the household that
+  merely passed it on, so a host or mesh relay carrying many members' writes
+  for one parent is not cut to 16. Where a write carries no origin anyone
+  signed — the host's §25.6 resume / §319.6 resync replay of a member's row
+  and a moderation release (both sent with `from_instance` = the relaying
+  household), an authority notice on the opaque channel (charged to the
+  host) — the share falls back to the sending household. The per-sender
+  totals (128, 512 KiB) always charge the sending household.
 - **Edit order.** `SPACE_POST_UPDATED` and `SPACE_COMMENT_UPDATED` carry the
   sender's `edited_at` (tz-aware ISO 8601, the same stamp the author's GFS
   `post_edit` signs). Receivers apply an edit only over an older stored

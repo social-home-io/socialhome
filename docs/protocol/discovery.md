@@ -1191,7 +1191,8 @@ acts on bound inside the author signature:
   held here at all** — and a reply whose parent comment is not — waits in a
   bounded, expiring in-memory buffer
   (`socialhome/federation/pending_parent_buffer.py`: 512 entries, at most
-  128 and 512 KiB from one origin household, 64 per parent (16 of them from one household), 64 KiB per
+  128 and 512 KiB from one origin household, 64 per parent (16 of them from
+  one origin household, counted on the verified origin), 64 KiB per
   frame, 4 MiB, 10 min) and its whole frame is re-run — decrypt, writer
   cert, epoch freshness, author signature, roster — when the post lands
   (`SpacePostCreated` / `SpacePostSynced`) or the parent comment does
