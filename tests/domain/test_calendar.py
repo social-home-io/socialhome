@@ -20,6 +20,7 @@ from socialhome.domain.calendar import (
     all_day_covers,
     answer_stamp,
     answer_stamp_after,
+    answer_stamp_settling,
     answer_supersedes,
     calendar_event_to_wire_dict,
     calendar_record,
@@ -568,3 +569,20 @@ def test_answer_stamp_after(held, stamp):
 )
 def test_answer_stamp(raw, stamp):
     assert answer_stamp(raw, now=_NOW) == stamp
+
+
+@pytest.mark.parametrize(
+    ("held", "stamp"),
+    [
+        ("2026-12-02T11:00:00+00:00", "2026-12-02T11:00:00.000001+00:00"),
+        ("2026-12-02T13:03:00+01:00", "2026-12-02T12:03:00.000001+00:00"),
+        # No usable held stamp: now.
+        (None, "2026-12-02T12:00:00+00:00"),
+        ("2026-12-02T12:05:01+00:00", "2026-12-02T12:00:00+00:00"),
+    ],
+)
+def test_answer_stamp_settling(held, stamp):
+    """A write another household makes on a person's answer is stamped one
+    microsecond after the answer it settles — the same on every household,
+    whatever its clock."""
+    assert answer_stamp_settling(held, now=_NOW) == stamp

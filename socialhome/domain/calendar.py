@@ -549,6 +549,23 @@ def answer_stamp(raw: object, *, now: datetime | None = None) -> str:
     return stored_stamp_iso(raw, now=at) or at.astimezone(UTC).isoformat()
 
 
+def answer_stamp_settling(held: object, *, now: datetime | None = None) -> str:
+    """The stamp for a write another household makes on a person's answer —
+    an organiser settling a request (approve / waitlist / deny), a household
+    promoting a waitlist: exactly one microsecond after the answer it
+    settles, whatever any clock says. Sender and every receiver compute the
+    same stamp from the same held answer, so every household stores it
+    alike: it wins over the answer it settles, can't pin the answer ahead of
+    the person's next one (the person stamps after it), and a settle of an
+    older answer stays older than a newer one. ``now`` when ``held`` has no
+    usable stamp. One UTC ISO instant."""
+    at = now or datetime.now(UTC)
+    than = stored_stamp(held, now=at)
+    if than is None:
+        return at.astimezone(UTC).isoformat()
+    return (than + timedelta(microseconds=1)).astimezone(UTC).isoformat()
+
+
 def answer_stamp_after(held: object, *, now: datetime | None = None) -> str:
     """The stamp for an answer this household writes over one stamped
     ``held``: now — or, when ``held`` is not before now (another household's

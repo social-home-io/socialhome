@@ -8772,16 +8772,23 @@ async def test_a_settle_of_a_request_stamped_ahead_still_applies(repos, handlers
     assert got.status == "going"
 
 
-async def test_a_settle_of_our_own_persons_answer_keeps_its_stamp(repos, handlers):
-    """Fable F1: on the member's own household the settle keeps its stamp
-    as sent — that copy is the floor the member's next answer is stamped
-    after, so the next answer wins on the settler's household too."""
-    sent = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
-    got = await _settle(
-        repos,
-        handlers,
-        user_id="u-seller",  # one of this household's people (the fake)
-        held_at=datetime.now(UTC).isoformat(),
-        sent_at=sent,
-    )
-    assert (got.status, got.updated_at) == ("going", sent)
+async def test_a_settle_is_stamped_just_after_what_it_settles_everywhere(
+    repos, handlers
+):
+    """Fable N1: every household — the member's own included — stores a
+    settle one microsecond after the answer it settles, whatever the
+    settler's clock said, so a later promotion stamped by another clock
+    never splits households."""
+    held = (datetime.now(UTC) - timedelta(seconds=30)).replace(microsecond=0)
+    for user_id in ("u-seller", "u-2"):  # one of our people, and not
+        got = await _settle(
+            repos,
+            handlers,
+            user_id=user_id,
+            held_at=held.isoformat(),
+            sent_at=(datetime.now(UTC) + timedelta(seconds=120)).isoformat(),
+        )
+        assert (got.status, got.updated_at) == (
+            "going",
+            (held + timedelta(microseconds=1)).isoformat(),
+        ), user_id

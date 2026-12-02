@@ -36,6 +36,7 @@ from ..domain.calendar import (
     RSVPStatus,
     RsvpWrite,
     answer_stamp_after,
+    answer_stamp_settling,
     calendar_event_to_wire_dict,
     calendar_record,
     clean_attendees,
@@ -2520,15 +2521,18 @@ class SpaceCalendarService(
         event_id: str,
         user_id: str,
         occurrence_at: datetime | str | None = None,
+        settling: bool = False,
     ) -> None:
-        """Clear ``user_id``'s RSVP for an occurrence of ``event_id``."""
+        """Clear ``user_id``'s RSVP for an occurrence of ``event_id``.
+        ``settling``: another person's request is denied (stamped just after
+        it, ``answer_stamp_settling``), not withdrawn by its owner."""
         result = await self._repo.get_event(event_id)
         if result is None:
             return
         space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        stamp = await self._answer_stamp(event_id, user_id, occ_iso)
+        stamp = await self._answer_stamp(event_id, user_id, occ_iso, settling=settling)
         await self._repo.remove_rsvp(
             event_id,
             user_id,
@@ -2720,7 +2724,7 @@ class SpaceCalendarService(
             or await self._going_count(event_id, occ_iso) < event.capacity
             else RSVPStatus.WAITLIST
         )
-        now_iso = await self._answer_stamp(event_id, user_id, occ_iso)
+        now_iso = await self._answer_stamp(event_id, user_id, occ_iso, settling=True)
         if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
@@ -2777,6 +2781,7 @@ class SpaceCalendarService(
             event_id=event_id,
             user_id=user_id,
             occurrence_at=occ_dt,
+            settling=True,
         )
 
     async def _existing_rsvp(
@@ -2793,13 +2798,17 @@ class SpaceCalendarService(
                 return r.status
         return None
 
-    async def _answer_stamp(self, event_id: str, user_id: str, occ_iso: str) -> str:
+    async def _answer_stamp(
+        self, event_id: str, user_id: str, occ_iso: str, *, settling: bool = False
+    ) -> str:
         """The stamp for an answer this household writes for ``user_id`` on
-        one occurrence: now, but never earlier than the answer it replaces
-        (:func:`~socialhome.domain.calendar.answer_stamp_after`) — so an
-        approval, a promotion or a change of mind wins on every household
-        that holds the older answer, however far within the skew limit the
-        clock that stamped it runs ahead of ours."""
+        one occurrence. The person's own answer: now, but strictly after the
+        answer it replaces (:func:`~socialhome.domain.calendar.answer_stamp_after`),
+        however far within the skew limit the clock that stamped that one
+        runs ahead of ours. ``settling`` — an organiser's approval or denial
+        of another person's request: one microsecond after it
+        (:func:`~socialhome.domain.calendar.answer_stamp_settling`), the
+        stamp every receiving household computes too."""
         held = next(
             (
                 r.updated_at
@@ -2808,7 +2817,7 @@ class SpaceCalendarService(
             ),
             None,
         )
-        return answer_stamp_after(held)
+        return answer_stamp_settling(held) if settling else answer_stamp_after(held)
 
     async def _going_count(self, event_id: str, occ_iso: str) -> int:
         return sum(
@@ -2853,7 +2862,7 @@ class SpaceCalendarService(
             return
         candidates.sort(key=lambda r: r.updated_at)
         promoted = candidates[0]
-        now_iso = answer_stamp_after(promoted.updated_at)
+        now_iso = answer_stamp_settling(promoted.updated_at)
         if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=promoted.event_id,

@@ -53,7 +53,7 @@ from ...domain.calendar import (
     RSVPStatus,
     RsvpWrite,
     answer_stamp,
-    answer_stamp_after,
+    answer_stamp_settling,
     clean_attendees,
     clean_location,
     coerce_capacity,
@@ -4315,25 +4315,17 @@ class SpaceContentInboundHandlers:
         sent: str,
     ) -> str:
         """The stamp a peer's write on ``user_id``'s answer is applied with
-        (``answer_supersedes``).
-
-        As sent when it comes from the person's own household (within the
-        ±300 s clock-skew allowance), and on the person's own household
-        itself — that copy is the floor its next answer is stamped after
-        (``answer_stamp_after``), so the next answer wins everywhere.
-
-        Any other write — an organiser settling a request, a household
-        promoting a waitlist (:meth:`_rsvp_allowed`) — is authorised by the
-        transition, not by its stamp, so it is never trusted ahead of our
-        clock: at most now, or just after the answer held here when that
-        one is ahead of our clock (a requester's clock running ahead; the
-        settler stamped strictly after it). Never raised above what was
-        sent: a settle sent before a newer answer stays older (STALE). A
-        third party can't pin a member's answer for the skew window (Fable
-        L1), and a delayed settle can't beat a newer answer (F2)."""
-        if await self._authorship.acts_for(
-            event, space_id, user_id
-        ) or await self._authorship.is_local_user(user_id):
+        (``answer_supersedes``). From the person's own household: as sent
+        (within the ±300 s clock-skew allowance). Any other write — an
+        organiser settling a request, a household promoting a waitlist
+        (:meth:`_rsvp_allowed`) — is authorised by the transition, not by
+        its stamp: it is applied one microsecond after the answer held here
+        (``answer_stamp_settling``, what its sender stamped too), never
+        above what was sent. Every household stores the same stamp, so a
+        third party can't pin a member's answer (Fable L1), a delayed settle
+        stays older than a newer answer (F2), and a later promotion stamped
+        by another clock never splits households (N1)."""
+        if await self._authorship.acts_for(event, space_id, user_id):
             return sent
         held = next(
             (
@@ -4347,8 +4339,8 @@ class SpaceContentInboundHandlers:
         )
         now = datetime.now(UTC)
         stamp = datetime.fromisoformat(answer_stamp(sent, now=now))
-        ceiling = datetime.fromisoformat(answer_stamp_after(held, now=now))
-        return min(stamp, ceiling).isoformat()
+        settling = datetime.fromisoformat(answer_stamp_settling(held, now=now))
+        return min(stamp, settling).isoformat()
 
     async def _rsvp_allowed(
         self,

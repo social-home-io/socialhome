@@ -93,18 +93,17 @@ instant, or one more than 300 s ahead (the clock-skew limit), counts as
 the answer's arrival here. The check runs inside the write's own
 transaction, so a flush and a live answer racing on one key never let the
 older win. Within one buffered key the newer stamp is kept, not the later
-arrival. A household writing an answer over another (an organiser's
-approval, a waitlist promotion, a change of mind) stamps it strictly
-after the answer it replaces — later than now only when that stamp runs
+arrival. A household writing a person's own answer over an older one (a change
+of mind) stamps it strictly after the answer it replaces — later than now only when that stamp runs
 ahead of our clock — so it wins on every household whatever order the two
-arrive in. A receiving household takes a person's answer from that
-person's own household as stamped (within the skew limit); a write by any
-other household on it — an organiser settling a request, a household
+arrive in. A write by another household on a person's answer — an
+organiser approving, waitlisting or denying a request, a household
 promoting a waitlist — is authorised by the transition, not its stamp: it
-is applied at most at our now (or just after the answer held here, when
-that one runs ahead of our clock), never above what was sent, except on
-the person's own household, which keeps it as sent so the person's next
-answer is stamped after it. Not covered: a withdrawal leaves nothing behind (no
+is stamped exactly one microsecond after the answer it settles
+(`answer_stamp_settling`), and every receiving household applies it so
+(never above the stamp sent). Every household stores the same stamp
+whatever its clock; only the person's own household gets the ±300 s
+skew allowance for its own answers. Not covered: a withdrawal leaves nothing behind (no
 tombstone), so an answer sent before it and delivered after it lands
 again — on a member household until the host's daily full stream drops it
 (sync's snapshot rule), on the host until the person answers again.
