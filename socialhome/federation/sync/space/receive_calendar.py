@@ -28,6 +28,7 @@ from ....domain.media_constraints import space_media_ref
 from ....domain.space_item import stored_stamp
 from ....domain.space_media_fields import item_media_urls
 from ....domain.space_media_sync import SyncHint, SyncSource, parse_moment
+from ....media.cleanup import unlink_space_item_media
 from ....services.calendar_service import (
     calendar_event_too_large,
     log_calendar_event_not_stored,
@@ -479,6 +480,9 @@ class CalendarMixin(ReceiverBase):
                 ):
                     await self._bus.publish(
                         CalendarEventDeleted(event_id=event_id, space_id=space_id)
+                    )
+                    await unlink_space_item_media(
+                        self._media_dir, self._media_refs, space_id, "calendar", held[1]
                     )
                 continue
             if not from_host or await self._space_calendar_repo.is_event_deleted(

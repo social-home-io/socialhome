@@ -176,7 +176,7 @@ from ...federation.space_scope import (
     resolve_space_id,
 )
 from ...infrastructure.event_bus import EventBus
-from ...media.cleanup import unlink_unreferenced
+from ...media.cleanup import unlink_space_item_media, unlink_unreferenced
 from ...repositories.bazaar_repo import OfferStateError
 from ...utils.datetime import parse_iso8601_optional
 from ...utils.rrule import clean_rrule
@@ -1891,6 +1891,9 @@ class SpaceContentInboundHandlers:
                 notify_user_ids=notify,
                 actor_user_id=payload_actor(event),
             )
+        )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, space_id, "calendar", existing[1]
         )
 
     # ─── RSVPs (per-occurrence) ──────────────────────────────────────────

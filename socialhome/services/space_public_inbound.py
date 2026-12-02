@@ -49,6 +49,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import logging
+import pathlib
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -122,6 +123,7 @@ if TYPE_CHECKING:
     from ..domain.space import Space
     from ..federation.federation_service import FederationService
     from ..federation.space_authorship import SpaceAuthorship
+    from ..repositories.media_reference_repo import AbstractMediaReferenceRepo
     from ..repositories.space_author_profile_repo import (
         AbstractSpaceAuthorProfileRepo,
     )
@@ -167,6 +169,8 @@ class SpacePublicInbound:
         space_crypto: SpaceContentEncryption,
         space_post_repo: AbstractSpacePostRepo,
         mention_resolver: SpaceMentionResolver | None = None,
+        media_dir: pathlib.Path | None = None,
+        media_refs: AbstractMediaReferenceRepo | None = None,
     ) -> None:
         self._bus = bus
         self._spaces = space_repo
@@ -184,10 +188,13 @@ class SpacePublicInbound:
         #: roster, run on member-published items as defence in depth.
         self._authorship: SpaceAuthorship | None = None
         #: v_49 — applies member-published comments, deletes and reactions.
+        #: A delete frees the files its item showed (``media_*``).
         self._items = SpaceItemInbound(
             bus=bus,
             space_post_repo=space_post_repo,
             mention_resolver=mention_resolver,
+            media_dir=media_dir,
+            media_refs=media_refs,
         )
         #: Holds an item whose post (or parent comment) has not landed here
         #: yet and re-runs its frame when it does. ``None`` drops instead.

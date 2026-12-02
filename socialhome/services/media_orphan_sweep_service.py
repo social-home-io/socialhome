@@ -22,8 +22,8 @@ pass, run by the scheduler alongside the top-level sweep each tick:
 The same pass drops the ``space_media_refs`` rows (where a GFS space file
 lives) that no row names any more and that are older than the grace window
 (:meth:`MediaOrphanSweepService._forget_orphan_space_media_refs`): a delete
-that leaves its files to this sweep (a remote post, comment or event
-delete) leaves its descriptors too, and a leftover row would have the
+that leaves its files to this sweep (a space page's tombstone, a delete
+whose cleanup failed) leaves its descriptors too, and a leftover row would have the
 host's archive scan fetch the deleted item's file back from the GFS. Its
 first pass also repairs the rows deletes leaked before.
 

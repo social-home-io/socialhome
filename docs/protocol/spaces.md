@@ -1111,7 +1111,14 @@ post only removes that post's own files: a file goes only once no other
 row — in any space, the household feed, DMs, the gallery, a listing — still
 references it (`media/cleanup.py:unlink_unreferenced`,
 `repositories/media_reference_repo.py`). The same rule covers every other
-delete path and the space purge.
+delete path and the space purge: a post, comment or calendar event deleted
+here (a retention expiry included), by a remote or relayed (`SPACE_ITEM`) delete, or by a §25.6
+tombstone frees its files — and their `space_media_refs` rows — at once
+(`unlink_space_item_media`: only its space files and this space's GFS
+copies), not at the next orphan sweep. A comment's picture keeps the name
+its sender chose, which any member could point at a file still in flight
+here, so a comment delete frees only the GFS copies its descriptor rows
+prove; its other files go with the orphan sweep, past its grace.
 
 ### The §25.6 catch-up stream
 
@@ -4064,7 +4071,13 @@ content. It rides `space_meta` so every member household mirrors the host's
 values (a co-admin's settings page shows them instead of "Forever"). An older
 sender omits the keys, and the receiver then keeps what it already had. Only
 the host **enforces** retention: the sweep skips spaces hosted elsewhere, so a
-mirror never deletes posts on its own. On the host, an inbound
+mirror never deletes posts on its own. An expired post is soft-deleted as a
+post delete is (content and media cleared, the row kept as its tombstone), and
+the files it showed go at once with their `space_media_refs` rows
+(`unlink_space_item_media`) unless another row — such as the post's copy in the
+space's Posts album — still names them. The expiry is not announced: no event
+goes over the mesh or the channel, and member households learn it from the
+host's §25.6 `posts_deleted` stream. On the host, an inbound
 `SPACE_CONFIG_CHANGED` snapshot never overwrites the host's retention (a
 delegated admin's mirror may be stale). It also never overwrites the host's
 other local state: join code, geo-gate, bot toggle and dissolve bookkeeping.

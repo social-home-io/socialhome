@@ -167,6 +167,7 @@ from ..federation.space_scope import (
 )
 from ..infrastructure.event_bus import EventBus
 from ..infrastructure.hlc import HLC, HLC_MAX_DRIFT_MS
+from ..media.cleanup import unlink_space_item_media
 from ..media.profile_picture import (
     PROFILE_PICTURE_MAX_DIMENSION,
     reencode_peer_picture,
@@ -2930,6 +2931,8 @@ class FederationInboundService(ProtectionGateMixin):
             event, space_id, post_id, action=ContentAction.DELETE
         ):
             return
+        # The post as held names the files it showed; soft_delete nulls them.
+        held = await self._space_post_repo.get(post_id)
         moderated_by = event.payload.get("moderated_by")
         if not moderated_by:
             # v_42 names the user who made the delete; anyone but the
@@ -2937,7 +2940,6 @@ class FederationInboundService(ProtectionGateMixin):
             # this household's §25.6 ``posts_deleted`` tombstone can name
             # the moderator to a household that missed this event.
             actor = payload_actor(event)
-            held = await self._space_post_repo.get(post_id)
             if actor and held is not None and held[1].author != actor:
                 moderated_by = actor
         if not await self._space_post_repo.soft_delete(
@@ -2959,6 +2961,10 @@ class FederationInboundService(ProtectionGateMixin):
                 origin_instance_id=event.from_instance,
             )
         )
+        if held is not None:
+            await unlink_space_item_media(
+                self._media_dir, self._media_refs, space_id, "posts", held[1]
+            )
 
     async def _on_space_post_reaction(self, event: FederationEvent) -> None:
         """v_93 — a member's reaction on a space post, added or removed.
@@ -3298,6 +3304,8 @@ class FederationInboundService(ProtectionGateMixin):
             return
         if not await self._owned_comment_mutation_allowed(event, space_id, comment_id):
             return
+        # The comment as held names the file it showed; the delete nulls it.
+        held = await self._space_post_repo.get_comment(comment_id)
         if not await self._space_post_repo.soft_delete_comment(
             comment_id,
             space_id=space_id,
@@ -3310,9 +3318,8 @@ class FederationInboundService(ProtectionGateMixin):
             )
             return
         # Decrement the comment's REAL parent, not the payload's post id.
-        deleted = await self._space_post_repo.get_comment(comment_id)
-        if deleted is not None:
-            post_id = deleted.post_id
+        if held is not None:
+            post_id = held.post_id
         await self._space_post_repo.decrement_comment_count(
             post_id,
             space_id=space_id,
@@ -3325,6 +3332,10 @@ class FederationInboundService(ProtectionGateMixin):
                 origin_instance_id=event.from_instance,
             ),
         )
+        if held is not None:
+            await unlink_space_item_media(
+                self._media_dir, self._media_refs, space_id, "comments", held
+            )
 
     # ── Space content authorship (§24.11) ──────────────────────────────
 

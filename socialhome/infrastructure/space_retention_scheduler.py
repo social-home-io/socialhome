@@ -10,9 +10,11 @@ another household sees and re-saves the real values), but only the host
 enforces them: a mirrored space — ``owner_instance_id`` is another
 household — is skipped, so a member's copy never deletes posts on its own.
 
-Soft-delete sets ``space_posts.deleted = 1`` so the existing
-moderation/feed-rendering paths keep working unchanged. Comments on a
-purged post cascade via the row's foreign key.
+An expired post is soft-deleted as any post delete is
+(``AbstractSpacePostRepo.expire_posts``: content and media columns cleared,
+the row kept as its tombstone), and the files it showed are freed at once
+with their ``space_media_refs`` rows (``unlink_space_item_media``), not left
+to the orphan sweep.
 
 The space's **chat** (v_55) is pruned by the same horizon, on EVERY
 household that holds a chat for the space — not only the host: each
@@ -31,13 +33,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import pathlib
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import orjson
 
 from ..db import AsyncDatabase
+from ..media.cleanup import unlink_space_item_media
 from ..repositories.conversation_repo import AbstractConversationRepo
+from ..repositories.media_reference_repo import AbstractMediaReferenceRepo
+from ..repositories.space_post_repo import AbstractSpacePostRepo
 
 log = logging.getLogger(__name__)
 
@@ -49,8 +55,11 @@ class SpaceRetentionScheduler:
         "_convos",
         "_db",
         "_interval",
+        "_media_dir",
+        "_media_refs",
         "_on_chat_pruned",
         "_own_instance_id",
+        "_posts",
         "_stop",
         "_task",
     )
@@ -60,11 +69,19 @@ class SpaceRetentionScheduler:
         db: AsyncDatabase,
         *,
         own_instance_id: str,
+        space_post_repo: AbstractSpacePostRepo,
         interval_seconds: float = 3600.0,
         conversation_repo: AbstractConversationRepo | None = None,
         on_chat_pruned: Callable[[list[str]], Awaitable[None]] | None = None,
+        media_dir: pathlib.Path | None = None,
+        media_refs: AbstractMediaReferenceRepo | None = None,
     ) -> None:
         self._db = db
+        self._posts = space_post_repo
+        #: An expired post's files go unless another row names them.
+        #: ``None``: the orphan sweep's.
+        self._media_dir = media_dir
+        self._media_refs = media_refs
         #: Where the space chats live; ``None`` prunes no chat.
         self._convos = conversation_repo
         #: Told the ids of pruned chat messages (drops them from search).
@@ -124,56 +141,17 @@ class SpaceRetentionScheduler:
                 exempt = set(orjson.loads(s["retention_exempt_json"] or "[]"))
             except ValueError, TypeError:
                 exempt = set()
-            # ``space_posts.created_at`` is always written as tz-aware
-            # ISO 8601 (``SpacePost.created_at`` → ``_iso_or_none``), so
-            # every comparison below wraps both sides in ``datetime()``:
-            # SQLite compares TEXT lexicographically and "T" (0x54) sorts
-            # above " " (0x20), so a raw compare against this naive cutoff
-            # judged same-day posts "not old enough" and never expired them.
             cutoff = (
                 datetime.now(UTC) - timedelta(days=int(s["retention_days"]))
             ).strftime("%Y-%m-%d %H:%M:%S")
-            # Build the type filter as ``NOT IN``; sqlite needs the
-            # placeholder list to match exempt cardinality.
-            if exempt:
-                placeholders = ",".join("?" for _ in exempt)
-                row = await self._db.fetchone(
-                    f"""
-                    SELECT COUNT(*) AS n FROM space_posts
-                     WHERE space_id=? AND deleted=0
-                       AND datetime(created_at) < datetime(?)
-                       AND type NOT IN ({placeholders})
-                    """,
-                    (s["id"], cutoff, *exempt),
+            expired = await self._posts.expire_posts(
+                s["id"], cutoff=cutoff, exempt_types=exempt
+            )
+            for post in expired:
+                await unlink_space_item_media(
+                    self._media_dir, self._media_refs, s["id"], "posts", post
                 )
-                await self._db.enqueue(
-                    f"""
-                    UPDATE space_posts
-                       SET deleted=1
-                     WHERE space_id=? AND deleted=0
-                       AND datetime(created_at) < datetime(?)
-                       AND type NOT IN ({placeholders})
-                    """,
-                    (s["id"], cutoff, *exempt),
-                )
-            else:
-                row = await self._db.fetchone(
-                    """
-                    SELECT COUNT(*) AS n FROM space_posts
-                     WHERE space_id=? AND deleted=0
-                       AND datetime(created_at) < datetime(?)
-                    """,
-                    (s["id"], cutoff),
-                )
-                await self._db.enqueue(
-                    """
-                    UPDATE space_posts SET deleted=1
-                     WHERE space_id=? AND deleted=0
-                       AND datetime(created_at) < datetime(?)
-                    """,
-                    (s["id"], cutoff),
-                )
-            total += int(row["n"]) if row else 0
+            total += len(expired)
         total += await self._prune_chats()
         return total
 

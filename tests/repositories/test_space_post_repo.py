@@ -1650,3 +1650,38 @@ async def test_a_quiet_comments_check_reads_the_change_stamps(env, stats, delete
     )
     for plan in later:
         assert "idx_space_post_comments_sync_seq" not in plan, plan
+
+
+async def test_expire_posts_soft_deletes_old_unexempt_posts_and_returns_them(env):
+    """The retention prune: posts past the cutoff go as a soft_delete does
+    (content and media cleared), returned as held before; an exempt type
+    and a fresh post stay."""
+    old = datetime.now(UTC) - timedelta(days=10)
+    await env.repo.save(
+        env.space_id,
+        replace(
+            _post("old"),
+            created_at=old,
+            type=PostType.IMAGE,
+            media_url="api/media/a.webp",
+        ),
+    )
+    await env.repo.save(
+        env.space_id, replace(_post("old-poll"), created_at=old, type=PostType.POLL)
+    )
+    await env.repo.save(env.space_id, _post("fresh"))
+    cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    expired = await env.repo.expire_posts(
+        env.space_id, cutoff=cutoff, exempt_types={"poll"}
+    )
+    assert [p.id for p in expired] == ["old"]
+    assert expired[0].media_url == "api/media/a.webp"
+    _sid, gone = await env.repo.get("old")
+    assert gone.deleted and gone.content is None and gone.media_url is None
+    assert not (await env.repo.get("old-poll"))[1].deleted
+    assert not (await env.repo.get("fresh"))[1].deleted
+    # A second pass finds nothing left to expire.
+    assert (
+        await env.repo.expire_posts(env.space_id, cutoff=cutoff, exempt_types={"poll"})
+        == []
+    )

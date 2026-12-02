@@ -4726,3 +4726,46 @@ async def test_an_edit_always_names_its_editor(federated_cal_env):
     with pytest.raises(TypeError, match="actor_user_id"):
         await e.cal_svc.update_event(event.id, summary="Changed")  # type: ignore[call-arg]
     assert (await e.cal_repo.get_event(event.id)).summary == "Sleepover"
+
+
+async def test_a_space_event_delete_frees_its_cover_and_descriptor_row(
+    space_cal_env, tmp_dir
+):
+    """A space event delete frees the cover the event showed — its GFS
+    reader copy and that copy's ``space_media_refs`` row — right away, not
+    at the next orphan sweep."""
+    from socialhome.services.calendar_service import SpaceCalendarService
+
+    env = space_cal_env
+    media_dir = tmp_dir / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    svc = SpaceCalendarService(
+        env.space_cal_repo,
+        env.bus,
+        media_dir=media_dir,
+        media_refs=SqliteMediaReferenceRepo(env.db),
+    )
+    svc.attach_space_repo(SqliteSpaceRepo(env.db))
+    start = datetime.now(UTC) + timedelta(days=1)
+    event = await svc.create_event(
+        space_id="sp-cal",
+        summary="Party",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-alice",
+    )
+    copy = "sg-" + "f6" * 20 + ".webp"
+    (media_dir / copy).write_bytes(b"x")
+    await env.db.enqueue(
+        "UPDATE space_calendar_events SET cover_url=? WHERE id=?",
+        (f"api/media/{copy}", event.id),
+    )
+    await env.db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+        " 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1', ?, 'o')",
+        (copy, "sp-cal", "b" * 64, event.id),
+    )
+    await svc.delete_event(event.id, actor_user_id="uid-alice", space_id="sp-cal")
+    assert await env.db.fetchall("SELECT local_name FROM space_media_refs") == []
+    assert not (media_dir / copy).exists()

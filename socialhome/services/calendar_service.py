@@ -12,6 +12,7 @@ Raises the usual domain exceptions:
 from __future__ import annotations
 
 import logging
+import pathlib
 import secrets
 import sqlite3
 import uuid
@@ -90,6 +91,7 @@ from ..federation.owner_bound_id import (
     mint_owner_bound_id,
 )
 from ..infrastructure.event_bus import EventBus
+from ..media.cleanup import unlink_space_item_media
 from ..media_signer import strip_signature_query
 from ..repositories.calendar_repo import AbstractCalendarRepo, AbstractSpaceCalendarRepo
 from ..repositories.space_repo import AbstractSpaceRepo
@@ -109,6 +111,7 @@ from .space_service import SpaceService
 
 if TYPE_CHECKING:
     from ..repositories.federation_repo import AbstractFederationRepo
+    from ..repositories.media_reference_repo import AbstractMediaReferenceRepo
     from ..repositories.user_repo import AbstractUserRepo
     from .space_media_sync_service import SpaceMediaSyncService
     from .space_moderation_service import ModerationSubmitter
@@ -1586,8 +1589,10 @@ class SpaceCalendarService(
         "_federation",
         "_file_hasher",
         "_household",
+        "_media_dir",
         "_media_gfs",
         "_media_guard",
+        "_media_refs",
         "_media_sync",
         "_moderation",
         "_repo",
@@ -1598,9 +1603,16 @@ class SpaceCalendarService(
         self,
         space_calendar_repo: AbstractSpaceCalendarRepo,
         bus: EventBus | None = None,
+        *,
+        media_dir: pathlib.Path | None = None,
+        media_refs: AbstractMediaReferenceRepo | None = None,
     ) -> None:
         self._repo = space_calendar_repo
         self._bus = bus
+        #: A deleted event's cover goes unless another row names it
+        #: (``unlink_space_item_media``). ``None``: the orphan sweep's.
+        self._media_dir = media_dir
+        self._media_refs = media_refs
         self._federation = None
         # Optional helpers used solely for the tz resolution chain at
         # event create time. Tests that don't touch tz can skip both.
@@ -2195,6 +2207,9 @@ class SpaceCalendarService(
             space_id=space_id,
             event_id=event_id,
             actor_user_id=actor_user_id,
+        )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, space_id, "calendar", existing
         )
 
     async def resolve_space_id(self, event_id: str) -> str | None:
