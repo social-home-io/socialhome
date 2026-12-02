@@ -893,7 +893,7 @@ describe('ConversationView — typing on a phone', () => {
   it('a send the DM rule refuses says what helps, never "try again"', async () => {
     const { render, waitFor, fireEvent, ConversationView } = await setup()
     const refused = Object.assign(
-      new Error('Ask a grown-up to pair your household with theirs directly.'),
+      new Error("This household can't see you. A grown-up decides who can."),
       { code: 'DM_NEEDS_GUARDIAN', status: 403 },
     )
     apiPost.mockRejectedValue(refused)
@@ -911,11 +911,11 @@ describe('ConversationView — typing on a phone', () => {
       return el!
     })
     expect(failed.getAttribute('aria-label')).toBe(
-      'Ask a grown-up to pair your household with theirs directly.',
+      "This household can't see you. A grown-up decides who can.",
     )
     const { toasts } = await import('@/components/Toast')
     expect(toasts.value.map(x => x.message)).toContain(
-      'Ask a grown-up to pair your household with theirs directly.',
+      "This household can't see you. A grown-up decides who can.",
     )
   })
 })
