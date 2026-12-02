@@ -210,8 +210,6 @@ class HighlightFederationOutbound(
             # Its queued envelopes for this highlight go first — delivered
             # after the removal they would bring the highlight back.
             await self._drop_queued_for(instance_id, event.highlight_id)
-            if not await self._may_remove(event.author_user_id, instance_id):
-                continue
             await self.send_to_instance(
                 instance_id,
                 FederationEventType.HIGHLIGHT_DELETED,
@@ -495,15 +493,6 @@ class HighlightFederationOutbound(
             return False
         return not await self._guardian_blocks_household(author_user_id, instance_id)
 
-    async def _may_remove(self, author_user_id: str, instance_id: str) -> bool:
-        """A removal is never held back by a guardian block (§CP.F2): it only
-        takes away what the household already holds, which may predate the
-        block. It is skipped only where the author is hidden (§Privacy) —
-        hiding sent ``USER_REMOVED``, which already removed every highlight
-        of theirs there, and a removal would name someone that household no
-        longer knows."""
-        return author_user_id not in await self.hidden_for_peer(instance_id)
-
     async def _fan_to_audience(
         self,
         *,
@@ -518,17 +507,16 @@ class HighlightFederationOutbound(
     ) -> None:
         """Send to each household of the audience, its own slice in the body.
 
-        ``removal`` is gated by :meth:`_may_remove` only.
+        A ``removal`` is never gated (review B1): ids only, it follows the
+        highlight wherever it went — one sent before a hide, a guardian block
+        (§CP.F2) or protection (hidden until allowed) must not stay there.
         ``drop_queued_for`` (a highlight id) first drops that household's
         queued envelopes for the highlight, which would land after the
         removal and undo it. ``outbox_key`` keys the queued send (see
         :func:`_frame_key`)."""
         targets = await self._audience_per_target(audience_kind, audience)
         for instance_id, visible in targets.items():
-            if removal:
-                if not await self._may_remove(author_user_id, instance_id):
-                    continue
-            elif not await self._may_send(author_user_id, instance_id):
+            if not removal and not await self._may_send(author_user_id, instance_id):
                 continue
             if drop_queued_for is not None:
                 await self._drop_queued_for(instance_id, drop_queued_for)

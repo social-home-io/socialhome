@@ -915,12 +915,21 @@ class MomentFederationOutbound(
                 instance_id, min_version=min_version
             ):
                 continue
-            if author_user_id is not None and await self._guardian_blocks_household(
+            # A delete follows the row, not today's per-author gates (review
+            # B1): ids only, it goes wherever the moment may have gone — one
+            # posted before a hide, a guardian block or protection (a
+            # protected account is hidden until allowed) must not linger
+            # there or in its hop-2/3 copies.
+            gated = (
+                author_user_id is not None
+                and event_type != FederationEventType.MOMENT_DELETED
+            )
+            if gated and await self._guardian_blocks_household(
                 author_user_id, instance_id
             ):
                 # §CP.F2: a guardian blocked someone homed there.
                 continue
-            if author_user_id is not None:
+            if gated:
                 if instance_id not in hidden_per_peer:
                     hidden_per_peer[instance_id] = await self.hidden_for_peer(
                         instance_id

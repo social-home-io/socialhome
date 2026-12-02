@@ -1277,7 +1277,10 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
                 "conversation_id": msg.conversation_id,
                 "message_id": msg.id,
             },
-            sender_user_id=msg.sender_user_id,
+            # No ``sender_user_id``: a delete follows the message, not
+            # today's visibility (review B1) — ids only, it reaches a
+            # household the sender was hidden from since (or a protected
+            # sender is hidden from until allowed).
         )
 
     async def list_messages(
