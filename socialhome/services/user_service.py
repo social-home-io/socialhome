@@ -23,7 +23,7 @@ import orjson
 
 from ..crypto import derive_user_id, generate_identity_keypair
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import LastAdminError, NotFoundError
+from ..domain.errors import HaOwnerError, LastAdminError, NotFoundError
 from ..domain.events import (
     UserBlocked,
     UserDeprovisioned,
@@ -36,6 +36,7 @@ from ..domain.events import (
     UserUnfollowed,
 )
 from ..domain.user import (
+    HA_INTEGRATION_TOKEN_LABEL,
     RESERVED_USERNAMES,
     User,
     UserStatus,
@@ -306,7 +307,7 @@ class UserService(ProtectionGateMixin):
         await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=grace_days)
         # Their sessions end for good: bringing them back is a fresh sign-in.
-        await self._repo.revoke_all_api_tokens(existing.user_id)
+        await self._repo.end_sessions(existing.user_id, existing.username)
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
         )
@@ -328,9 +329,15 @@ class UserService(ProtectionGateMixin):
             raise PermissionError(
                 f"user {username!r} is not HA-synced (source={{existing.source!r}})",
             )
+        if await self._repo.holds_live_token(
+            existing.user_id, HA_INTEGRATION_TOKEN_LABEL
+        ):
+            # The HA owner: the next start re-admits them, and the HA
+            # integration's token would be revoked for good.
+            raise HaOwnerError()
         await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=0)
-        await self._repo.revoke_all_api_tokens(existing.user_id)
+        await self._repo.end_sessions(existing.user_id, existing.username)
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
         )

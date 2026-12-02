@@ -584,7 +584,9 @@ async def test_a_deprovisioned_owner_is_whole_again_after_a_reboot(env):
         "INSERT INTO users(username, user_id, display_name, is_admin)"
         " VALUES('other', 'other-id', 'Other', 1)"
     )
-    await env.user_svc.deprovision_ha_user("ha_admin")
+    # An owner deprovisioned on an older build (the service now refuses to
+    # opt out the HA owner): the reboot makes the row whole again.
+    await SqliteUserRepo(env.db).soft_delete("ha_admin")
     await _make_bootstrap(env, users=users).run()  # reboot
     row = await env.db.fetchone(
         "SELECT state, deleted_at, grace_until, is_admin FROM users"

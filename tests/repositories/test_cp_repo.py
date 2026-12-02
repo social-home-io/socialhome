@@ -133,3 +133,18 @@ async def test_is_admin_takes_one_definition_of_active(db):
         False,
         False,
     ]
+
+
+async def test_protecting_the_last_admin_answers_a_coded_error(db):
+    """Fable 5: only a race gets here (the service refuses an admin first);
+    the trigger's abort is a coded refusal, not a raw IntegrityError."""
+    from socialhome.domain.errors import CodedError
+
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('boss', 'u-boss', 'Boss', 1)"
+    )
+    with pytest.raises(CodedError):
+        await SqliteCpRepo(db).enable_protection(
+            minor_username="boss", declared_age=15, date_of_birth=None
+        )

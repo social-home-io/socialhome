@@ -20,12 +20,14 @@ from socialhome.domain.child_protection import (
     AccountProtectedError,
     ProtectedCapability,
 )
+from socialhome.domain.errors import HaOwnerError
 from socialhome.domain.events import (
     UserPreferencesPatched,
     UserProfileUpdated,
     UserProvisioned,
     UserStatusChanged,
 )
+from socialhome.domain.user import HA_INTEGRATION_TOKEN_LABEL
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.repositories.user_repo import SqliteUserRepo
@@ -1145,3 +1147,53 @@ async def test_reprovisioning_grants_admin_only_when_asked(stack):
     await stack.user_svc.deprovision("anna")
     back = await stack.provision_user("anna", is_admin=True)
     assert (await stack.user_repo.get("anna")).is_admin is True
+
+
+async def test_bringing_someone_back_revokes_tokens_minted_while_gone(stack):
+    """Fable 5: one place — ``reactivate`` — ends every token, so none from
+    the inactive window comes alive."""
+    await stack.provision_user("kid")
+    kid = await stack.user_repo.get("kid")
+    await stack.user_svc.deprovision("kid")
+    await stack.user_repo.create_api_token(kid.user_id, "hash-window", "web")
+    await stack.provision_user("kid")
+    assert await stack.user_repo.get_user_by_token_hash("hash-window") is None
+
+
+async def test_deprovisioning_ends_pending_password_resets(stack):
+    await stack.provision_user("kid")
+    await stack.db.enqueue(
+        "INSERT INTO platform_users(username, display_name, is_admin, password_hash)"
+        " VALUES('kid', 'Kid', 0, 'x')"
+    )
+    await stack.db.enqueue(
+        "INSERT INTO password_reset_tokens(token, username, issued_by_admin,"
+        " expires_at) VALUES('t-kid', 'kid', 'admin', '2999-01-01T00:00:00+00:00')"
+    )
+    await stack.user_svc.deprovision("kid")
+    row = await stack.db.fetchone("SELECT 1 FROM password_reset_tokens")
+    assert row is None
+
+
+async def test_the_home_assistant_owner_cannot_be_deprovisioned(stack):
+    """Fable 5: deprovisioning the HAOS owner revoked the HA integration's
+    token for good (the boot re-admits the owner but never mints it again)."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "owner")
+    await stack.db.enqueue("UPDATE users SET source='ha' WHERE username='owner'")
+    owner = await stack.user_repo.get("owner")
+    await stack.user_repo.create_api_token(
+        owner.user_id, "hash-int", HA_INTEGRATION_TOKEN_LABEL
+    )
+    with pytest.raises(HaOwnerError):
+        await stack.user_svc.deprovision_ha_user("owner")
+    assert (await stack.user_repo.get("owner")).is_active()
+    assert await stack.user_repo.get_user_by_token_hash("hash-int") is not None
+
+
+async def test_reactivate_never_takes_the_last_admin_away(stack):
+    """Fable 5: ``reactivate`` on an active last admin (a stale concurrent
+    provision) answers like every other path."""
+    await _admin(stack, "pascal")
+    with pytest.raises(LastAdminError):
+        await stack.user_repo.reactivate("pascal", is_admin=False)

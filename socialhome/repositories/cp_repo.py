@@ -18,12 +18,14 @@ Tables touched:
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from typing import Protocol, runtime_checkable
 
 import orjson
 
 from ..db import AsyncDatabase
+from ..domain.errors import AdminCannotBeProtectedError, LastAdminError
 from .user_repo import ACTIVE_USER_SQL
 
 
@@ -218,11 +220,20 @@ class SqliteCpRepo:
         declared_age: int,
         date_of_birth: str | None,
     ) -> None:
-        await self._db.enqueue(
-            "UPDATE users SET child_protection_enabled=1, is_minor=1,"
-            " declared_age=?, date_of_birth=? WHERE username=?",
-            (declared_age, date_of_birth, minor_username),
-        )
+        try:
+            await self._db.enqueue(
+                "UPDATE users SET child_protection_enabled=1, is_minor=1,"
+                " declared_age=?, date_of_birth=? WHERE username=?",
+                (declared_age, date_of_birth, minor_username),
+            )
+        except sqlite3.IntegrityError as exc:
+            # Only a race reaches here (the service refuses an admin
+            # first): migration 0166's refusals, as coded answers.
+            if "last usable admin" in str(exc):
+                raise LastAdminError() from exc
+            if "not an admin" in str(exc):
+                raise AdminCannotBeProtectedError() from exc
+            raise
 
     async def disable_protection(self, minor_username: str) -> None:
         await self._db.enqueue(

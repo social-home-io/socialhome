@@ -90,8 +90,13 @@ class AbstractUserRepo(Protocol):
         cleared) with the given admin flag."""
         ...
 
-    async def revoke_all_api_tokens(self, user_id: str) -> None:
-        """Revoke every live token of *user_id*, sign-ins included."""
+    async def end_sessions(self, user_id: str, username: str) -> None:
+        """Revoke every live token of the person, sign-ins included, and
+        drop their pending password resets."""
+        ...
+
+    async def holds_live_token(self, user_id: str, label: str) -> bool:
+        """Whether *user_id* holds a live API token labelled *label*."""
         ...
 
     async def rename_username(self, old: str, new: str) -> None: ...
@@ -546,10 +551,18 @@ class SqliteUserRepo:
         )
 
     async def reactivate(self, username: str, *, is_admin: bool) -> None:
-        await self._db.enqueue(
+        await self._write_keeping_an_admin(
             "UPDATE users SET state='active', deleted_at=NULL, grace_until=NULL,"
             " is_admin=? WHERE username=?",
             (int(is_admin), username),
+        )
+        # Coming back is a fresh sign-in: no token from before — or from the
+        # inactive window — comes alive with them.
+        await self._db.enqueue(
+            "UPDATE api_tokens SET revoked_at=datetime('now')"
+            " WHERE revoked_at IS NULL"
+            " AND user_id=(SELECT user_id FROM users WHERE username=?)",
+            (username,),
         )
 
     async def rename_username(self, old: str, new: str) -> None:
@@ -997,12 +1010,23 @@ class SqliteUserRepo:
             (token_id, user_id),
         )
 
-    async def revoke_all_api_tokens(self, user_id: str) -> None:
+    async def end_sessions(self, user_id: str, username: str) -> None:
         await self._db.enqueue(
             "UPDATE api_tokens SET revoked_at=datetime('now') "
             "WHERE user_id=? AND revoked_at IS NULL",
             (user_id,),
         )
+        await self._db.enqueue(
+            "DELETE FROM password_reset_tokens WHERE username=?", (username,)
+        )
+
+    async def holds_live_token(self, user_id: str, label: str) -> bool:
+        row = await self._db.fetchone(
+            "SELECT 1 FROM api_tokens WHERE user_id=? AND label=?"
+            " AND revoked_at IS NULL LIMIT 1",
+            (user_id, label),
+        )
+        return row is not None
 
     async def revoke_personal_api_tokens(self, user_id: str) -> None:
         """Revoke every live token of ``user_id`` that isn't a sign-in.

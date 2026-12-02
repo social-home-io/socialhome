@@ -264,8 +264,8 @@ class BearerTokenStrategy:
             sha256_token_hash(token),
         )
         if user is None or not user.is_active():
-            # A deprovisioned person's tokens stop working with them (they
-            # work again if the person is brought back).
+            # A deprovisioned person's tokens stop working with them (and are
+            # revoked: bringing them back is a fresh sign-in).
             return None
         return AuthContext.from_user(user, auth_method="api_token")
 

@@ -734,8 +734,11 @@ def _apply_user_rules(conn: sqlite3.Connection) -> None:
         )
     if conn.execute(f"SELECT 1 FROM users WHERE {usable} LIMIT 1").fetchone() is None:
         log.warning(
-            "backup: the restored household has no usable admin — "
-            "make someone an admin from the platform (setup / HA owner)"
+            "backup: the restored household has no usable admin. On Home "
+            "Assistant OS the HA owner is made an admin again at the next "
+            "start; elsewhere nobody can manage the household — wipe the "
+            "data directory and restore a backup taken while it had an "
+            "active, unprotected admin"
         )
 
 

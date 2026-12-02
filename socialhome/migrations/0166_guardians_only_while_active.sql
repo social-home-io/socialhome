@@ -159,7 +159,10 @@ END;
 -- The household keeps a usable admin (active, admin, not protected): no
 -- UPDATE may take the last one away — demote, deprovision, or mark deleted.
 -- ``UserService`` checks first (409 ``LAST_ADMIN``); this holds under two
--- concurrent changes too (the check was check-then-act). Only a change
+-- concurrent changes too (the check was check-then-act). It judges an
+-- UPDATE only: no production path DELETEs a ``users`` row or rewrites one
+-- with INSERT OR REPLACE (deprovisioning is a soft delete), so those are
+-- accepted as out of reach. Only a change
 -- away from being a usable admin is judged, so a household before setup
 -- (no admin yet) and every promotion pass.
 CREATE TRIGGER users_keep_a_usable_admin

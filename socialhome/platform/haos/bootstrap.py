@@ -39,6 +39,7 @@ import aiofiles
 import aiofiles.os
 
 from ...db import AsyncDatabase
+from ...domain.user import HA_INTEGRATION_TOKEN_LABEL
 from ...identity_bootstrap import derive_local_user_id
 from .supervisor import SupervisorClient
 
@@ -51,7 +52,7 @@ log = logging.getLogger(__name__)
 
 BOOTSTRAP_FLAG = "ha_bootstrap_done"
 INTEGRATION_TOKEN_FILENAME = "integration_token.txt"
-INTEGRATION_TOKEN_LABEL = "HA Integration (auto)"
+INTEGRATION_TOKEN_LABEL = HA_INTEGRATION_TOKEN_LABEL
 
 
 class HaBootstrap:
