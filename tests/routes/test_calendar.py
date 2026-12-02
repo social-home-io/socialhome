@@ -1823,11 +1823,17 @@ async def _protect(client, user_id: str) -> None:
 
 
 async def _pair(
-    client, instance_id: str, *, relay_via: str | None, hide: str | None = None
+    client,
+    instance_id: str,
+    *,
+    relay_via: str | None,
+    hide: str | None = None,
+    allow: str | None = None,
 ) -> None:
     """A confirmed pair: by QR (``relay_via`` None) or introduced by the
-    §11 trust relay (``relay_via`` the introducer); ``hide``: a local user
-    the admin hid from it (the per-pair visibility)."""
+    §11 trust relay (``relay_via`` the introducer); ``hide`` / ``allow``: a
+    local user the admin hid from it or allowed on it (the per-pair
+    visibility — a protected account is hidden until allowed)."""
     await client._db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
         " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
@@ -1841,6 +1847,12 @@ async def _pair(
             "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
             " VALUES(?, ?, 0)",
             (instance_id, hide),
+        )
+    if allow is not None:
+        await client._db.enqueue(
+            "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+            " VALUES(?, ?, 1)",
+            (instance_id, allow),
         )
 
 
@@ -1888,12 +1900,13 @@ async def test_a_protected_invitee_cannot_answer_a_household_she_may_not_message
 
 
 async def test_a_protected_invitee_answers_a_household_that_may_see_her(client):
-    """A trust-relay pair she is visible to is allowed (owner 2026-12-02)."""
+    """A trust-relay pair an admin allowed her on is allowed (owner
+    2026-12-02: a protected account is hidden until allowed)."""
     cal = await _seed_member_calendar(client, username="admin", cal_id="cal-adm")
     eid = await _seed_invite_copy(
         client, cal_id=cal, attendees=[client._uid], row_id="ri-adm"
     )
-    await _pair(client, "peer-x", relay_via="peer-introducer")
+    await _pair(client, "peer-x", relay_via="peer-introducer", allow=client._uid)
     await _protect(client, client._uid)
     assert await _answer_flags(client, eid) == (True, None)
     r = await client.post(

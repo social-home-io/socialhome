@@ -305,6 +305,12 @@ async def test_a_protected_childs_picker_lists_only_people_it_can_message(env):
         " WHERE user_id='u-bob'",
         (),
     )
+    # A protected account is hidden until an admin allows it (owner
+    # 2026-12-02): Bob is allowed on every paired household.
+    await db.enqueue(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " SELECT id, 'u-bob', 1 FROM remote_instances"
+    )
     assert "eve" not in await _invitable(client)
     assert {"u-carl", "alice"} <= await _invitable(client)
     assert "eve" in await _invitable(client, who="carl")
