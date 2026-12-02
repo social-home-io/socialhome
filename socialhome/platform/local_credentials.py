@@ -33,6 +33,7 @@ import secrets
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from ..repositories.user_repo import ACTIVE_USER_SQL
 from .adapter import ExternalUser
 
 if TYPE_CHECKING:
@@ -188,11 +189,10 @@ class LocalCredentialStore:
         # No sign-in for a deprovisioned person: a token minted now would
         # come alive if they were brought back (one definition of active).
         person = await self._db.fetchone(
-            "SELECT state, deleted_at FROM users WHERE username=?", (username,)
+            f"SELECT {ACTIVE_USER_SQL} AS active FROM users WHERE username=?",
+            (username,),
         )
-        if person is not None and (
-            person["state"] != "active" or person["deleted_at"] is not None
-        ):
+        if person is not None and not person["active"]:
             return None
         raw = secrets.token_urlsafe(32)
         token_id = secrets.token_urlsafe(16)
