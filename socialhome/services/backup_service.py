@@ -12,7 +12,9 @@ The export is a tar.gz containing:
 
 Restore (:meth:`BackupService.restore`) is a destructive operation: it
 refuses to run unless the target DB is empty (no users), to avoid an
-admin nuking a populated household by mistake.
+admin nuking a populated household by mistake. The rows go in as one
+transaction together with the ``backup.restored_at`` marker, so a restore
+that stops part-way leaves the household empty and can be retried.
 """
 
 from __future__ import annotations
@@ -285,6 +287,11 @@ SKIPPED_TABLES: frozenset[str] = frozenset(
 #: object — JSON has no bytes type — and turned back into bytes on restore.
 _BYTES_KEY = "$b64"
 
+_NOT_EMPTY = (
+    "refusing to restore: target database already has users; "
+    "wipe the data dir first to restore"
+)
+
 #: instance_config key recording when a backup was last restored (v_44).
 BACKUP_RESTORED_AT_KEY = "backup.restored_at"
 
@@ -475,8 +482,6 @@ class BackupService:
                 f"current={self._schema_version}"
             )
 
-        # Async phase: replay each table's rows through the DB writer
-        # queue so they get the normal aiosqlite WAL coalescing.
         # Parents first, whatever order the archive lists its members in.
         # Every table is read and checked before the first row goes in: a
         # malformed archive is refused whole, never half-restored.
@@ -490,23 +495,49 @@ class BackupService:
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
                 raise BackupError(f"tables/{table}.json is not a list of rows")
             tables.append((table, rows))
-        try:
+        # Sync, I/O-bound phase: the media files go onto disk first — a file
+        # without its row is harmless, and a retry rewrites it. Accepted: an
+        # import that then loses the in-transaction emptiness check to a
+        # concurrent one may have overwritten a same-named file (admin-only,
+        # into an empty household, and it takes a name collision).
+        if media_files:
+            await asyncio.to_thread(self._write_restore_media, media_files)
+        restored_at = datetime.now(UTC).isoformat()
+
+        def _run(conn: sqlite3.Connection) -> None:
+            # Again inside the transaction: two imports that both passed the
+            # first check must not merge into one household.
+            if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None:
+                raise BackupRestoreNotEmpty(_NOT_EMPTY)
             for table, rows in tables:
-                await self._import_table(table, rows)
-            # Sync, I/O-bound phase: write the media files onto disk.
-            if media_files:
-                await asyncio.to_thread(self._write_restore_media, media_files)
-        finally:
+                self._import_table(conn, table, rows, restored_at)
+            _apply_user_rules(conn)
+            # A restore that brought back no person (none in the archive, or
+            # each one refused) is no restore: marked, the still-empty
+            # household would be set up anew and judged as backed up.
+            if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
+                raise BackupError("backup restored no person")
             # v_44 — the restored ``spaces`` rows may name an authority key
             # (and epoch) the space's members have since moved past. Record
             # the restore so the next boot rotates every hosted space with an
-            # authority history (``RecoveryReconnectService``) — also when
-            # the restore stopped part-way: whatever went in is restored.
-            await self._db.enqueue(
+            # authority history (``RecoveryReconnectService``), and so a
+            # Recovery Kit household counts as backed-up from here on
+            # (``restored_from_kit_alone``).
+            conn.execute(
                 "INSERT INTO instance_config(key,value) VALUES(?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (BACKUP_RESTORED_AT_KEY, datetime.now(UTC).isoformat()),
+                (BACKUP_RESTORED_AT_KEY, restored_at),
             )
+
+        # Every row and the marker in ONE transaction (as the Recovery Kit's
+        # trust rows): a restore that stops part-way — an error, a crash —
+        # leaves the household as empty and unmarked as before, so it can
+        # be retried and nothing reads half the rows as a restored backup.
+        # A refused or unbindable row is still skipped on its own (a
+        # failed statement leaves the transaction open); any other SQLite
+        # error rolls the whole import back. Reads wait while this runs —
+        # acceptable, as a restore only goes into an empty household.
+        await self._db.transact(_run)
 
     def _read_restore_tar(
         self,
@@ -583,15 +614,16 @@ class BackupService:
     async def _guard_db_is_empty(self) -> None:
         row = await self._db.fetchone("SELECT COUNT(*) AS n FROM users")
         if row and int(row["n"]) > 0:
-            raise BackupRestoreNotEmpty(
-                "refusing to restore: target database already has users; "
-                "wipe the data dir first to restore",
-            )
+            raise BackupRestoreNotEmpty(_NOT_EMPTY)
 
-    async def _import_table(self, table: str, rows: list[dict]) -> None:
+    @staticmethod
+    def _import_table(
+        conn: sqlite3.Connection, table: str, rows: list[dict], now_iso: str
+    ) -> None:
+        """Insert *rows* into *table* on the restore's transaction."""
         if not rows:
             return
-        info = await self._db.fetchall(f"PRAGMA table_info({table})")
+        info = conn.execute(f"PRAGMA table_info({table})").fetchall()
         types = {r["name"]: (r["type"] or "").upper() for r in info}
         # Column names come from the archive: only the table's own columns
         # go into the statement (a crafted key is never SQL).
@@ -605,21 +637,36 @@ class BackupService:
         blob_cols = frozenset(c for c in cols if types[c] == "BLOB")
         # A ``SET NULL`` reference to a table no restore brings back (a
         # space post's bot) is cleared, so the row itself isn't lost.
-        cleared = await self._dangling_set_null_columns(table)
+        cleared = BackupService._dangling_set_null_columns(conn, table)
         placeholders = ", ".join("?" for _ in cols)
         col_list = ", ".join(cols)
         sql = f"INSERT OR IGNORE INTO {table}({col_list}) VALUES({placeholders})"
-        now_iso = datetime.now(UTC).isoformat()
         pending = rows
         passes = 0
+        failed: list[tuple[dict, Exception]] = []
         while pending and passes < _MAX_PASSES:
             passes += 1
-            failed: list[tuple[dict, Exception]] = []
+            failed = []
             for row in pending:
                 try:
                     clean = _restored_row(table, row, blob_cols, cleared, now_iso)
-                    await self._db.enqueue(sql, tuple(clean.get(c) for c in cols))
-                except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+                    cur = conn.execute(sql, tuple(clean.get(c) for c in cols))
+                    if table == "users" and cur.rowcount == 0:
+                        # ``OR IGNORE`` drops a duplicate or a CHECK-refused
+                        # person without an error: say so.
+                        log.warning("backup: a users row was not restored")
+                except (
+                    # The row itself: refused by a constraint or trigger, or
+                    # a cell SQLite can't bind or hold. A transient error
+                    # (I/O, disk full, locked) is none of these: it rolls
+                    # the whole import back instead of losing a row.
+                    sqlite3.IntegrityError,
+                    sqlite3.ProgrammingError,
+                    sqlite3.DataError,
+                    ValueError,
+                    TypeError,
+                    OverflowError,
+                ) as exc:
                     failed.append((row, exc))
             # A reply before the comment it answers (a self-reference) goes
             # in on the next pass; stop once a pass adds nothing.
@@ -629,16 +676,77 @@ class BackupService:
         for _row, error in failed:
             log.warning("backup: row import failed for %s: %s", table, error)
 
-    async def _dangling_set_null_columns(self, table: str) -> tuple[str, ...]:
+    @staticmethod
+    def _dangling_set_null_columns(
+        conn: sqlite3.Connection, table: str
+    ) -> tuple[str, ...]:
         """Columns of *table* that reference, ``ON DELETE SET NULL``, a table
         neither the backup nor the Recovery Kit restores."""
         restored = set(EXPORTABLE_TABLES) | set(TRUST_TABLES)
-        fks = await self._db.fetchall(f"PRAGMA foreign_key_list({table})")
+        fks = conn.execute(f"PRAGMA foreign_key_list({table})").fetchall()
         return tuple(
             fk["from"]
             for fk in fks
             if fk["table"] not in restored and fk["on_delete"] == "SET NULL"
         )
+
+
+def _apply_user_rules(conn: sqlite3.Connection) -> None:
+    """Bring restored ``users`` rows to the rules migration 0167 repairs, so
+    a pre-0167 archive can't restore what the live schema refuses: one
+    definition of active (no ``state='active'`` row still marked deleted),
+    and no protected admin — demoted where another usable admin exists,
+    otherwise its protection lifted (as ``disable_protection`` does)."""
+    conn.execute(
+        "UPDATE users SET deleted_at = NULL, grace_until = NULL"
+        " WHERE state = 'active' AND deleted_at IS NOT NULL"
+    )
+    usable = (
+        "is_admin = 1 AND child_protection_enabled = 0"
+        " AND state = 'active' AND deleted_at IS NULL"
+    )
+    has_usable_admin = conn.execute(
+        f"SELECT 1 FROM users WHERE {usable} LIMIT 1"
+    ).fetchone()
+    if has_usable_admin is None:
+        lift = (
+            "is_admin = 1 AND child_protection_enabled = 1"
+            " AND state = 'active' AND deleted_at IS NULL"
+        )
+        lifted = _usernames(conn, lift)
+        conn.execute(
+            "UPDATE users SET child_protection_enabled = 0, is_minor = 0,"
+            f" declared_age = NULL WHERE {lift}"
+        )
+        if lifted:
+            log.warning(
+                "backup: protection lifted for %s — a protected account is "
+                "not an admin, and no other admin was restored",
+                ", ".join(lifted),
+            )
+    demote = "is_admin = 1 AND child_protection_enabled = 1"
+    demoted = _usernames(conn, demote)
+    conn.execute(f"UPDATE users SET is_admin = 0 WHERE {demote}")
+    if demoted:
+        log.warning(
+            "backup: %s demoted — a protected account is not an admin",
+            ", ".join(demoted),
+        )
+    if conn.execute(f"SELECT 1 FROM users WHERE {usable} LIMIT 1").fetchone() is None:
+        log.warning(
+            "backup: the restored household has no usable admin. On Home "
+            "Assistant OS the HA owner is made an admin again at the next "
+            "start; elsewhere nobody can manage the household — wipe the "
+            "data directory and restore a backup taken while it had an "
+            "active, unprotected admin"
+        )
+
+
+def _usernames(conn: sqlite3.Connection, where: str) -> list[str]:
+    return [
+        r["username"]
+        for r in conn.execute(f"SELECT username FROM users WHERE {where} ORDER BY 1")
+    ]
 
 
 def _encode_bytes(value: object) -> dict[str, str]:

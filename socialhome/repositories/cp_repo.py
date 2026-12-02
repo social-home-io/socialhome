@@ -18,12 +18,15 @@ Tables touched:
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from typing import Protocol, runtime_checkable
 
 import orjson
 
 from ..db import AsyncDatabase
+from ..domain.errors import AdminCannotBeProtectedError, LastAdminError
+from .user_repo import ACTIVE_USER_SQL
 
 
 #: Every user a guardian block separates from a viewer, in either direction
@@ -196,7 +199,9 @@ class AbstractCpRepo(Protocol):
     ) -> dict | None: ...
 
     # Admin check
-    async def is_admin(self, user_id: str) -> bool: ...
+    async def is_admin(self, user_id: str) -> bool:
+        """An active local household admin."""
+        ...
 
 
 # ─── SQLite implementation ───────────────────────────────────────────────
@@ -238,7 +243,16 @@ class SqliteCpRepo:
                 (declared_age, date_of_birth, minor_username),
             )
 
-        await self._db.transact(_txn)
+        try:
+            await self._db.transact(_txn)
+        except sqlite3.IntegrityError as exc:
+            # Only a race reaches here (the service refuses an admin
+            # first): migration 0167's refusals, as coded answers.
+            if "last usable admin" in str(exc):
+                raise LastAdminError() from exc
+            if "not an admin" in str(exc):
+                raise AdminCannotBeProtectedError() from exc
+            raise
 
     async def disable_protection(self, minor_username: str) -> None:
         await self._db.enqueue(
@@ -601,8 +615,10 @@ class SqliteCpRepo:
     # ── admin check ────────────────────────────────────────────────────
 
     async def is_admin(self, user_id: str) -> bool:
+        """An ACTIVE local admin — a deprovisioned row keeps its flag but
+        no admin reach."""
         row = await self._db.fetchone(
-            "SELECT is_admin FROM users WHERE user_id=?",
+            f"SELECT is_admin FROM users WHERE user_id=? AND {ACTIVE_USER_SQL}",
             (user_id,),
         )
         return row is not None and bool(int(row["is_admin"] or 0))

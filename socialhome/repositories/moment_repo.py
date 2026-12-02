@@ -56,6 +56,7 @@ from .cp_repo import (
     GUARDIAN_BLOCK_COUNTERPARTS_SQL,
     guardian_block_counterparts_sql,
 )
+from .user_repo import active_user_sql
 
 #: A protected account (§CP.R) sees moments from its own household and its
 #: directly paired households only — the circle its own ``no_relay`` moments
@@ -126,7 +127,7 @@ _FOLLOWS_AUTHOR_SQL = follows_author_sql()
 #: deleted. The storage rule (:meth:`SqliteMomentRepo.has_visible_recipient`)
 #: and the look (:meth:`SqliteMomentRepo.moment_look_hops`) count the same
 #: people, so a removed person neither keeps moments here nor widens the look.
-_LOCAL_PERSON_SQL = "u.state = 'active' AND u.deleted_at IS NULL"
+_LOCAL_PERSON_SQL = active_user_sql("u")
 
 #: Within the viewer's reach of sight: the row's ``hop_count`` is at most the
 #: viewer's ``max_hops``, or the viewer follows the author — a follow shows

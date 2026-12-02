@@ -351,6 +351,8 @@ async def test_an_admin_who_stepped_down_has_their_bell_resolved(stack):
     stack.world.servers = {GFS_A: ("Alpha GFS", False)}
     await stack.svc.check_all()
 
+    # Ben takes over first: the household's last admin can't step down.
+    await stack.user_svc.set_admin("ben", True)
     await stack.user_svc.set_admin("anna", False)
     await stack.svc.check_all()
 

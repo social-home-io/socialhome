@@ -30,12 +30,14 @@ from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.security import SENSITIVE_FIELDS
 from socialhome.services.child_protection_service import (
+    ChildProtectionError,
     ChildProtectionService,
     GuardianRequiredError,
     ProtectionIncompleteError,
     UserNotFoundError,
     _age_on,
 )
+from socialhome.services.user_service import UserService
 
 
 @pytest.fixture
@@ -1451,6 +1453,137 @@ async def test_unblock_after_protection_is_lifted_is_refused(env):
     assert gate.lifted == []
 
 
+async def test_an_admin_removes_a_block_kept_across_a_lift(env):
+    """A block survives a protection lift and counts again on re-protection,
+    but the lift ended every guardianship: a household admin removes it
+    before any guardian is assigned again (audited with the admin as actor)."""
+    svc, _ = env
+    gate = await _lift_env(env, "u-x")
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await _protect(svc)
+    assert await svc.list_guardians("lila-id") == []
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+    gate.lifted.clear()
+    await svc.unblock_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+    )
+    assert not await svc.is_guardian_blocked("lila-id", "u-x")
+    assert gate.lifted == [("lila-id", frozenset({"peer-x"}))]
+    log = await svc.list_audit_log("lila-id")
+    assert [e["guardian_id"] for e in log if e["action"] == "unblock_user"] == [
+        "admin-id"
+    ]
+
+
+async def test_a_non_admin_non_guardian_cannot_remove_a_block(env):
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('neighbour', 'nb-id', 'Nb', 0)",
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="nb-id"
+        )
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def _protected_admin(svc, db) -> None:
+    """``boss`` is a household admin under protection — a legacy row: since
+    migration 0167 no row becomes both, so it is inserted that way."""
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES('boss', 'boss-id', 'Boss', 1, 1, 1, 16)",
+    )
+
+
+async def test_a_protected_admin_cannot_remove_their_own_block(env):
+    svc, db = env
+    await _protected_admin(svc, db)
+    await svc.add_guardian(
+        minor_user_id="boss-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.block_user_for_minor(
+        minor_user_id="boss-id", blocked_user_id="u-x", guardian_user_id="mom-id"
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="boss-id", blocked_user_id="u-x", guardian_user_id="boss-id"
+        )
+    assert await svc.is_guardian_blocked("boss-id", "u-x")
+
+
+async def test_a_protected_admin_has_no_admin_reach_over_another_child(env):
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await _protected_admin(svc, db)
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="boss-id"
+        )
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="boss-id"
+        )
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+    # An unprotected admin still can.
+    await svc.unblock_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+    )
+    assert not await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def test_a_deprovisioned_admin_cannot_remove_a_block(env):
+    """Fable: an admin flag on a soft-deleted person gives no admin reach."""
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin, state)"
+        " VALUES('gone', 'gone-id', 'Gone', 1, 'inactive')",
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="gone-id"
+        )
+    with pytest.raises(SpacePermissionError):
+        await svc.disable_protection(minor_username="lila", actor_user_id="gone-id")
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def test_an_admin_cannot_be_protected(env):
+    """A protected account is not an admin: remove the admin rights first
+    (the last admin can't be demoted, so the household keeps one)."""
+    svc, _ = env
+    with pytest.raises(ChildProtectionError, match="remove the admin rights"):
+        await svc.enable_protection(
+            minor_username="admin", declared_age=16, actor_user_id="admin-id"
+        )
+    assert not await svc.is_protected("admin-id")
+
+
+async def test_an_admin_still_cannot_add_a_block(env):
+    """Adding a block restricts the child: guardians decide (an admin
+    assigns a guardian first)."""
+    svc, _ = env
+    await _protect(svc)
+    with pytest.raises(GuardianRequiredError):
+        await svc.block_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+        )
+
+
+async def test_an_admin_cannot_remove_a_block_while_unprotected(env):
+    svc, _ = env
+    await _lift_env(env, "u-x")
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+        )
+
+
 async def test_disable_protection_lifts_every_covered_household(env):
     svc, _ = env
     gate = await _lift_env(env, "u-x", "u-x2", "u-y", "admin-id")
@@ -1708,6 +1841,32 @@ async def test_reenabling_protection_restores_no_guardian(env):
         await svc.get_audit_log("lila-id", "mom-id")
 
 
+async def test_deprovisioning_a_guardian_ends_their_guardianship(env):
+    """A guardian who leaves the household stops being anyone's guardian
+    (migration 0167), and coming back restores nothing until an admin
+    assigns them again."""
+    svc, db = env
+    users = UserService(
+        SqliteUserRepo(db),
+        svc._bus,
+        own_instance_public_key=generate_identity_keypair().public_key,
+    )
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await users.deprovision("mom")
+    assert await _guardian_rows(db) == []
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    await users.provision(username="mom", display_name="Mom")
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    assert await svc.list_minors_for_guardian("mom-id") == []
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="mom-id"
+        )
+
+
 async def test_protecting_a_guardian_ends_their_guardianships(env):
     """A guardian who becomes protected stops being anyone's guardian, and
     the account they looked after hears of it."""
@@ -1791,3 +1950,14 @@ async def test_dm_refused_senders_names_the_refused_households_people(env):
         "u-nowhere",
     }
     assert await svc.dm_refused_senders("mom-id", senders) == frozenset()
+
+
+async def test_a_row_still_marked_deleted_is_no_guardian(env):
+    """One definition of active: ``state`` alone said 'active' here."""
+    svc, db = env
+    await _protect(svc)
+    await db.enqueue("UPDATE users SET deleted_at='2026-12-01' WHERE user_id='mom-id'")
+    with pytest.raises(ValueError, match="active"):
+        await svc.add_guardian(
+            minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+        )

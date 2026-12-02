@@ -80,6 +80,7 @@ from socialhome.services.gallery_service import (
     _extract_exif_date_sync,
 )
 from socialhome.services.media_transcode_service import MediaTranscodeService
+from tests.household_admins import add_spare_admin
 from tests.video_clips import make_clip
 
 
@@ -1288,6 +1289,7 @@ async def test_a_household_admin_gets_no_say_over_a_space_album(env):
 
 async def test_a_deactivated_admin_is_no_household_admin(env):
     _album, item = await _bobs_household_item(env)
+    await add_spare_admin(env._users._db)
     await env._users._db.enqueue(  # type: ignore[union-attr]
         "UPDATE users SET state='inactive' WHERE user_id='a-id'"
     )
@@ -1745,6 +1747,9 @@ async def test_leaving_the_household_keeps_photos_and_hands_albums_to_an_admin(e
 async def test_with_no_admin_left_the_albums_stay(env):
     env.wire()
     album = await _household_album(env, owner="a-id")
+    # Since migration 0167 a household keeps a usable admin, so this state
+    # is reached only before setup; the gallery's guard is kept regardless.
+    await env._users._db.enqueue("DROP TRIGGER users_keep_a_usable_admin")  # type: ignore[attr-defined]
     await env._users._db.enqueue("UPDATE users SET is_admin=0")  # type: ignore[attr-defined]
     await env._bus.publish(UserDeprovisioned(user_id="a-id", username="alice"))  # type: ignore[attr-defined]
     assert (await env.get_album(album.id, actor_user_id="a-id")).owner_user_id == "a-id"

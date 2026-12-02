@@ -7,6 +7,7 @@ import os
 import aiofiles
 import pytest
 
+from socialhome.auth import HaIngressStrategy
 from socialhome.crypto import (
     derive_instance_id,
     derive_user_id,
@@ -566,3 +567,36 @@ async def test_run_invalid_ha_name_keeps_old_username(env):
         == 0
     )
     assert seen == []
+
+
+class _IngressReq:
+    def __init__(self, name: str) -> None:
+        self.headers = {"X-Hass-Source": "core.ingress", "X-Remote-User-Name": name}
+        self.query: dict = {}
+
+
+async def test_a_deprovisioned_owner_is_whole_again_after_a_reboot(env):
+    """Fable 3: the reboot set ``state='active'`` but left ``deleted_at``, so
+    the owner was neither deleted nor active and ingress refused them."""
+    users = _FakeUsers(owner_username="ha_admin")
+    await _make_bootstrap(env, users=users).run()
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('other', 'other-id', 'Other', 1)"
+    )
+    # An owner deprovisioned on an older build (the service now refuses to
+    # opt out the HA owner): the reboot makes the row whole again.
+    await SqliteUserRepo(env.db).soft_delete("ha_admin")
+    await _make_bootstrap(env, users=users).run()  # reboot
+    row = await env.db.fetchone(
+        "SELECT state, deleted_at, grace_until, is_admin FROM users"
+        " WHERE username='ha_admin'"
+    )
+    assert dict(row) == {
+        "state": "active",
+        "deleted_at": None,
+        "grace_until": None,
+        "is_admin": 1,
+    }
+    strategy = HaIngressStrategy(SqliteUserRepo(env.db))
+    assert await strategy.authenticate(_IngressReq("ha_admin")) is not None

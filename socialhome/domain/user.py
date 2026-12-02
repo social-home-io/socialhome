@@ -56,6 +56,11 @@ SYSTEM_USERNAME: str = SYSTEM_AUTHOR  # alias for call sites that prefer "userna
 DASHBOARD_AUTHOR: str = "household-dashboard"
 
 
+#: The label of the API token the Home Assistant integration uses (minted
+#: once by the HAOS bootstrap for the HA owner). Its holder is the HA owner.
+HA_INTEGRATION_TOKEN_LABEL = "HA Integration (auto)"
+
+
 @dataclass(slots=True, frozen=True)
 class UserStatus:
     """Optional emoji / status-text presence indicator.

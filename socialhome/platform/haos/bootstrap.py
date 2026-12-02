@@ -39,6 +39,7 @@ import aiofiles
 import aiofiles.os
 
 from ...db import AsyncDatabase
+from ...domain.user import HA_INTEGRATION_TOKEN_LABEL
 from ...identity_bootstrap import derive_local_user_id
 from .supervisor import SupervisorClient
 
@@ -51,7 +52,7 @@ log = logging.getLogger(__name__)
 
 BOOTSTRAP_FLAG = "ha_bootstrap_done"
 INTEGRATION_TOKEN_FILENAME = "integration_token.txt"
-INTEGRATION_TOKEN_LABEL = "HA Integration (auto)"
+INTEGRATION_TOKEN_LABEL = HA_INTEGRATION_TOKEN_LABEL
 
 
 class HaBootstrap:
@@ -167,7 +168,10 @@ class HaBootstrap:
                 # the cascade-preserving repo rename; never inserts a dupe.
                 await self._user_service.apply_ha_username(external_id, username)
                 await self._db.enqueue(
-                    "UPDATE users SET is_admin=1, state='active', source='ha'"
+                    # A protected account is not an admin (migration 0167).
+                    "UPDATE users SET is_admin=CASE WHEN child_protection_enabled"
+                    " = 1 THEN is_admin ELSE 1 END, state='active',"
+                    " deleted_at=NULL, grace_until=NULL, source='ha'"
                     " WHERE external_id=? AND source='ha'",
                     (external_id,),
                 )
@@ -221,7 +225,10 @@ class HaBootstrap:
             # and stamp source='ha' + the latest external_id so the row
             # tracks any HA-side rotation.
             await self._db.enqueue(
-                "UPDATE users SET is_admin=1, state='active', source='ha',"
+                # A protected account is not an admin (migration 0167).
+                "UPDATE users SET is_admin=CASE WHEN child_protection_enabled"
+                " = 1 THEN is_admin ELSE 1 END, state='active',"
+                " deleted_at=NULL, grace_until=NULL, source='ha',"
                 " external_id=? WHERE user_id=?",
                 (external_id, existing["user_id"]),
             )

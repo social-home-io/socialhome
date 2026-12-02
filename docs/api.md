@@ -24,6 +24,18 @@ GFS topology, identity model, sync tiers — see
 | **Cookie session** | GFS `/admin*` | `admin_auth` middleware. Logged in via `POST /admin/login` with a bcrypt-verified password. |
 | **None** | Health, VAPID key, public SSR pages, directory listings | Explicitly public. |
 
+Only an active person authenticates (`state = 'active'` and not marked
+deleted — the one definition, `User.is_active`): a deprovisioned person's
+HA ingress headers answer `401` and a password sign-in is refused, their
+API tokens (sign-ins included) are revoked and their pending password
+resets dropped — bringing them back is a fresh sign-in, and it revokes any
+token again — their open `/api/ws`
+sockets are closed (code 1008, also for a socket that opened as the
+deprovision landed), and their calendar feed links stop resolving. A
+protected account is never an admin: migration 0167 repaired the rows that
+were both, and a session of a protected account carries no admin rights on
+any route.
+
 API tokens appear in access logs (because of the WebSocket `?token=`
 fallback) and browser history. **Operators must redact tokens from
 log aggregation.** Code must never log the full query string of
@@ -103,6 +115,8 @@ Coded refusals (`socialhome/domain/errors.py` `CodedError` subclasses):
 | `JOIN_REQUEST_SENT` | 403 | `request_id` (and `space_id` over federation) | A follow, a local invite accept or an invite link into a local community when the home's ~1 km cell straddles the rim: no seat — a pending join request for the space's admins was filed instead (worded like any request: "Your request was sent to the admins"). Asking again while it waits answers the same request |
 | `LOCAL_AREA_RATE_LIMITED` | 429 | `whose` (`own` / `host`) | Spam control on the paths a person starts — open join, join request, follow, invite accept, invite-link redeem — past 10 joins of that person into that community today (UTC), successful ones and edge reviews included, or (a remote person) 20 of their household's: no verdict until 00:00 UTC. Per person; an admin's invite, direct add or approval is never counted |
 | `LOCAL_AREA_PUBLIC_ONLY` | 422 | — | An area (`lat` / `lon` / `radius_km`) on a space that isn't public — `POST /api/spaces`, `PATCH /api/spaces/{id}` |
+| `HA_OWNER` | 409 | — | `DELETE /api/admin/ha-users/{username}/provision` on the Home Assistant owner |
+| `LAST_ADMIN` | 409 | — | (held in the database too, so two concurrent changes can't both pass) `PATCH /api/users/{user_id}` `{is_admin: false}` or `DELETE /api/admin/ha-users/{username}/provision` on the household's last usable admin — one who is active and not protected (inactive and protected admins don't count) |
 | `LOCAL_AREA_UNAVAILABLE` | 409 | — | `PATCH /api/spaces/{id}` area keys on a space hosted by another household |
 | `LOCAL_AREA_DELEGATED` | 409 | — | An area on a space with delegated admin authority on, or turning that on for a local community |
 | `PLACE_PIN_GLOBAL_ONLY` | 422 | — | A place pin (`place: {lat, lon}`) on a space that isn't global — `POST /api/spaces`, `PATCH /api/spaces/{id}` |
@@ -210,6 +224,7 @@ Admins also have:
 | GET / DELETE | `/api/admin/tokens[/{id}]` | List / revoke any user's tokens. |
 | GET | `/api/admin/ha-users` | HA-mode: list HA users for provisioning. |
 | POST | `/api/admin/ha-users/{username}/provision` | Create a Social Home user from an HA user. |
+| DELETE | `/api/admin/ha-users/{username}/provision` | Deprovision an HA-synced user (at once, no grace). `409 LAST_ADMIN` for the household's last usable admin; `409 HA_OWNER` for the Home Assistant owner (the account the HA integration's token belongs to — the next start re-admits them). |
 
 ## HFS — Users
 
@@ -217,7 +232,7 @@ Admins also have:
 |---|---|---|
 | GET | `/api/users` | List all users on this HFS. Someone a guardian block (§CP.F2) separates from the caller, either way round, shows by name only: `status` reads as unset and `picture_hash` / `picture_url` / `bio` / `last_seen_at` as `null` (the directory itself keeps everyone). `preferences_json` is on the caller's own row only (`GET /api/me` carries it too). |
 | GET | `/api/users/{user_id}` | Fetch a user profile. |
-| PATCH | `/api/users/{user_id}` | Admin-only update (or self). |
+| PATCH | `/api/users/{user_id}` | Admin-only update (or self). `{is_admin: true}` for a protected account is `422` — a protected account is not an admin (migration 0167). |
 | GET | `/api/users/{user_id}/picture` | Fetch another user's avatar. 404 `NOT_FOUND` for a caller a guardian block (§CP.F2) separates from that user, either way — the same answer as no picture. |
 | GET | `/api/users/{user_id}/export` | Admin-only export of another user's data. Never the private gallery albums (D7) the admin can't see: those albums, the photos in them (and favourites of them) and the notification rows that name them are left out; nor the person's drafts, live location, private nicknames, reading marks or highlights (`GET /api/me/export` keeps all of one's own). `404` for an id that is not a person of this household. No export carries a KEK-wrapped key or a push endpoint. |
 
@@ -1471,6 +1486,13 @@ none says why. The block never
 leaves the household; inbound DMs, history sync, media blobs and call offers
 from a blocked remote person are refused on arrival (see
 `docs/protocol/dm.md` → *Guardian blocks*).
+Adding a block (`POST`) is for a guardian of the account only; removing one
+(`DELETE`) is for a guardian or a household admin who is not protected
+themself, while the account is protected (`403` otherwise — a protected
+admin removes no block, their own included). A block outlives a protection lift and counts
+again on re-protection, which starts with no guardian, so an admin can
+remove it before assigning one. The removal is audited as `unblock_user`
+with the caller as actor.
 
 The account learns *that* it is protected and *what* is limited from
 `GET /api/me` (`protected`, `restrictions`) and `GET /api/me/protection`
@@ -1497,10 +1519,20 @@ is an active, unprotected person of this household assigned to a
 protected account — anything else is `422`. Lifting protection ends every
 guardian link of the account (migration 0165), and each former guardian
 gets `cp.guardian_removed`; turning protection on again starts with no
-guardian (guardian blocks are kept and count again, as before). The guardian-or-admin reads
+guardian (guardian blocks are kept and count again, as before). Removing
+a guardian from the household (deprovisioning) ends their links too
+(migration 0167); bringing them back restores none. The guardian-or-admin reads
 (`/api/cp/minors/{minor_id}/conversations`, `dm-contacts`, `spaces`,
 `blocks`, `audit-log`, `membership-audit`) answer `403` for an account
-that is not protected — an admin included.
+that is not protected — an admin included. The admin bypass is an
+unprotected admin's only: a protected admin reads none of these. The same
+holds for every admin action under `/api/cp/*` (protection on/off, guardians,
+age gates, the protection list, `GET /api/cp/users/{minor_id}/guardians`
+and `GET /api/cp/minors?guardian_id=` for someone else's list): it takes an
+active household admin who is not protected (`403` otherwise); the account
+itself and its guardians keep their own reads. Protecting an admin is
+`422` ("remove the admin rights first") — and the last admin can't be
+demoted, so a household always keeps an admin.
 
 Two distinct audit surfaces:
 
@@ -1826,7 +1858,7 @@ Every page loads `/static/dashboard.js`, which reloads a page restored from the 
 | PUT | `/api/admin/moments/reach-max` | Admin sets the household's maximum moment reach (v_96). Body `{reach_max}` — a whole number 1–5, `5` = no limit (the default); `422` otherwise, `403` for a non-admin. Returns `{reach_max}`. A person's `moments.reach` may be lower, never higher; moments already written keep their reach. Stored in `instance_config` (`moments.reach_max`). |
 | POST | `/api/backup/pre_backup` | HA snapshot hook. |
 | POST | `/api/backup/post_backup` | HA snapshot hook. |
-| GET / POST | `/api/backup/{export\|import}` | Full archive round-trip. The archive holds every member's household data and is confidential: no unwrapped keys, token hashes or bearer tokens (the KEK-wrapped seeds it carries are useless without the data directory's KEK). Import checks every table before the first row goes in (`BACKUP_INVALID` otherwise), takes only the table's own columns, writes media only inside the media dir, rounds coordinates to 4 dp and marks reminders whose time passed as sent. |
+| GET / POST | `/api/backup/{export\|import}` | Full archive round-trip. The archive holds every member's household data and is confidential: no unwrapped keys, token hashes or bearer tokens (the KEK-wrapped seeds it carries are useless without the data directory's KEK). Import checks every table before the first row goes in (`BACKUP_INVALID` otherwise), takes only the table's own columns, writes media only inside the media dir, rounds coordinates to 4 dp and marks reminders whose time passed as sent. The rows go in as one transaction, with the `backup.restored_at` marker: an import that stops part-way leaves the household empty and unmarked, so the same archive can be imported again (media files are written first; a refused row is skipped on its own). An archive that restores no person (none in it, or each one refused) is refused whole (`BACKUP_INVALID`). |
 | POST | `/api/recovery-kit` | Admin-only. Body `{"passphrase": str}` (≥8 chars, in body so it never hits access logs); returns the passphrase-sealed `.shrk` Recovery Kit (trust layer for same-identity disaster recovery — see `docs/crypto.md` "Recovery Kit"). 422 on a short/missing passphrase. |
 | POST | `/api/setup/recovery/restore` | **Setup-gated, no bearer** (fresh-box only; 409 once setup is complete). Body `{"kit_b64": str, "passphrase": str}`. Validates the Kit, wipes the auto-minted throwaway identity, restores the Kit's trust layer (same `instance_id`), marks setup complete, and schedules a process restart. Returns `{instance_id, restart_required: true}`. 422 `BAD_KIT` (wrong passphrase / corrupt — generic, no oracle) or `RESTORE_FAILED`. |
 | GET / PUT | `/api/theme` | Household theme. `GET` returns `{primary_color, accent_color, surface_color, surface_dark, mode, font_family, density, corner_radius, updated_at}`. `PUT` (admin) takes a partial body of those fields: colours `#RRGGBB` (`surface_*` nullable), `mode` ∈ `light` \| `dark` \| `auto`, `font_family` ∈ `system` \| `serif` \| `rounded` \| `mono`, `density` ∈ `compact` \| `comfortable` \| `spacious`, `corner_radius` 0–24. A bad value is `422 INVALID_THEME` naming the field and the allowed values; nothing is saved. |

@@ -206,6 +206,13 @@ class ChildProtectionService:
             # but still emit ``CpProtectionEnabled``, telling subscribers a
             # phantom user is now a minor. Fail loudly instead.
             raise UserNotFoundError(minor_username)
+        if subject.is_admin:
+            # A protected account is not an admin (migration 0167): it could
+            # lift its own protection. The last admin can't be demoted, so a
+            # household never protects its way out of having one.
+            raise ChildProtectionError(
+                "An admin can't be protected — remove the admin rights first"
+            )
         if not (0 <= declared_age <= 17):
             raise ValueError("declared_age must be 0–17 for a minor account")
         if date_of_birth:
@@ -305,7 +312,7 @@ class ChildProtectionService:
         guardian = await self._users.get_by_user_id(guardian_user_id)
         if guardian is None:
             raise UserNotFoundError(guardian_user_id)
-        if guardian.state != "active":
+        if not guardian.is_active():
             raise ValueError("Only an active person can be a guardian")
         # A guardian is an unprotected person of a protected account: a
         # link to an adult would hand its holder the adult's DM list, spaces
@@ -362,6 +369,30 @@ class ChildProtectionService:
         return await self._repo.list_guardians(minor_user_id)
 
     async def list_minors_for_guardian(self, guardian_user_id: str) -> list[str]:
+        return await self._repo.list_minors_for_guardian(guardian_user_id)
+
+    async def list_guardians_for(
+        self, minor_user_id: str, *, actor_user_id: str
+    ) -> list[str]:
+        """``GET /api/cp/users/{minor_id}/guardians``: the account itself,
+        one of its guardians, or a household admin (the §CP admin rule)."""
+        if not (
+            actor_user_id == minor_user_id
+            or await self._repo.is_guardian_of(actor_user_id, minor_user_id)
+            or await self._is_household_admin(actor_user_id)
+        ):
+            raise GuardianRequiredError("forbidden")
+        return await self._repo.list_guardians(minor_user_id)
+
+    async def list_minors_for(
+        self, guardian_user_id: str, *, actor_user_id: str
+    ) -> list[str]:
+        """``GET /api/cp/minors``: one's own list, or — for a household
+        admin — another guardian's."""
+        if actor_user_id != guardian_user_id and not await self._is_household_admin(
+            actor_user_id
+        ):
+            raise GuardianRequiredError("admin required")
         return await self._repo.list_minors_for_guardian(guardian_user_id)
 
     async def is_guardian_of(
@@ -532,12 +563,14 @@ class ChildProtectionService:
         """A guardian of *minor_user_id*, or a household admin — and only
         while the account is protected: an admin's reach over a person's
         DMs, spaces, blocks and audit trails ends with the protection, as
-        a guardian's does (Fable review)."""
+        a guardian's does (Fable review). The admin reach is an
+        unprotected admin's: a protected admin has none over their own
+        account or another child's (a guardian is never protected, 0165)."""
         if not await self.is_protected(minor_user_id):
             raise GuardianRequiredError("not a protected account")
         if await self._repo.is_guardian_of(actor_user_id, minor_user_id):
             return
-        if await self._repo.is_admin(actor_user_id):
+        if await self._is_household_admin(actor_user_id):
             return
         raise GuardianRequiredError(
             "caller must be a guardian of this minor",
@@ -550,7 +583,14 @@ class ChildProtectionService:
         blocked_user_id: str,
         guardian_user_id: str,
     ) -> None:
-        await self._require_guardian(guardian_user_id, minor_user_id)
+        """Remove a guardian block. A guardian of the account, or an
+        unprotected household admin while it is protected: a block outlives a lift and
+        counts again on re-protection, but the lift ended every guardianship
+        (migration 0165), so without the admin nobody could remove it until
+        a guardian is assigned again. Adding a block stays guardian-only —
+        it restricts the account. *guardian_user_id* is the actor, audited
+        as such."""
+        await self._require_guardian_or_admin(guardian_user_id, minor_user_id)
         home = await self._users.get_instance_for_user(blocked_user_id)
         covered = (
             frozenset({home})
@@ -811,7 +851,7 @@ class ChildProtectionService:
         ``Not a space member.`` — for a real id and an unknown one alike, so
         the route is no oracle for which spaces exist or how they are
         gated."""
-        if not await self._repo.is_admin(actor_user_id):
+        if not await self._is_household_admin(actor_user_id):
             if self._space_repo is None:
                 raise SpacePermissionError(NOT_A_SPACE_MEMBER)
             await require_seat(self._space_repo, space_id, actor_user_id)
@@ -1094,8 +1134,17 @@ class ChildProtectionService:
                 )
         return failed
 
+    async def _is_household_admin(self, user_id: str) -> bool:
+        """The one admin rule of §CP: an active admin who is not a protected
+        account. A protected admin can't lift their own protection (and with
+        it the blocks their guardians set), pick their guardians or reach
+        another child (Fable review)."""
+        return await self._repo.is_admin(user_id) and not await self.is_protected(
+            user_id
+        )
+
     async def _require_admin(self, user_id: str) -> None:
-        if not await self._repo.is_admin(user_id):
+        if not await self._is_household_admin(user_id):
             raise SpacePermissionError("Only household admins may perform this action")
 
     async def _require_guardian(

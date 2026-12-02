@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 
 from socialhome.security import SENSITIVE_FIELDS
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
 
 async def test_diagnostics_requires_admin(client):
     db = client._db
+    await add_spare_admin(db)
     await db.enqueue("UPDATE users SET is_admin=0 WHERE user_id=?", (client._uid,))
     resp = await client.get("/api/admin/diagnostics", headers=_auth(client._tok))
     assert resp.status == 403

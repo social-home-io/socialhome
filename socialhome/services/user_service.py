@@ -23,7 +23,7 @@ import orjson
 
 from ..crypto import derive_user_id, generate_identity_keypair
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import NotFoundError
+from ..domain.errors import HaOwnerError, LastAdminError, NotFoundError
 from ..domain.events import (
     UserBlocked,
     UserDeprovisioned,
@@ -36,6 +36,7 @@ from ..domain.events import (
     UserUnfollowed,
 )
 from ..domain.user import (
+    HA_INTEGRATION_TOKEN_LABEL,
     RESERVED_USERNAMES,
     User,
     UserStatus,
@@ -219,19 +220,33 @@ class UserService(ProtectionGateMixin):
 
         existing = await self._repo.get(username)
         if existing is not None:
-            if existing.state == "active":
+            if existing.is_active():
                 return existing
+            # Only the caller's choice: someone brought back is an admin
+            # only when asked (the HA users route says ``is_admin=False``;
+            # the HAOS owner bootstrap sets its owner's flag itself).
+            admin = is_admin
+            if admin and existing.child_protection_enabled:
+                # A protected account is not an admin (migration 0167).
+                log.warning(
+                    "user %s is protected: reactivated without admin rights",
+                    username,
+                )
+                admin = False
             reactivated = replace(
                 existing,
                 state="active",
                 deleted_at=None,
                 grace_until=None,
                 display_name=display,
-                is_admin=is_admin or existing.is_admin,
+                is_admin=admin,
                 email=email or existing.email,
                 source=source,
             )
             await self._repo.save(reactivated)
+            # The upsert never writes the admin flag or the deletion marks
+            # (a stale save must not undo a demotion or a deprovision).
+            await self._repo.reactivate(username, is_admin=admin)
             # Back in the household: paired households get them again
             # (``USER_UPDATED`` lifts their ``USER_REMOVED``). Not
             # ``UserProvisioned`` — calendar seeding and space seating ran
@@ -289,7 +304,10 @@ class UserService(ProtectionGateMixin):
         existing = await self._repo.get(username)
         if existing is None:
             raise NotFoundError(f"user {username!r} not found")
+        await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=grace_days)
+        # Their sessions end for good: bringing them back is a fresh sign-in.
+        await self._repo.end_sessions(existing.user_id, existing.username)
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
         )
@@ -311,7 +329,15 @@ class UserService(ProtectionGateMixin):
             raise PermissionError(
                 f"user {username!r} is not HA-synced (source={{existing.source!r}})",
             )
+        if await self._repo.holds_live_token(
+            existing.user_id, HA_INTEGRATION_TOKEN_LABEL
+        ):
+            # The HA owner: the next start re-admits them, and the HA
+            # integration's token would be revoked for good.
+            raise HaOwnerError()
+        await self._require_not_last_admin(existing)
         await self._repo.soft_delete(username, grace_days=0)
+        await self._repo.end_sessions(existing.user_id, existing.username)
         await self._bus.publish(
             UserDeprovisioned(user_id=existing.user_id, username=username),
         )
@@ -320,8 +346,23 @@ class UserService(ProtectionGateMixin):
         user = await self._repo.get(username)
         if user is None:
             raise NotFoundError(f"user {username!r} not found")
+        if is_admin and user.child_protection_enabled:
+            # A protected account is not an admin (migration 0167): an admin
+            # it became, or one it promoted, could lift its protection.
+            raise ValueError("A protected account can't be an admin")
+        if not is_admin:
+            await self._require_not_last_admin(user)
         await self._repo.set_admin(username, is_admin)
         return replace(user, is_admin=is_admin)
+
+    async def _require_not_last_admin(self, user: User) -> None:
+        """Refuse to demote or deprovision the household's last usable
+        admin — active and not protected, the one count every path uses."""
+        usable = (
+            user.is_admin and user.is_active() and not user.child_protection_enabled
+        )
+        if usable and await self._repo.count_usable_admins() <= 1:
+            raise LastAdminError()
 
     async def rename_username(self, username: str, new_username: str) -> None:
         """Rename a local user's ``username`` (the mutable login label).

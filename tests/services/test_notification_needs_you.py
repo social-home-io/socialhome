@@ -58,6 +58,7 @@ from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services.notification_service import NotificationService
 from socialhome.services.space_service import SpaceService
 from socialhome.services.user_service import UserService
+from tests.household_admins import add_spare_admin
 
 
 class _Peers:
@@ -661,6 +662,7 @@ async def test_without_an_inbox_a_pairing_request_stays_for_admins_only(env):
     )
     await env.svc._save_notif(note, about=about)
     assert len(await env.svc.pending_actions(admin.user_id)) == 1
+    await add_spare_admin(env.db)
     await env.db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?", (admin.user_id,)
     )

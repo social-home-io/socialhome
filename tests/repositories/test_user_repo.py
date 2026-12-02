@@ -1121,3 +1121,35 @@ async def test_a_stale_save_never_writes_protection(env, protected_after_read):
         row["declared_age"],
         row["date_of_birth"],
     ) == expect
+
+
+async def test_a_token_of_a_row_still_marked_deleted_is_refused(env):
+    """One definition of active (``state='active' AND deleted_at IS NULL``,
+    as ``User.is_active``): a row an older HAOS boot left half-reactivated
+    signs nobody in."""
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    alice = await env.user_repo.get("alice")
+    await env.user_repo.create_api_token(alice.user_id, "hash-half", "laptop")
+    await env.db.enqueue(
+        "UPDATE users SET deleted_at='2026-01-01T00:00:00+00:00' WHERE username='alice'"
+    )
+    assert await env.user_repo.get_user_by_token_hash("hash-half") is None
+
+
+async def test_count_usable_admins(env):
+    """Active (one definition), admin and not protected."""
+    for name in ("a", "b", "c", "d", "e"):
+        await env.user_svc.provision(username=name, display_name=name)
+    await env.db.enqueue(
+        "UPDATE users SET is_admin=1 WHERE username IN ('a','b','c','d')"
+    )
+    await env.db.enqueue("UPDATE users SET state='inactive' WHERE username='b'")
+    await env.db.enqueue(
+        "UPDATE users SET deleted_at='2026-01-01T00:00:00+00:00' WHERE username='c'"
+    )
+    # A legacy row that is both (inserted so; no update can make one).
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled) VALUES('f', 'f-id', 'F', 1, 1)"
+    )
+    assert await env.user_repo.count_usable_admins() == 2  # a, d

@@ -439,18 +439,9 @@ class UserDetailView(BaseView):
                 "UNPROCESSABLE",
                 "Only 'is_admin' is editable via this route.",
             )
-        desired = bool(body["is_admin"])
-        # Guard: refuse to demote the last remaining admin.
-        if target.is_admin and not desired:
-            actives = await svc.list_active()
-            admins = [u for u in actives if u.is_admin]
-            if len(admins) <= 1:
-                return error_response(
-                    409,
-                    "LAST_ADMIN",
-                    "Cannot demote the last remaining admin.",
-                )
-        updated = await svc.set_admin(target.username, desired)
+        # The service refuses to demote the last usable admin (409
+        # LAST_ADMIN) and to make a protected account an admin (422).
+        updated = await svc.set_admin(target.username, bool(body["is_admin"]))
         return web.json_response(_user_to_dict_signed(self.request, updated))
 
 

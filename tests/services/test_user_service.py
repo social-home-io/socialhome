@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from socialhome.auth import sha256_token_hash
 from socialhome.crypto import (
     derive_instance_id,
     derive_user_id,
@@ -17,16 +20,18 @@ from socialhome.domain.child_protection import (
     AccountProtectedError,
     ProtectedCapability,
 )
+from socialhome.domain.errors import HaOwnerError
 from socialhome.domain.events import (
     UserPreferencesPatched,
     UserProfileUpdated,
     UserProvisioned,
     UserStatusChanged,
 )
+from socialhome.domain.user import HA_INTEGRATION_TOKEN_LABEL
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.repositories.user_repo import SqliteUserRepo
-from socialhome.services.user_service import UserService
+from socialhome.services.user_service import LastAdminError, UserService
 
 
 @pytest.fixture
@@ -1002,3 +1007,193 @@ async def test_clear_expired_statuses_clears_and_publishes(stack):
     assert [(e.user_id, e.status) for e in seen] == [(pascal.user_id, None)]
     # A second sweep finds nothing left to clear.
     assert await stack.user_svc.clear_expired_statuses(now=later) == 0
+
+
+async def _protect(stack, username: str) -> None:
+    await stack.db.enqueue(
+        "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=15"
+        " WHERE username=?",
+        (username,),
+    )
+
+
+async def test_a_protected_account_cannot_be_made_an_admin(stack):
+    """A protected account is not an admin (Fable): otherwise the admin it
+    becomes — or an accomplice it promotes — lifts its protection."""
+    await stack.provision_user("kid")
+    await _protect(stack, "kid")
+    with pytest.raises(ValueError, match="protected"):
+        await stack.user_svc.set_admin("kid", True)
+    assert (await stack.user_repo.get("kid")).is_admin is False
+
+
+async def test_reprovisioning_a_protected_account_grants_no_admin(stack, caplog):
+    await stack.provision_user("kid")
+    await _protect(stack, "kid")
+    await stack.user_svc.deprovision("kid")
+    with caplog.at_level("WARNING"):
+        await stack.provision_user("kid", is_admin=True)
+    user = await stack.user_repo.get("kid")
+    assert user.state == "active" and user.is_admin is False
+    assert "protected" in caplog.text
+
+
+async def test_provision_reactivates_a_row_still_marked_deleted(stack):
+    """A row with ``state='active'`` but a ``deleted_at`` (left by an older
+    HAOS boot) is not active: provisioning makes it whole."""
+    await stack.provision_user("kid")
+    await stack.db.enqueue(
+        "UPDATE users SET deleted_at='2026-01-01T00:00:00+00:00',"
+        " grace_until='2026-02-01T00:00:00+00:00' WHERE username='kid'"
+    )
+    user = await stack.provision_user("kid")
+    assert user.is_active() and user.deleted_at is None
+
+
+async def _admin(stack, username: str, **flags) -> None:
+    await stack.provision_user(username, is_admin=True)
+    if flags:
+        sets = ", ".join(f"{k}=?" for k in flags)
+        await stack.db.enqueue(
+            f"UPDATE users SET {sets} WHERE username=?",
+            (*flags.values(), username),
+        )
+
+
+async def test_the_last_usable_admin_cannot_be_demoted(stack):
+    """Fable 3: the guard counted inactive (and protected) admins."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "gone", state="inactive")
+    with pytest.raises(LastAdminError):
+        await stack.user_svc.set_admin("pascal", False)
+    assert (await stack.user_repo.get("pascal")).is_admin is True
+    await _admin(stack, "anna")
+    await stack.user_svc.set_admin("pascal", False)
+
+
+async def test_the_last_usable_admin_cannot_be_deprovisioned(stack):
+    """Fable 3: deprovisioning (now effective at once) had no last-admin
+    guard — on either path."""
+    await _admin(stack, "pascal")
+    await stack.db.enqueue("UPDATE users SET source='ha' WHERE username='pascal'")
+    for deprovision in (stack.user_svc.deprovision, stack.user_svc.deprovision_ha_user):
+        with pytest.raises(LastAdminError):
+            await deprovision("pascal")
+    assert (await stack.user_repo.get("pascal")).is_active()
+    await _admin(stack, "anna")
+    await stack.user_svc.deprovision_ha_user("pascal")
+    assert not (await stack.user_repo.get("pascal")).is_active()
+
+
+async def test_two_admins_demoting_each_other_at_once_leave_one(stack):
+    """Fable 4: check-then-act — both passed the count, none was left."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "anna")
+    results = await asyncio.gather(
+        stack.user_svc.set_admin("pascal", False),
+        stack.user_svc.set_admin("anna", False),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, LastAdminError) for r in results) == 1
+    assert await stack.user_repo.count_usable_admins() == 1
+
+
+async def test_a_demotion_and_a_deprovision_at_once_leave_one(stack):
+    await _admin(stack, "pascal")
+    await _admin(stack, "anna")
+    await stack.db.enqueue("UPDATE users SET source='ha' WHERE username='anna'")
+    results = await asyncio.gather(
+        stack.user_svc.set_admin("pascal", False),
+        stack.user_svc.deprovision_ha_user("anna"),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, LastAdminError) for r in results) == 1
+    assert await stack.user_repo.count_usable_admins() == 1
+
+
+async def test_a_stale_save_undoes_no_demotion_or_deprovision(stack):
+    """Fable 4: the full-row upsert re-wrote ``is_admin`` / ``state`` /
+    ``deleted_at`` / ``grace_until`` from an old read."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "anna")
+    stale = await stack.user_repo.get("anna")
+    await stack.user_svc.set_admin("anna", False)
+    await stack.user_svc.deprovision("anna")
+    await stack.user_repo.save(replace(stale, bio="stale"))
+    anna = await stack.user_repo.get("anna")
+    assert anna.bio == "stale"
+    assert anna.is_admin is False and not anna.is_active()
+
+
+async def test_deprovisioning_revokes_the_persons_tokens(stack):
+    """Owner (d): reactivating a person doesn't bring old sessions back."""
+    await stack.provision_user("kid")
+    _tid, raw = await stack.user_svc.create_api_token("kid", label="phone")
+    await stack.user_svc.deprovision("kid")
+    await stack.provision_user("kid")
+    assert await stack.user_repo.get_user_by_token_hash(sha256_token_hash(raw)) is None
+
+
+async def test_reprovisioning_grants_admin_only_when_asked(stack):
+    """A deprovisioned admin comes back as a member unless the caller asks
+    for an admin (the HA users route passes ``is_admin=False``; the HAOS
+    owner bootstrap sets the flag itself)."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "anna")
+    await stack.user_svc.deprovision("anna")
+    back = await stack.provision_user("anna")
+    assert back.is_admin is False
+    assert (await stack.user_repo.get("anna")).is_admin is False
+    await stack.user_svc.deprovision("anna")
+    back = await stack.provision_user("anna", is_admin=True)
+    assert (await stack.user_repo.get("anna")).is_admin is True
+
+
+async def test_bringing_someone_back_revokes_tokens_minted_while_gone(stack):
+    """Fable 5: one place — ``reactivate`` — ends every token, so none from
+    the inactive window comes alive."""
+    await stack.provision_user("kid")
+    kid = await stack.user_repo.get("kid")
+    await stack.user_svc.deprovision("kid")
+    await stack.user_repo.create_api_token(kid.user_id, "hash-window", "web")
+    await stack.provision_user("kid")
+    assert await stack.user_repo.get_user_by_token_hash("hash-window") is None
+
+
+async def test_deprovisioning_ends_pending_password_resets(stack):
+    await stack.provision_user("kid")
+    await stack.db.enqueue(
+        "INSERT INTO platform_users(username, display_name, is_admin, password_hash)"
+        " VALUES('kid', 'Kid', 0, 'x')"
+    )
+    await stack.db.enqueue(
+        "INSERT INTO password_reset_tokens(token, username, issued_by_admin,"
+        " expires_at) VALUES('t-kid', 'kid', 'admin', '2999-01-01T00:00:00+00:00')"
+    )
+    await stack.user_svc.deprovision("kid")
+    row = await stack.db.fetchone("SELECT 1 FROM password_reset_tokens")
+    assert row is None
+
+
+async def test_the_home_assistant_owner_cannot_be_deprovisioned(stack):
+    """Fable 5: deprovisioning the HAOS owner revoked the HA integration's
+    token for good (the boot re-admits the owner but never mints it again)."""
+    await _admin(stack, "pascal")
+    await _admin(stack, "owner")
+    await stack.db.enqueue("UPDATE users SET source='ha' WHERE username='owner'")
+    owner = await stack.user_repo.get("owner")
+    await stack.user_repo.create_api_token(
+        owner.user_id, "hash-int", HA_INTEGRATION_TOKEN_LABEL
+    )
+    with pytest.raises(HaOwnerError):
+        await stack.user_svc.deprovision_ha_user("owner")
+    assert (await stack.user_repo.get("owner")).is_active()
+    assert await stack.user_repo.get_user_by_token_hash("hash-int") is not None
+
+
+async def test_reactivate_never_takes_the_last_admin_away(stack):
+    """Fable 5: ``reactivate`` on an active last admin (a stale concurrent
+    provision) answers like every other path."""
+    await _admin(stack, "pascal")
+    with pytest.raises(LastAdminError):
+        await stack.user_repo.reactivate("pascal", is_admin=False)

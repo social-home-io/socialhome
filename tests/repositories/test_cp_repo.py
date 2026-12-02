@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from socialhome.domain.errors import CodedError
 from socialhome.repositories.cp_repo import (
     SqliteCpRepo,
     guardian_block_counterparts_sql,
@@ -174,3 +175,37 @@ async def test_re_saving_a_protected_account_keeps_its_allows(repo, db):
         minor_username="kid", declared_age=10, date_of_birth=None
     )
     assert await _allows(db, "u-kid") == {("p1", 1)}
+
+
+async def test_is_admin_takes_one_definition_of_active(db):
+    for name, extra in (
+        ("ok", ""),
+        ("gone", ", state='inactive'"),
+        ("half", ", deleted_at='2026-01-01T00:00:00+00:00'"),
+    ):
+        await db.enqueue(
+            "INSERT INTO users(username, user_id, display_name, is_admin)"
+            " VALUES(?,?,?,1)",
+            (name, f"u-{name}", name),
+        )
+        if extra:
+            await db.enqueue(f"UPDATE users SET {extra[2:]} WHERE username=?", (name,))
+    r = SqliteCpRepo(db)
+    assert [await r.is_admin(f"u-{n}") for n in ("ok", "gone", "half")] == [
+        True,
+        False,
+        False,
+    ]
+
+
+async def test_protecting_the_last_admin_answers_a_coded_error(db):
+    """Fable 5: only a race gets here (the service refuses an admin first);
+    the trigger's abort is a coded refusal, not a raw IntegrityError."""
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('boss', 'u-boss', 'Boss', 1)"
+    )
+    with pytest.raises(CodedError):
+        await SqliteCpRepo(db).enable_protection(
+            minor_username="boss", declared_age=15, date_of_birth=None
+        )

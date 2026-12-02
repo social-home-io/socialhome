@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from socialhome.platform.standalone import StandaloneAdapter
+from tests.household_admins import add_spare_admin
 
 
 def _auth(token: str) -> dict:
@@ -119,6 +120,7 @@ async def test_admin_audit_endpoint_returns_events(client):
 
 
 async def test_admin_audit_endpoint_non_admin_403(client):
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         "UPDATE users SET is_admin=0 WHERE username='admin'",
         (),

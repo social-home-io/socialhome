@@ -24,15 +24,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 __all__ = [
+    "AdminCannotBeProtectedError",
     "CodedError",
     "GfsSelectionInvalidError",
     "GfsSelectionRequiredError",
+    "HaOwnerError",
     "ImageTooLargeError",
     "ImageUnreadableError",
     "InvalidMediaRefError",
     "InviteAnswerNeedsGuardianError",
     "InviteAnswerRefusedError",
     "InviteNeedsGuardianError",
+    "LastAdminError",
     "NotFoundError",
     "PayloadTooLargeError",
     "SpaceNotPublishableError",
@@ -92,6 +95,33 @@ class NotFoundError(CodedError, KeyError):
         super().__init__()
         # ``str()`` / ``args`` read as the plain ``KeyError(what)`` did.
         self.args = (what,)
+
+
+class LastAdminError(CodedError):
+    """The change would leave the household without a usable admin (an
+    active, unprotected one): demoting or deprovisioning the last one."""
+
+    status = 409
+    code = "LAST_ADMIN"
+    detail = "The household's last admin can't be removed or demoted."
+
+
+class HaOwnerError(CodedError):
+    """The Home Assistant owner (the account the HA integration's token
+    belongs to) can't be opted out: the next start re-admits them, and the
+    integration's token, once revoked, is never minted again."""
+
+    status = 409
+    code = "HA_OWNER"
+    detail = "The Home Assistant owner can't be removed from Social Home."
+
+
+class AdminCannotBeProtectedError(CodedError, ValueError):
+    """A protected account is not an admin (migration 0167)."""
+
+    status = 422
+    code = "UNPROCESSABLE"
+    detail = "An admin can't be protected — remove the admin rights first."
 
 
 class ImageTooLargeError(CodedError):

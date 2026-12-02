@@ -17,6 +17,7 @@ from typing import Protocol, runtime_checkable
 
 from ..db import AsyncDatabase
 from ..domain.presence import PersonPresence
+from .user_repo import active_user_sql
 
 
 @runtime_checkable
@@ -80,11 +81,11 @@ class SqlitePresenceRepo:
 
     async def list_active(self) -> list[PersonPresence]:
         rows = await self._db.fetchall(
-            """
+            f"""
             SELECT p.*, u.user_id, u.display_name, u.picture_hash
               FROM presence p
               JOIN users u ON u.username = p.username
-             WHERE u.state = 'active'
+             WHERE {active_user_sql("u")}
              ORDER BY p.username
             """,
         )

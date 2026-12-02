@@ -16,6 +16,7 @@ from socialhome.crypto import (
 from socialhome.db.database import AsyncDatabase
 from socialhome.db.migrations import run_migrations
 from socialhome.security import SENSITIVE_FIELDS
+from socialhome.services import backup_service
 from socialhome.services.backup_service import (
     EXPORTABLE_TABLES,
     NEVER_EXPORT,
@@ -785,9 +786,154 @@ async def test_restore_marks_past_reminders_sent_and_rounds_coordinates(empty):
     assert (z["latitude"], z["longitude"]) == (47.1235, 8.9877)
 
 
-async def test_a_restore_that_stops_part_way_still_records_itself(empty, monkeypatch):
-    """The v_44 rotation marker is written whatever stops the restore after
-    the first row went in — the database is no longer empty either way."""
+def _fail_on(monkeypatch, table: str, exc: Exception | None = None) -> None:
+    """Make the import of *table* stop with an error no row check expects."""
+    real = backup_service._restored_row
+
+    def boom(name, *args):
+        if name == table:
+            raise exc or RuntimeError("unexpected")
+        return real(name, *args)
+
+    monkeypatch.setattr(backup_service, "_restored_row", boom)
+
+
+async def _restored_marker(db):
+    return await db.fetchone(
+        "SELECT value FROM instance_config WHERE key='backup.restored_at'"
+    )
+
+
+_POST = {"id": "p1", "author": "a", "type": "text", "content": "x"}
+
+
+async def test_an_unexpected_error_part_way_leaves_nothing_and_can_be_retried(
+    empty, monkeypatch
+):
+    """The rows and the v_44 marker go in as one transaction: a restore that
+    stops after its first rows leaves the household empty and unmarked (so a
+    Recovery Kit household isn't judged on half its rows), and the same
+    archive restores on a retry."""
+    db, svc = empty
+    archive = _archive({"users": [_ALICE], "feed_posts": [_POST]})
+    _fail_on(monkeypatch, "feed_posts")
+    with pytest.raises(RuntimeError):
+        await svc.restore_from_bytes(archive)
+    assert await db.fetchone("SELECT 1 FROM users") is None
+    assert await _restored_marker(db) is None
+    monkeypatch.undo()
+    await svc.restore_from_bytes(archive)
+    assert await db.fetchone("SELECT 1 FROM feed_posts WHERE id='p1'") is not None
+    assert await _restored_marker(db) is not None
+
+
+async def test_a_database_error_part_way_rolls_the_whole_import_back(
+    empty, monkeypatch
+):
+    """Only a refused row (IntegrityError) is skipped on its own; any other
+    SQLite error (I/O, disk full) stops the restore and rolls it back, never
+    a "successful" restore with rows silently missing."""
+    db, svc = empty
+    archive = _archive({"users": [_ALICE], "feed_posts": [_POST]})
+    _fail_on(monkeypatch, "feed_posts", sqlite3.OperationalError("disk I/O error"))
+    with pytest.raises(sqlite3.OperationalError):
+        await svc.restore_from_bytes(archive)
+    assert await db.fetchone("SELECT 1 FROM users") is None
+    assert await _restored_marker(db) is None
+    monkeypatch.undo()
+    await svc.restore_from_bytes(archive)
+    assert await db.fetchone("SELECT 1 FROM feed_posts WHERE id='p1'") is not None
+    assert await _restored_marker(db) is not None
+
+
+async def test_the_empty_check_holds_inside_the_restore_transaction(empty, monkeypatch):
+    """A second import that passed the first check while another one ran
+    is refused inside the transaction, never merged into it."""
+    db, svc = empty
+
+    async def passes(_self) -> None:
+        return None
+
+    await svc.restore_from_bytes(_archive({"users": [_ALICE]}))
+    monkeypatch.setattr(BackupService, "_guard_db_is_empty", passes)
+    other = {**_ALICE, "username": "bob", "user_id": "b"}
+    with pytest.raises(BackupRestoreNotEmpty):
+        await svc.restore_from_bytes(_archive({"users": [other]}))
+    rows = await db.fetchall("SELECT user_id FROM users")
+    assert [r["user_id"] for r in rows] == ["a"]
+
+
+@pytest.mark.parametrize(
+    "users",
+    [
+        [],  # an archive with no person
+        [{**_ALICE, "state": "bogus"}],  # its one person refused by CHECK
+    ],
+)
+async def test_a_restore_that_brings_back_no_person_is_refused(empty, users, caplog):
+    """Fable: the household would stay empty yet marked restored — setup
+    then creates a person and the next boot judges seats as if a backup had
+    brought the rosters back."""
+    db, svc = empty
+    with caplog.at_level("WARNING"), pytest.raises(BackupError, match="no person"):
+        await svc.restore_from_bytes(_archive({"users": users, "feed_posts": [_POST]}))
+    assert await db.fetchone("SELECT 1 FROM feed_posts") is None
+    assert await _restored_marker(db) is None
+    if users:
+        assert "users row" in caplog.text
+
+
+_KID = {
+    "username": "kid",
+    "user_id": "k",
+    "display_name": "Kid",
+    "is_admin": 1,
+    "child_protection_enabled": 1,
+    "is_minor": 1,
+    "declared_age": 15,
+}
+
+
+_ALICE_ROW = {
+    **_ALICE,
+    "is_admin": 0,
+    "child_protection_enabled": 0,
+    "is_minor": 0,
+    "declared_age": None,
+}
+
+
+async def _flags(db, uid: str) -> tuple:
+    r = await db.fetchone(
+        "SELECT is_admin, child_protection_enabled, is_minor, declared_age"
+        " FROM users WHERE user_id=?",
+        (uid,),
+    )
+    return tuple(r)
+
+
+async def test_a_restored_protected_admin_is_demoted_beside_another_admin(empty):
+    """A pre-0167 archive can't bring back a protected admin (the rule
+    migration 0167 repairs, applied to the restored rows)."""
+    db, svc = empty
+    await svc.restore_from_bytes(
+        # A real archive row carries every column (``SELECT *``).
+        _archive({"users": [{**_ALICE_ROW, "is_admin": 1}, _KID]})
+    )
+    assert await _flags(db, "k") == (0, 1, 1, 15)
+    assert (await _flags(db, "a"))[0] == 1
+
+
+async def test_a_restored_households_only_admin_loses_the_protection(empty):
+    db, svc = empty
+    await svc.restore_from_bytes(_archive({"users": [_ALICE_ROW, _KID]}))
+    assert await _flags(db, "k") == (1, 0, 0, None)
+    assert (await _flags(db, "a"))[0] == 0
+
+
+async def test_a_restore_whose_media_fails_imports_no_row(empty, monkeypatch):
+    """Media goes first: a file without its row is harmless and a retry
+    rewrites it; rows without their media would be a half restore."""
     db, svc = empty
 
     def boom(_self, _files):
@@ -798,10 +944,8 @@ async def test_a_restore_that_stops_part_way_still_records_itself(empty, monkeyp
         await svc.restore_from_bytes(
             _archive({"users": [_ALICE]}, media={"a.webp": b"RIFF"})
         )
-    marker = await db.fetchone(
-        "SELECT value FROM instance_config WHERE key='backup.restored_at'"
-    )
-    assert marker is not None
+    assert await db.fetchone("SELECT 1 FROM users") is None
+    assert await _restored_marker(db) is None
 
 
 async def test_rows_with_other_keys_than_the_first_still_restore(empty):
@@ -826,3 +970,19 @@ async def test_an_out_of_range_coordinate_drops_its_row(empty):
         _archive({"users": [_ALICE], "household_zones": [zone]})
     )
     assert await db.fetchone("SELECT 1 FROM household_zones") is None
+
+
+async def test_a_restore_names_whom_it_demoted_or_lifted(empty, caplog):
+    """Fable 4: the admin rule applied to restored people says whom it
+    changed, and warns when the household is left with no usable admin."""
+    _db, svc = empty
+    with caplog.at_level("WARNING"):
+        await svc.restore_from_bytes(_archive({"users": [_ALICE_ROW, _KID]}))
+    assert "kid" in caplog.text and "lifted" in caplog.text
+
+
+async def test_a_restore_with_no_usable_admin_warns(empty, caplog):
+    _db, svc = empty
+    with caplog.at_level("WARNING"):
+        await svc.restore_from_bytes(_archive({"users": [_ALICE_ROW]}))
+    assert "no usable admin" in caplog.text
