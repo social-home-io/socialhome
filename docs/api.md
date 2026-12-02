@@ -1439,6 +1439,12 @@ none says why. The block never
 leaves the household; inbound DMs, history sync, media blobs and call offers
 from a blocked remote person are refused on arrival (see
 `docs/protocol/dm.md` → *Guardian blocks*).
+Adding a block (`POST`) is for a guardian of the account only; removing one
+(`DELETE`) is for a guardian or a household admin, while the account is
+protected (`403` otherwise). A block outlives a protection lift and counts
+again on re-protection, which starts with no guardian, so an admin can
+remove it before assigning one. The removal is audited as `unblock_user`
+with the caller as actor.
 
 The account learns *that* it is protected and *what* is limited from
 `GET /api/me` (`protected`, `restrictions`) and `GET /api/me/protection`

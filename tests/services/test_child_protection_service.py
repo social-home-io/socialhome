@@ -1320,6 +1320,63 @@ async def test_unblock_after_protection_is_lifted_is_refused(env):
     assert gate.lifted == []
 
 
+async def test_an_admin_removes_a_block_kept_across_a_lift(env):
+    """A block survives a protection lift and counts again on re-protection,
+    but the lift ended every guardianship: a household admin removes it
+    before any guardian is assigned again (audited with the admin as actor)."""
+    svc, _ = env
+    gate = await _lift_env(env, "u-x")
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await _protect(svc)
+    assert await svc.list_guardians("lila-id") == []
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+    gate.lifted.clear()
+    await svc.unblock_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+    )
+    assert not await svc.is_guardian_blocked("lila-id", "u-x")
+    assert gate.lifted == [("lila-id", frozenset({"peer-x"}))]
+    log = await svc.list_audit_log("lila-id")
+    assert [e["guardian_id"] for e in log if e["action"] == "unblock_user"] == [
+        "admin-id"
+    ]
+
+
+async def test_a_non_admin_non_guardian_cannot_remove_a_block(env):
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('neighbour', 'nb-id', 'Nb', 0)",
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="nb-id"
+        )
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def test_an_admin_still_cannot_add_a_block(env):
+    """Adding a block restricts the child: guardians decide (an admin
+    assigns a guardian first)."""
+    svc, _ = env
+    await _protect(svc)
+    with pytest.raises(GuardianRequiredError):
+        await svc.block_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+        )
+
+
+async def test_an_admin_cannot_remove_a_block_while_unprotected(env):
+    svc, _ = env
+    await _lift_env(env, "u-x")
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+        )
+
+
 async def test_disable_protection_lifts_every_covered_household(env):
     svc, _ = env
     gate = await _lift_env(env, "u-x", "u-x2", "u-y", "admin-id")

@@ -230,6 +230,26 @@ async def test_block_for_minor_succeeds_when_guardian(client):
     assert r.status == 204
 
 
+async def test_admin_unblock_for_minor_204(client):
+    """A household admin removes a guardian block of a protected account —
+    after a lift + re-protection no guardian is left to do it."""
+    await _seed_minor(client)
+    await _protect_lila(client)
+    await client._db.enqueue(
+        "INSERT INTO cp_minor_blocks(minor_user_id, blocked_user_id, blocked_by)"
+        " VALUES('lila-id', 'bad-id', 'gone-guardian')"
+    )
+    r = await client.delete(
+        "/api/cp/minors/lila-id/blocks/bad-id",
+        headers=_auth(client._tok),
+    )
+    assert r.status == 204
+    row = await client._db.fetchone(
+        "SELECT 1 FROM cp_minor_blocks WHERE minor_user_id='lila-id'"
+    )
+    assert row is None
+
+
 # ─── Space age gate ──────────────────────────────────────────────────────
 
 

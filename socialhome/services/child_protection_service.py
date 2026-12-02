@@ -548,7 +548,14 @@ class ChildProtectionService:
         blocked_user_id: str,
         guardian_user_id: str,
     ) -> None:
-        await self._require_guardian(guardian_user_id, minor_user_id)
+        """Remove a guardian block. A guardian of the account, or a
+        household admin while it is protected: a block outlives a lift and
+        counts again on re-protection, but the lift ended every guardianship
+        (migration 0165), so without the admin nobody could remove it until
+        a guardian is assigned again. Adding a block stays guardian-only —
+        it restricts the account. *guardian_user_id* is the actor, audited
+        as such."""
+        await self._require_guardian_or_admin(guardian_user_id, minor_user_id)
         home = await self._users.get_instance_for_user(blocked_user_id)
         covered = (
             frozenset({home})
