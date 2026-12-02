@@ -178,7 +178,7 @@ describe('CpAdminPanel', () => {
 
   describe('guardian blocks, for an admin who is not a guardian', () => {
     function wire(blocks: unknown = { blocks: [
-      { blocked_user_id: 'ru-ada', blocked_by: 'u-mom', blocked_at: '2026-11-30T10:00:00+00:00' },
+      { blocked_user_id: 'ru-ada', blocked_by: 'u-mom', blocked_at: '2026-11-30 10:00:00' },
     ] }) {
       apiGet.mockImplementation((path: string) => {
         if (path === '/api/users') {
@@ -224,6 +224,9 @@ describe('CpAdminPanel', () => {
       const row = (await view.findByText('Ada')).closest('li')!
       expect(row.textContent).toContain('The Okafors')
       expect(apiGet).toHaveBeenCalledWith('/api/cp/minors/u-mia/blocks')
+      // The server's naive SQLite time is UTC.
+      const time = row.querySelector('time')!
+      expect(time.getAttribute('datetime')).toBe('2026-11-30T10:00:00Z')
     })
 
     it('removes a block only after confirming', async () => {
@@ -236,6 +239,43 @@ describe('CpAdminPanel', () => {
       expect(apiDelete).not.toHaveBeenCalled()
       fireEvent.click(view.getByRole('button', { name: 'Unblock' }))
       await waitFor(() => expect(apiDelete).toHaveBeenCalledWith('/api/cp/minors/u-mia/blocks/ru-ada'))
+    })
+
+    it("a late answer for another child never shows under the one open now", async () => {
+      let releaseMia: (v: unknown) => void = () => {}
+      apiGet.mockImplementation((path: string) => {
+        if (path === '/api/users') {
+          return Promise.resolve([
+            { user_id: 'u-mia', username: 'mia', display_name: 'Mia' },
+            { user_id: 'u-leo', username: 'leo', display_name: 'Leo' },
+          ])
+        }
+        if (path === '/api/cp/protection') {
+          return Promise.resolve({ users: [
+            { user_id: 'u-mia', username: 'mia', is_minor: true, declared_age: 8 },
+            { user_id: 'u-leo', username: 'leo', is_minor: true, declared_age: 12 },
+          ] })
+        }
+        if (path === '/api/cp/minors/u-mia/blocks') {
+          return new Promise((r) => { releaseMia = r })
+        }
+        if (path === '/api/cp/minors/u-leo/blocks') return Promise.resolve({ blocks: [] })
+        if (path === '/api/friends') return Promise.resolve({ households: [] })
+        return Promise.resolve({ guardians: [] })
+      })
+      const { default: CpAdminPanel } = await import('./CpAdminPanel')
+      const view = render(<CpAdminPanel />)
+      await tick(); await tick()
+      const [mia, leo] = view.getAllByText('Guardians and blocks')
+      fireEvent.click(mia)
+      fireEvent.click(leo)
+      expect(await view.findByText('No one is blocked.')).toBeTruthy()
+      releaseMia({ blocks: [
+        { blocked_user_id: 'u-zed', blocked_by: 'u-mom', blocked_at: '2026-11-30 10:00:00' },
+      ] })
+      await tick(); await tick()
+      expect(view.queryByText('No one is blocked.')).toBeTruthy()
+      expect(view.container.querySelector('.sh-cp-block-row')).toBeNull()
     })
 
     it('says so when nobody is blocked', async () => {
