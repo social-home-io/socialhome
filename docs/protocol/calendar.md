@@ -106,7 +106,14 @@ whatever its clock; only the person's own household gets the ±300 s
 skew allowance for its own answers. Not covered: a withdrawal leaves nothing behind (no
 tombstone), so an answer sent before it and delivered after it lands
 again — on a member household until the host's daily full stream drops it
-(sync's snapshot rule), on the host until the person answers again.
+(sync's snapshot rule), on the host until the person answers again. And
+a settle that reaches a household before the re-request it settles is
+applied there to the older request, then the late re-request supersedes
+it: that household shows "requested" while the others show the settle,
+until the host's full stream (members) or the person's next answer (the
+host). A waitlist is promoted oldest stamp first, and a waitlisted row's
+stamp follows the request it settled, so the queue follows each
+requester's own request time.
 
 The buffer is bounded by an hourly sweep
 (`SpaceCalendarReminderScheduler` → `gc_pending_rsvps`) that drops rows

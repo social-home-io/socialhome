@@ -1518,6 +1518,69 @@ async def test_an_rsvp_whose_event_goes_mid_request_is_not_found(space_cal_env):
     assert sent == []
 
 
+async def _bobs_request(env):
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("bob", "uid-bob", "Bob"),
+    )
+    start = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Capped",
+        start=start.isoformat(),
+        end=start.isoformat(),
+        created_by="uid-alice",
+        capacity=5,
+    )
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-bob", status=RSVPStatus.GOING
+    )
+    return event, start.isoformat()
+
+
+@pytest.mark.parametrize("settle", ["approve", "deny"])
+async def test_a_settle_never_overwrites_an_answer_landing_after_its_check(
+    space_cal_env, monkeypatch, settle
+):
+    """Fable R1: the organiser's approve / deny read Bob's request once to
+    check it and again to stamp the write. Bob's own newer answer landing
+    between the two was overwritten (approve) or deleted (deny). One read
+    now: the write is stamped just after the request it checked, so Bob's
+    newer answer stays and the settle is refused (404)."""
+    env = space_cal_env
+    event, occ = await _bobs_request(env)
+    newer = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+    read = env.space_cal_repo.list_rsvps
+    landed = False
+
+    async def answer_lands_after_the_read(event_id, *, occurrence_at=None):
+        nonlocal landed
+        rows = await read(event_id, occurrence_at=occurrence_at)
+        if not landed:
+            landed = True
+            await env.space_cal_repo.upsert_rsvp(
+                CalendarRSVP(
+                    event_id=event.id,
+                    user_id="uid-bob",
+                    status=RSVPStatus.MAYBE,
+                    updated_at=newer,
+                    occurrence_at=occ,
+                ),
+                space_id="sp-cal",
+            )
+        return rows
+
+    env.space_cal_repo.list_rsvps = answer_lands_after_the_read
+    with pytest.raises(NotFoundError):
+        if settle == "approve":
+            await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id="uid-bob")
+        else:
+            await env.space_cal_svc.deny_rsvp(event_id=event.id, user_id="uid-bob")
+    env.space_cal_repo.list_rsvps = read
+    (bob,) = [r for r in await read(event.id) if r.user_id == "uid-bob"]
+    assert bob.status == RSVPStatus.MAYBE
+
+
 async def test_approve_lands_on_waitlist_when_full(space_cal_env):
     env = space_cal_env
     for u in ("bob", "carol"):

@@ -2521,24 +2521,33 @@ class SpaceCalendarService(
         event_id: str,
         user_id: str,
         occurrence_at: datetime | str | None = None,
-        settling: bool = False,
+        settle_stamp: str | None = None,
     ) -> None:
         """Clear ``user_id``'s RSVP for an occurrence of ``event_id``.
-        ``settling``: another person's request is denied (stamped just after
-        it, ``answer_stamp_settling``), not withdrawn by its owner."""
+        ``settle_stamp``: another person's request is denied, stamped just
+        after the request the caller checked (``answer_stamp_settling``) —
+        the delete then takes only that request, never a newer answer that
+        landed since (404); without it the owner withdraws their own."""
         result = await self._repo.get_event(event_id)
         if result is None:
             return
         space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        stamp = await self._answer_stamp(event_id, user_id, occ_iso, settling=settling)
-        await self._repo.remove_rsvp(
-            event_id,
-            user_id,
-            occurrence_at=occ_iso,
-            space_id=space_id,
-        )
+        stamp = settle_stamp or await self._answer_stamp(event_id, user_id, occ_iso)
+        if (
+            not await self._repo.remove_rsvp(
+                event_id,
+                user_id,
+                occurrence_at=occ_iso,
+                space_id=space_id,
+                updated_at=settle_stamp,
+            )
+            and settle_stamp is not None
+        ):
+            raise NotFoundError(
+                f"no pending request for user {user_id!r} on this occurrence",
+            )
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
@@ -2713,8 +2722,10 @@ class SpaceCalendarService(
         space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        existing = await self._existing_rsvp(event_id, user_id, occ_iso)
-        if existing != RSVPStatus.REQUESTED:
+        # One read for the check and the stamp: an answer of theirs landing
+        # after it is newer than the stamp, so the write refuses (Fable R1).
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        if held is None or held.status != RSVPStatus.REQUESTED:
             raise NotFoundError(
                 f"no pending request for user {user_id!r} on this occurrence",
             )
@@ -2724,7 +2735,7 @@ class SpaceCalendarService(
             or await self._going_count(event_id, occ_iso) < event.capacity
             else RSVPStatus.WAITLIST
         )
-        now_iso = await self._answer_stamp(event_id, user_id, occ_iso, settling=True)
+        now_iso = answer_stamp_settling(held.updated_at)
         if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
@@ -2770,8 +2781,8 @@ class SpaceCalendarService(
         _space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        existing = await self._existing_rsvp(event_id, user_id, occ_iso)
-        if existing != RSVPStatus.REQUESTED:
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        if held is None or held.status != RSVPStatus.REQUESTED:
             raise NotFoundError(
                 f"no pending request for user {user_id!r} on this occurrence",
             )
@@ -2781,7 +2792,7 @@ class SpaceCalendarService(
             event_id=event_id,
             user_id=user_id,
             occurrence_at=occ_dt,
-            settling=True,
+            settle_stamp=answer_stamp_settling(held.updated_at),
         )
 
     async def _existing_rsvp(
@@ -2798,26 +2809,29 @@ class SpaceCalendarService(
                 return r.status
         return None
 
-    async def _answer_stamp(
-        self, event_id: str, user_id: str, occ_iso: str, *, settling: bool = False
-    ) -> str:
-        """The stamp for an answer this household writes for ``user_id`` on
-        one occurrence. The person's own answer: now, but strictly after the
-        answer it replaces (:func:`~socialhome.domain.calendar.answer_stamp_after`),
-        however far within the skew limit the clock that stamped that one
-        runs ahead of ours. ``settling`` — an organiser's approval or denial
-        of another person's request: one microsecond after it
-        (:func:`~socialhome.domain.calendar.answer_stamp_settling`), the
-        stamp every receiving household computes too."""
-        held = next(
+    async def _held_answer(
+        self, event_id: str, user_id: str, occ_iso: str
+    ) -> CalendarRSVP | None:
+        """The answer held here for ``user_id`` on one occurrence."""
+        return next(
             (
-                r.updated_at
+                r
                 for r in await self._repo.list_rsvps(event_id, occurrence_at=occ_iso)
                 if r.user_id == user_id
             ),
             None,
         )
-        return answer_stamp_settling(held) if settling else answer_stamp_after(held)
+
+    async def _answer_stamp(self, event_id: str, user_id: str, occ_iso: str) -> str:
+        """The stamp for the person's own answer on one occurrence: now, but
+        strictly after the answer it replaces
+        (:func:`~socialhome.domain.calendar.answer_stamp_after`), however far
+        within the skew limit the clock that stamped that one runs ahead of
+        ours. (A settle of another person's request is stamped
+        :func:`~socialhome.domain.calendar.answer_stamp_settling` from the
+        very answer it checked.)"""
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        return answer_stamp_after(held.updated_at if held is not None else None)
 
     async def _going_count(self, event_id: str, occ_iso: str) -> int:
         return sum(

@@ -1915,12 +1915,15 @@ class SpaceContentInboundHandlers:
         # :meth:`_rsvp_allowed`). Checked before the buffer too, so an early
         # RSVP cannot squat the (event, user, occurrence) buffer key for
         # somebody else's member.
+        # One read of their answer for both the gate and the stamp, so a
+        # newer answer landing in between is never settled over (Fable R2).
+        held = await self._held_answer(event_id, user_id, occurrence_at)
         if not await self._rsvp_allowed(
-            event, space_id, event_id, user_id, occurrence_at, status
+            event, space_id, event_id, user_id, occurrence_at, status, held
         ):
             return
         updated_at = await self._answer_stamp_from(
-            event, space_id, event_id, user_id, occurrence_at, updated_at
+            event, space_id, user_id, updated_at, held
         )
         # The parent event decides whether this is an out-of-order
         # arrival (buffer it) or a cross-space write (refuse it). The
@@ -2004,12 +2007,13 @@ class SpaceContentInboundHandlers:
         if not event_id or not user_id or not occurrence_at:
             log.debug("SPACE_RSVP_DELETED missing required field")
             return
+        held = await self._held_answer(event_id, user_id, occurrence_at)
         if not await self._rsvp_allowed(
-            event, space_id, event_id, user_id, occurrence_at, "removed"
+            event, space_id, event_id, user_id, occurrence_at, "removed", held
         ):
             return
         updated_at = await self._answer_stamp_from(
-            event, space_id, event_id, user_id, occurrence_at, updated_at
+            event, space_id, user_id, updated_at, held
         )
         result = await self._calendar_repo.get_event(event_id)
         if result is None:
@@ -4305,14 +4309,28 @@ class SpaceContentInboundHandlers:
         )
         return False
 
+    async def _held_answer(
+        self, event_id: str, user_id: str, occurrence_at: str
+    ) -> CalendarRSVP | None:
+        """The answer held here for ``user_id`` on one occurrence."""
+        return next(
+            (
+                r
+                for r in await self._calendar_repo.list_rsvps(
+                    event_id, occurrence_at=occurrence_at
+                )
+                if r.user_id == user_id
+            ),
+            None,
+        )
+
     async def _answer_stamp_from(
         self,
         event: FederationEvent,
         space_id: str,
-        event_id: str,
         user_id: str,
-        occurrence_at: str,
         sent: str,
+        held: CalendarRSVP | None,
     ) -> str:
         """The stamp a peer's write on ``user_id``'s answer is applied with
         (``answer_supersedes``). From the person's own household: as sent
@@ -4327,19 +4345,11 @@ class SpaceContentInboundHandlers:
         by another clock never splits households (N1)."""
         if await self._authorship.acts_for(event, space_id, user_id):
             return sent
-        held = next(
-            (
-                r.updated_at
-                for r in await self._calendar_repo.list_rsvps(
-                    event_id, occurrence_at=occurrence_at
-                )
-                if r.user_id == user_id
-            ),
-            None,
-        )
         now = datetime.now(UTC)
         stamp = datetime.fromisoformat(answer_stamp(sent, now=now))
-        settling = datetime.fromisoformat(answer_stamp_settling(held, now=now))
+        settling = datetime.fromisoformat(
+            answer_stamp_settling(held.updated_at if held else None, now=now)
+        )
         return min(stamp, settling).isoformat()
 
     async def _rsvp_allowed(
@@ -4350,8 +4360,11 @@ class SpaceContentInboundHandlers:
         user_id: str,
         occurrence_at: str,
         new_status: str,
+        held: CalendarRSVP | None,
     ) -> bool:
-        """May the sender set ``user_id``'s RSVP to ``new_status``?
+        """May the sender set ``user_id``'s RSVP to ``new_status``? ``held``
+        is the answer held here for them, read once by the caller (the same
+        read the settle's stamp is taken from).
 
         The user's own household always may. Two transitions of somebody
         ELSE's RSVP are legitimate too, because the calendar service makes
@@ -4374,16 +4387,7 @@ class SpaceContentInboundHandlers:
         got = await self._calendar_repo.get_event(event_id)
         if got is not None and got[0] == space_id:
             cal = got[1]
-            current = next(
-                (
-                    r.status
-                    for r in await self._calendar_repo.list_rsvps(
-                        event_id, occurrence_at=occurrence_at
-                    )
-                    if r.user_id == user_id
-                ),
-                None,
-            )
+            current = held.status if held is not None else None
             if (
                 current == RSVPStatus.REQUESTED
                 and new_status

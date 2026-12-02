@@ -5516,7 +5516,9 @@ async def test_rsvp_updated_cross_space_is_refused(other_space, handlers, caplog
 
 async def test_rsvp_deleted_cross_space_is_refused(other_space, handlers, caplog):
     occ = "2026-05-15T18:00:00+00:00"
-    other_space["calendar"].rsvps[("e-b", "u-9", occ)] = object()
+    other_space["calendar"].rsvps[("e-b", "u-9", occ)] = SimpleNamespace(
+        user_id="u-9", status="going", updated_at=""
+    )
     with caplog.at_level("WARNING"):
         await handlers._on_rsvp_deleted(
             _event(
@@ -8792,3 +8794,39 @@ async def test_a_settle_is_stamped_just_after_what_it_settles_everywhere(
             "going",
             (held + timedelta(microseconds=1)).isoformat(),
         ), user_id
+
+
+async def test_a_settle_is_checked_and_stamped_against_one_read(repos, handlers):
+    """Fable R2: the receiver's gate (``_rsvp_allowed``) and the settle's
+    stamp read the member's answer separately. A member's newer decline
+    landing between them let a settle stamped ahead (an older peer stamps
+    ``now``) be re-stamped after the decline and overwrite it. Gate and
+    stamp now share one read: the settle stays older than the decline."""
+    now = datetime.now(UTC)
+    asked = (now - timedelta(seconds=60)).isoformat()
+    declined = (now - timedelta(seconds=1)).isoformat()
+    cal = repos["calendar"]
+    read = cal.list_rsvps
+    calls = 0
+
+    async def decline_lands_after_the_first_read(event_id, *, occurrence_at=None):
+        nonlocal calls
+        calls += 1
+        rows = await read(event_id, occurrence_at=occurrence_at)
+        if calls == 1:
+            key = next(k for k in cal.rsvps if k[1] == "u-2")
+            cal.rsvps[key] = CalendarRSVP(
+                event_id=key[0],
+                user_id="u-2",
+                status="declined",
+                updated_at=declined,
+                occurrence_at=key[2],
+            )
+        return rows
+
+    cal.list_rsvps = decline_lands_after_the_first_read
+    got = await _settle(
+        repos, handlers, user_id="u-2", held_at=asked, sent_at=now.isoformat()
+    )
+    cal.list_rsvps = read
+    assert got.status == "declined"
