@@ -36,6 +36,7 @@ from socialhome.services.child_protection_service import (
     UserNotFoundError,
     _age_on,
 )
+from socialhome.services.user_service import UserService
 
 
 @pytest.fixture
@@ -1632,6 +1633,32 @@ async def test_reenabling_protection_restores_no_guardian(env):
         )
     with pytest.raises(GuardianRequiredError):
         await svc.get_audit_log("lila-id", "mom-id")
+
+
+async def test_deprovisioning_a_guardian_ends_their_guardianship(env):
+    """A guardian who leaves the household stops being anyone's guardian
+    (migration 0166), and coming back restores nothing until an admin
+    assigns them again."""
+    svc, db = env
+    users = UserService(
+        SqliteUserRepo(db),
+        svc._bus,
+        own_instance_public_key=generate_identity_keypair().public_key,
+    )
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await users.deprovision("mom")
+    assert await _guardian_rows(db) == []
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    await users.provision(username="mom", display_name="Mom")
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    assert await svc.list_minors_for_guardian("mom-id") == []
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="mom-id"
+        )
 
 
 async def test_protecting_a_guardian_ends_their_guardianships(env):

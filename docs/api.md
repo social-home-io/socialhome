@@ -1471,7 +1471,9 @@ is an active, unprotected person of this household assigned to a
 protected account — anything else is `422`. Lifting protection ends every
 guardian link of the account (migration 0165), and each former guardian
 gets `cp.guardian_removed`; turning protection on again starts with no
-guardian (guardian blocks are kept and count again, as before). The guardian-or-admin reads
+guardian (guardian blocks are kept and count again, as before). Removing
+a guardian from the household (deprovisioning) ends their links too
+(migration 0166); bringing them back restores none. The guardian-or-admin reads
 (`/api/cp/minors/{minor_id}/conversations`, `dm-contacts`, `spaces`,
 `blocks`, `audit-log`, `membership-audit`) answer `403` for an account
 that is not protected — an admin included.
