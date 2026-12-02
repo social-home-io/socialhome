@@ -192,7 +192,9 @@ class AbstractCpRepo(Protocol):
     ) -> dict | None: ...
 
     # Admin check
-    async def is_admin(self, user_id: str) -> bool: ...
+    async def is_admin(self, user_id: str) -> bool:
+        """An active local household admin."""
+        ...
 
 
 # ─── SQLite implementation ───────────────────────────────────────────────
@@ -564,8 +566,10 @@ class SqliteCpRepo:
     # ── admin check ────────────────────────────────────────────────────
 
     async def is_admin(self, user_id: str) -> bool:
+        """An ACTIVE local admin — a deprovisioned row keeps its flag but
+        no admin reach."""
         row = await self._db.fetchone(
-            "SELECT is_admin FROM users WHERE user_id=?",
+            "SELECT is_admin FROM users WHERE user_id=? AND state='active'",
             (user_id,),
         )
         return row is not None and bool(int(row["is_admin"] or 0))

@@ -537,9 +537,7 @@ class ChildProtectionService:
             raise GuardianRequiredError("not a protected account")
         if await self._repo.is_guardian_of(actor_user_id, minor_user_id):
             return
-        if await self._repo.is_admin(actor_user_id) and not await self.is_protected(
-            actor_user_id
-        ):
+        if await self._is_household_admin(actor_user_id):
             return
         raise GuardianRequiredError(
             "caller must be a guardian of this minor",
@@ -820,7 +818,7 @@ class ChildProtectionService:
         ``Not a space member.`` — for a real id and an unknown one alike, so
         the route is no oracle for which spaces exist or how they are
         gated."""
-        if not await self._repo.is_admin(actor_user_id):
+        if not await self._is_household_admin(actor_user_id):
             if self._space_repo is None:
                 raise SpacePermissionError(NOT_A_SPACE_MEMBER)
             await require_seat(self._space_repo, space_id, actor_user_id)
@@ -1013,8 +1011,17 @@ class ChildProtectionService:
                 )
         return failed
 
+    async def _is_household_admin(self, user_id: str) -> bool:
+        """The one admin rule of §CP: an active admin who is not a protected
+        account. A protected admin can't lift their own protection (and with
+        it the blocks their guardians set), pick their guardians or reach
+        another child (Fable review)."""
+        return await self._repo.is_admin(user_id) and not await self.is_protected(
+            user_id
+        )
+
     async def _require_admin(self, user_id: str) -> None:
-        if not await self._repo.is_admin(user_id):
+        if not await self._is_household_admin(user_id):
             raise SpacePermissionError("Only household admins may perform this action")
 
     async def _require_guardian(

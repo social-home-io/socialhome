@@ -1402,6 +1402,23 @@ async def test_a_protected_admin_has_no_admin_reach_over_another_child(env):
     assert not await svc.is_guardian_blocked("lila-id", "u-x")
 
 
+async def test_a_deprovisioned_admin_cannot_remove_a_block(env):
+    """Fable: an admin flag on a soft-deleted person gives no admin reach."""
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin, state)"
+        " VALUES('gone', 'gone-id', 'Gone', 1, 'inactive')",
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="gone-id"
+        )
+    with pytest.raises(SpacePermissionError):
+        await svc.disable_protection(minor_username="lila", actor_user_id="gone-id")
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
 async def test_an_admin_still_cannot_add_a_block(env):
     """Adding a block restricts the child: guardians decide (an admin
     assigns a guardian first)."""

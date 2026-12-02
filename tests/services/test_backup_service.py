@@ -863,6 +863,26 @@ async def test_the_empty_check_holds_inside_the_restore_transaction(empty, monke
     assert [r["user_id"] for r in rows] == ["a"]
 
 
+@pytest.mark.parametrize(
+    "users",
+    [
+        [],  # an archive with no person
+        [{**_ALICE, "state": "bogus"}],  # its one person refused by CHECK
+    ],
+)
+async def test_a_restore_that_brings_back_no_person_is_refused(empty, users, caplog):
+    """Fable: the household would stay empty yet marked restored — setup
+    then creates a person and the next boot judges seats as if a backup had
+    brought the rosters back."""
+    db, svc = empty
+    with caplog.at_level("WARNING"), pytest.raises(BackupError, match="no person"):
+        await svc.restore_from_bytes(_archive({"users": users, "feed_posts": [_POST]}))
+    assert await db.fetchone("SELECT 1 FROM feed_posts") is None
+    assert await _restored_marker(db) is None
+    if users:
+        assert "users row" in caplog.text
+
+
 async def test_a_restore_whose_media_fails_imports_no_row(empty, monkeypatch):
     """Media goes first: a file without its row is harmless and a retry
     rewrites it; rows without their media would be a half restore."""

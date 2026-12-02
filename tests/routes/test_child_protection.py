@@ -122,6 +122,55 @@ async def test_disable_protection_204(client):
     assert r.status == 204
 
 
+async def _protect_the_admin(client) -> None:
+    await client._db.enqueue(
+        "UPDATE users SET child_protection_enabled=1, is_minor=1,"
+        " declared_age=16 WHERE user_id=?",
+        (client._uid,),
+    )
+
+
+async def test_a_protected_admin_cannot_lift_protection_403(client):
+    """Fable: a protected admin turned their own protection off (and so
+    their guardians' blocks) — or another child's."""
+    await _seed_minor(client)
+    await _protect_lila(client)
+    await _protect_the_admin(client)
+    for username in ("admin", "lila"):
+        r = await client.post(
+            f"/api/cp/users/{username}/protection",
+            json={"enabled": False},
+            headers=_auth(client._tok),
+        )
+        assert r.status == 403
+    rows = await client._db.fetchall(
+        "SELECT child_protection_enabled FROM users WHERE username IN ('admin','lila')"
+    )
+    assert [r["child_protection_enabled"] for r in rows] == [1, 1]
+
+
+async def test_a_protected_admin_cannot_add_or_remove_a_guardian_403(client):
+    await _seed_minor(client)
+    await _seed_minor(client, username="mom", uid="mom-id")
+    await _seed_minor(client, username="dad", uid="dad-id")
+    await _protect_lila(client)
+    await client._db.enqueue(
+        "INSERT INTO cp_guardians(minor_user_id, guardian_user_id, granted_by)"
+        " VALUES('lila-id', 'mom-id', 'x')"
+    )
+    await _protect_the_admin(client)
+    r = await client.delete(
+        "/api/cp/users/lila-id/guardians/mom-id", headers=_auth(client._tok)
+    )
+    assert r.status == 403
+    r = await client.post(
+        "/api/cp/users/lila-id/guardians/dad-id", headers=_auth(client._tok)
+    )
+    assert r.status == 403
+    rows = await client._db.fetchall("SELECT guardian_user_id FROM cp_guardians")
+    assert [r["guardian_user_id"] for r in rows] == ["mom-id"]
+
+
 # ─── Guardians ───────────────────────────────────────────────────────────
 
 

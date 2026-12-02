@@ -1478,7 +1478,11 @@ a guardian from the household (deprovisioning) ends their links too
 (`/api/cp/minors/{minor_id}/conversations`, `dm-contacts`, `spaces`,
 `blocks`, `audit-log`, `membership-audit`) answer `403` for an account
 that is not protected — an admin included. The admin bypass is an
-unprotected admin's only: a protected admin reads none of these.
+unprotected admin's only: a protected admin reads none of these. The same
+holds for every admin action under `/api/cp/*` (protection on/off, guardians,
+age gates, the protection list): it takes an active household admin who is
+not protected — a protected admin can't lift their own protection or
+another child's (`403`), and a deprovisioned admin has no admin reach.
 
 Two distinct audit surfaces:
 
@@ -1804,7 +1808,7 @@ Every page loads `/static/dashboard.js`, which reloads a page restored from the 
 | PUT | `/api/admin/moments/reach-max` | Admin sets the household's maximum moment reach (v_96). Body `{reach_max}` — a whole number 1–5, `5` = no limit (the default); `422` otherwise, `403` for a non-admin. Returns `{reach_max}`. A person's `moments.reach` may be lower, never higher; moments already written keep their reach. Stored in `instance_config` (`moments.reach_max`). |
 | POST | `/api/backup/pre_backup` | HA snapshot hook. |
 | POST | `/api/backup/post_backup` | HA snapshot hook. |
-| GET / POST | `/api/backup/{export\|import}` | Full archive round-trip. The archive holds every member's household data and is confidential: no unwrapped keys, token hashes or bearer tokens (the KEK-wrapped seeds it carries are useless without the data directory's KEK). Import checks every table before the first row goes in (`BACKUP_INVALID` otherwise), takes only the table's own columns, writes media only inside the media dir, rounds coordinates to 4 dp and marks reminders whose time passed as sent. The rows go in as one transaction, with the `backup.restored_at` marker: an import that stops part-way leaves the household empty and unmarked, so the same archive can be imported again (media files are written first; a refused row is skipped on its own). |
+| GET / POST | `/api/backup/{export\|import}` | Full archive round-trip. The archive holds every member's household data and is confidential: no unwrapped keys, token hashes or bearer tokens (the KEK-wrapped seeds it carries are useless without the data directory's KEK). Import checks every table before the first row goes in (`BACKUP_INVALID` otherwise), takes only the table's own columns, writes media only inside the media dir, rounds coordinates to 4 dp and marks reminders whose time passed as sent. The rows go in as one transaction, with the `backup.restored_at` marker: an import that stops part-way leaves the household empty and unmarked, so the same archive can be imported again (media files are written first; a refused row is skipped on its own). An archive that restores no person (none in it, or each one refused) is refused whole (`BACKUP_INVALID`). |
 | POST | `/api/recovery-kit` | Admin-only. Body `{"passphrase": str}` (≥8 chars, in body so it never hits access logs); returns the passphrase-sealed `.shrk` Recovery Kit (trust layer for same-identity disaster recovery — see `docs/crypto.md` "Recovery Kit"). 422 on a short/missing passphrase. |
 | POST | `/api/setup/recovery/restore` | **Setup-gated, no bearer** (fresh-box only; 409 once setup is complete). Body `{"kit_b64": str, "passphrase": str}`. Validates the Kit, wipes the auto-minted throwaway identity, restores the Kit's trust layer (same `instance_id`), marks setup complete, and schedules a process restart. Returns `{instance_id, restart_required: true}`. 422 `BAD_KIT` (wrong passphrase / corrupt — generic, no oracle) or `RESTORE_FAILED`. |
 | GET / PUT | `/api/theme` | Household theme. `GET` returns `{primary_color, accent_color, surface_color, surface_dark, mode, font_family, density, corner_radius, updated_at}`. `PUT` (admin) takes a partial body of those fields: colours `#RRGGBB` (`surface_*` nullable), `mode` ∈ `light` \| `dark` \| `auto`, `font_family` ∈ `system` \| `serif` \| `rounded` \| `mono`, `density` ∈ `compact` \| `comfortable` \| `spacious`, `corner_radius` 0–24. A bad value is `422 INVALID_THEME` naming the field and the allowed values; nothing is saved. |

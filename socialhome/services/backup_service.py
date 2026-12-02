@@ -496,7 +496,10 @@ class BackupService:
                 raise BackupError(f"tables/{table}.json is not a list of rows")
             tables.append((table, rows))
         # Sync, I/O-bound phase: the media files go onto disk first — a file
-        # without its row is harmless, and a retry rewrites it.
+        # without its row is harmless, and a retry rewrites it. Accepted: an
+        # import that then loses the in-transaction emptiness check to a
+        # concurrent one may have overwritten a same-named file (admin-only,
+        # into an empty household, and it takes a name collision).
         if media_files:
             await asyncio.to_thread(self._write_restore_media, media_files)
         restored_at = datetime.now(UTC).isoformat()
@@ -508,6 +511,11 @@ class BackupService:
                 raise BackupRestoreNotEmpty(_NOT_EMPTY)
             for table, rows in tables:
                 self._import_table(conn, table, rows, restored_at)
+            # A restore that brought back no person (none in the archive, or
+            # each one refused) is no restore: marked, the still-empty
+            # household would be set up anew and judged as backed up.
+            if conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
+                raise BackupError("backup restored no person")
             # v_44 — the restored ``spaces`` rows may name an authority key
             # (and epoch) the space's members have since moved past. Record
             # the restore so the next boot rotates every hosted space with an
@@ -641,7 +649,11 @@ class BackupService:
             for row in pending:
                 try:
                     clean = _restored_row(table, row, blob_cols, cleared, now_iso)
-                    conn.execute(sql, tuple(clean.get(c) for c in cols))
+                    cur = conn.execute(sql, tuple(clean.get(c) for c in cols))
+                    if table == "users" and cur.rowcount == 0:
+                        # ``OR IGNORE`` drops a duplicate or a CHECK-refused
+                        # person without an error: say so.
+                        log.warning("backup: a users row was not restored")
                 except (
                     # The row itself: refused by a constraint or trigger, or
                     # a cell SQLite can't bind or hold. A transient error
