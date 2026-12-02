@@ -62,6 +62,7 @@ from socialhome.federation import routed_crypto
 from socialhome.federation import routed_envelope as routed_envelope_mod
 from socialhome.federation.encoder import FederationEncoder
 from socialhome.federation.inbound_validator import RELAY_TIMESTAMP_SKEW_SECONDS
+from socialhome.federation.relay_event_body import EVENT_BODY_SUITE_JSON
 from socialhome.federation.route_discovery import (
     ROUTE_CACHE_TTL_S,
     RouteDiscoveryService,
@@ -381,6 +382,7 @@ async def test_reply_leg_seals_back_to_origin():
     # Target ships the ACK back via send_routed_reply.
     ack_payload = {"redeem_nonce": "n1", "space_id": "sp-1", "role": "member"}
     await nodes["c"].handler.send_routed_reply(
+        origin="a",
         route_id=route_id,
         inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
         inner_payload=ack_payload,
@@ -412,12 +414,84 @@ async def test_reply_leg_seals_back_to_origin():
     assert ack_events[0].routed_path == ["c", "b", "a"]
 
 
+async def test_a_relay_reusing_a_route_id_cannot_redirect_the_targets_reply():
+    """Reply-state hijack: relay b saw a's route id X on the way to c, then
+    sends its own origin-authenticated SPACE_ROUTED to c under X (once X has
+    left c's in-memory loop guard — a flood of unique route ids evicts it).
+    c's reply to a's request must still be sealed to a's key and walk back
+    to a, not to b: reply state is per (origin, route_id) and written only
+    once a leg passed every gate."""
+    nodes = _build_chain(["a", "b", "c"])
+    await nodes["a"].handler.send_routed(
+        path=["a", "b", "c"],
+        target_eph_pk_b64=_mint_target_eph(nodes["c"]),
+        inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM,
+        inner_payload={"redeem_nonce": "n1", "invite_token": _PROBE_TOKEN},
+    )
+    await _settle()
+    route_id = nodes["c"].dispatched[0].routed_route_id
+    assert route_id is not None
+    # A flood of unique route ids evicts X from c's capped loop guard.
+    nodes["c"].handler._seen_routes.pop(route_id)
+    with patch(
+        "socialhome.federation.routed_envelope.secrets.token_hex",
+        return_value=route_id,
+    ):
+        await nodes["b"].handler.send_routed(
+            path=["b", "c"],
+            target_eph_pk_b64=_mint_target_eph(nodes["c"]),
+            inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM,
+            inner_payload={"redeem_nonce": "n2", "invite_token": _PROBE_TOKEN},
+        )
+    await _settle()
+    assert [e.from_instance for e in nodes["c"].dispatched] == ["a", "b"]
+    nodes["c"].fed.sent.clear()
+    ack_payload = {"redeem_nonce": "n1", "space_id": "sp-1", "role": "member"}
+    await nodes["c"].handler.send_routed_reply(
+        origin="a",
+        route_id=route_id,
+        inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
+        inner_payload=ack_payload,
+    )
+    await _settle()
+    replies = _routed_sends(nodes["c"])
+    assert [r["payload"]["path"] for r in replies] == [["c", "b", "a"]]
+    acks = [
+        e
+        for e in nodes["a"].dispatched
+        if e.event_type is FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK
+    ]
+    assert [e.payload for e in acks] == [ack_payload]
+
+
+async def test_reply_state_is_kept_only_for_a_leg_that_passed_its_gates():
+    """A forward leg the post-decrypt gates refuse leaves no reply state
+    (it was written before the gates — a refused leg could still overwrite
+    another's)."""
+    nodes = _build_chain(["a", "b", "c"])
+
+    async def _refuse(ctx):
+        ctx.early_response = {"status": "ok", "dropped": "refused"}
+
+    nodes["c"].fed.gate_steps = [_refuse]
+    await nodes["a"].handler.send_routed(
+        path=["a", "b", "c"],
+        target_eph_pk_b64=_mint_target_eph(nodes["c"]),
+        inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM,
+        inner_payload={"redeem_nonce": "n1", "invite_token": _PROBE_TOKEN},
+    )
+    await _settle()
+    assert nodes["c"].dispatched == []
+    assert nodes["c"].handler._reply_eph_state == {}
+
+
 async def test_send_routed_reply_without_state_raises():
     """A reply for an unknown route_id (never received a forward leg
     or state expired) raises :class:`LookupError`."""
     nodes = _build_chain(["a"])
     with pytest.raises(LookupError):
         await nodes["a"].handler.send_routed_reply(
+            origin="x",
             route_id="never-seen",
             inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
             inner_payload={},
@@ -897,7 +971,7 @@ async def test_send_routed_reply_raises_on_degenerate_reply_path():
     # Seed a degenerate reply-state with reply_path of length 1.
     priv, pub = routed_crypto.generate_ephemeral_keypair()
     _opriv, opub = routed_crypto.generate_ephemeral_keypair()
-    handler._reply_eph_state["rid-degen"] = (
+    handler._reply_eph_state[("x", "rid-degen")] = (
         priv,
         pub,
         opub,
@@ -907,6 +981,7 @@ async def test_send_routed_reply_raises_on_degenerate_reply_path():
     )
     with pytest.raises(LookupError, match="reply_path too short"):
         await handler.send_routed_reply(
+            origin="x",
             route_id="rid-degen",
             inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
             inner_payload={},
@@ -4043,6 +4118,7 @@ async def test_reply_leg_genuine_origin_is_dispatched():
         await asyncio.sleep(0)
     route_id = nodes["c"].dispatched[0].routed_route_id
     await nodes["c"].handler.send_routed_reply(
+        origin="a",
         route_id=route_id,
         inner_event_type=FederationEventType.SPACE_INVITE_TOKEN_REDEEM_ACK,
         inner_payload={"ok": True},
@@ -4428,6 +4504,7 @@ async def test_a_reply_leg_carries_and_checks_a_sent_at(monkeypatch):
     assert await c.handler.receive_direct(a.instance_id, frame)
     route_id = frame["payload"]["route_id"]
     await c.handler.send_routed_reply(
+        origin=a.instance_id,
         route_id=route_id,
         inner_event_type=FederationEventType.SPACE_MEDIA_WANTED,
         inner_payload={"space_id": "sp", "ok": True},
@@ -5314,8 +5391,10 @@ async def test_a_hop_down_after_the_hop_took_it_does_not_dispatch_twice():
     a hop_down nack still reached a (an on-path relay lying, or a forward
     that timed out after d took it). a retransmits — the retry names the
     route it repeats inside its seal, and d, which took that route, drops
-    it: the item is dispatched once, not twice."""
+    it: the item is dispatched once, not twice. (d at v_99: an older target
+    gets no ``retry_of``.)"""
     a, b, c, d, rs = _four_with_route_service()
+    a.fed.peer_versions[d.instance_id] = FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND
     path = [a.instance_id, b.instance_id, c.instance_id, d.instance_id]
     eph = _mint_target_eph(d)
     rs.discovery = ([a.instance_id, b.instance_id, d.instance_id], eph)
@@ -5343,8 +5422,9 @@ async def test_a_hop_down_after_the_hop_took_it_does_not_dispatch_twice():
 async def test_a_late_original_after_its_retransmit_is_not_dispatched_again():
     """The other order: the retransmit reaches d first, the original copy
     (held up on c) later. d claimed both route ids with the retransmit, so
-    the original is dropped."""
+    the original is dropped. (d at v_99, as above.)"""
     a, b, c, d, rs = _four_with_route_service()
+    a.fed.peer_versions[d.instance_id] = FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND
     path = [a.instance_id, b.instance_id, c.instance_id, d.instance_id]
     eph = _mint_target_eph(d)
     rs.discovery = ([a.instance_id, b.instance_id, d.instance_id], eph)
@@ -5511,11 +5591,15 @@ async def test_a_nack_with_an_implausible_route_id_takes_no_slot(route_id: str):
 
 
 async def _one_hop_retry(
-    retry_of: str, *, target_version: int | None = None
+    retry_of: str,
+    *,
+    target_version: int | None = FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND,
 ) -> tuple[_Node, dict[str, Any], str]:
     """a sends a retransmit naming *retry_of* straight to c ([a, c]); the
     leg is captured (not delivered). Returns ``(c, leg, route_id)``.
-    *target_version*: the version a holds for c (default: the fake's)."""
+    *target_version*: the version a holds for c (default v_99, the only
+    version that gets ``retry_of``; ``None`` = unknown, the fake's
+    default)."""
     a, _b, c = _build_identity_chain(3)
     a.fed.peers.clear()
     if target_version is not None:
@@ -5603,48 +5687,75 @@ async def test_v99_a_bound_retransmit_is_taken_and_claimed_under_its_origin():
 
 
 @pytest.mark.parametrize(
-    ("version", "bound"),
-    [
-        (FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND - 1, False),
-        (FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND, True),
-    ],
-    ids=["v98-unbound", "v99-bound"],
+    "version",
+    [FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND - 1, None],
+    ids=["v98", "unknown"],
 )
-async def test_retry_of_is_bound_only_for_a_target_at_v99(version: int, bound: bool):
-    """A target below v_99 gets today's shape: its body opens under the
-    unbound AAD (it does not know the bound one)."""
+async def test_a_target_below_v99_or_of_unknown_version_gets_no_retry_of(
+    version: int | None,
+):
+    """``retry_of`` (#1467) never shipped in a release, so an older target
+    never relied on it: it gets no box at all, and the body opens under the
+    AAD it knows. (A relay on both paths can still have it take an item
+    twice — as in every release so far.)"""
     c, leg, route_id = await _one_hop_retry("a" * 32, target_version=version)
     sealed = leg["sealed"]
-    assert routed_crypto.ROUTED_RETRY_OF_FIELD in sealed
+    assert routed_crypto.ROUTED_RETRY_OF_FIELD not in sealed
+    _suite, body = routed_crypto.unseal_inner_body(
+        sealed=sealed,
+        target_eph_priv_b64=c.target_eph_store[sealed["target_eph_pk"]],
+        route_id=route_id,
+        inner_event_type=FederationEventType.SPACE_POST_CREATED.value,
+    )
+    assert json.loads(body) == {"post_id": "p1"}
 
-    def _open_unbound() -> bytes:
-        return routed_crypto.unseal_inner_body(
+
+async def test_a_v99_target_gets_retry_of_bound_into_the_body():
+    c, leg, route_id = await _one_hop_retry("a" * 32)
+    sealed = leg["sealed"]
+    assert routed_crypto.ROUTED_RETRY_OF_FIELD in sealed
+    with pytest.raises(InvalidTag):
+        routed_crypto.unseal_inner_body(
             sealed=sealed,
             target_eph_priv_b64=c.target_eph_store[sealed["target_eph_pk"]],
             route_id=route_id,
             inner_event_type=FederationEventType.SPACE_POST_CREATED.value,
-        )[1]
-
-    if bound:
-        with pytest.raises(InvalidTag):
-            _open_unbound()
-    else:
-        assert json.loads(_open_unbound()) == {"post_id": "p1"}
+        )
 
 
-async def test_v99_tripwire_a_target_still_takes_an_older_origins_unbound_box():
-    """TRIPWIRE (v_99): an origin below v_99 sends ``retry_of`` unbound; a
-    v_99 target still takes it (and claims both ids). Remove with the
-    fallback in ``routed_crypto.unseal_inner_body`` once every household is
-    at v_99."""
-    c, leg, _route_id = await _one_hop_retry(
-        "a" * 32,
-        target_version=FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND - 1,
+async def test_a_retry_of_box_grafted_beside_an_unbound_body_is_dropped():
+    """No unbound fallback: a box next to a body sealed without it (built
+    here with the origin's own ephemeral key) does not open — nothing
+    dispatched, nothing claimed."""
+    a, _b, c = _build_identity_chain(3)
+    a.fed.peers.clear()
+    a.fed.peer_versions[c.instance_id] = FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND
+    target_pk = _mint_target_eph(c)
+    route_id = await a.handler.send_routed(
+        path=[a.instance_id, c.instance_id],
+        target_eph_pk_b64=target_pk,
+        inner_event_type=FederationEventType.SPACE_POST_CREATED,
+        inner_payload={"post_id": "p1"},
     )
-    await _deliver_leg(c, leg)
+    leg = _routed_sends(a)[0]["payload"]
+    origin_priv, origin_pub, _exp = a.handler._origin_eph_state[route_id]
+    box = routed_crypto.seal_inner_body(
+        body=b"{}",
+        body_suite=EVENT_BODY_SUITE_JSON,
+        origin_eph_priv_b64=origin_priv,
+        origin_eph_pub_b64=origin_pub,
+        target_eph_pub_b64=target_pk,
+        route_id=route_id,
+        inner_event_type=FederationEventType.SPACE_POST_CREATED.value,
+        retry_of="a" * 32,
+    )[routed_crypto.ROUTED_RETRY_OF_FIELD]
+    grafted = leg | {
+        "sealed": leg["sealed"] | {routed_crypto.ROUTED_RETRY_OF_FIELD: box}
+    }
+    await _deliver_leg(c, grafted)
     await _settle()
-    assert len(c.dispatched) == 1
-    assert (leg["path"][0], "a" * 32) in c.fed.__dict__["claimed"]
+    assert c.dispatched == []
+    assert not c.fed.__dict__.get("claimed")
 
 
 async def test_v99_a_route_id_claimed_by_another_origin_does_not_suppress_it():
@@ -5658,3 +5769,20 @@ async def test_v99_a_route_id_claimed_by_another_origin_does_not_suppress_it():
     await _deliver_leg(c, leg)
     await _settle()
     assert len(c.dispatched) == 1
+
+
+async def test_an_unknown_kem_suite_is_logged_as_a_refused_blob(monkeypatch, caplog):
+    """An unknown ``kem_suite`` refuses the whole sealed blob (the box's key
+    comes from the body's KEM): the log says so, not "retry_of does not
+    open"."""
+    c, leg, _route_id = await _one_hop_retry("a" * 32)
+
+    def _unknown(**_kw: Any) -> str | None:
+        raise routed_crypto.UnsupportedKemSuite("unknown kem_suite: 'rot13'")
+
+    monkeypatch.setattr(routed_crypto, "unseal_retry_of", _unknown)
+    with caplog.at_level(logging.WARNING):
+        await _deliver_leg(c, leg)
+    assert c.dispatched == []
+    assert "sealed blob refused" in caplog.text
+    assert "retry_of does not open" not in caplog.text

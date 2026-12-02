@@ -3338,6 +3338,22 @@ async def test_v99_a_legacy_claim_is_honoured_read_only(svc):
     assert not svc._replay_cache.contains("routed:route-new")
 
 
+async def test_v99_a_legacy_claim_also_blocks_a_retransmit_naming_it(svc):
+    """TRIPWIRE (v_99): the original was taken before the upgrade restart
+    (legacy key ``routed:<route_id>``); its retransmit arrives after it under
+    a new route id naming it in ``retry_of``. The target claims the new id,
+    then ``retry_of`` — which the legacy key refuses, so the item is not
+    taken twice over the upgrade. Drop with the legacy read."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._replay_cache.load([("routed:route-old", datetime.now(UTC).isoformat())])
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert await svc.claim_routed("origin-a", "route-retry")
+    assert not await svc.claim_routed("origin-a", "route-old")
+    svc._federation_repo.insert_replay_id.assert_awaited_once_with(
+        "routed:origin-a:route-retry"
+    )
+
+
 def test_the_routed_claim_namespace_is_reserved():
     """Round 2 I3: an envelope msg_id ``routed:<id>`` is refused at parse,
     so no signed sender can pre-claim a route id it saw relayed."""

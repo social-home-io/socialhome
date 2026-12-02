@@ -4831,32 +4831,35 @@ taken only once a nack (either kind) matched the record, so a bad nack
 from the first hop cannot burn it for the genuine one. Its recovery line
 ends `(hop_down nack)` or `(stale nack)`.
 
-**One copy only (`retry_of`).** A retransmit — after either kind of nack —
-names the route it repeats inside its seal: `sealed.retry_of` is the
+**One copy only (`retry_of`, v_99).** A retransmit to a target at v_99 —
+after either kind of nack — names the route it repeats inside its seal:
+`sealed.retry_of` is the
 original `route_id` encrypted under the same origin→target key as the
 body (own nonce, AAD `space-routed-retry-of:v1:<route_id>`), so relays see
 ciphertext only and cannot forge or move it. The target claims both route
 ids in its replay cache before it dispatches, so whichever copy arrives
 second — the original that did get through after all, or the retransmit —
-is dropped. From v_99, to a target at v_99 the value is also bound into
-the body's AAD (`…|retry_of=<route_id>`), so the box cannot be stripped:
-without it the body does not open. A target below v_99 gets it unbound and
-ignores it; a v_99 target still opens an unbound box from an origin below
-v_99 (removed once every household is at v_99). Claims are per origin:
-`routed:<origin>:<route_id>`, origin = the authenticated `path[0]`.
+is dropped. The value is always also bound into the body's AAD
+(`…|retry_of=<route_id>`), so the box cannot be stripped: without it the
+body does not open, and a box beside a body sealed without it does not
+open either (no unbound fallback). A target below v_99, or of unknown
+version (no row, no mesh claim), gets no `retry_of` at all — it never
+shipped in a release before v_99 — so a relay on both paths can still have
+such a target take the item twice, as in every release so far. Claims are
+per origin: `routed:<origin>:<route_id>`, origin = the authenticated
+`path[0]`.
 
 **What an unsigned nack allows.** Only a household on the path can start
 one: each hop takes it only from the authenticated `path[position]`, and
 the origin only for its own record's exact path, target and key. Such a
 household could already drop the envelope; what a nack adds is a
 retransmit (also triggered by a forward that failed after the next hop
-took it), and `retry_of` keeps that to one dispatch at a target that reads
-it. Below v_99 a relay on the retransmit's path could strip `retry_of`
-(then the target dispatches the inner a second time — a malicious relay on
-BOTH paths, one replay per `route_id`, no content exposed); from v_99 it is
-bound into the body's AAD (as `sent_at` is) for a target at v_99, so a
-stripped retransmit does not open. The legacy shape stays open only between
-a v_99 target and an origin below v_99. The effect stays bounded to one
+took it), and `retry_of` keeps that to one dispatch at a v_99 target: it is
+bound into the body's AAD (as `sent_at` is), so a stripped retransmit does
+not open. A target below v_99 (or of unknown version) gets no `retry_of`, so
+there a malicious relay on BOTH paths (the original's and the
+retransmit's) can still have the inner dispatched a second time — one
+replay per `route_id`, no content exposed. The effect stays bounded to one
 invalidation and one retransmit per `route_id`. A relay whose outbox is full
 (`relayed_row_dropped`) nacks once per flagged leg it cannot keep; each origin
 re-sends that leg once. Route-id claims at the target are per origin from
@@ -4864,7 +4867,12 @@ v_99 (`routed:<origin>:<route_id>`, `retry_of` under the same origin), so an
 on-path household that learned `R` can no longer pre-claim it with an
 envelope of its own. Over the upgrade restart a route taken under the legacy
 key `routed:<route_id>` is still refused, read-only (that key is never
-written again); the read goes 25 h (the replay window) after v_99 ships.
+written again), as a route id and as a retransmit's `retry_of`; the read goes
+25 h (the replay window) after v_99 ships. Likewise the target keeps the
+state for its reply leg (`send_routed_reply`, e.g. an invite-link redeem's
+ACK) per `(origin, route_id)` and only once a forward leg passed every gate
+and claim, so such a household cannot redirect that reply to its own key
+and path either.
 
 **Cost.** Per undeliverable flagged leg: one nack of ~0.3 KB walked back
 over at most 7 hops (path cap 8), then at the origin one route

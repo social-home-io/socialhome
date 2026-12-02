@@ -628,16 +628,18 @@ class SpaceRoutedHandler:
         #: Set on ``send_routed``; consumed on the matching
         #: reply-leg unwrap so the origin can decrypt the ACK.
         self._origin_eph_state: dict[str, tuple[str, str, float]] = {}
-        #: Target-side: ``route_id`` →
+        #: Target-side: ``(origin, route_id)`` →
         #: ``(target_eph_priv_b64, target_eph_pub_b64,
         #:   origin_eph_pub_b64, reply_path, expires_at)``.
-        #: Set on forward-leg unwrap; consumed by ``send_routed_reply``
-        #: so the target can seal the ACK back to the origin without a
-        #: second discovery probe.
+        #: Set on forward-leg unwrap once every gate and claim passed;
+        #: consumed by ``send_routed_reply`` so the target can seal the ACK
+        #: back to the origin without a second discovery probe. Keyed by the
+        #: authenticated origin (``path[0]``) as well, so another household
+        #: reusing the route id cannot redirect the reply.
         #: The last item is the forward leg's routing ``space_id`` (v_89 host
         #: hop), carried on the reply leg too.
         self._reply_eph_state: dict[
-            str, tuple[str, str, str, list[str], float, str | None]
+            tuple[str, str], tuple[str, str, str, list[str], float, str | None]
         ] = {}
         #: Origin-side: ``route_id`` → what we need to honour a
         #: ``SPACE_ROUTE_STALE`` nack for that send. TTL
@@ -1071,8 +1073,10 @@ class SpaceRoutedHandler:
         re-routed meanwhile.
 
         ``retry_of`` — this send repeats the route with that id (the one
-        retransmit after a nack): named inside the seal, so the target takes
-        only one of the two copies.
+        retransmit after a nack): named inside the seal and bound into the
+        body's AAD, so the target takes only one of the two copies. Only to
+        a target at v_99 (:meth:`_retry_bound_for`); an older or
+        unknown-version target gets none.
 
         Returns the generated ``route_id`` so the caller can correlate
         the eventual reply (the reply arrives via the dispatcher with
@@ -1100,7 +1104,10 @@ class SpaceRoutedHandler:
         origin_priv_b64, origin_pub_b64 = routed_crypto.generate_ephemeral_keypair()
         inner_bytes = orjson.dumps(inner_payload, option=orjson.OPT_SORT_KEYS)
         sent_at = await self._sent_at_for(path[-1])
-        bind_retry_of = retry_of is not None and await self._retry_bound_for(path[-1])
+        if retry_of is not None and not await self._retry_bound_for(path[-1]):
+            # v_99 only: a target below it never had #1467's dedupe in a
+            # release, so it gets no box (and no bound AAD it cannot open).
+            retry_of = None
         routed_payload = self._sealed_forward(
             route_id=route_id,
             path=path,
@@ -1112,7 +1119,6 @@ class SpaceRoutedHandler:
             sent_at=sent_at,
             hop_nack=retain,
             retry_of=retry_of,
-            bind_retry_of=bind_retry_of,
         )
         if raw_body_ok and not _fits_as_json(
             routed_payload, relay_frame_leg=relay_frame_leg
@@ -1130,7 +1136,6 @@ class SpaceRoutedHandler:
                     sent_at=sent_at,
                     hop_nack=retain,
                     retry_of=retry_of,
-                    bind_retry_of=bind_retry_of,
                 )
         self._origin_eph_state[route_id] = (
             origin_priv_b64,
@@ -1220,12 +1225,11 @@ class SpaceRoutedHandler:
         sent_at: int | None,
         hop_nack: bool,
         retry_of: str | None = None,
-        bind_retry_of: bool = False,
     ) -> dict:
         """The forward ``SPACE_ROUTED`` payload: *body* sealed for the target
-        under *body_suite* (with *sent_at* bound in, v_98; *retry_of* too
-        when *bind_retry_of*, v_99), with the origin's signature over the
-        routing claim and the sealed material."""
+        under *body_suite* (with *sent_at* bound in, v_98; *retry_of* too,
+        v_99), with the origin's signature over the routing claim and the
+        sealed material."""
         sealed = routed_crypto.seal_inner_body(
             body=body,
             body_suite=body_suite,
@@ -1236,7 +1240,6 @@ class SpaceRoutedHandler:
             inner_event_type=inner_event_type.value,
             sent_at=sent_at,
             retry_of=retry_of,
-            bind_retry_of=bind_retry_of,
         )
         self._attach_origin_auth(
             sealed=sealed,
@@ -1363,24 +1366,27 @@ class SpaceRoutedHandler:
     async def send_routed_reply(
         self,
         *,
+        origin: str,
         route_id: str,
         inner_event_type: FederationEventType,
         inner_payload: dict,
     ) -> None:
         """Ship a reply for an inbound forward-leg envelope.
 
-        Looks up the cached target-side ephemeral state by
-        ``route_id`` (populated when the forward leg unwrapped at us),
+        Looks up the cached target-side ephemeral state by ``(origin,
+        route_id)`` — *origin* is the forward leg's authenticated
+        ``path[0]``, the synthesised event's ``from_instance`` — (populated
+        when the forward leg unwrapped at us),
         seals ``inner_payload`` under the target→origin directional
         key, and ships SPACE_ROUTED back along the reverse of the
         forward path with ``direction="reply"``.
 
         Raises :class:`LookupError` if no reply state exists for
-        ``route_id`` (missing entirely or expired).
+        ``(origin, route_id)`` (missing entirely or expired).
         """
         now = time.monotonic()
         self._prune_eph_state(now)
-        entry = self._reply_eph_state.pop(route_id, None)
+        entry = self._reply_eph_state.pop((origin, route_id), None)
         if entry is None:
             raise LookupError(
                 f"SpaceRoutedHandler.send_routed_reply: no reply state for"
@@ -1447,10 +1453,11 @@ class SpaceRoutedHandler:
         return int(time.time()) if fresh else None
 
     async def _retry_bound_for(self, target: str) -> bool:
-        """Whether a retransmit's ``retry_of`` is bound into the body's AAD
-        for *target* (v_99): only for a target at v_99 (by its row or its
-        mesh claim) — an older one would fail the tag of an AAD it does not
-        know and gets the unbound box. Fail-soft ``False``."""
+        """Whether a retransmit names its ``retry_of`` to *target* (v_99,
+        always bound into the body's AAD): only a target at v_99 (by its row
+        or its mesh claim) — an older one would fail the tag of an AAD it
+        does not know, and one of unknown version (no row, no claim) is
+        treated as older. Fail-soft ``False``."""
         try:
             return await self._federation.space_member_supports(
                 target,
@@ -1827,6 +1834,15 @@ class SpaceRoutedHandler:
                 retry_of = routed_crypto.unseal_retry_of(
                     sealed=sealed, target_eph_priv_b64=target_priv, route_id=route_id
                 )
+            except routed_crypto.UnsupportedKemSuite as exc:
+                # Its key comes from the body's KEM: an unknown suite refuses
+                # the whole sealed blob, not just its retry_of.
+                log.warning(
+                    "SPACE_ROUTED route_id=%s: sealed blob refused (%s); dropping",
+                    route_id[:8],
+                    exc,
+                )
+                return
             except ValueError:
                 log.warning(
                     "SPACE_ROUTED route_id=%s: retry_of does not open; dropping",
@@ -1895,17 +1911,6 @@ class SpaceRoutedHandler:
                     route_id[:8],
                 )
                 return
-            # Cache reply state — sealed["origin_eph_pk"] tells us the
-            # peer we'll derive the reply key against.
-            origin_pub = str(sealed.get("origin_eph_pk") or "")
-            self._reply_eph_state[route_id] = (
-                target_priv,
-                target_pub,
-                origin_pub,
-                list(reversed(path)),
-                now + self._eph_ttl_s,
-                event.space_id,
-            )
             origin = path[0]
             synth = FederationEvent(
                 msg_id=event.msg_id,
@@ -1953,6 +1958,19 @@ class SpaceRoutedHandler:
                         retry_of[:8],
                     )
                     return
+                # Reply state — sealed["origin_eph_pk"] is the key the reply
+                # is sealed to. Written only now, once every gate and claim
+                # passed, and keyed by the authenticated origin too: a relay
+                # that learned the route id cannot overwrite it with a leg of
+                # its own and so redirect our reply to its key and path.
+                self._reply_eph_state[(origin, route_id)] = (
+                    target_priv,
+                    target_pub,
+                    str(sealed.get("origin_eph_pk") or ""),
+                    list(reversed(path)),
+                    now + self._eph_ttl_s,
+                    event.space_id,
+                )
                 await self._dispatcher(synth)
             return
 

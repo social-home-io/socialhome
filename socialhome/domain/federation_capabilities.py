@@ -1709,18 +1709,20 @@ from __future__ import annotations
 #:   dialled; its files keep the mesh route. Space-scoped. Labelled "Files
 #:   directly between unpaired space members".
 #: * **v_99** (2026-12-02) — **mesh hardening** (no new event type, no new
-#:   row, no migration, no label: every fallback keeps an older household
-#:   working). Items:
+#:   row, no migration). Labelled "Safer message routing between households"
+#:   (slug ``safer_routing``) — one label for every v_99 mesh-hardening
+#:   item; not in the per-space banner. Items:
 #:
-#:   - ``MIN_FOR_ROUTED_RETRY_BOUND`` — a routed retransmit to a v_99 target
-#:     binds its ``retry_of`` into the body's AAD (``|retry_of=<id>``), so a
-#:     relay on both paths that strips the box leaves a body that does not
-#:     open; the target claims route ids per origin
-#:     (``routed:<origin>:<route_id>``), so a household that learned a route
-#:     id as a relay cannot pre-claim it. **Fallback**: a target below v_99
-#:     gets today's unbound box; a v_99 target still opens an unbound box
-#:     from an origin below v_99 (tripwire: remove once every household is
-#:     at v_99).
+#:   - ``MIN_FOR_ROUTED_RETRY_BOUND`` — a routed retransmit carries its
+#:     ``retry_of`` box only to a target at v_99, and always binds it into
+#:     the body's AAD (``|retry_of=<id>``), so a relay on both paths that
+#:     strips the box leaves a body that does not open; the target claims
+#:     route ids per origin (``routed:<origin>:<route_id>``), so a household
+#:     that learned a route id as a relay cannot pre-claim it. **Fallback**:
+#:     a target below v_99, or of unknown version (no row, no mesh claim),
+#:     gets no ``retry_of`` at all (#1467 never shipped in a release), so a
+#:     relay-on-both-paths duplicate stays possible there, as in every
+#:     release so far.
 OURS: int = 99
 
 
@@ -2496,11 +2498,13 @@ class FederationCapability:
     #: target refuses one outside ±300 s and remembers the route ids it
     #: took. Sent only to a target at v_98 (an older one would fail the tag).
     MIN_FOR_ROUTED_SENT_AT = 98
-    #: v_99 (2026-12-02, mesh hardening) — a routed retransmit binds the
-    #: route it repeats (``sealed.retry_of``) into the body's AAD, so a relay
-    #: cannot strip it to have the item taken twice. Sent bound only to a
-    #: target at v_99 (an older one would fail the tag; it gets the unbound
-    #: box). No label: the fallback keeps an older household working.
+    #: v_99 (2026-12-02, mesh hardening) — a routed retransmit names the
+    #: route it repeats (``sealed.retry_of``) and binds it into the body's
+    #: AAD, so a relay cannot strip it to have the item taken twice. Sent
+    #: only to a target at v_99; an older or unknown-version target gets no
+    #: ``retry_of``. Labelled "Safer message routing between households"
+    #: (shared by every v_99 mesh-hardening item); not in the per-space
+    #: banner.
     MIN_FOR_ROUTED_RETRY_BOUND = 99
 
     # v_4 (§11 pairing-via-inbox) intentionally has no named constant
@@ -2880,6 +2884,10 @@ CAPABILITY_FEATURES: list[tuple[int, str]] = [
         FederationCapability.MIN_FOR_MESH_DIRECT,
         "Files directly between unpaired space members",
     ),
+    (
+        FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND,
+        "Safer message routing between households",
+    ),
 ]
 
 
@@ -3085,6 +3093,8 @@ CAPABILITY_FEATURE_KEYS: dict[str, str] = {
     "Space content travels as one space item": "space_items",
     # MIN_FOR_MESH_DIRECT
     "Files directly between unpaired space members": "mesh_direct",
+    # MIN_FOR_ROUTED_RETRY_BOUND (v_99, mesh hardening)
+    "Safer message routing between households": "safer_routing",
 }
 
 

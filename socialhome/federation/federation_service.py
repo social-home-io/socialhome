@@ -2485,8 +2485,12 @@ class FederationService:
         with a SPACE_ROUTED of its own."""
         # TRIPWIRE (v_99): a route taken before the upgrade restart sits
         # under the legacy key ``routed:<route_id>`` — honoured read-only
-        # (never written again, or a pre-claim would return). Drop this read
-        # 25 h (REPLAY_CACHE_WINDOW) after v_99 ships.
+        # (never written again, or a pre-claim would return); it blocks a
+        # route id and a retransmit's retry_of alike. Drop this read 25 h
+        # (REPLAY_CACHE_WINDOW) after v_99 ships, with its tests
+        # test_v99_a_legacy_claim_is_honoured_read_only and
+        # test_v99_a_legacy_claim_also_blocks_a_retransmit_naming_it
+        # (tests/federation/test_federation_service_handlers.py).
         if self._replay_cache.contains(f"{ROUTED_REPLAY_PREFIX}{route_id}"):
             return False
         return not await self.note_replay_id(

@@ -61,6 +61,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(59) == [
         "Names for a space's followers",
@@ -102,6 +103,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(60) == [
         "Names for new followers right away",
@@ -142,6 +144,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(61) == [
         "Public moments encrypted from the GFS",
@@ -181,6 +184,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(62) == [
         "Photos and videos in public moments",
@@ -219,6 +223,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(63) == [
         "Time-stamped public moments",
@@ -256,6 +261,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(64) == [
         "Choose how long followers keep your moments",
@@ -292,6 +298,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(65) == [
         "Deletes reach every copy of a moment",
@@ -327,6 +334,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(66) == [
         "Reactions reach authors further away",
@@ -361,6 +369,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(67) == [
         "Reactions reach authors you follow through a GFS",
@@ -394,6 +403,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(68) == [
         "Everyone sees the full reaction count",
@@ -426,6 +436,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(69) == [
         "A highlight taken away stays away",
@@ -457,6 +468,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(70) == [
         "Reporters in other households hear their report was reviewed",
@@ -487,6 +499,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(71) == [
         "Games end cleanly when the other household removes the app",
@@ -516,6 +529,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(72) == [
         "Offers reach sellers in other households",
@@ -544,6 +558,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(73) == [
         "Ask the seller about a listing",
@@ -571,6 +586,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(74) == [
         "Questions and answers on listings",
@@ -597,6 +613,7 @@ def test_local_community_area_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "local_communities" in _slugs_at(59)
 
@@ -653,6 +670,7 @@ def test_member_picture_reset_sync_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(58) == [
         "Local communities",
@@ -695,6 +713,7 @@ def test_member_picture_reset_sync_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "synced_picture_resets" in _slugs_at(58)
 
@@ -751,6 +770,7 @@ def test_multi_gfs_publish_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "Posting to every GFS a space is listed on" not in (
         fc.features_missing_below(57)
@@ -811,6 +831,7 @@ def test_sync_series_rows_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "synced_recurring_events" in _slugs_at(56)
 
@@ -866,6 +887,7 @@ def test_space_chat_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(55) == [
         "Recurring events in space catch-up",
@@ -911,6 +933,7 @@ def test_space_chat_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.space_features_missing_below(54) == [
         "Chat in spaces",
@@ -1005,6 +1028,7 @@ def test_gfs_relay_key_exchange_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(54) == [
         "Chat in spaces",
@@ -1051,6 +1075,7 @@ def test_gfs_relay_key_exchange_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -1109,6 +1134,7 @@ def test_gfs_relay_routes_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(53) == [
         "Turning on the GFS fallback for an existing connection",
@@ -1156,6 +1182,7 @@ def test_gfs_relay_routes_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -1213,6 +1240,7 @@ def test_forwarded_invite_link_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -1303,6 +1331,7 @@ def test_space_authority_rotation_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(46) == [
         "Role changes from member households",
@@ -1357,6 +1386,7 @@ def test_space_authority_rotation_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -1443,6 +1473,7 @@ def test_authority_epoch_echo_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -2117,6 +2148,7 @@ def test_forwarded_role_change_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -2198,6 +2230,7 @@ def test_host_sequenced_pages_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -2259,6 +2292,7 @@ def test_member_gfs_publish_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -2319,6 +2353,7 @@ def test_strict_member_publish_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -2379,6 +2414,7 @@ def test_private_channels_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
 
 
@@ -2482,6 +2518,7 @@ _PINNED_FEATURE_KEYS = [
     (96, "moment_reach"),
     (97, "space_items"),
     (98, "mesh_direct"),
+    (99, "safer_routing"),
 ]
 
 
@@ -2579,6 +2616,7 @@ def test_space_author_profile_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.space_feature_keys_missing_below(59) == [
         "follower_author_names",
@@ -2648,6 +2686,7 @@ def test_follower_profile_bundle_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "follower_names_on_join" in _slugs_at(61)
 
@@ -2699,6 +2738,7 @@ def test_encrypted_public_moments_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "encrypted_public_moments" in _slugs_at(62)
 
@@ -2748,6 +2788,7 @@ def test_encrypted_moment_media_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "public_moment_media" in _slugs_at(63)
 
@@ -2807,6 +2848,7 @@ def test_long_lived_moments_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "follower_moment_retention" in _slugs_at(65)
 
@@ -2893,6 +2935,7 @@ def test_moment_reaction_counts_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "moment_reaction_counts" in _slugs_at(69)
 
@@ -2937,6 +2980,7 @@ def test_highlight_audience_change_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "highlight_audience_change" in _slugs_at(70)
 
@@ -2979,6 +3023,7 @@ def test_remote_report_answer_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(71) == [
         "Games end cleanly when the other household removes the app",
@@ -3008,6 +3053,7 @@ def test_remote_report_answer_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(72) == [
         "Offers reach sellers in other households",
@@ -3036,6 +3082,7 @@ def test_remote_report_answer_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(73) == [
         "Ask the seller about a listing",
@@ -3063,6 +3110,7 @@ def test_remote_report_answer_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(74) == [
         "Questions and answers on listings",
@@ -3089,6 +3137,7 @@ def test_remote_report_answer_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "remote_report_answers" in _slugs_at(71)
 
@@ -3125,6 +3174,7 @@ def test_app_session_ended_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "app_games_end_on_uninstall" in _slugs_at(72)
     assert 72 not in fc.SPACE_SCOPED_MIN_VERSIONS
@@ -3163,6 +3213,7 @@ def test_bazaar_offers_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "bazaar_offers" in _slugs_at(73)
     assert 73 in fc.SPACE_SCOPED_MIN_VERSIONS
@@ -3216,6 +3267,7 @@ def test_bazaar_thread_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(74) == [
         "Questions and answers on listings",
@@ -3242,6 +3294,7 @@ def test_bazaar_thread_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "bazaar_ask_the_seller" in _slugs_at(74)
     assert 74 not in fc.SPACE_SCOPED_MIN_VERSIONS
@@ -3278,6 +3331,7 @@ def test_bazaar_faq_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(75) == [
         "Games for groups of players",
@@ -3303,6 +3357,7 @@ def test_bazaar_faq_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "bazaar_listing_faq" in _slugs_at(75)
     assert 75 in fc.SPACE_SCOPED_MIN_VERSIONS
@@ -3353,6 +3408,7 @@ def test_app_groups_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(76) == [
         "Games in a space",
@@ -3377,6 +3433,7 @@ def test_app_groups_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "app_groups" in _slugs_at(76)
     assert 76 not in fc.SPACE_SCOPED_MIN_VERSIONS
@@ -3411,6 +3468,7 @@ def test_space_app_tables_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(77) == [
         "Gift draws",
@@ -3434,6 +3492,7 @@ def test_space_app_tables_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.FederationCapability.MIN_FOR_SPACE_APP_TABLES in (
         fc.SPACE_SCOPED_MIN_VERSIONS
@@ -3482,6 +3541,7 @@ def test_app_draw_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(78) == [
         "Edit photos in a space",
@@ -3504,6 +3564,7 @@ def test_app_draw_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "app_engines" in _slugs_at(78)
     assert 78 not in fc.SPACE_SCOPED_MIN_VERSIONS
@@ -3549,6 +3610,7 @@ def test_space_gallery_item_edit_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "space_gallery_item_edits" in _slugs_at(79)
     assert 79 in fc.SPACE_SCOPED_MIN_VERSIONS
@@ -3657,6 +3719,7 @@ def test_media_https_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(81) == [
         "Pictures in a space's pages",
@@ -3676,6 +3739,7 @@ def test_media_https_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "lighter_media_transfers" in _slugs_at(81)
 
@@ -3760,6 +3824,7 @@ def test_content_file_hashes_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(85) == [
         fills,
@@ -3775,6 +3840,7 @@ def test_content_file_hashes_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.space_features_missing_below(84) == [
         label,
@@ -3872,6 +3938,7 @@ def test_anon_member_publish_only_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(90) == [
         multi,
@@ -3883,6 +3950,7 @@ def test_anon_member_publish_only_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "anonymous_gfs_posting_only" in _slugs_at(90)
 
@@ -3910,6 +3978,7 @@ def test_multi_mailbox_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(91) == [
         wanted,
@@ -3920,6 +3989,7 @@ def test_multi_mailbox_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "multi_mailbox" in _slugs_at(91)
 
@@ -3947,6 +4017,7 @@ def test_space_media_wanted_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(92) == [
         reactions,
@@ -3956,6 +4027,7 @@ def test_space_media_wanted_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.space_features_missing_below(91) == [
         label,
@@ -3993,6 +4065,7 @@ def test_space_post_reactions_capability_threshold():
         seats,
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(93) == [
         votes,
@@ -4001,6 +4074,7 @@ def test_space_post_reactions_capability_threshold():
         seats,
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.space_features_missing_below(92) == [
         label,
@@ -4031,6 +4105,7 @@ def test_item_merge_stamps_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(94) == [
         "Space sync status, even without the host",
@@ -4038,6 +4113,7 @@ def test_item_merge_stamps_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.space_features_missing_below(93) == [
         label,
@@ -4071,12 +4147,14 @@ def test_sync_pages_capability_threshold():
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.features_missing_below(95) == [
         "Choose how far your moments go",
         "Follow spaces with one seat on every path",
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "sync_pages" in _slugs_at(95)
 
@@ -4098,6 +4176,7 @@ def test_subscriber_seats_capability_threshold():
     assert fc.features_missing_below(96) == [
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert fc.space_features_missing_below(95) == [
         label,
@@ -4125,6 +4204,7 @@ def test_moment_reach_capability_threshold():
     assert fc.features_missing_below(96) == [
         "Space content travels as one space item",
         "Files directly between unpaired space members",
+        "Safer message routing between households",
     ]
     assert "moment_reach" in _slugs_at(96)
 
@@ -4152,6 +4232,7 @@ def test_two_features_sharing_v96_keep_both_slugs():
         "subscriber_seats",
         "space_items",
         "mesh_direct",
+        "safer_routing",
     ]
     assert fc.space_feature_keys_missing_below(95) == [
         "subscriber_seats",
@@ -4175,9 +4256,12 @@ def test_space_items_capability_threshold():
 def test_mesh_direct_capability_threshold():
     """v_98 — direct links without a seat (``docs/protocol/media.md``): a member household
     reached only over the mesh may hold a direct link for a direct file
-    fetch. Space-scoped, its own slug, the newest feature."""
+    fetch. Space-scoped, its own slug."""
     assert fc.FederationCapability.MIN_FOR_MESH_DIRECT == 98
-    assert fc.features_missing_below(98) == []
+    assert fc.features_missing_below(97) == [
+        "Files directly between unpaired space members",
+        "Safer message routing between households",
+    ]
     assert fc.space_feature_keys_missing_below(97) == ["mesh_direct"]
     assert fc.space_features_missing_below(97) == [
         "Files directly between unpaired space members"
@@ -4186,11 +4270,15 @@ def test_mesh_direct_capability_threshold():
 
 def test_routed_retry_bound_capability_threshold():
     """v_99 — a retransmit's ``retry_of`` bound into the routed body's AAD
-    (and route claims per origin). The fallback keeps an older household
-    working, so it carries no label (like ``MIN_FOR_ROUTED_SENT_AT``)."""
+    (and route claims per origin). Labelled "Safer message routing between
+    households" — one label for every v_99 mesh-hardening item — but not in
+    the per-space banner (not space-scoped)."""
     assert fc.FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND == 99
     assert fc.OURS == 99
     assert fc.FederationCapability.MIN_FOR_ROUTED_RETRY_BOUND not in (
         fc.SPACE_SCOPED_MIN_VERSIONS
     )
-    assert fc.features_missing_below(98) == []
+    assert fc.features_missing_below(98) == ["Safer message routing between households"]
+    assert fc.feature_keys_missing_below(98) == ["safer_routing"]
+    assert fc.space_feature_keys_missing_below(98) == []
+    assert fc.features_missing_below(99) == []

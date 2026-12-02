@@ -253,11 +253,11 @@ _MAX_SENT_AT_DIGITS: int = 12
 #: ciphertext only and cannot forge or move it. The target claims both
 #: route ids before it dispatches, so whichever copy arrives second is
 #: dropped (``SpaceRoutedHandler``). Rides under the blob's ``kem_suite``
-#: like the body. From v_99 (``MIN_FOR_ROUTED_RETRY_BOUND``) its value is
-#: also bound into the body's AAD for a target at v_99, so a relay on both
-#: paths that strips the box leaves a body that no longer opens (else the
-#: target would take the item twice); a target below v_99 gets it unbound
-#: (it ignores the box and opens the body as before).
+#: like the body. v_99 (``MIN_FOR_ROUTED_RETRY_BOUND``): sent only to a
+#: target at v_99 and always also bound into the body's AAD, so a relay on
+#: both paths that strips the box leaves a body that no longer opens (else
+#: the target would take the item twice). A target below v_99 or of unknown
+#: version gets no box (it never shipped in a release before v_99).
 ROUTED_RETRY_OF_FIELD: str = "retry_of"
 
 
@@ -362,7 +362,6 @@ def seal_inner_body(
     inner_event_type: str,
     sent_at: int | None = None,
     retry_of: str | None = None,
-    bind_retry_of: bool = False,
 ) -> dict[str, str]:
     """Origin → target seal of an inner payload laid out under *body_suite*
     (:mod:`socialhome.federation.relay_event_body`): its JSON, or — for a
@@ -373,13 +372,12 @@ def seal_inner_body(
     :class:`UnsupportedEventBodySuite` for a suite this build does not
     know.
 
-    *retry_of* names the route this retransmit repeats (sealed in its own
-    box, :data:`ROUTED_RETRY_OF_FIELD`); *bind_retry_of* (a target at v_99)
-    binds it into the body's AAD too."""
+    *retry_of* names the route this retransmit repeats (v_99, only for a
+    target at v_99): sealed in its own box (:data:`ROUTED_RETRY_OF_FIELD`)
+    and always bound into the body's AAD, so the body opens only with it."""
     if body_suite not in SUPPORTED_EVENT_BODY_SUITES:
         raise UnsupportedEventBodySuite(f"unknown event_body_suite: {body_suite!r}")
     named = None if body_suite == EVENT_BODY_SUITE_JSON else body_suite
-    bound = retry_of if bind_retry_of else None
     send_key, _recv = derive_directional_keys(
         my_priv_b64=origin_eph_priv_b64,
         peer_pub_b64=target_eph_pub_b64,
@@ -394,7 +392,7 @@ def seal_inner_body(
             inner_event_type,
             body_suite=named,
             sent_at=sent_at,
-            retry_of=bound,
+            retry_of=retry_of,
         ),
     )
     sealed = {
@@ -474,10 +472,9 @@ def unseal_inner_body(
     :class:`ValueError` on wire-format problems.
 
     *retry_of* — the value :func:`unseal_retry_of` opened from the blob's
-    box (``None`` when it has none). With one, the body is opened with it
-    bound into the AAD (v_99), falling back to the unbound AAD (an origin
-    below v_99). Without one, only the unbound AAD: a box stripped from a
-    bound send leaves a body that does not open."""
+    box (``None`` when it has none). The body is opened with exactly that
+    value in its AAD (v_99) — no unbound fallback: a box stripped from a
+    send, or one grafted beside a body sealed without it, does not open."""
     _require_known_suite(sealed)
     named = sealed.get(EVENT_BODY_SUITE_FIELD)
     if named is not None and (
@@ -501,26 +498,17 @@ def unseal_inner_body(
         peer_pub_b64=origin_pub,
         is_origin=False,
     )
-    aead = AESGCM(recv_key)
-    nonce = b64url_decode(nonce_b64)
-    ct = b64url_decode(ct_b64)
-    unbound = _aad(route_id, inner_event_type, body_suite=named, sent_at=sent_at)
-    if retry_of is not None:
-        bound = _aad(
+    body = AESGCM(recv_key).decrypt(
+        b64url_decode(nonce_b64),
+        b64url_decode(ct_b64),
+        _aad(
             route_id,
             inner_event_type,
             body_suite=named,
             sent_at=sent_at,
             retry_of=retry_of,
-        )
-        try:
-            return (named or EVENT_BODY_SUITE_JSON), aead.decrypt(nonce, ct, bound)
-        except InvalidTag:
-            # TRIPWIRE (v_99): an origin below v_99 seals retry_of in its box
-            # only. Remove this fallback once every household is at v_99
-            # (test_v99_tripwire_* in tests/federation/test_routed_crypto.py).
-            pass
-    body = aead.decrypt(nonce, ct, unbound)
+        ),
+    )
     return (named or EVENT_BODY_SUITE_JSON), body
 
 

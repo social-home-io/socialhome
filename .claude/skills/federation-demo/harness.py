@@ -13552,9 +13552,9 @@ def cmd_verify() -> None:
         )
     else:
         print("  v_98 direct links without a seat + routed sent_at gate in place ✓")
-    # v_99 — mesh hardening: a routed retransmit's retry_of is bound into the
-    # body's AAD only for a target at >= v_99, and route claims are per
-    # origin; the OURS round-trip above proves every pair is at v_99.
+    # v_99 — mesh hardening: a routed retransmit carries retry_of only to a
+    # target at >= v_99, always bound into the body's AAD, and route claims
+    # are per origin; the OURS round-trip above proves every pair is at v_99.
     if int(_Cap.MIN_FOR_ROUTED_RETRY_BOUND) != 99 or _OURS < 99:
         failures.append(
             "MIN_FOR_ROUTED_RETRY_BOUND moved off v_99 (or OURS fell below it) "
