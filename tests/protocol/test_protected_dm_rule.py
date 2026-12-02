@@ -711,9 +711,12 @@ async def test_an_unpair_steps_the_child_out_of_a_group_we_own_with_that_househo
     assert mixed.id in await _groups_of(h, "mum")
 
 
-async def test_one_hide_steps_the_child_out_once(allowed, monkeypatch):
-    """A PATCH naming the child twice runs the step-out once; one already
-    hidden runs nothing."""
+async def test_one_hide_steps_the_child_out_once_and_a_resent_hide_again(
+    allowed, monkeypatch
+):
+    """A PATCH naming the child twice runs the step-out once; re-sending
+    the hide runs it again (the step-out is idempotent, so that is the
+    admin's retry — and it heals a seat that escaped earlier)."""
     h = allowed
     await _protect_kiki(h)
     calls: list[str] = []
@@ -735,4 +738,102 @@ async def test_one_hide_steps_the_child_out_once(allowed, monkeypatch):
     assert resp.status == 200, await resp.text()
     assert calls == ["u-kiki"]
     await _set_visible(h, "u-kiki", False)
-    assert calls == ["u-kiki"]
+    assert calls == ["u-kiki", "u-kiki"]
+
+
+async def test_a_failed_step_out_is_reported_and_a_resent_hide_retries_it(
+    allowed, monkeypatch
+):
+    """Fable F1: a group the child could not leave makes the hide answer
+    422 (the hide itself stands); sending it again retries the step-out."""
+    h = allowed
+    mixed, _home = await _mixed_and_home_groups(h)
+    real_leave = type(h.dm).leave
+    boom = {"on": True}
+
+    async def _leave(self, conversation_id, *, username):
+        if boom["on"]:
+            raise RuntimeError("transient failure")
+        return await real_leave(self, conversation_id, username=username)
+
+    monkeypatch.setattr(type(h.dm), "leave", _leave)
+    resp = await h.client.patch(
+        f"/api/pairing/connections/{ORG}/visible-users",
+        json={"updates": [{"user_id": "u-kiki", "visible": False}]},
+        headers={"Authorization": "Bearer mum-tok"},
+    )
+    assert resp.status == 422, await resp.text()
+    assert "Try again" in (await resp.json())["error"]["detail"]
+    assert mixed.id in await _groups_of(h, "kiki")
+    # The hide itself was written.
+    assert not await h.app[child_protection_service_key].is_dm_allowed(
+        sender_user_id="u-kiki", target_instance_id=ORG
+    )
+    boom["on"] = False
+    await _set_visible(h, "u-kiki", False)
+    assert mixed.id not in await _groups_of(h, "kiki")
+
+
+async def test_hiding_the_child_ends_her_call_with_that_household(allowed):
+    """Fable F5: a live call with a household that becomes refused ends
+    for the protected account."""
+    h = allowed
+    conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    calls = h.app[call_signaling_service_key]
+    started = await calls.initiate_call(
+        caller_user_id="u-kiki",
+        conversation_id=conv.id,
+        call_type="audio",
+        sdp_offer="v=0",
+    )
+    await _protect_kiki(h)
+    assert calls.get_call(started["call_id"]) is not None
+    await _set_visible(h, "u-kiki", False)
+    assert calls.get_call(started["call_id"]) is None
+
+
+async def test_an_adults_call_is_not_ended(allowed):
+    h = allowed
+    await _protect_kiki(h)
+    conv = await h.dm.create_dm(creator_username="mum", other_user_id="u-anna")
+    calls = h.app[call_signaling_service_key]
+    started = await calls.initiate_call(
+        caller_user_id="u-mum",
+        conversation_id=conv.id,
+        call_type="audio",
+        sdp_offer="v=0",
+    )
+    await h.app[call_signaling_service_key].on_households_refused("u-mum")
+    assert calls.get_call(started["call_id"]) is not None
+
+
+async def test_a_dropped_roster_entry_still_counts_its_household(allowed):
+    """Fable F7: a roster entry ``_seats_from`` drops (here: a person
+    claimed on a household they are not homed on) still names a household
+    — the protected account is not seated beside it (fail closed)."""
+    h = allowed
+    await _protect_kiki(h)
+    own = h.dm.groups._own_instance_id
+    conv_id = mint_owner_bound_id(
+        GROUP_CONVERSATION_KIND, space_id="", owner_user_id=ORG
+    )
+    event = FederationEvent(
+        msg_id="r-x",
+        event_type=FederationEventType.DM_GROUP_ROSTER,
+        from_instance=ORG,
+        to_instance=own,
+        timestamp=datetime.now(UTC).isoformat(),
+        payload={
+            "conversation_id": conv_id,
+            "version": 1,
+            "name": "grp",
+            "members": [
+                {"user_id": "u-mum", "instance_id": own, "username": "mum"},
+                {"user_id": "u-kiki", "instance_id": own, "username": "kiki"},
+                {"user_id": "u-anna", "instance_id": "peer-unknown", "username": "a"},
+            ],
+        },
+    )
+    await h.dm.groups._on_roster(event)
+    seated = {m.username for m in await h.dm._convos.list_members(conv_id)}
+    assert seated == {"mum"}

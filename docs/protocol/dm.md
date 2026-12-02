@@ -189,8 +189,11 @@ seated`), ending an existing seat and telling the authority. A household
 that becomes refused later steps the account out the same way: when the
 pairing ends (`PeerUnpaired`) every protected account here leaves each
 group still seating that household, and when the admin hides a protected
-account from a household it leaves each group seating that one
-(`ProtectionGateMixin.on_households_refused`). Should a seat escape
+account from a household it leaves each group seating that one, and hangs
+up a live call with it (`ProtectionGateMixin.on_households_refused`; a
+failed step-out answers the hide with `422`, and re-sending the hide
+retries it). A roster's dropped entries still count their household, so
+the rule fails closed. Should a seat escape
 anyway, the message list never shows a protected reader what such a
 household's people wrote there. A 1:1 from
 before protection stays, with nothing new passing either way.

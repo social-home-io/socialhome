@@ -1350,7 +1350,10 @@ pair the household admin has not hidden the account from (`PATCH
 /api/pairing/connections/{instance_id}/visible-users`); how the pair came
 about (QR or the §11 trust relay) does not matter. Hiding a protected
 account from a household, or unpairing it, steps the account out of every
-group (and game table) still seating that household. DMs, groups and calls
+group, game table and live call still seating that household. If one can't
+be left, the hide is still saved but the PATCH answers `422` ("… Try
+again."); sending the hide again retries (the step-out is idempotent and
+also clears a seat that escaped earlier). DMs, groups and calls
 (`DM_NEEDS_GUARDIAN`: starting one, adding to one, or sending, editing,
 reacting, renaming or calling into one where another household is
 refused; typing just isn't sent there; a message, history catch-up,

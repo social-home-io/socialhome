@@ -1221,14 +1221,51 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
         conv = await self._conv_repo.get(conversation_id)
         return conv is not None and not conv.federates_as_dm
 
+    async def on_households_refused(self, user_id: str) -> None:
+        """§CP.F3: a household may now be refused for the protected
+        *user_id* (hidden from it, or unpaired) — the account hangs up every
+        live call that still has someone of such a household in it."""
+        if not await self._is_protected(user_id):
+            return
+        own = self._federation.own_instance_id if self._federation else None
+        failed = 0
+        for record in self.list_calls_for_user(user_id):
+            if user_id not in record.present:
+                continue
+            households: set[str] = set()
+            for other in record.present - {user_id}:
+                home = await self._instance_of(other)
+                if home and home != own:
+                    households.add(home)
+            if await self._may_message_all(user_id, households):
+                continue
+            try:
+                await self.hangup(call_id=record.call_id, hanger_user_id=user_id)
+            except Exception as exc:
+                log.warning(
+                    "§CP.F3 hangup of call %s failed: %s",
+                    record.call_id,
+                    exc,
+                    exc_info=True,
+                )
+                failed += 1
+        if failed:
+            raise RuntimeError(f"could not leave {failed} call(s)")
+
+    async def _may_message_all(self, user_id: str, households: set[str]) -> bool:
+        """The DM rule (§CP.F3) for every household in *households*."""
+        for household in households:
+            if not await self._may_message_household(user_id, household):
+                return False
+        return True
+
     async def _require_may_call(self, user_id: str, households: set[str]) -> None:
         """§CP.F3: a protected account rings, answers or joins no household
         the DM rule keeps it from — 403 ``DM_NEEDS_GUARDIAN``, as a message."""
         if not households or not await self._is_protected(user_id):
             return
-        for household in households:
-            if not await self._may_message_household(user_id, household):
-                raise DmNeedsGuardianError()
+        if not await self._may_message_all(user_id, households):
+            raise DmNeedsGuardianError()
 
     async def _refuse_system_chat(self, conversation_id: str) -> None:
         """No call starts or grows inside a system chat — it is not a DM."""

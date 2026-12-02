@@ -666,6 +666,39 @@ async def test_households_refused_runs_the_gate_hook_for_protected_accounts(env)
     assert gate.refused == ["lila-id"]
 
 
+async def test_households_refused_reports_a_failed_gate(env):
+    """Fable F1: a gate that could not step the account out is reported
+    (the admin retries; every hook is idempotent)."""
+    svc, _ = env
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    await _protect_lila_only(svc)
+    with pytest.raises(ProtectionIncompleteError, match="Try again"):
+        await svc.households_refused(["lila-id"])
+
+
+async def test_an_unpair_with_a_failed_gate_logs_a_warning(env, caplog):
+    svc, _ = env
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    svc.wire()
+    await _protect_lila_only(svc)
+    with caplog.at_level(logging.WARNING):
+        await svc._bus.publish(PeerUnpaired(instance_id="gone-iid"))
+    assert any(
+        "could not step" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
+    )
+
+
 async def test_an_unpair_runs_the_gate_hook_for_every_protected_account(env):
     """A household we unpaired is refused for every protected account here:
     each steps out of what still seats it."""

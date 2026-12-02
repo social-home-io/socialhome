@@ -899,7 +899,9 @@ class PairingConnectionVisibleUsersView(BaseView):
         vis_repo = self.svc(peer_user_visibility_repo_key)
         prev_hidden = await vis_repo.hidden_user_ids_for_peer(instance_id)
         federation = self.svc(federation_service_key)
-        just_hidden: set[str] = set()
+        # Every account this request hides — fresh or not: the step-out is
+        # idempotent, so re-sending a hide retries one that failed.
+        hidden_now: set[str] = set()
 
         for uid, vis in normalized:
             await vis_repo.set_visibility(
@@ -909,6 +911,8 @@ class PairingConnectionVisibleUsersView(BaseView):
                 set_by=user.user_id,
             )
             was_hidden = uid in prev_hidden
+            if not vis:
+                hidden_now.add(uid)
             if vis and was_hidden:
                 # Re-publish the user's profile so the peer's mirror
                 # repopulates the row that ``USER_REMOVED`` previously
@@ -929,7 +933,6 @@ class PairingConnectionVisibleUsersView(BaseView):
                         instance_id,
                     )
             elif not vis and not was_hidden:
-                just_hidden.add(uid)
                 try:
                     await federation.send_event(
                         to_instance_id=instance_id,
@@ -942,9 +945,11 @@ class PairingConnectionVisibleUsersView(BaseView):
                         instance_id,
                     )
 
-        # §CP.F3: a protected account just hidden from this household may no
-        # longer message it — it steps out of every group seating it.
-        await self.svc(child_protection_service_key).households_refused(just_hidden)
+        # §CP.F3: a protected account hidden from this household may no
+        # longer message it — it steps out of every group (and call, game
+        # table) seating it. A step-out that failed answers 422 after the
+        # hide is written; sending the hide again retries it.
+        await self.svc(child_protection_service_key).households_refused(hidden_now)
 
         # Re-read to return the post-update state — uniform shape with GET.
         hidden = await vis_repo.hidden_user_ids_for_peer(instance_id)

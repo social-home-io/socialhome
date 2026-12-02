@@ -501,8 +501,16 @@ class DmGroupService(ProtectionGateMixin):
         if seats is None:
             return
         local_usernames, remote_members, stale_leavers = seats
+        # Every household the roster names — a dropped entry's too, so an
+        # entry ``_seats_from`` refused can't hide one from the DM rule
+        # (§CP.F3 fails closed).
+        named = {m.instance_id for m in remote_members} | {
+            str(raw["instance_id"])
+            for raw in raw_members
+            if isinstance(raw, dict) and isinstance(raw.get("instance_id"), str)
+        }
         local_usernames, refused_seats = await self._seatable_here(
-            event, conv_id, local_usernames, {m.instance_id for m in remote_members}
+            event, conv_id, local_usernames, named
         )
         for user_id in refused_seats:
             # Every time, seated before or not: the authority learns the

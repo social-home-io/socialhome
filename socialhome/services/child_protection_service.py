@@ -967,13 +967,24 @@ class ChildProtectionService:
         *user_ids* (the admin hid them from it, or the pairing ended): every
         gate steps each protected account among them out of what still
         seats such a household (:meth:`ProtectionGateMixin.on_households_refused`).
-        Adults are skipped. Failures are logged by :meth:`_run_gates`."""
+        Adults are skipped.
+
+        Every hook is idempotent, so running this again retries a step-out
+        that failed — and heals a seat that escaped an earlier one (the
+        admin re-sending a hide does exactly that). A failed gate is logged
+        by :meth:`_run_gates` and raised as :class:`ProtectionIncompleteError`
+        once every account was tried, as :meth:`enable_protection` does."""
+        failed: list[str] = []
         for user_id in user_ids:
             if await self.is_protected(user_id):
-                await self._refuse_for(user_id)
+                failed += await self._refuse_for(user_id)
+        if failed:
+            raise ProtectionIncompleteError(
+                "Hidden, but some groups or calls could not be left yet. Try again."
+            )
 
-    async def _refuse_for(self, user_id: str) -> None:
-        await self._run_gates(
+    async def _refuse_for(self, user_id: str) -> list[str]:
+        return await self._run_gates(
             "households_refused",
             lambda gate: gate.on_households_refused(user_id),
         )
@@ -986,9 +997,16 @@ class ChildProtectionService:
     async def _on_peer_unpaired(self, event: PeerUnpaired) -> None:
         # ``is_minor`` is ``child_protection_enabled`` — already the filter
         # :meth:`households_refused` would re-read per account.
+        # Nobody to answer here: a failure is a WARNING; the next unpair or
+        # hide of the household retries (every hook is idempotent).
         for row in await self._repo.list_protection_status():
-            if row["is_minor"]:
-                await self._refuse_for(str(row["user_id"]))
+            if row["is_minor"] and await self._refuse_for(str(row["user_id"])):
+                log.warning(
+                    "§CP.F3: %s could not step out of everything seating the "
+                    "unpaired household %s",
+                    row["user_id"],
+                    event.instance_id,
+                )
 
     # ─── Internals ────────────────────────────────────────────────────────
 
