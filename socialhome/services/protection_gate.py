@@ -106,11 +106,15 @@ class ProtectionGateMixin:
             user_id, instance_id
         )
 
-    async def _may_message_household(self, user_id: str, instance_id: str) -> bool:
+    async def _may_message_household(
+        self, user_id: str, instance_id: str | None
+    ) -> bool:
         """Whether *user_id* may message people of *instance_id* — the DM
         rule (§CP.F3): a protected account only reaches confirmed paired
         households it is not hidden from (the per-pair visibility).
-        Everyone else: always."""
+        Everyone else: always. ``None`` is our own household; an empty or
+        unknown household is refused for a protected account (fail
+        closed) — never pass ``""`` to mean a local person."""
         if self._child_protection is None:
             return True
         return await self._child_protection.is_dm_allowed(
@@ -118,13 +122,15 @@ class ProtectionGateMixin:
         )
 
     async def _may_exchange(
-        self, local_user_id: str, remote_user_id: str, household: str
+        self, local_user_id: str, remote_user_id: str, household: str | None
     ) -> bool:
         """Whether something personal (a calendar invite, its answer) may
         pass between *local_user_id* and *remote_user_id* of *household*:
         the DM rule (§CP.F3, :meth:`_may_message_household`) for a protected
         local account, and no guardian block between the two (§CP.F2).
-        Owner 2026-12-01: one rule for sending holds on the way in too."""
+        Owner 2026-12-01: one rule for sending holds on the way in too.
+        *household* follows :meth:`_may_message_household`: ``None`` is
+        ours, ``""`` (a household nobody named) is refused for her."""
         return await self._may_message_household(
             local_user_id, household
         ) and not await self._guardian_blocked(local_user_id, remote_user_id)

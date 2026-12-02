@@ -565,6 +565,21 @@ async def test_dm_allowed_local_dm_for_minor(env):
     )
 
 
+async def test_dm_refused_for_minor_to_an_unnamed_household(env):
+    """Final review B1: only ``None`` is our own household — an empty
+    target (a relayed event naming no household) is unknown, so refused."""
+    svc, _ = env
+    await svc.enable_protection(
+        minor_username="lila",
+        declared_age=12,
+        actor_user_id="admin-id",
+    )
+    assert (
+        await svc.is_dm_allowed(sender_user_id="lila-id", target_instance_id="")
+        is False
+    )
+
+
 async def test_dm_blocked_for_minor_to_unknown_remote(env):
     svc, _ = env
     await svc.enable_protection(

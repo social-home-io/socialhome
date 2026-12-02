@@ -990,8 +990,10 @@ class ChildProtectionService:
         that the account is not hidden from — the per-pair visibility
         (``peer_user_visibility``) the admin sets is the household's
         consent. How the pair came about (QR or the §11 trust relay) does
-        not matter. Fails closed: an unknown household is refused. Local
-        DMs (``target_instance_id is None``) and adults: always allowed.
+        not matter. Fails closed: an unknown household — an empty
+        ``target_instance_id`` included (a relayed event naming none) — is
+        refused. Only ``None`` means our own household (a local DM): that,
+        and adults, are always allowed.
 
         The one rule for whether a protected account may send to a
         household: DMs, app invites and personal-calendar invite answers
@@ -1000,8 +1002,10 @@ class ChildProtectionService:
         protection = await self._repo.get_user_protection(sender_user_id)
         if protection is None or not protection["child_protection_enabled"]:
             return True
-        if not target_instance_id:
+        if target_instance_id is None:
             return True
+        if not target_instance_id:
+            return False
         info = await self._repo.get_remote_instance_status(
             target_instance_id, user_id=sender_user_id
         )

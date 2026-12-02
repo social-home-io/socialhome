@@ -1294,11 +1294,10 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             raise InviteAnswerRefusedError()
         # A copy that names no household (the inbound handler never
         # stores one) fails closed for a protected account: the DM rule
-        # reads an empty target as a local message.
-        household = invite.remote_instance_id
-        if (
-            not household and await self._is_protected(user_id)
-        ) or not await self._may_message_household(user_id, household or ""):
+        # refuses an empty (unknown) household.
+        if not await self._may_message_household(
+            user_id, invite.remote_instance_id or ""
+        ):
             raise InviteAnswerNeedsGuardianError()
 
     async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:

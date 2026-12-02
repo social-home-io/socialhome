@@ -168,8 +168,9 @@ class SpaceInviteInboundHandlers(ProtectionGateMixin):
             return
         # §CP.F3 (review C1): an invitation is personal, like a DM — a
         # protected invitee gets none from a household she may not exchange
-        # with. A relayed one names no household we know: refused for her
-        # (fail closed). Dropped silently, as such a DM is.
+        # with. A relayed one names no household we know: ``""`` is refused
+        # for her (fail closed; only ``None`` is our own household).
+        # Dropped silently, as such a DM is.
         if not await self._may_exchange(
             invitee, inviter, "" if relayed else event.from_instance
         ):

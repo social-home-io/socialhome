@@ -41,6 +41,7 @@ from socialhome.app_keys import (
     db_key,
     dm_history_receiver_key,
     dm_service_key,
+    event_bus_key,
     federation_inbound_service_key,
     federation_service_key,
     notification_service_key,
@@ -54,6 +55,7 @@ from socialhome.app_keys import (
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.domain.errors import DmNeedsGuardianError
+from socialhome.domain.events import RemoteSpaceInviteReceived
 from socialhome.domain.federation import FederationEvent, FederationEventType
 from socialhome.domain.federation_capabilities import OURS
 from socialhome.federation.owner_bound_id import (
@@ -1358,3 +1360,45 @@ async def test_an_allowed_household_invites_a_protected_account(allowed):
     await _protect_kiki(h)
     await _deliver_invites(h)
     assert await _invitations_for_kiki(h) == 2
+
+
+async def _relayed_invite_lands_nothing(h: Household) -> None:
+    await _protect_kiki(h)
+    seen: list[RemoteSpaceInviteReceived] = []
+
+    async def _grab(evt: RemoteSpaceInviteReceived) -> None:
+        seen.append(evt)
+
+    h.app[event_bus_key].subscribe(RemoteSpaceInviteReceived, _grab)
+    await h.app[space_invite_handlers_key]._on_invite_via(
+        _invite_to_kiki(FederationEventType.SPACE_INVITE_VIA)
+    )
+    assert await _invitations_for_kiki(h) == 0
+    assert seen == []
+
+
+async def test_a_relayed_invite_reaches_no_protected_account(refused):
+    """Final review B1: a ``SPACE_INVITE_VIA`` came through an intermediary
+    and names no household we know. The DM rule reads an unknown household
+    as refused for a protected account (fail closed) — never as one of our
+    own: no invitation is stored for her and nothing is announced."""
+    await _relayed_invite_lands_nothing(refused)
+
+
+async def test_a_relayed_invite_is_refused_even_beside_an_allowed_pair(allowed):
+    """The relay hides which household sent it, so even a pair that may
+    see her does not make a relayed invite land."""
+    await _relayed_invite_lands_nothing(allowed)
+
+
+async def test_a_relayed_invite_still_reaches_an_adult(refused):
+    h = refused
+    await _protect_kiki(h)
+    event = _invite_to_kiki(FederationEventType.SPACE_INVITE_VIA)
+    event.payload["invitee_user_id"] = "u-dad"
+    await h.app[space_invite_handlers_key]._on_invite_via(event)
+    row = await h.db.fetchone(
+        "SELECT COUNT(*) AS n FROM space_invitations WHERE invited_user_id='u-dad'",
+        (),
+    )
+    assert int(row["n"]) == 1
