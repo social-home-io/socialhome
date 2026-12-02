@@ -17,7 +17,7 @@ from typing import Any
 from ..utils.rrule import expand_rrule
 from ..utils.timezones import is_valid_tz, local_date, zone_of
 from .errors import CalendarAttendeesInvalidError, CodedError
-from .space_item import stored_stamp
+from .space_item import stored_stamp, stored_stamp_iso
 
 #: Joins a recurring event's id and an occurrence's start in the id of a
 #: virtual occurrence (``<event id>@<start iso>``) — what reading a range
@@ -528,7 +528,9 @@ def answer_supersedes(
     a naive stamp is UTC, one more than the ±300 s clock-skew limit ahead
     of ``now`` counts as none). Equal stamps apply, in arrival order. So a
     delayed older answer never overwrites a newer one, on any path (live,
-    buffered, synced). The writers stamp an answer whose stamp names no
+    buffered, synced). A withdrawal deletes its row and leaves no stamp
+    behind, so an answer older than it but delivered after it is stored
+    again (no tombstone; the host's full sync heals members). The writers stamp an answer whose stamp names no
     instant with its arrival (:func:`answer_stamp`) before asking; here a
     held answer without a usable stamp always yields, and an incoming one
     without one yields to a stamped held one."""
@@ -544,23 +546,23 @@ def answer_stamp(raw: object, *, now: datetime | None = None) -> str:
     UTC ISO instant — or, when it names none (missing, unreadable, more than
     the clock-skew limit ahead), the answer's arrival here."""
     at = now or datetime.now(UTC)
-    stamp = stored_stamp(raw, now=at)
-    try:
-        return (stamp or at).astimezone(UTC).isoformat()
-    except ValueError, OverflowError:
-        return at.astimezone(UTC).isoformat()
+    return stored_stamp_iso(raw, now=at) or at.astimezone(UTC).isoformat()
 
 
 def answer_stamp_after(held: object, *, now: datetime | None = None) -> str:
     """The stamp for an answer this household writes over one stamped
-    ``held``: now, but never earlier than ``held`` — another household's
-    clock may run ahead of ours within the skew limit, and an organiser's
-    approval or a waitlist promotion must still win over the answer it
-    settles on every household that holds it (:func:`answer_supersedes`).
-    One UTC ISO instant."""
+    ``held``: now — or, when ``held`` is not before now (another household's
+    clock may run ahead of ours within the skew limit), one microsecond
+    after it. Strictly later, never equal: an organiser's approval or a
+    waitlist promotion must win over the answer it settles on every
+    household that holds it, whatever order the two arrive in there (equal
+    stamps apply in arrival order, :func:`answer_supersedes`). One UTC ISO
+    instant."""
     at = now or datetime.now(UTC)
     than = stored_stamp(held, now=at)
-    return max(at, than or at).astimezone(UTC).isoformat()
+    if than is not None and than >= at:
+        at = than + timedelta(microseconds=1)
+    return at.astimezone(UTC).isoformat()
 
 
 @dataclass(slots=True, frozen=True)

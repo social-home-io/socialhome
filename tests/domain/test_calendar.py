@@ -533,11 +533,13 @@ def test_answer_supersedes(incoming, held, applies):
     [
         (None, "2026-12-02T12:00:00+00:00"),
         ("2026-12-02T11:00:00+00:00", "2026-12-02T12:00:00+00:00"),
-        # A held stamp ahead of this clock (another household's, within the
-        # skew limit): the new answer is stamped no earlier, so every
-        # household that holds the old one takes it.
-        ("2026-12-02T12:03:00+00:00", "2026-12-02T12:03:00+00:00"),
-        ("2026-12-02T13:03:00+01:00", "2026-12-02T12:03:00+00:00"),
+        # A held stamp at or ahead of this clock (another household's, within
+        # the skew limit): the new answer is stamped strictly after it, so
+        # every household takes it over the old one whatever the arrival
+        # order (an equal stamp would apply in arrival order).
+        ("2026-12-02T12:03:00+00:00", "2026-12-02T12:03:00.000001+00:00"),
+        ("2026-12-02T13:03:00+01:00", "2026-12-02T12:03:00.000001+00:00"),
+        ("2026-12-02T12:00:00+00:00", "2026-12-02T12:00:00.000001+00:00"),
         # Past the limit it is no stamp: now.
         ("2026-12-02T12:05:01+00:00", "2026-12-02T12:00:00+00:00"),
     ],
@@ -546,6 +548,9 @@ def test_answer_stamp_after(held, stamp):
     out = answer_stamp_after(held, now=_NOW)
     assert out == stamp
     assert answer_supersedes(out, held, now=_NOW)
+    # ...and the old answer, re-delivered late, never takes it back.
+    if held is not None and stamp != "2026-12-02T12:00:00+00:00":
+        assert not answer_supersedes(held, out, now=_NOW)
 
 
 @pytest.mark.parametrize(

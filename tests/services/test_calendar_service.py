@@ -17,6 +17,7 @@ from socialhome.domain.calendar import (
     CalendarRSVP,
     RsvpPastError,
     RSVPStatus,
+    RsvpWrite,
 )
 from socialhome.domain.errors import (
     InvalidMediaRefError,
@@ -1467,8 +1468,23 @@ async def test_an_approval_wins_over_a_request_stamped_by_a_clock_ahead(
         if r.user_id == "uid-bob"
     ]
     assert bob.status == RSVPStatus.GOING
-    assert datetime.fromisoformat(bob.updated_at) >= datetime.fromisoformat(ahead)
+    assert datetime.fromisoformat(bob.updated_at) > datetime.fromisoformat(ahead)
     assert [m["updated_at"] for m in sent] == [bob.updated_at]
+    # The request re-delivered late (as a third household may get it after
+    # the approval) never takes the approval back: strictly older.
+    assert (
+        await env.space_cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id=event.id,
+                user_id="uid-bob",
+                status=RSVPStatus.REQUESTED,
+                updated_at=ahead,
+                occurrence_at=now.isoformat(),
+            ),
+            space_id="sp-cal",
+        )
+        is RsvpWrite.STALE
+    )
 
 
 async def test_approve_lands_on_waitlist_when_full(space_cal_env):

@@ -1617,10 +1617,20 @@ class SqliteSpaceCalendarRepo:
                     written is RsvpWrite.REFUSED and str(r["received_at"]) >= keep_since
                 ):
                     continue  # still refused: waits for the next flush
+            # Only the row read above: one a live answer re-buffered under
+            # the same key meanwhile (newer) waits for the next flush.
             await self._db.enqueue(
                 "DELETE FROM pending_federated_rsvps"
-                " WHERE event_id=? AND user_id=? AND occurrence_at=? AND space_id=?",
-                (event_id, r["user_id"], buffered_key, space_id),
+                " WHERE event_id=? AND user_id=? AND occurrence_at=? AND space_id=?"
+                " AND status=? AND updated_at=?",
+                (
+                    event_id,
+                    r["user_id"],
+                    buffered_key,
+                    space_id,
+                    r["status"],
+                    r["updated_at"],
+                ),
             )
         return applied
 

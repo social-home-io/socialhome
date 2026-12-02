@@ -81,17 +81,33 @@ honoured at flush time rather than resurrected. The buffer keys a date as
 one UTC instant, so a withdrawal spelt otherwise (milliseconds, another
 offset, `Z`) still clears or replaces the answer it withdraws; the flush
 stores a series' answer under the series' own spelling of that date
-(`series_answer_key`). The flush never lets an older buffered answer or
-withdrawal replace a newer stored one of the same person and date (say a
-sync stored it first): stamps compare as instants, a naive stamp is UTC,
-and a buffered stamp that is missing or unparsable loses to a stamped
-stored answer. A live answer is applied as it comes, without that check.
+(`series_answer_key`).
+
+**Last writer wins by the sender's stamp, on every path.** One rule
+(`answer_supersedes`) decides every answer and withdrawal a household
+stores — live, buffered, flushed and synced, space RSVPs and personal
+invite answers alike: an answer replaces (a withdrawal removes) the one
+held for that person and date only if its `updated_at` is not older.
+Stamps compare as instants; a naive stamp is UTC; a stamp that names no
+instant, or one more than 300 s ahead (the clock-skew limit), counts as
+the answer's arrival here. The check runs inside the write's own
+transaction, so a flush and a live answer racing on one key never let the
+older win. Within one buffered key the newer stamp is kept, not the later
+arrival. A household writing an answer over another (an organiser's
+approval, a waitlist promotion, a change of mind) stamps it strictly
+after the answer it replaces — later than now only when that stamp runs
+ahead of our clock — so it wins on every household whatever order the two
+arrive in. Not covered: a withdrawal leaves nothing behind (no
+tombstone), so an answer sent before it and delivered after it lands
+again — on a member household until the host's daily full stream drops it
+(sync's snapshot rule), on the host until the person answers again.
 
 The buffer is bounded by an hourly sweep
 (`SpaceCalendarReminderScheduler` → `gc_pending_rsvps`) that drops rows
 received more than 7 days ago whose event still hasn't arrived (e.g.
 cancelled upstream) — and rows no flush drains (buffered under another
-space, or a legacy NULL space). An out-of-order answer overtakes its event
+space; the buffer is keyed by space, so such a row never holds this
+space's key). An out-of-order answer overtakes its event
 by minutes, and a household that was away gets the event with the host's
 answers by sync anyway, so a week is generous.
 
@@ -182,7 +198,9 @@ when all of these hold, and otherwise drops it with a WARNING:
 
 The answer's `updated_at` is stored as one UTC instant, never as sent: a
 re-spelt instant is no change, and a stamp that names no instant (or none
-in range) counts as missing and is stamped on arrival.
+in range) counts as missing and is stamped on arrival. Answers and
+withdrawals take the same last-writer-wins rule as a space RSVP (above): a
+delayed older one changes nothing.
 
 The invitee answers in the app on their own copy of the invite
 (`POST` / `DELETE /api/calendars/events/{id}/rsvp`, the same route and

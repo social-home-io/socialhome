@@ -2783,3 +2783,51 @@ async def test_a_live_answer_drops_only_older_buffered_rows(env):
         updated_at="2026-11-10T14:00:00+02:00",
     )
     assert await _buffered(env, "lww-4") == []
+
+
+async def test_a_live_answer_landing_mid_flush_is_never_overwritten(env):
+    """5a: the flush read the buffer, then a newer live answer landed before
+    the flush wrote its older buffered one. The stamp is checked inside the
+    write's own transaction, so the newer live answer stays and the
+    buffered row goes."""
+    start = datetime(2099, 7, 1, 18, tzinfo=UTC)
+    await _one_off(env, "lww-5", start)
+    occ = start.isoformat()
+    repo = env.space_cal_repo
+    await repo.buffer_pending_rsvp(
+        event_id="lww-5",
+        user_id="uid-bob",
+        occurrence_at=occ,
+        status="declined",
+        updated_at="2026-11-10T11:00:00+00:00",
+        space_id="lww-s",
+    )
+    read = repo.get_event
+    calls = 0
+
+    async def live_answer_lands(event_id):
+        # The flush's second read (inside upsert_rsvp, before its write):
+        # the live answer lands now.
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            assert await read_and_write()
+        return await read(event_id)
+
+    async def read_and_write():
+        repo.get_event = read
+        try:
+            return await repo.upsert_rsvp(
+                _lww_answer("lww-5", "going", "2026-11-10T12:00:00+00:00", occ),
+                space_id="lww-s",
+            )
+        finally:
+            repo.get_event = live_answer_lands
+
+    repo.get_event = live_answer_lands
+    try:
+        assert await repo.flush_pending_rsvps("lww-5", space_id="lww-s") == []
+    finally:
+        repo.get_event = read
+    assert [r.status for r in await repo.list_rsvps("lww-5")] == ["going"]
+    assert await _buffered(env, "lww-5") == []

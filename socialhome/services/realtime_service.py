@@ -632,6 +632,9 @@ class RealtimeService:
             "space_id": event.space_id,
             "comment": _safe(event.comment),
         }
+        # Ids only. Every space delete names its space (calendar service,
+        # live inbound, sync receiver); only a household or personal event's
+        # delete has none and goes to the household.
         if event.space_id:
             await self._broadcast_space(event.space_id, frame)
         else:

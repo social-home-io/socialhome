@@ -34,6 +34,7 @@ from ..domain.calendar import (
     EventReminder,
     RsvpPastError,
     RSVPStatus,
+    RsvpWrite,
     answer_stamp_after,
     calendar_event_to_wire_dict,
     calendar_record,
@@ -912,7 +913,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         held = await self._repo.get_event(event_id)
         if held is not None:
             return held
-        series_id, sep, at = event_id.partition(OCCURRENCE_ID_SEPARATOR)
+        series_id, sep, at = event_id.rpartition(OCCURRENCE_ID_SEPARATOR)
         if sep and series_id:
             series = await self._repo.get_event(series_id)
             if series is not None and series.rrule and _is_instant(at):
@@ -2456,7 +2457,7 @@ class SpaceCalendarService(
                     user_id=user_id,
                     occ_iso=occ_iso,
                 )
-        if not await self._repo.upsert_rsvp(
+        written = await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -2465,10 +2466,13 @@ class SpaceCalendarService(
                 occurrence_at=occ_iso,
             ),
             space_id=space_id,
-        ):
-            # A newer answer landed between the stamp and the write (or the
-            # event went): nothing changed, nothing to tell.
+        )
+        if written is RsvpWrite.STALE:
+            # A newer answer landed between the stamp and the write: nothing
+            # changed, nothing to tell.
             return
+        if not written:
+            raise NotFoundError(f"event {event_id!r} not found")
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
