@@ -286,8 +286,8 @@ class SpaceSyncReceiver(
         self._page_conflicts = page_conflicts
         #: A streamed delete (gallery, post, comment, event) removes the
         #: files it leaves unused — the rule of the live delete
-        #: (``unlink_unreferenced``). ``None`` keeps them for the orphan
-        #: sweep.
+        #: (``unlink_space_item_media`` / ``unlink_unreferenced``). ``None``
+        #: keeps them for the orphan sweep.
         self._media_dir = media_dir
         self._media_refs = media_refs
         #: Overtaking album deletes no tombstone row proves (a legacy id, an

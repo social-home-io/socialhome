@@ -6246,3 +6246,27 @@ async def test_a_remote_comment_delete_never_frees_a_name_its_sender_chose(
         db, bus, tmp_path, "sd-" + "c9" * 20 + ".webp", described=False
     )
     assert pic.exists()
+
+
+async def test_a_replayed_remote_post_delete_frees_nothing_again(
+    db, bus, two_spaces, tmp_path
+):
+    """A deleted post keeps its picture list on the row; a replay of its
+    delete must not run the cleanup over those names again (a file that
+    landed since under the same content name would go) — the authorship
+    gate drops a delete of a post already deleted."""
+    inbound, media_dir = await _media_inbound(db, bus, tmp_path)
+    await db.enqueue(
+        "UPDATE space_posts SET type='image', deleted=1, image_urls_json=?"
+        " WHERE id='post-b'",
+        ('["api/media/late.webp"]',),
+    )
+    (media_dir / "late.webp").write_bytes(b"x")
+    await inbound._on_space_post_deleted(
+        _event(
+            FederationEventType.SPACE_POST_DELETED,
+            {"post_id": "post-b", "moderated_by": "u-a"},
+            space_id="sp-b",
+        )
+    )
+    assert (media_dir / "late.webp").exists()
