@@ -193,10 +193,24 @@ _PENDING_ROUTED_TTL_S: float = ROUTE_CACHE_TTL_S
 #: live ones out of :data:`_MAX_PENDING_ROUTED` nor pin the large budget.
 _QUEUED_PENDING_ROUTED_TTL_S: float = float(RELAY_TIMESTAMP_SKEW_SECONDS)
 
-#: Records holding the queued window at once (each ≤ 64 KiB of inner, so
-#: ≤ 16 MiB together — the large-inner budget's size). Well under
-#: :data:`_MAX_PENDING_ROUTED`, so live sends keep their room.
+#: Records holding the queued window at once for OUR OWN queued first legs
+#: (each ≤ 64 KiB of inner, so ≤ 16 MiB together — the large-inner budget's
+#: size). Well under :data:`_MAX_PENDING_ROUTED`, so live sends keep their
+#: room. A relay's ``hop_queued`` never counts here (its own budget, below),
+#: so no relay can switch the late-nack heal off for our own queued legs.
 _MAX_QUEUED_PENDING_ROUTED: int = 256
+
+#: Records a relay's ``hop_queued`` (v_99) may hold in the queued window
+#: through one first hop (``path[1]``, the §24.11-authenticated household
+#: every such nack reaches us from) — so one neighbour (or a liar behind
+#: it) cannot take the whole relay budget from the routes through others.
+_MAX_RELAY_QUEUED_PER_FIRST_HOP: int = 64
+
+#: Records relay-claimed (``hop_queued``) queued windows hold at once,
+#: across every first hop — apart from :data:`_MAX_QUEUED_PENDING_ROUTED`.
+#: Both together stay well under :data:`_MAX_PENDING_ROUTED` (≤ 512 records
+#: of ≤ 64 KiB held for a day).
+_MAX_RELAY_QUEUED_PENDING_ROUTED: int = 256
 
 #: TTL on ``_seen_nacks`` (per-hop nack dedup). Kept ≥ the longest pending
 #: window (a queued first leg's) so the two stay coherent: a replay after
@@ -546,8 +560,14 @@ class _PendingRouted:
     #: exactly this one (an off-path household cannot invalidate our route).
     path: tuple[str, ...] = ()
     #: Holds the queued window (:data:`_QUEUED_PENDING_ROUTED_TTL_S`) —
-    #: counted against :data:`_MAX_QUEUED_PENDING_ROUTED`.
+    #: counted against :data:`_MAX_QUEUED_PENDING_ROUTED`, or, with
+    #: ``relay_queued``, against the relay budget.
     queued_window: bool = False
+    #: The queued window was claimed by a relay's ``hop_queued`` (v_99), not
+    #: our own queued first leg: counted against
+    #: :data:`_MAX_RELAY_QUEUED_PER_FIRST_HOP` /
+    #: :data:`_MAX_RELAY_QUEUED_PENDING_ROUTED`.
+    relay_queued: bool = False
     #: Bytes of the inner as sent: only an inner of the always-kept class
     #: (≤ :data:`_MAX_RETAINED_INNER_BYTES`) gets the queued window.
     inner_size: int = 0
@@ -580,6 +600,10 @@ class _HopNack:
     #: ``target_eph_pk``. For ``hop_down`` it is not stale at all: it only
     #: binds the nack to the origin's send (its record keeps that key).
     stale_eph_pk: str
+    #: ``time.monotonic()`` when the envelope reached us: a ``hop_queued``
+    #: for a leg that waited longer than the origin's record lives
+    #: (:data:`_PENDING_ROUTED_TTL_S`) would find nothing — not sent.
+    received_at: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -980,17 +1004,35 @@ class SpaceRoutedHandler:
         retransmit names the route it repeats inside its seal (``retry_of``)
         and the target takes only one of the two. The effect is bounded to
         one route invalidation and one retransmit per route_id (the record
-        is consumed; a retry's nack gives up). A lying ``hop_queued`` only
-        keeps the origin's record (≤ 64 KiB, under the
-        :data:`_MAX_QUEUED_PENDING_ROUTED` cap) longer. Routing fields only
-        (encryption-first): no content, no signature. Never raises."""
+        is consumed; a retry's nack gives up). A lying ``hop_queued`` keeps
+        the origin's record (≤ 64 KiB, under the relay budget —
+        :data:`_MAX_RELAY_QUEUED_PER_FIRST_HOP` — never the origin's own
+        :data:`_MAX_QUEUED_PENDING_ROUTED`) longer, which also lets the liar
+        time the one retransmit within that window (replay the original
+        after the target's key expired, eliciting its genuine nack): the
+        origin extends only for a target at v_99, whose bound ``retry_of``
+        and 25 h claim drop that copy as a duplicate (Fable I1). Routing
+        fields only (encryption-first): no content, no signature. Never
+        raises."""
         previous = nack.previous_hop
         queued = reason == ROUTE_STALE_REASON_HOP_QUEUED
+        slot = _queued_nack_slot(nack.route_id)
         if queued:
-            slot = _queued_nack_slot(nack.route_id)
             if slot in self._seen_nacks:
                 return
-            self._seen_nacks[slot] = time.monotonic() + _SEEN_NACKS_TTL_S
+            if (
+                nack.received_at is not None
+                and time.monotonic() - nack.received_at > _PENDING_ROUTED_TTL_S
+            ):
+                # Held in memory past the origin's normal window (a hanging
+                # hop): the record it would extend is gone already.
+                log.info(
+                    "SPACE_ROUTED route_id=%s: leg to %s queued after waiting"
+                    " past the origin's window; no hop_queued nack",
+                    nack.route_id[:8],
+                    next_hop,
+                )
+                return
         what = f"leg to {next_hop} queued" if queued else f"next hop {next_hop} down"
         if (refused := await self._refuses_nack(previous, reason)) is not None:
             log.info(
@@ -1003,6 +1045,11 @@ class SpaceRoutedHandler:
                 reason,
             )
             return
+        if queued:
+            # Only once it may go (Fable M2): a refused one takes no slot.
+            if slot in self._seen_nacks:
+                return
+            self._seen_nacks[slot] = time.monotonic() + _SEEN_NACKS_TTL_S
         log.info(
             "SPACE_ROUTED route_id=%s: %s (%s); %s nack to %s",
             nack.route_id[:8],
@@ -1270,32 +1317,68 @@ class SpaceRoutedHandler:
             first_leg.append(result)
         return route_id
 
-    def _extend_pending(self, route_id: str, expires_at: float) -> bool:
+    def _extend_pending(
+        self, route_id: str, expires_at: float, *, relay_claimed: bool = False
+    ) -> bool:
         """Keep *route_id*'s pending record (if one was retained) until
         *expires_at* — only for an inner of the always-kept class
-        (≤ :data:`_MAX_RETAINED_INNER_BYTES`), once (a record already holding
-        the queued window is not pushed further), and while fewer than
-        :data:`_MAX_QUEUED_PENDING_ROUTED` records hold it; past that it
-        keeps the normal one. Returns whether it was extended."""
+        (≤ :data:`_MAX_RETAINED_INNER_BYTES`) that a nack would retransmit
+        (never the retransmit itself: no payload, its nack gives up), once
+        (a record already holding the queued window is not pushed further),
+        and while its budget has room; past that it keeps the normal one.
+        Our own queued first leg counts against
+        :data:`_MAX_QUEUED_PENDING_ROUTED`; a relay's ``hop_queued``
+        (*relay_claimed*) against its own budget —
+        :data:`_MAX_RELAY_QUEUED_PER_FIRST_HOP` per ``path[1]`` and
+        :data:`_MAX_RELAY_QUEUED_PENDING_ROUTED` overall — so a relay never
+        crowds out our own. Returns whether it was extended."""
         record = self._pending_routed.get(route_id)
         if (
             record is None
+            or record.is_retry
+            or record.inner_payload_json is None
             or record.queued_window
             or record.inner_size > _MAX_RETAINED_INNER_BYTES
             or record.expires_at >= expires_at
         ):
             return False
-        held = sum(1 for p in self._pending_routed.values() if p.queued_window)
-        if held >= _MAX_QUEUED_PENDING_ROUTED:
-            log.debug(
-                "SPACE_ROUTED route_id=%s: %d queued sends already held for"
-                " the queue's life; this one keeps the normal window",
-                route_id[:8],
-                held,
+        if relay_claimed:
+            first_hop = record.path[1:2]
+            relay_held = [p for p in self._pending_routed.values() if p.relay_queued]
+            via_hop = sum(1 for p in relay_held if p.path[1:2] == first_hop)
+            if (
+                via_hop >= _MAX_RELAY_QUEUED_PER_FIRST_HOP
+                or len(relay_held) >= _MAX_RELAY_QUEUED_PENDING_ROUTED
+            ):
+                log.info(
+                    "SPACE_ROUTE_STALE hop_queued route_id=%s: relay budget"
+                    " full (%d via %s, %d in all); record keeps the normal"
+                    " window",
+                    route_id[:8],
+                    via_hop,
+                    first_hop[0] if first_hop else "?",
+                    len(relay_held),
+                )
+                return False
+        else:
+            held = sum(
+                1
+                for p in self._pending_routed.values()
+                if p.queued_window and not p.relay_queued
             )
-            return False
+            if held >= _MAX_QUEUED_PENDING_ROUTED:
+                log.debug(
+                    "SPACE_ROUTED route_id=%s: %d queued sends already held for"
+                    " the queue's life; this one keeps the normal window",
+                    route_id[:8],
+                    held,
+                )
+                return False
         self._pending_routed[route_id] = replace(
-            record, expires_at=expires_at, queued_window=True
+            record,
+            expires_at=expires_at,
+            queued_window=True,
+            relay_queued=relay_claimed,
         )
         return True
 
@@ -1797,7 +1880,11 @@ class SpaceRoutedHandler:
         # Otherwise: forward to path[next_index + 1] with position
         # bumped. Relays propagate the sealed blob untouched — only
         # the endpoint that holds the matching ephemeral private half
-        # can read the inner payload.
+        # can read the inner payload. Only a route id ``send_routed`` could
+        # have minted goes on (Fable M3): nacks and claims key on it.
+        if not _is_route_id(route_id):
+            log.info("SPACE_ROUTED: implausible route id; dropping the forward")
+            return
         forward_to = path[next_index + 1]
         forward = {
             "route_id": route_id,
@@ -1825,6 +1912,7 @@ class SpaceRoutedHandler:
                 path=tuple(path),
                 position=next_index,
                 stale_eph_pk=stale_eph_pk,
+                received_at=now,
             )
         await self._relay_onward(
             next_hop=forward_to,
@@ -2649,7 +2737,7 @@ class SpaceRoutedHandler:
             # repair) and a pre-v_28 hop cannot parse it: the nack ends
             # here — for that leg, the behaviour before v_28.
             log.log(
-                logging.INFO if refused == "a seat" else logging.DEBUG,
+                logging.INFO if refused in ("a seat", "pre-v_99") else logging.DEBUG,
                 "SPACE_ROUTE_STALE route_id=%s: next hop %s is %s; nack ends here",
                 route_id[:8],
                 next_hop,
@@ -2853,9 +2941,11 @@ class SpaceRoutedHandler:
           handled exactly like a verified stale nack
           (:meth:`_act_on_verified_nack`).
         * ``hop_queued`` (v_99) — a relay's leg was only queued: the record
-          is kept for the queue's life (:meth:`_extend_pending`, the same
-          rule and cap as our own queued first leg) so the target's late
-          signed nack is still honoured. Nothing else: the record is not
+          is kept for the queue's life (:meth:`_extend_pending`, under the
+          relay budget, apart from our own queued first legs) so the
+          target's late signed nack is still honoured — only for a target at
+          v_99 (:meth:`_retry_bound_for`: the retransmit's bound
+          ``retry_of`` drops a relay-timed duplicate). Nothing else: the record is not
           consumed, the route not invalidated, nothing retransmitted. A
           second one for the route changes nothing.
 
@@ -2884,7 +2974,21 @@ class SpaceRoutedHandler:
             )
             return
         if reason == ROUTE_STALE_REASON_HOP_QUEUED:
-            if self._extend_pending(route_id, now + _QUEUED_PENDING_ROUTED_TTL_S):
+            # Fable I1: a lying relay could replay the original after the
+            # target's key expired, eliciting its genuine nack, and so time
+            # our one retransmit. Only a v_99 target gets a bound
+            # ``retry_of`` whose 25 h claim drops that copy as a duplicate.
+            if not await self._retry_bound_for(pending.target_instance_id):
+                log.info(
+                    "SPACE_ROUTE_STALE hop_queued route_id=%s: %s is below"
+                    " v_99 (no bound retry_of); record keeps the normal window",
+                    route_id[:8],
+                    pending.target_instance_id,
+                )
+                return
+            if self._extend_pending(
+                route_id, now + _QUEUED_PENDING_ROUTED_TTL_S, relay_claimed=True
+            ):
                 log.info(
                     "SPACE_ROUTE_STALE hop_queued route_id=%s: a relay's leg to"
                     " %s was queued; record kept for the queue's life",

@@ -4690,8 +4690,9 @@ healed by the member's next §25.6 sync (on its restart and at least every
 
 | Case | How often | Heal |
 |---|---|---|
-| The target was away longer than the origin's pending window (270 s; a day when the first leg was only queued) | every longer outage | its catch-up sync on restart |
-| A relay's onward leg was queued (its outbox, or a GFS `202`) and reached the target after its key expired, and some hop between that relay and the origin is below v_99 (or the origin holds `_MAX_QUEUED_PENDING_ROUTED` queued records already, or the inner is over 64 KiB) | a relay hop that is down for longer than the pending window, on a path with an older hop | no `hop_queued` reached the origin, so its record kept only the 270 s window and the target's nack finds none; healed by §25.6 sync. From v_99 on an all-v_99 path the relay's `hop_queued` keeps the record for the queue's life and the late nack re-routes and retransmits |
+| The target was away longer than the origin's pending window (270 s; a day when the first leg was only queued, or a relay further on reported `hop_queued` (v_99)) | every longer outage | its catch-up sync on restart |
+| A relay's onward leg was queued (its outbox, or a GFS `202`) and reached the target after its key expired, and some hop between that relay and the origin is below v_99 (or the target is below v_99, or the relay budget is full — 64 records per first hop, 256 in all — or the inner is over 64 KiB) | a relay hop that is down for longer than the pending window, on a path with an older hop | no `hop_queued` reached the origin, so its record kept only the 270 s window and the target's nack finds none; healed by §25.6 sync. From v_99 on an all-v_99 path the relay's `hop_queued` keeps the record for the queue's life and the late nack re-routes and retransmits |
+| A relay's flagged leg waited in its memory longer than 270 s behind a hanging next hop before it was queued | a next hop that hangs (not refuses) for minutes | the origin's record is already gone, so the relay sends no `hop_queued` (it would find nothing) and the target's late nack finds none; healed by §25.6 sync |
 | A flagged leg went past the relay's in-memory budget into its outbox, and later hits `relay_too_large` / `unknown_instance` when the outbox sends it | a relay under load whose next hop then goes away | lost without a nack (as before hop nacks); content healed by §25.6 sync |
 | The record was demoted under the 16 MiB budget (newer large sends) | > ~32 frame-sized sends within 270 s | sync; the newest of a page's saves is the one kept |
 | The retransmit itself was nacked (the target restarted twice) | rare | sync |
@@ -4817,9 +4818,9 @@ No signature and no identity pk; no content (encryption-first).
 **Walk-back.** Every relay applies the same structural checks as for the
 target's nack (a plausible `route_id`, path cap, position range,
 `path[position] == from`, `path[position - 1] == self`, dedup on
-`route_id`, seat and `v_28` gates for the next hop) and skips only the
-identity-pk derive check. A nack with a `reason` other than `hop_down` is
-dropped at every hop — no fallback; a nack without `reason` is the
+`route_id` (`hop_queued`: its own slot), seat and `v_28` gates for the next
+hop) and skips only the identity-pk derive check. A nack with a `reason`
+other than `hop_down` or (v_99) `hop_queued` is dropped at every hop — no fallback; a nack without `reason` is the
 target's signed one.
 
 **At the origin.** Honoured only for a live pending record whose target is
@@ -4867,16 +4868,25 @@ first leg was queued). So the relay sends the same nack shape with
 `"reason": "hop_queued"` back to the hop the envelope came from, walked
 back exactly like `hop_down` (same structural checks, logged `leg to <id>
 queued (<why>); hop_queued nack to <id>` at `INFO`) — but only to a hop
-at v_99 (an older hop would drop the reason; the nack ends there), at most
-once per route id from each household, and in a dedup slot of its own,
+at v_99 (an older hop would drop the reason; the nack ends there, logged at
+`INFO`), never to a seat, at most once per route id from each household
+(the slot is taken only once the nack may go), and in a dedup slot of its own,
 so it never suppresses the target's stale nack or a `hop_down` that
 follows. The flag is the same `hop_nack`: no new wire field. The origin
 honours it only for a live record whose path, target and sealed-under key
-it names exactly (as for `hop_down`), and then only keeps that record for
-the queue's life (`_QUEUED_PENDING_ROUTED_TTL_S`, the GFS queue's skew
-window): same rule and cap as its own queued first leg (inner ≤ 64 KiB,
-fewer than 256 records holding the window), never pushed further by a
-second `hop_queued`. It consumes nothing, invalidates nothing and
+it names exactly (as for `hop_down`), whose target is at v_99 (so a
+retransmit carries a bound `retry_of`, below), and then only keeps that
+record for the queue's life (`_QUEUED_PENDING_ROUTED_TTL_S`, the GFS
+queue's skew window): inner ≤ 64 KiB, never the retransmit's own record
+(no payload; its nack gives up), never pushed further by a second
+`hop_queued`. Relay-claimed windows have their own budget, apart from the
+origin's own queued first legs (256): at most 64 records per first hop
+(`path[1]`, the household every such nack arrives from) and 256 in all,
+so no relay — nor plain GFS `202` traffic — can switch the late-nack heal
+off for the origin's own queued legs or for routes through other first
+hops; a refused extension is logged at `INFO`. A relay sends no
+`hop_queued` for a leg that waited in its memory longer than the origin's
+270 s window (the record is gone already). It consumes nothing, invalidates nothing and
 retransmits nothing; the target's late signed nack is then honoured as
 usual (re-route + one retransmit with `retry_of`). A delivered leg sends
 no nack; an undeliverable one keeps `hop_down`.
@@ -4915,11 +4925,17 @@ vanished sends N nacks (N × ≤ 7 × 0.3 KB), and the origins re-send those N
 items once each; no fan-out, no repeat per `route_id`. Per queued flagged
 relay leg (v_99): one `hop_queued` of ~0.3 KB walked back over at most 7
 hops (≤ ~2.1 KB), and at the origin at most one record kept longer
-(≤ 64 KiB, capped at 256 such records); no flood, no retransmit. A relay
-throttled toward a hop with N flagged legs in flight sends N nacks
-(N × ≤ 7 × 0.3 KB) — the first `hop_queued` per route id per household
-only. A lying on-path relay can only keep records (already bounded) for
-the day window.
+(≤ 64 KiB; ≤ 64 such records per first hop, 256 in all, apart from the
+origin's own 256); no flood, no retransmit. A relay throttled toward a hop
+with N flagged legs in flight sends N nacks (N × ≤ 7 × 0.3 KB) — the first
+`hop_queued` per route id per household only. A lying on-path relay can
+keep records (bounded as above) for the day window, and can also time the
+one retransmit within that window: replay the original envelope to the
+target after its key expired, which elicits the target's genuine signed
+stale nack. The origin extends only for a target at v_99, so that
+retransmit carries a bound `retry_of` and the target's 25 h claim drops it
+as a duplicate; an out-of-order late delivery is otherwise equivalent to
+an honestly queued leg.
 
 ```mermaid
 sequenceDiagram
@@ -4963,6 +4979,7 @@ nack ends at that hop and the origin keeps the 270 s window, as before.
 | `hop_nack`           | yes         | opt-in routing flag: "tell me if a hop further on is down" |
 | `sealed.retry_of`    | yes (bytes) | a retransmit's original `route_id`, ciphertext under the origin→target key — a relay cannot read, forge or move it; to a v_99 target it is also bound into the body's AAD, so stripping it leaves a body that does not open |
 | `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` (or, a relay's hop-down nack, `reason` instead of the key and signature) — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
+| `SPACE_ROUTE_STALE.reason = "hop_queued"` (v_99) | yes | tells the upstream relays (and the origin) that `path[position+1]` was not reachable live at that moment (the leg was queued, or went only via the GFS) — transport state, no content |
 
 For the discovery leg, relays also see ROUTE_FOUND's
 `target_identity_pk` + `target_eph_sig` (v_21+) — public key + a

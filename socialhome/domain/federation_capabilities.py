@@ -3108,7 +3108,7 @@ CAPABILITY_FEATURE_KEYS: dict[str, str] = {
     "Space content travels as one space item": "space_items",
     # MIN_FOR_MESH_DIRECT
     "Files directly between unpaired space members": "mesh_direct",
-    # MIN_FOR_ROUTED_RETRY_BOUND (v_99, mesh hardening)
+    # MIN_FOR_ROUTED_RETRY_BOUND, MIN_FOR_ROUTE_QUEUED_NACK (v_99, mesh hardening)
     "Safer message routing between households": "safer_routing",
 }
 
