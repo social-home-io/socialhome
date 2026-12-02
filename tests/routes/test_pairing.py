@@ -890,6 +890,38 @@ async def test_visible_users_patch_hides_user_and_sends_user_removed(make_client
     assert captured[0]["payload"] == {"user_id": extra_uid}
 
 
+async def test_every_hide_sends_user_removed_again(make_client):
+    """A hide is idempotent on the wire too (review A3): re-sending it — or
+    hiding a protected account that is hidden by default — tells the
+    household again, once per hide request even when it names her twice."""
+    from socialhome.app_keys import federation_service_key
+    from socialhome.domain.federation import FederationEventType
+
+    captured: list[tuple[str, FederationEventType, dict]] = []
+
+    class _Recorder:
+        async def stop(self) -> None:
+            """App cleanup cancels deferred mesh re-sends; nothing to cancel."""
+
+        async def send_event(self, *, to_instance_id, event_type, payload):
+            captured.append((to_instance_id, event_type, payload))
+
+    client = await make_client({federation_service_key: _Recorder()})
+    await client.app[federation_repo_key].save_instance(_fake_instance("peer-vis-6"))
+    extra_uid = await _seed_extra_user(client, "ivy")
+    hide = {"user_id": extra_uid, "visible": False}
+    removed = ("peer-vis-6", FederationEventType.USER_REMOVED, {"user_id": extra_uid})
+    for updates in ([hide], [hide, hide]):
+        captured.clear()
+        r = await client.patch(
+            "/api/pairing/connections/peer-vis-6/visible-users",
+            json={"updates": updates},
+            headers=_auth(client._tok),
+        )
+        assert r.status == 200
+        assert captured == [removed]
+
+
 async def test_visible_users_patch_unhide_sends_user_updated(client, monkeypatch):
     fed_repo = client.app[federation_repo_key]
     await fed_repo.save_instance(_fake_instance("peer-vis-3"))

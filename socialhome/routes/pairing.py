@@ -811,13 +811,14 @@ class PairingConnectionVisibleUsersView(BaseView):
     """``GET / PATCH /api/pairing/connections/{instance_id}/visible-users``.
 
     Per-pair allow / deny list of which local users surface to a paired
-    peer. Default-visible: a household member is visible unless an admin
-    has explicitly hidden them. Admin-only.
+    peer. With no row an adult is visible and a protected account hidden
+    (owner 2026-12-02): an adult is visible until an admin hides them, a
+    protected account hidden until an admin allows it. Admin-only.
 
     On PATCH the handler also fans the appropriate envelope to the peer
     so their ``remote_users`` mirror tracks the change immediately —
-    ``USER_REMOVED`` when a row flips to hidden, ``USER_UPDATED`` when
-    one flips back to visible.
+    ``USER_REMOVED`` on every hide (idempotent, so a re-sent hide retries
+    it), ``USER_UPDATED`` when a hidden one becomes visible.
     """
 
     async def get(self) -> web.Response:
@@ -899,8 +900,10 @@ class PairingConnectionVisibleUsersView(BaseView):
         vis_repo = self.svc(peer_user_visibility_repo_key)
         prev_hidden = await vis_repo.hidden_user_ids_for_peer(instance_id)
         federation = self.svc(federation_service_key)
-        # Every account this request hides — fresh or not: the step-out is
-        # idempotent, so re-sending a hide retries one that failed.
+        # Every account this request leaves hidden — fresh or not: telling
+        # the household (``USER_REMOVED``) and the step-out are both
+        # idempotent, so re-sending a hide retries one that failed, and a
+        # protected account hidden by default can be hidden explicitly too.
         hidden_now: set[str] = set()
 
         for uid, vis in normalized:
@@ -910,10 +913,11 @@ class PairingConnectionVisibleUsersView(BaseView):
                 visible=vis,
                 set_by=user.user_id,
             )
-            was_hidden = uid in prev_hidden
             if not vis:
                 hidden_now.add(uid)
-            if vis and was_hidden:
+                continue
+            hidden_now.discard(uid)
+            if uid in prev_hidden:
                 # Re-publish the user's profile so the peer's mirror
                 # repopulates the row that ``USER_REMOVED`` previously
                 # dropped. Use the current users_repo state — display
@@ -932,18 +936,16 @@ class PairingConnectionVisibleUsersView(BaseView):
                         "visible-users: USER_UPDATED republish to %s failed",
                         instance_id,
                     )
-            elif not vis and not was_hidden:
-                try:
-                    await federation.send_event(
-                        to_instance_id=instance_id,
-                        event_type=FederationEventType.USER_REMOVED,
-                        payload={"user_id": uid},
-                    )
-                except Exception:  # pragma: no cover — defensive
-                    log.exception(
-                        "visible-users: USER_REMOVED to %s failed",
-                        instance_id,
-                    )
+
+        for uid in sorted(hidden_now):
+            try:
+                await federation.send_event(
+                    to_instance_id=instance_id,
+                    event_type=FederationEventType.USER_REMOVED,
+                    payload={"user_id": uid},
+                )
+            except Exception:  # pragma: no cover — defensive
+                log.exception("visible-users: USER_REMOVED to %s failed", instance_id)
 
         # §CP.F3: a protected account hidden from this household may no
         # longer message it — it steps out of every group (and call, game
