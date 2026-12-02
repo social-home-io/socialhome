@@ -1324,31 +1324,29 @@ class SqliteSpaceCalendarRepo:
     ) -> None:
         """Buffer an inbound RSVP whose event hasn't propagated yet.
 
-        Idempotent: last-write-wins on (event_id, user_id, occurrence_at),
-        the date keyed as one UTC instant (:func:`_buffer_key`). Status
+        Idempotent: last-write-wins on (event_id, user_id, occurrence_at,
+        space_id), the date keyed as one UTC instant (:func:`_buffer_key`). Status
         ``"removed"`` represents a DELETE that arrived before its event — so
         when the event lands and we flush, the deletion is
         honoured (rather than the buffer resurrecting a stale RSVP). Also
         holds an answer a held series refuses until the rule edit adding
         its date arrives. Bounded: no ``occurrence_at`` over 64
-        characters, at most ``_MAX_BUFFERED_PER_PERSON`` keys per person
-        and event, and ``updated_at`` stored as one UTC instant
+        characters, at most ``_MAX_BUFFERED_PER_PERSON`` keys per person,
+        event and space, and ``updated_at`` stored as one UTC instant
         (:func:`stored_stamp_iso`; ``''`` when it names none).
 
         ``space_id`` is the space the §24.11 pipeline gated the sender
-        on and is stored with the row, so the buffer cannot launder a
-        cross-space write: :meth:`flush_pending_rsvps` only drains rows
-        buffered under the same space as the event that landed.
-
-        The key carries no space, so a row buffered for one space would
-        block the same key for another. That is not a squat surface: the
-        inbound handler accepts an RSVP only for a user seated on the
-        sending household (§24.11 authorship), so the only household that
-        can occupy ``(event, user, occurrence)`` is that user's own.
+        on and is part of the key (migration 0166), so the buffer cannot
+        launder a cross-space write: :meth:`flush_pending_rsvps` only
+        drains rows buffered under the same space as the event that
+        landed. A row another space's household buffered for the same
+        person, event and date — or the rows it buffered up to the bound —
+        never holds or uses up this space's key; it ages out through
+        :meth:`gc_pending_rsvps`.
         """
         # No date is spelt in more than 64 characters; and at most
-        # ``_MAX_BUFFERED_PER_PERSON`` buffered answers per person and
-        # event: a new key beyond it is dropped, a held key is updated.
+        # ``_MAX_BUFFERED_PER_PERSON`` buffered answers per person, event
+        # and space: a new key beyond it is dropped, a held key is updated.
         if len(occurrence_at) > _MAX_OCCURRENCE_CHARS:
             return
         occurrence_at = _buffer_key(occurrence_at)
@@ -1364,18 +1362,14 @@ class SqliteSpaceCalendarRepo:
             )
             SELECT ?, ?, ?, ?, ?, ?
              WHERE (SELECT COUNT(*) FROM pending_federated_rsvps
-                     WHERE event_id=? AND user_id=?) < ?
+                     WHERE event_id=? AND user_id=? AND space_id=?) < ?
                 OR EXISTS (SELECT 1 FROM pending_federated_rsvps
-                            WHERE event_id=? AND user_id=? AND occurrence_at=?)
-            ON CONFLICT(event_id, user_id, occurrence_at) DO UPDATE SET
+                            WHERE event_id=? AND user_id=? AND occurrence_at=?
+                              AND space_id=?)
+            ON CONFLICT(event_id, user_id, occurrence_at, space_id) DO UPDATE SET
                 status=excluded.status,
                 updated_at=excluded.updated_at,
-                space_id=excluded.space_id,
                 received_at=datetime('now')
-             -- A row buffered for another space is not ours to rewrite; a
-             -- legacy NULL row is never flushed, so taking it over is safe.
-             WHERE pending_federated_rsvps.space_id IS NULL
-                OR pending_federated_rsvps.space_id = excluded.space_id
             """,
             (
                 event_id,
@@ -1386,10 +1380,12 @@ class SqliteSpaceCalendarRepo:
                 space_id,
                 event_id,
                 user_id,
+                space_id,
                 _MAX_BUFFERED_PER_PERSON,
                 event_id,
                 user_id,
                 occurrence_at,
+                space_id,
             ),
         )
 
@@ -1430,8 +1426,7 @@ class SqliteSpaceCalendarRepo:
         Only rows buffered under ``space_id`` are drained (§24.11) — a
         row buffered for another space stays put and ages out through
         :meth:`gc_pending_rsvps`, so the buffer can't be used to write
-        into a space the sender was never gated on. Rows written before
-        the ``space_id`` column existed carry NULL and likewise age out.
+        into a space the sender was never gated on.
         """
         fetched = await self._db.fetchall(
             "SELECT * FROM pending_federated_rsvps WHERE event_id=? AND space_id=?"
@@ -1528,8 +1523,8 @@ class SqliteSpaceCalendarRepo:
     async def gc_pending_rsvps(self, *, received_before: datetime) -> int:
         """Drop buffered RSVPs received before ``received_before`` and
         return how many went: the bound for an answer whose event never
-        arrives here (or one buffered under another space, or a legacy
-        NULL space, which no flush drains). Run hourly by
+        arrives here (or one buffered under another space, which no flush
+        drains). Run hourly by
         :class:`~socialhome.services.space_calendar_reminder_scheduler.SpaceCalendarReminderScheduler`.
 
         ``received_at`` is SQLite ``datetime('now')`` (naive UTC

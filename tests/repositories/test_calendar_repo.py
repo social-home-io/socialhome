@@ -681,8 +681,9 @@ async def test_rsvp_buffer_gc_drops_old_rows(env):
         await env.db.enqueue(
             """
             INSERT INTO pending_federated_rsvps(
-                event_id, user_id, occurrence_at, status, updated_at, received_at
-            ) VALUES(?,?,?,?,?,?)
+                event_id, user_id, occurrence_at, status, updated_at,
+                received_at, space_id
+            ) VALUES(?,?,?,?,?,?,?)
             """,
             (
                 "ev-old",
@@ -691,6 +692,7 @@ async def test_rsvp_buffer_gc_drops_old_rows(env):
                 "going",
                 "2026-11-24T00:00:00+00:00",
                 received_at,
+                "sp-1",
             ),
         )
     n = await env.space_cal_repo.gc_pending_rsvps(
@@ -1613,6 +1615,77 @@ async def test_pending_rsvp_of_another_space_is_not_overwritten(two_space_calend
     )
     flushed = await env.space_cal_repo.flush_pending_rsvps("cev-late", space_id="cs-b")
     assert [r.status for r in flushed] == [RSVPStatus.GOING]
+
+
+async def test_a_row_buffered_under_another_space_never_blocks_this_one(
+    two_space_calendars,
+):
+    """Fable F6 (#1469): the buffer was keyed without the space, so a row
+    buffered first under another space (by a household gated there — say
+    that space's host relaying for the same person) held the key and this
+    space's answer was dropped until gc. Keyed by space now, each space's
+    row waits on its own and the event's own space flushes its own."""
+    env = two_space_calendars
+    occ = datetime(2026, 9, 1, tzinfo=UTC).isoformat()
+    for status, space in ((RSVPStatus.DECLINED, "cs-a"), (RSVPStatus.GOING, "cs-b")):
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="cev-late",
+            user_id="uid-bob",
+            occurrence_at=occ,
+            status=status,
+            updated_at="2026-08-01T00:00:00",
+            space_id=space,
+        )
+    start = datetime(2026, 9, 1, tzinfo=UTC)
+    assert await env.space_cal_repo.save_event(
+        CalendarEvent(
+            id="cev-late",
+            calendar_id="cs-b",
+            summary="later",
+            start=start,
+            end=start,
+            created_by="uid-alice",
+        ),
+        space_id="cs-b",
+    )
+    flushed = await env.space_cal_repo.flush_pending_rsvps("cev-late", space_id="cs-b")
+    assert [r.status for r in flushed] == [RSVPStatus.GOING]
+    # The other space's row stays for gc; it is never applied here.
+    rows = await env.db.fetchall(
+        "SELECT space_id, status FROM pending_federated_rsvps WHERE event_id=?",
+        ("cev-late",),
+    )
+    assert [(r["space_id"], r["status"]) for r in rows] == [("cs-a", "declined")]
+
+
+async def test_another_spaces_rows_never_use_up_this_spaces_buffer(
+    two_space_calendars,
+):
+    """The per-person bound counts one space's rows: a household gated on
+    another space cannot fill a person's buffer for an event and so refuse
+    the answers this space buffers for them."""
+    env = two_space_calendars
+    for day in range(1, 17):  # _MAX_BUFFERED_PER_PERSON rows, space A
+        await env.space_cal_repo.buffer_pending_rsvp(
+            event_id="cev-late",
+            user_id="uid-bob",
+            occurrence_at=datetime(2026, 9, day, tzinfo=UTC).isoformat(),
+            status=RSVPStatus.GOING,
+            updated_at="2026-08-01T00:00:00",
+            space_id="cs-a",
+        )
+    await env.space_cal_repo.buffer_pending_rsvp(
+        event_id="cev-late",
+        user_id="uid-bob",
+        occurrence_at=datetime(2026, 9, 20, tzinfo=UTC).isoformat(),
+        status=RSVPStatus.MAYBE,
+        updated_at="2026-08-01T00:00:00",
+        space_id="cs-b",
+    )
+    held = await env.db.fetchval(
+        "SELECT COUNT(*) FROM pending_federated_rsvps WHERE space_id='cs-b'"
+    )
+    assert held == 1
 
 
 # ─── Tombstones (migration 0085, §25.6 ``calendar_deleted``) ─────────
