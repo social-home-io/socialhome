@@ -30812,6 +30812,23 @@ body:has(.sh-gviewer) .sh-modal-overlay { z-index: calc(var(--sh-z-lightbox) + 1
  * status on the right, the buttons on a line of their own) so the long
  * "Mark as minor" buttons never push past the card. */
 .sh-cp-table__actions .sh-btn { margin: 2px var(--sh-space-xs) 2px 0; }
+/* A protected row's open panel: guardians, then guardian blocks. */
+.sh-cp-block-list {
+  margin-top: var(--sh-space-md);
+  padding-top: var(--sh-space-sm);
+  border-top: 1px dashed var(--sh-border);
+}
+.sh-cp-block-list > p { margin: var(--sh-space-xs) 0; font-size: var(--sh-font-size-sm); }
+.sh-cp-block-list ul { list-style: none; margin: 0; padding: 0; }
+.sh-cp-block-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sh-space-sm);
+  padding: var(--sh-space-xs) 0;
+}
+.sh-cp-block-row__who { min-width: 0; overflow-wrap: anywhere; }
+.sh-cp-block-row__since { display: block; font-size: var(--sh-font-size-sm); }
+.sh-cp-table__note { font-size: var(--sh-font-size-sm); }
 @media (max-width: 640px) {
   .sh-cp-table,
   .sh-cp-table tbody,
