@@ -205,7 +205,7 @@ class _UnreadConvos:
     async def get(self, conversation_id):
         return type("C", (), {"is_system": self.system})()
 
-    async def list_sender_ids(self, conversation_id):
+    async def list_unread_sender_ids(self, conversation_id, username):
         return frozenset({"u-anna", "u-ben"})
 
     async def count_unread(self, conversation_id, username, *, exclude_senders):
@@ -234,3 +234,26 @@ async def test_dm_unread_counts_everything_for_an_adult_and_in_a_system_chat():
 async def test_dm_unread_without_child_protection_wired_counts_everything():
     convos = _UnreadConvos()
     assert await _Svc()._dm_unread(convos, "c1", username="kid", user_id="kid") == 2
+
+
+async def test_dm_unread_takes_the_protection_the_caller_already_read():
+    """A listing reads protection once and hands it down: no read per row."""
+
+    class _CountingCp(_UnreadCp):
+        reads = 0
+
+        async def is_protected(self, user_id):
+            type(self).reads += 1
+            return await super().is_protected(user_id)
+
+    cp = _CountingCp()
+    svc = _Svc()
+    svc.attach_child_protection(cp)
+    convos = _UnreadConvos()
+    assert (
+        await svc._dm_unread(
+            convos, "c1", username="mum", user_id="mum", protected=False
+        )
+        == 2
+    )
+    assert _CountingCp.reads == 0

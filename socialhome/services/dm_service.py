@@ -1358,12 +1358,11 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         """The *senders* of other households a protected reader may not
         message (§CP.F3); none in a system chat or for anyone else."""
         reader = await self._users.get(reader_username)
-        if reader is None or not await self._is_protected(reader.user_id):
+        if reader is None:
             return frozenset()
-        conv = await self._convos.get(conversation_id)
-        if conv is None or conv.is_system:
-            return frozenset()
-        return await self._dm_refused_senders(reader.user_id, senders)
+        return await self._dm_hidden_senders(
+            self._convos, conversation_id, reader.user_id, senders
+        )
 
     async def _reader_block_counterparts(self, reader_username: str) -> frozenset[str]:
         """Everyone a guardian block separates from the reader (either way)."""
@@ -1472,14 +1471,30 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         )
 
     async def unread_of_seat(
-        self, conversation_id: str, *, username: str, user_id: str
+        self,
+        conversation_id: str,
+        *,
+        username: str,
+        user_id: str,
+        protected: bool | None = None,
     ) -> int:
         """:meth:`count_unread` for a caller that already holds the seat
         (a listing of the reader's own conversations): no membership
-        re-check, the same count (§CP.F3 hidden senders left out)."""
+        re-check, the same count (§CP.F3 hidden senders left out).
+        ``protected``: :meth:`reader_protected`, read once per listing."""
         return await self._dm_unread(
-            self._convos, conversation_id, username=username, user_id=user_id
+            self._convos,
+            conversation_id,
+            username=username,
+            user_id=user_id,
+            protected=protected,
         )
+
+    async def reader_protected(self, user_id: str) -> bool:
+        """Whether *user_id* is a protected account — read once by a
+        listing and handed to :meth:`unread_of_seat` / :meth:`send_refusal`
+        so an adult's rows cost no extra read each."""
+        return await self._is_protected(user_id)
 
     # ── Mute ───────────────────────────────────────────────────────────
 
@@ -1897,14 +1912,25 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
             return
         await self._require_may_message(user_id, await self._households_in(conv))
 
-    async def send_refusal(self, conv: Conversation, user_id: str) -> str | None:
-        """The error code a send by *user_id* into *conv* would get from the
-        DM rule (§CP.F3) — ``"DM_NEEDS_GUARDIAN"`` — or ``None`` when it may
-        send. The same check the send runs (:meth:`_require_may_message_into`),
-        so a thread can say so before the first try."""
+    async def send_refusal(
+        self, conv: Conversation, user_id: str, *, protected: bool | None = None
+    ) -> str | None:
+        """The error code a send by the protected *user_id* into *conv*
+        would get — a guardian block seated there (§CP.F2,
+        ``DM_NOT_ALLOWED``) or the DM rule (§CP.F3, ``DM_NEEDS_GUARDIAN``)
+        — or ``None`` when it may send. The same checks :meth:`send_message`
+        runs, in its order, so a thread can say so before the first try.
+        Always ``None`` for anyone not protected: an adult's refusal would
+        be a personal or guardian block, which the row must not reveal.
+        ``protected``: :meth:`reader_protected`, when already read."""
+        if protected is None:
+            protected = await self._is_protected(user_id)
+        if not protected or conv.is_system:
+            return None
         try:
+            await self._guard_guardian_blocks(conv, user_id)
             await self._require_may_message_into(conv, user_id)
-        except DmNeedsGuardianError as exc:
+        except (RecipientBlockedError, DmNeedsGuardianError) as exc:
             return exc.code
         return None
 

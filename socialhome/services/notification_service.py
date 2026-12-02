@@ -257,6 +257,10 @@ HERE_COOLDOWN_SECONDS = 600
 #: D8 — a chat that stayed quiet this long alerts again on its next message
 #: (every other grouped row alerts once until it is read).
 CHAT_REALERT_SECONDS = 300
+#: How many of a chat's newest messages the burst check reads, so the two
+#: newest a protected recipient is shown are among them (§CP.F3 hides a
+#: refused household's).
+_BURST_WINDOW = 10
 
 #: Chat types: their repeats re-alert after :data:`CHAT_REALERT_SECONDS`
 #: of quiet even while unread (D8).
@@ -2130,7 +2134,18 @@ class NotificationService(ProtectionGateMixin):
             <= 1
         ):
             return True
-        latest = await self._convos.list_messages(event.conversation_id, limit=2)
+        latest = await self._convos.list_messages(
+            event.conversation_id, limit=_BURST_WINDOW
+        )
+        # §CP.F3: a message the protected recipient is never shown is no
+        # "previous" one either.
+        hidden = await self._dm_hidden_senders(
+            self._convos,
+            event.conversation_id,
+            recipient.user_id,
+            {m.sender_user_id for m in latest},
+        )
+        latest = [m for m in latest if m.sender_user_id not in hidden][:2]
         this = next((m for m in latest if m.id == event.message_id), None)
         previous = next((m for m in latest if m.id != event.message_id), None)
         # The gap before this message — a catch-up of old messages from a
@@ -2140,6 +2155,35 @@ class NotificationService(ProtectionGateMixin):
             CHAT_REALERT_SECONDS,
             until=this.created_at if this is not None else None,
         )
+
+    async def on_account_protected(self, user_id: str) -> None:
+        """§CP.F3: a newly protected account's bell stops counting what the
+        DM rule now hides from it (:meth:`on_households_refused`)."""
+        await self.on_households_refused(user_id)
+
+    async def on_households_refused(self, user_id: str) -> None:
+        """§CP.F3: a household the protected account could message is now
+        refused, so the messages it stored are hidden from her — a
+        conversation's bell rows go read once nothing she is shown there is
+        unread (the rule :meth:`on_dm_message_deleted` applies). Idempotent;
+        a conversation she still has something unread in keeps its bell."""
+        if self._convos is None:
+            return
+        user = await self._local_user(user_id)
+        if user is None or not await self._is_protected(user_id):
+            return
+        for conv in await self._convos.list_for_user(user.username):
+            if conv.is_system:
+                continue
+            if await self._dm_unread(
+                self._convos,
+                conv.id,
+                username=user.username,
+                user_id=user_id,
+                protected=True,
+            ):
+                continue
+            await self.mark_read_for_dm(user_id, conv.id)
 
     async def on_dm_message_deleted(self, event: DmMessageDeleted) -> None:
         """A deleted message no longer rings: for each local member it went

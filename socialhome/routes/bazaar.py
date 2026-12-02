@@ -674,6 +674,7 @@ class BazaarThreadCollectionView(BaseView):
             )
         except ListingNotFoundError:
             return error_response(404, "NOT_FOUND", "Listing not found.")
+        protected = await dms.reader_protected(self.user.user_id)
         rows: list[dict] = []
         for conv, info in threads:
             seats = await convos.list_remote_members(conv.id)
@@ -690,6 +691,7 @@ class BazaarThreadCollectionView(BaseView):
                         conv.id,
                         username=self.user.username,
                         user_id=self.user.user_id,
+                        protected=protected,
                     ),
                     "last_message_at": (
                         conv.last_message_at.isoformat()

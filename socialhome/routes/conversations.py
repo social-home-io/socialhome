@@ -45,6 +45,7 @@ async def _conversation_row(
     user_repo: AbstractUserRepo,
     now: datetime,
     viewer_user_id: str,
+    viewer_protected: bool,
     withheld: frozenset[str] = frozenset(),
     threads: BazaarThreadService | None = None,
 ) -> dict | None:
@@ -133,11 +134,13 @@ async def _conversation_row(
         return None
     # Membership is established by the snapshot above, so skip the
     # re-check ``svc.count_unread`` does — the count is the same.
-    unread = await svc.unread_of_seat(c.id, username=username, user_id=viewer_user_id)
+    unread = await svc.unread_of_seat(
+        c.id, username=username, user_id=viewer_user_id, protected=viewer_protected
+    )
     # §CP.F3: whether the caller's send would be refused — a protected
     # account in a thread from before (or with a household it is hidden
     # from now) sees why before the first try.
-    send_refused = await svc.send_refusal(c, viewer_user_id)
+    send_refused = await svc.send_refusal(c, viewer_user_id, protected=viewer_protected)
     # An "Ask the seller" thread (v_74) carries its listing card and state.
     listing: dict | None = None
     if c.is_listing_thread and threads is not None:
@@ -197,6 +200,7 @@ class ConversationCollectionView(BaseView):
         convos = await svc.list_conversations(ctx.username)
         now = datetime.now(UTC)
         withheld = await self.guardian_block_counterparts()
+        protected = await svc.reader_protected(ctx.user_id)
         rows: list[dict] = []
         for c in convos:
             row = await _conversation_row(
@@ -209,6 +213,7 @@ class ConversationCollectionView(BaseView):
                 withheld=withheld,
                 threads=self.request.app.get(bazaar_thread_service_key),
                 viewer_user_id=ctx.user_id,
+                viewer_protected=protected,
             )
             if row is not None:
                 rows.append(row)
@@ -320,6 +325,7 @@ class ConversationItemView(BaseView):
             withheld=await self.guardian_block_counterparts(),
             threads=self.request.app.get(bazaar_thread_service_key),
             viewer_user_id=ctx.user_id,
+            viewer_protected=await svc.reader_protected(ctx.user_id),
         )
         if row is None:
             raise PermissionError("not a member of this conversation")

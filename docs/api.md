@@ -1164,7 +1164,7 @@ follower (`subscriber` seat) reads a space poll but cannot vote in it.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/conversations` | List the caller's conversations. Each row carries `members[]` (other participants only — caller is filtered out) and `member_count` so the inbox renders avatar stacks + peer-name fallbacks (`Anna · Bob`) without N+1 follow-up fetches. Also returns the caller's own `last_read_at` (ISO 8601 or `null`) — the SPA uses it to find the first-unread message in the loaded thread window and anchor the entry scroll on a "New messages" divider. `managed_here` says whether this household keeps a group's member list (it created the group) — the SPA offers add / remove / rename only then. `muted_until` is the caller's own mute (UTC ISO 8601, `9999-12-31T23:59:59+00:00` = until they turn it back on), `null` when not muted or once the time has passed. `notif_level` is the caller's own group level (`"all"` \| `"mentions"`; always `"all"` for a 1:1). `can_send` (bool) says whether the caller may send into the conversation, and `send_refused` the code a send would get when not (`"DM_NEEDS_GUARDIAN"`: a protected account in a conversation with a household the DM rule, §CP.F3, refuses it — e.g. a 1:1 from before protection, which stays listed and readable), `null` when it may; the same check the send runs, so the composer can say why before the first try. Always `true` / `null` for anyone not protected. System chats (the [household chat](#household-chat)) are never listed here and never count toward the DM badge. `bazaar_listing` is `null` except for an "Ask the seller" thread (v_74): then `{post_id, space_id, title, mode, status, price, start_price, winning_price, currency, image_urls (first photo, signed), seller_user_id, role ("buyer" / "seller"), other_user_id, writable, closes_at}` — the listing card, the caller's side and whether the thread still takes messages. |
+| GET | `/api/conversations` | List the caller's conversations. Each row carries `members[]` (other participants only — caller is filtered out) and `member_count` so the inbox renders avatar stacks + peer-name fallbacks (`Anna · Bob`) without N+1 follow-up fetches. Also returns the caller's own `last_read_at` (ISO 8601 or `null`) — the SPA uses it to find the first-unread message in the loaded thread window and anchor the entry scroll on a "New messages" divider. `managed_here` says whether this household keeps a group's member list (it created the group) — the SPA offers add / remove / rename only then. `muted_until` is the caller's own mute (UTC ISO 8601, `9999-12-31T23:59:59+00:00` = until they turn it back on), `null` when not muted or once the time has passed. `notif_level` is the caller's own group level (`"all"` \| `"mentions"`; always `"all"` for a 1:1). `can_send` (bool) says whether the caller may send into the conversation, and `send_refused` the code a send would get when not (`"DM_NEEDS_GUARDIAN"`: a protected account in a conversation with a household the DM rule, §CP.F3, refuses it — e.g. a 1:1 from before protection, which stays listed and readable; `"DM_NOT_ALLOWED"`: a protected account in a group seating someone its guardian blocked, §CP.F2), `null` when it may; the same checks the send runs, so the composer can say why before the first try. Always `true` / `null` for anyone not protected (an adult's row never reveals a block). System chats (the [household chat](#household-chat)) are never listed here and never count toward the DM badge. `bazaar_listing` is `null` except for an "Ask the seller" thread (v_74): then `{post_id, space_id, title, mode, status, price, start_price, winning_price, currency, image_urls (first photo, signed), seller_user_id, role ("buyer" / "seller"), other_user_id, writable, closes_at}` — the listing card, the caller's side and whether the thread still takes messages. |
 | POST | `/api/conversations/dm` | Get-or-create 1:1 DM. Body `{username}`. |
 | POST | `/api/conversations/group` | Create group conversation (≥3 participants total — creator + ≥2 others). Body `{members: [username, ...], member_user_ids?: [user_id, ...], name?: string}`. `member_user_ids` may name people from directly paired households at v_37+ — this household becomes the group's authority (see [cross-household groups](./protocol/dm.md#group-conversations-across-households)). A person who can't join is refused with 422 `GROUP_MEMBER_UNSUPPORTED` and a message naming them and why (not paired / their household needs an update). |
 | GET | `/api/conversations/{id}` | One conversation's metadata for the caller — exactly the shape of a `GET /api/conversations` row (`type`, `name`, `members`, `member_count`, `managed_here`, `unread`, `can_send`, `send_refused`, `last_read_at`, `muted_until`, `notif_level`, …), so a thread loads its own header without fetching the whole inbox. 404 when it doesn't exist or is a system chat (the [household chat](#household-chat) — its metadata is `GET /api/household/chat`); 403 when the caller isn't in it (never was, left, or a 1:1 hidden from their list by a block). |
@@ -1360,15 +1360,20 @@ again."); sending the hide again retries (the step-out is idempotent and
 also clears a seat that escaped earlier). DMs, groups and calls
 (`DM_NEEDS_GUARDIAN`: starting one, adding to one, or sending, editing,
 reacting, renaming or calling into one where another household is
-refused — a conversation row's `can_send` / `send_refused` says so ahead); typing just isn't sent there; a message, history catch-up,
-reaction, call offer or "is typing" from such a household does not reach
-the account; what such a household stored earlier — before it became
-refused — is not shown to the account, and no unread count it sees counts
-it: `unread` on `GET /api/conversations` rows and
-`GET /api/conversations/{id}`, `GET /api/conversations/{id}/unread`,
-`unread_conversations` in `GET /api/me/corner`, the bazaar thread rows,
-and the bell / push burst check; turning protection on steps it out of every group seating one, and no
-group roster seats it beside one), game invites,
+refused; a conversation row's `can_send` / `send_refused` says so ahead,
+together with a guardian block seated there, `DM_NOT_ALLOWED`); typing
+just isn't sent there; a message, history catch-up, reaction, call offer
+or "is typing" from such a household does not reach the account. What
+such a household stored earlier, before it became refused, is not shown
+to the account, and no count it sees counts it: `unread` on
+`GET /api/conversations` rows and `GET /api/conversations/{id}`,
+`GET /api/conversations/{id}/unread`, `unread_conversations` in
+`GET /api/me/corner`, the bazaar thread rows and the push burst check.
+When a household becomes refused (protection turned on, a hide, an
+unpair), the account's bell rows for a conversation go read once nothing
+it is shown there is unread (`GET /api/notifications/unread-count`).
+Turning protection on steps it out of every group seating one, and no
+group roster seats it beside one. Game invites,
 personal-calendar invites (`INVITE_NEEDS_GUARDIAN`) and answers to them
 (`INVITE_ANSWER_NEEDS_GUARDIAN`) all ask it; a personal-calendar invite
 from a household it may not message, or from someone a guardian blocked,

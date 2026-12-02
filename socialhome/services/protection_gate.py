@@ -137,6 +137,29 @@ class ProtectionGateMixin:
             return frozenset()
         return await self._child_protection.dm_refused_senders(reader_user_id, senders)
 
+    async def _dm_hidden_senders(
+        self,
+        convos: AbstractConversationRepo,
+        conversation_id: str,
+        user_id: str,
+        senders: set[str] | frozenset[str],
+        *,
+        protected: bool | None = None,
+    ) -> frozenset[str]:
+        """Of *senders*, those a protected reader *user_id* is never shown
+        in *conversation_id*: people of a household the DM rule (§CP.F3)
+        refuses her, in a person-made conversation (a system chat is
+        exempt). ``protected``: the reader's protection, when the caller
+        already read it (a listing reads it once, not per row)."""
+        if protected is None:
+            protected = await self._is_protected(user_id)
+        if not protected or not senders:
+            return frozenset()
+        conv = await convos.get(conversation_id)
+        if conv is None or conv.is_system:
+            return frozenset()
+        return await self._dm_refused_senders(user_id, senders)
+
     async def _dm_unread(
         self,
         convos: AbstractConversationRepo,
@@ -144,19 +167,25 @@ class ProtectionGateMixin:
         *,
         username: str,
         user_id: str,
+        protected: bool | None = None,
     ) -> int:
         """The reader's unread count in a conversation as its message list
-        shows it: without the senders the DM rule (§CP.F3) hides from a
-        protected reader in a person-made conversation (guardian blocks the
-        repo count already leaves out). Every unread count of a DM or group
-        goes through here, so a badge never counts a hidden message."""
+        shows it: without the senders :meth:`_dm_hidden_senders` hides
+        (guardian blocks the repo count already leaves out). Every unread
+        count of a DM or group goes through here, so a badge never counts a
+        hidden message. An adult pays one protection read (none with
+        ``protected`` given)."""
         hidden: frozenset[str] = frozenset()
-        if await self._is_protected(user_id):
-            conv = await convos.get(conversation_id)
-            if conv is not None and not conv.is_system:
-                hidden = await self._dm_refused_senders(
-                    user_id, await convos.list_sender_ids(conversation_id)
-                )
+        if protected is None:
+            protected = await self._is_protected(user_id)
+        if protected:
+            hidden = await self._dm_hidden_senders(
+                convos,
+                conversation_id,
+                user_id,
+                await convos.list_unread_sender_ids(conversation_id, username),
+                protected=True,
+            )
         return await convos.count_unread(
             conversation_id, username, exclude_senders=hidden
         )

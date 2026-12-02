@@ -246,7 +246,9 @@ class AbstractConversationRepo(Protocol):
         *,
         exclude_senders: frozenset[str] = frozenset(),
     ) -> int: ...
-    async def list_sender_ids(self, conversation_id: str) -> frozenset[str]: ...
+    async def list_unread_sender_ids(
+        self, conversation_id: str, username: str
+    ) -> frozenset[str]: ...
     async def list_unread_contents(
         self,
         conversation_id: str,
@@ -1661,12 +1663,22 @@ class SqliteConversationRepo:
             )
         )
 
-    async def list_sender_ids(self, conversation_id: str) -> frozenset[str]:
-        """Everyone with a live (not deleted) message in the conversation."""
+    async def list_unread_sender_ids(
+        self, conversation_id: str, username: str
+    ) -> frozenset[str]:
+        """Everyone with a live message newer than this member's
+        ``last_read_at`` — the senders :meth:`count_unread` may count."""
         rows = await self._db.fetchall(
-            "SELECT DISTINCT sender_user_id FROM conversation_messages"
-            " WHERE conversation_id=? AND deleted=0",
-            (conversation_id,),
+            """
+            SELECT DISTINCT sender_user_id FROM conversation_messages
+             WHERE conversation_id = ?
+               AND deleted = 0
+               AND created_at > COALESCE(
+                     (SELECT last_read_at FROM conversation_members
+                       WHERE conversation_id=? AND username=?),
+                     '1970-01-01')
+            """,
+            (conversation_id, conversation_id, username),
         )
         return frozenset(str(r["sender_user_id"]) for r in rows)
 

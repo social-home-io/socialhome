@@ -27,7 +27,7 @@ group seating it. Adults are unaffected.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
@@ -35,6 +35,7 @@ import pytest
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
+    bazaar_thread_service_key,
     call_signaling_service_key,
     child_protection_service_key,
     db_key,
@@ -42,8 +43,10 @@ from socialhome.app_keys import (
     dm_service_key,
     federation_inbound_service_key,
     federation_service_key,
+    notification_service_key,
     peer_unpair_service_key,
     typing_service_key,
+    user_repo_key,
 )
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
@@ -1002,3 +1005,156 @@ async def test_the_dm_picker_opens_a_household_that_may_see_her(allowed):
     await _protect_kiki(h)
     kiki = _verdicts(await _get(h, "/api/friends", "kiki"))
     assert kiki["u-anna"] == (True, None)
+
+
+# ─── Review: the rest of what a protected reader sees ───────────────────
+
+
+async def _anna_wrote(h: Household, conv_id: str, msg_id: str) -> None:
+    """A message from Anna stored in *conv_id*, and the bell it rang for
+    Kiki (as the inbound path would)."""
+    await h.db.enqueue(
+        "INSERT INTO conversation_messages(id, conversation_id, sender_user_id,"
+        " content, type) VALUES(?, ?, 'u-anna', 'from anna', 'text')",
+        (msg_id, conv_id),
+    )
+    await h.db.enqueue(
+        "INSERT INTO notifications(id, user_id, type, title, link_url)"
+        " VALUES(?, 'u-kiki', 'dm_message', 'Anna', ?)",
+        (f"n-{msg_id}", f"/dms/{conv_id}"),
+    )
+
+
+async def _reseat_kiki(h: Household, conversation_id: str) -> None:
+    """Kiki's seat back after a step-out (a seat no step-out reached)."""
+    await h.db.enqueue(
+        "INSERT INTO conversation_members(conversation_id, username)"
+        " VALUES(?, 'kiki') ON CONFLICT(conversation_id, username)"
+        " DO UPDATE SET deleted_at=NULL",
+        (conversation_id,),
+    )
+
+
+async def _bell(h: Household, username: str) -> int:
+    return (await _get(h, "/api/notifications/unread-count", username))["unread"]
+
+
+async def test_hiding_the_child_clears_the_bell_of_what_she_no_longer_sees(
+    allowed,
+):
+    """Anna's message rang Kiki's bell; once the admin hides Kiki from
+    Anna's household she is never shown it — so it no longer rings. A bell
+    over something she still sees stays."""
+    h = allowed
+    conv, _msg = await _old_dm(h)
+    home = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["kiki", "dad"]
+    )
+    await _anna_wrote(h, conv.id, "m-b1")
+    await h.dm.send_message(home.id, sender_username="dad", content="dinner")
+    assert await _bell(h, "kiki") == 2
+    await _set_visible(h, "u-kiki", False)
+    assert await _bell(h, "kiki") == 1
+
+
+async def test_turning_protection_on_clears_the_bell_of_a_refused_household(
+    refused,
+):
+    h = refused
+    conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+    await _anna_wrote(h, conv.id, "m-b2")
+    assert await _bell(h, "kiki") == 1
+    await _protect_kiki(h)
+    assert await _bell(h, "kiki") == 0
+
+
+async def test_a_group_with_a_guardian_blocked_person_says_she_cant_send(allowed):
+    """Review: a send also refuses a protected account in a group seating
+    someone her guardian blocked (§CP.F2) — the row says so too."""
+    h = allowed
+    await _protect_kiki(h)
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["kiki", "dad"]
+    )
+    cp = h.app[child_protection_service_key]
+    await cp.add_guardian(
+        minor_user_id="u-kiki", guardian_user_id="u-mum", actor_user_id="u-mum"
+    )
+    await cp.block_user_for_minor(
+        minor_user_id="u-kiki", blocked_user_id="u-dad", guardian_user_id="u-mum"
+    )
+    await _reseat_kiki(h, group.id)  # a seat the block's step-out missed
+    with pytest.raises(RecipientBlockedError) as exc:
+        await h.dm.send_message(group.id, sender_username="kiki", content="hi")
+    row = await _get(h, f"/api/conversations/{group.id}", "kiki")
+    assert (row["can_send"], row["send_refused"]) == (False, exc.value.code)
+    # Dad isn't told anything (no personal block shows for an adult).
+    adult = await _get(h, f"/api/conversations/{group.id}", "dad")
+    assert (adult["can_send"], adult["send_refused"]) == (True, None)
+
+
+async def test_a_group_whose_refused_household_is_only_its_authority(refused):
+    """A group another household keeps (its authority) reaches that
+    household even when it seats nobody of it: refused for her."""
+    h = refused
+    conv_id = mint_owner_bound_id(
+        GROUP_CONVERSATION_KIND, space_id="", owner_user_id=ORG
+    )
+    await h.db.enqueue(
+        "INSERT INTO conversations(id, type, name) VALUES(?, 'group_dm', 'grp')",
+        (conv_id,),
+    )
+    for username in ("mum", "kiki"):
+        await h.db.enqueue(
+            "INSERT INTO conversation_members(conversation_id, username) VALUES(?, ?)",
+            (conv_id, username),
+        )
+    await _protect_kiki(h)
+    await _reseat_kiki(h, conv_id)  # a seat protection's step-out missed
+    assert await h.dm._convos.list_remote_members(conv_id) == []
+    row = await _get(h, f"/api/conversations/{conv_id}", "kiki")
+    assert (row["can_send"], row["send_refused"]) == (False, "DM_NEEDS_GUARDIAN")
+
+
+async def test_a_bazaar_thread_row_counts_only_what_she_is_shown(refused, monkeypatch):
+    h = refused
+    conv, _msg = await _old_dm(h)
+    await _anna_wrote(h, conv.id, "m-b3")
+    threads = h.app[bazaar_thread_service_key]
+
+    async def _list_threads(self, post_id, *, username):
+        info = SimpleNamespace(other_user_id="u-anna", writable=True, closes_at=None)
+        return [(conv, info)]
+
+    monkeypatch.setattr(type(threads), "list_threads", _list_threads)
+    rows = await _get(h, "/api/bazaar/p1/threads", "kiki")
+    assert [r["unread"] for r in rows] == [0]
+    # The stored message is there — only her count leaves it out.
+    assert await h.dm._convos.count_unread(conv.id, "kiki") == 1
+
+
+async def test_a_hidden_message_does_not_hush_the_next_alert(refused):
+    """The burst check (one alert per burst) compares with the message
+    before: one she is never shown is not it — Dad's first message in an
+    hour still alerts her though Anna's hidden one came a minute ago."""
+    h = refused
+    await _protect_kiki(h)
+    group = await h.dm.create_group_dm(
+        creator_username="mum", member_usernames=["dad"], member_user_ids=["u-anna"]
+    )
+    await _reseat_kiki(h, group.id)
+    now = datetime.now(UTC)
+    for msg_id, sender, ago in (
+        ("m-old", "u-dad", 3600),
+        ("m-anna", "u-anna", 60),
+        ("m-new", "u-dad", 0),
+    ):
+        await h.db.enqueue(
+            "INSERT INTO conversation_messages(id, conversation_id, sender_user_id,"
+            " content, type, created_at) VALUES(?, ?, ?, 'x', 'text', ?)",
+            (msg_id, group.id, sender, (now - timedelta(seconds=ago)).isoformat()),
+        )
+    notif = h.app[notification_service_key]
+    kiki = await h.app[user_repo_key].get("kiki")
+    event = SimpleNamespace(conversation_id=group.id, message_id="m-new")
+    assert await notif._chat_alerts(event, kiki) is True

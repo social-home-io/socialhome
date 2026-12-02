@@ -212,11 +212,19 @@ class CornerService(ProtectionGateMixin):
         except Exception as exc:  # pragma: no cover — defensive
             log.debug("corner: list DMs failed: %s", exc, exc_info=True)
             return 0
+        if not convos:
+            return 0
+        # One protection read for every row (an adult's rows cost none).
+        protected = await self._is_protected(user_id)
         total = 0
         for c in convos:
             try:
                 total += await self._dm_unread(
-                    self._conversations, c.id, username=username, user_id=user_id
+                    self._conversations,
+                    c.id,
+                    username=username,
+                    user_id=user_id,
+                    protected=protected,
                 )
             except Exception:  # pragma: no cover — defensive
                 log.debug("corner: unread count for %s failed", c.id, exc_info=True)
