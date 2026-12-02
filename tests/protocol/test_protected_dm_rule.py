@@ -972,3 +972,33 @@ async def test_a_thread_with_a_household_that_may_see_her_takes_her_messages(
     conv, _msg = await _old_dm(h)
     row = await _get(h, f"/api/conversations/{conv.id}", "kiki")
     assert (row["can_send"], row["send_refused"]) == (True, None)
+
+
+def _verdicts(friends: dict) -> dict[str, tuple[bool, str | None]]:
+    rows = list(friends["instance"]["members"])
+    for household in friends["households"]:
+        rows.extend(household["members"])
+    return {r["user_id"]: (r["can_message"], r["message_refused"]) for r in rows}
+
+
+async def test_the_dm_picker_says_whom_the_protected_account_may_message(refused):
+    """``/api/friends`` (the new-chat picker) marks the people of a household
+    the DM rule refuses the account with the refusal a send would get; her
+    own household and everyone for an adult stay open."""
+    h = refused
+    await _protect_kiki(h)
+    kiki = _verdicts(await _get(h, "/api/friends", "kiki"))
+    refused_row = (False, "DM_NEEDS_GUARDIAN")
+    assert kiki["u-anna"] == kiki["u-ben"] == refused_row
+    assert kiki["u-mum"] == (True, None)
+    person = await _get(h, "/api/friends/u-anna", "kiki")
+    assert (person["can_message"], person["message_refused"]) == refused_row
+    mum = _verdicts(await _get(h, "/api/friends", "mum"))
+    assert set(mum.values()) == {(True, None)}
+
+
+async def test_the_dm_picker_opens_a_household_that_may_see_her(allowed):
+    h = allowed
+    await _protect_kiki(h)
+    kiki = _verdicts(await _get(h, "/api/friends", "kiki"))
+    assert kiki["u-anna"] == (True, None)

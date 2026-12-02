@@ -29,6 +29,12 @@ Privacy:
 * Whitelisted fields only — no routing keys, no session keys, no remote
   inbox URLs, no identity public keys.
 * Household coordinates are 4dp-truncated at the schema level (§25).
+
+Every member row carries ``can_message`` / ``message_refused``: whether the
+viewer may message that person — for a protected viewer the DM rule
+(§CP.F3, ``ChildProtectionService.is_dm_allowed``), asked once per
+household; always open for everyone else and for the viewer's own
+household. The refusal is the code a send would get (``DM_NEEDS_GUARDIAN``).
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from ..domain.errors import DmNeedsGuardianError
 from ..domain.federation import PairingStatus
 from ..domain.federation_capabilities import FederationCapability
 from ..domain.user import RemoteUser, User, UserStatus
@@ -129,11 +136,14 @@ class FriendsService:
             "members": [self._local_member(u, aliases, now) for u in local_users],
             "member_count": len(local_users),
         }
+        refusals = await self._message_refusals(
+            viewer_user_id, [inst.id for inst in instances]
+        )
         households = [
             _instance_safe_dict(
                 inst,
                 members=[
-                    self._remote_member(ru, aliases, now)
+                    self._remote_member(ru, aliases, now, refusals.get(inst.id))
                     for ru in remote_by_instance[inst.id]
                 ],
             )
@@ -203,8 +213,9 @@ class FriendsService:
         )
         if inst is None:
             raise FriendNotFoundError("person not found")
+        refusals = await self._message_refusals(viewer_user_id, [inst.id])
         return {
-            **self._remote_member(ru, aliases, now),
+            **self._remote_member(ru, aliases, now, refusals.get(inst.id)),
             "is_local": False,
             "household": {
                 "instance_id": inst.id,
@@ -221,6 +232,23 @@ class FriendsService:
                 viewer_user_id
             )
         return hidden
+
+    async def _message_refusals(
+        self, viewer_user_id: str, instance_ids: list[str]
+    ) -> dict[str, str]:
+        """The households among *instance_ids* the DM rule (§CP.F3) refuses
+        the viewer, each with the code a send would get. Empty for anyone
+        not protected (one protection read); one rule read per household."""
+        cp = self._child_protection
+        if cp is None or not instance_ids or not await cp.is_protected(viewer_user_id):
+            return {}
+        return {
+            iid: DmNeedsGuardianError.code
+            for iid in instance_ids
+            if not await cp.is_dm_allowed(
+                sender_user_id=viewer_user_id, target_instance_id=iid
+            )
+        }
 
     def _presence(self, user_id: str, *, persisted: str | None, local: bool) -> dict:
         """The session presence triple from :class:`OnlineStatusService`.
@@ -252,10 +280,17 @@ class FriendsService:
             **self._presence(u.user_id, persisted=u.last_seen_at, local=True),
             "status": u.status.visible_dict(now),
             "bio": u.bio or None,
+            # Own household: the DM rule never refuses it.
+            "can_message": True,
+            "message_refused": None,
         }
 
     def _remote_member(
-        self, ru: RemoteUser, aliases: dict[str, str], now: datetime
+        self,
+        ru: RemoteUser,
+        aliases: dict[str, str],
+        now: datetime,
+        message_refused: str | None = None,
     ) -> dict:
         return {
             "user_id": ru.user_id,
@@ -268,6 +303,8 @@ class FriendsService:
             **self._presence(ru.user_id, persisted=None, local=False),
             "status": UserStatus.from_json(ru.status_json).visible_dict(now),
             "bio": ru.bio or None,
+            "can_message": message_refused is None,
+            "message_refused": message_refused,
         }
 
 
