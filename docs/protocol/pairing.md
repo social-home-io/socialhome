@@ -844,7 +844,11 @@ pair only while it is visible there (owner rule 2026-12-02). Hiding a
 protected account steps it out of every group, game table and live call
 still seating that household (a step-out that fails answers `422`;
 re-sending the hide retries it), through the same hook an unpair runs
-(`ProtectionGateMixin.on_households_refused`).
+(`ProtectionGateMixin.on_households_refused`). Visible is the default here
+too (no row = visible, owner decision to keep it): a newly paired household
+can message a protected account until an admin hides her from it. An unpair
+deletes the pair's visibility rows, so a re-pair starts visible again —
+hide her again after re-pairing.
 
 Un-hide fires `USER_UPDATED`, which un-sets `deprovisioned_at` on
 the peer's `remote_users` row. The user re-appears, but the
