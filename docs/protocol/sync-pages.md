@@ -163,10 +163,8 @@ its row.
 **What is committed:** the set of records that a full §25.6 stream from
 the signer to a current, paired member household would send. Only the
 *committed resources* (§2) count, and the page's `cutoff` decides the
-retention window — for the live posts and the post tombstones alike (a
-tombstone of a post past the cutoff is never committed: every holder
-expires that post itself). Every household that evaluates the commitment
-uses the page's `cutoff`, never its own clock, so the sets agree.
+retention window. Every household that evaluates the commitment uses the
+page's `cutoff`, never its own clock, so the sets agree.
 
 **Bucket granularity.** A deliverer can prove a bucket only while that
 bucket is unchanged on its side since the page. With *k* changes after

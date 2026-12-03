@@ -21,15 +21,13 @@ on ``posts`` records, so an older receiver drops it as unknown instead of
 reading a tombstone as a live post. Ships before ``posts`` in
 :data:`~..exporter.RESOURCE_ORDER`.
 
-The space's retention window bounds the tombstones as it bounds the posts
-(:mod:`..window`; every tombstone when the space keeps forever): every
-household that holds the space expires posts past the horizon itself
-(:mod:`socialhome.infrastructure.space_retention_scheduler`), so such a
-tombstone never needs to travel — and one never does. A household whose
-retention is stale and shorter (offline while the owner lengthened it)
-would otherwise make every household that takes its stream delete posts
-the space still keeps. Under a sync page the page's pinned cutoff applies,
-on the signer and the member alike. A tombstone is a few dozen bytes.
+No retention window: every tombstone streams, page by page. The owner's
+retention sweep soft-deletes expired posts; their tombstones are how that
+expiry reaches a household that has not expired the post itself (one on an
+older release never sweeps). Every other household's sweep removes its copy
+and leaves no tombstone
+(:mod:`socialhome.infrastructure.space_retention_scheduler`), so its expiry
+never streams from here. A tombstone is a few dozen bytes.
 """
 
 from __future__ import annotations
@@ -43,19 +41,15 @@ from ..window import SYNC_PAGE_SIZE, iter_pages
 if TYPE_CHECKING:
     from .....domain.post import PostTombstone
     from .....repositories.space_post_repo import AbstractSpacePostRepo
-    from ..window import SyncWindows
 
 
 class PostsDeletedExporter(PagedExporterMixin):
     resource = "posts_deleted"
 
-    __slots__ = ("_repo", "_windows")
+    __slots__ = ("_repo",)
 
-    def __init__(
-        self, space_post_repo: AbstractSpacePostRepo, windows: SyncWindows
-    ) -> None:
+    def __init__(self, space_post_repo: AbstractSpacePostRepo) -> None:
         self._repo = space_post_repo
-        self._windows = windows
 
     def iter_batches(self, space_id: str) -> AsyncIterator[list[dict[str, Any]]]:
         return self._pages(space_id, None)
@@ -68,18 +62,11 @@ class PostsDeletedExporter(PagedExporterMixin):
     async def _pages(
         self, space_id: str, since: int | None
     ) -> AsyncIterator[list[dict[str, Any]]]:
-        window = await self._windows.for_space(space_id)
-
         async def fetch(
             cursor: int | None,
         ) -> tuple[list[PostTombstone], int | None]:
             return await self._repo.list_post_tombstones_page(
-                space_id,
-                cutoff=window.cutoff,
-                exempt_types=window.exempt_types,
-                cursor=cursor,
-                limit=SYNC_PAGE_SIZE,
-                since=since,
+                space_id, cursor=cursor, limit=SYNC_PAGE_SIZE, since=since
             )
 
         async for page in iter_pages(fetch):

@@ -178,7 +178,7 @@ async def _home(path, local: str) -> Home:
         "members": MembersExporter(repos.space, repos.profile_picture),
         "member_pictures": MemberPicturesExporter(repos.space, repos.profile_picture),
         "bazaar": BazaarExporter(repos.bazaar, windows),
-        "posts_deleted": PostsDeletedExporter(repos.space_post, windows),
+        "posts_deleted": PostsDeletedExporter(repos.space_post),
         "posts": PostsExporter(repos.space_post, windows),
         "comments_deleted": CommentsDeletedExporter(repos.space_post),
         "comments": CommentsExporter(repos.space_post, windows),

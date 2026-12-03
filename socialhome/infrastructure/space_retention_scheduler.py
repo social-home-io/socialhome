@@ -2,27 +2,35 @@
 
 A space's retention (``retention_days`` plus ``retention_exempt_json``) is
 enforced by EVERY household that holds the space, each on its own local
-copy (owner decision 2026-12-02) — the host and every member alike, by the
-same horizon and exemptions. Retention settings federate from the host, so
-each copy reads the same values. Posts older than the horizon are
-soft-deleted unless their ``type`` is exempt (an admin might exempt
-``"poll"`` so historic decisions stay readable).
+copy (owner decision 2026-12-02), by the same horizon and exemptions.
+Retention settings federate from the host, so each copy reads the same
+values. Posts older than the horizon expire unless their ``type`` is exempt
+(an admin might exempt ``"poll"`` so historic decisions stay readable).
 
-One path for every household: an expired post is soft-deleted as any post
-delete is (``AbstractSpacePostRepo.expire_posts``: content and media
-columns cleared, the row kept as its tombstone); its Posts-album copy goes
-(``unmirror_post``) and so do the files it showed, with their
-``space_media_refs`` rows (``unlink_space_item_media``), not left to the
-orphan sweep; and it leaves search (``on_posts_pruned``). Comments are not
-pruned on their own: they stay attached to their (now cleared) post.
+How a post expires depends on whose space it is:
 
+* **The owner** soft-deletes it as any post delete is
+  (``AbstractSpacePostRepo.expire_posts``: content and media cleared, the
+  row kept as its tombstone). Its §25.6 ``posts_deleted`` stream carries
+  that tombstone, as always — how a member on an older release, which
+  never sweeps, learns the expiry.
+* **Every other household** removes its copy outright
+  (``purge_expired_posts``: the post and its comments, poll and schedule
+  rows, in one transaction; a bazaar listing's post is kept). No tombstone
+  is written, so the expiry has nothing to export and cannot make any other
+  household delete a post — even when this household's retention is stale
+  and shorter than the space's. Such a household self-heals: the host's
+  stream (or a sync-page fetch) brings back a post the space still keeps.
+
+Either way the post's Posts-album copy goes (``unmirror_post``), the files
+it showed go with their ``space_media_refs`` rows
+(``unlink_space_item_media``), and it leaves search (``on_posts_pruned``).
 The prune is local and silent: it publishes no domain event (no
 ``PostDeleted``), so nothing reaches the wire — no ``SPACE_POST_DELETED``,
-no channel removal, no GFS relay. Every household reaches the same state
-on its own; a §25.6 sync streams only what the retention window keeps
-(:mod:`socialhome.federation.sync.space.window`) — the live posts and
-their tombstones alike, so an expiry's tombstone never travels — and never
-revives a post held deleted here.
+no channel removal, no GFS relay. A §25.6 sync streams only the live posts
+the retention window keeps (:mod:`socialhome.federation.sync.space.window`)
+and never revives a post held deleted here. Comments are not swept on
+their own.
 
 The space's **chat** (v_55) is pruned by the same horizon, on every
 household that holds a chat for the space. Expired chat messages are
@@ -41,8 +49,14 @@ import logging
 import pathlib
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 
 from ..domain.space import Space, retention_cutoff
+from ..federation.owner_bound_id import (
+    SPACE_POST_KIND,
+    OwnerBinding,
+    check_owner_bound_id,
+)
 from ..media.cleanup import unlink_space_item_media
 from ..repositories.conversation_repo import AbstractConversationRepo
 from ..repositories.media_reference_repo import AbstractMediaReferenceRepo
@@ -62,6 +76,7 @@ class SpaceRetentionScheduler:
         "_media_refs",
         "_on_chat_pruned",
         "_on_posts_pruned",
+        "_own_instance_id",
         "_posts",
         "_spaces",
         "_stop",
@@ -72,6 +87,7 @@ class SpaceRetentionScheduler:
     def __init__(
         self,
         *,
+        own_instance_id: str,
         space_repo: AbstractSpaceRepo,
         space_post_repo: AbstractSpacePostRepo,
         interval_seconds: float = 3600.0,
@@ -82,6 +98,7 @@ class SpaceRetentionScheduler:
         unmirror_post: Callable[[str], Awaitable[None]] | None = None,
         on_posts_pruned: Callable[[list[str]], Awaitable[None]] | None = None,
     ) -> None:
+        self._own_instance_id = own_instance_id
         self._spaces = space_repo
         self._posts = space_post_repo
         #: Drops an expired post's Posts-album copy (the gallery's
@@ -138,18 +155,15 @@ class SpaceRetentionScheduler:
     async def _prune_once(self) -> int:
         """Run one prune pass over every held space with retention set.
 
-        Returns the total number of soft-deleted posts and chat messages.
-        Each space is pruned on its own: one that fails is logged and the
-        pass goes on. Exposed for tests.
+        Returns the total number of expired posts and chat messages. Each
+        space is pruned on its own: one that fails is logged and the pass
+        goes on. Exposed for tests.
         """
         total = 0
         now = datetime.now(UTC)
         for space in await self._spaces.list_with_retention():
-            cutoff = retention_cutoff(space.retention_days, now)
-            if cutoff is None:
-                continue  # keep forever, as the sync window reads it
             try:
-                total += await self._prune_space(space, cutoff)
+                total += await self._prune_space(space, now)
             except Exception:
                 log.warning(
                     "space-retention: prune of %s failed", space.id, exc_info=True
@@ -157,10 +171,23 @@ class SpaceRetentionScheduler:
         total += await self._prune_chats()
         return total
 
-    async def _prune_space(self, space: Space, cutoff: str) -> int:
-        expired = await self._posts.expire_posts(
-            space.id, cutoff=cutoff, exempt_types=space.retention_exempt_types
-        )
+    async def _prune_space(self, space: Space, now: datetime) -> int:
+        cutoff = retention_cutoff(space.retention_days, now)
+        if cutoff is None:
+            return 0  # keep forever, as the sync window reads it
+        # The owner keeps a tombstone (its stream tells older members);
+        # any other household removes its copy, so nothing can travel.
+        if space.owner_instance_id == self._own_instance_id:
+            expired = await self._posts.expire_posts(
+                space.id, cutoff=cutoff, exempt_types=space.retention_exempt_types
+            )
+        else:
+            expired = await self._posts.purge_expired_posts(
+                space.id,
+                cutoff=cutoff,
+                exempt_types=space.retention_exempt_types,
+                removable=partial(_bound_post, space.id),
+            )
         for post in expired:
             # The album copy first: it names the same files.
             await self._unmirror(post.id)
@@ -196,3 +223,17 @@ class SpaceRetentionScheduler:
         if pruned and self._on_chat_pruned is not None:
             await self._on_chat_pruned(pruned)
         return len(pruned)
+
+
+def _bound_post(space_id: str, post_id: str, author: str) -> bool:
+    """Whether a member household may remove its copy of an expired post:
+    only an owner-bound id, which the owner's later tombstone re-creates
+    here as a stub (and so settles once). A legacy id's tombstone is not
+    stored for a post not held, so its copy stays until that tombstone
+    soft-deletes it, as before."""
+    return (
+        check_owner_bound_id(
+            SPACE_POST_KIND, post_id, space_id=space_id, owner_user_id=author
+        )
+        is OwnerBinding.VALID
+    )

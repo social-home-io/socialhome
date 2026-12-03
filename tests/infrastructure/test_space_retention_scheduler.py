@@ -11,6 +11,7 @@ from socialhome.config import Config
 from socialhome.db.database import AsyncDatabase
 from socialhome.domain.events import SpacePostCreated
 from socialhome.domain.post import Post, PostType
+from socialhome.federation.owner_bound_id import SPACE_POST_KIND, mint_owner_bound_id
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.space_retention_scheduler import (
     SpaceRetentionScheduler,
@@ -26,9 +27,18 @@ from socialhome.services.search_service import SearchService
 from socialhome.services.system_album_bridge import SystemAlbumBridge
 
 
+def _bound(space_id: str) -> str:
+    return mint_owner_bound_id(
+        SPACE_POST_KIND, space_id=space_id, owner_user_id="u-author"
+    )
+
+
 def _sched(db, **kw) -> SpaceRetentionScheduler:
     return SpaceRetentionScheduler(
-        space_repo=SqliteSpaceRepo(db), space_post_repo=SqliteSpacePostRepo(db), **kw
+        own_instance_id="iid",
+        space_repo=SqliteSpaceRepo(db),
+        space_post_repo=SqliteSpacePostRepo(db),
+        **kw,
     )
 
 
@@ -179,10 +189,11 @@ async def test_prune_boundary_day_respects_exempt_types(env):
     assert rows == {"old-text": 1, "old-poll": 0}
 
 
-async def test_a_member_household_prunes_its_own_copy_too(env):
+async def test_a_member_household_removes_its_own_expired_copy(env):
     """Owner decision 2026-12-02: every household that holds the space
-    enforces its retention on its own copy — a space hosted on another
-    household is pruned here by the same horizon and exemptions."""
+    enforces its retention on its own copy, by the same horizon and
+    exemptions. A household that is not the owner removes the expired post
+    outright (no tombstone that could travel); the owner keeps one."""
     db = env
     await db.enqueue(
         "INSERT INTO spaces(id, name, owner_instance_id, owner_username, "
@@ -192,8 +203,10 @@ async def test_a_member_household_prunes_its_own_copy_too(env):
     )
     old = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%d %H:%M:%S")
     fresh = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    bound = _bound("sp-mirror")
     for pid, type_, created in (
-        ("mirror-old", "text", old),
+        (bound, "text", old),
+        ("mirror-old-legacy", "text", old),
         ("mirror-old-poll", "poll", old),
         ("mirror-fresh", "text", fresh),
     ):
@@ -209,8 +222,11 @@ async def test_a_member_household_prunes_its_own_copy_too(env):
         r["id"]: r["deleted"]
         for r in await db.fetchall("SELECT id, deleted FROM space_posts")
     }
+    assert bound not in rows
+    # A legacy id stays as it was: the owner's tombstone settles it later
+    # (a member stores no tombstone stub for a legacy id it does not hold).
     assert rows == {
-        "mirror-old": 1,
+        "mirror-old-legacy": 0,
         "mirror-old-poll": 0,
         "mirror-fresh": 0,
         "hosted-old": 1,
@@ -404,14 +420,15 @@ async def test_an_expired_picture_post_leaves_album_and_search_and_sends_nothing
     search.wire()
     SystemAlbumBridge(gallery, bus).wire()
     old = datetime.now(UTC) - timedelta(days=10)
+    pid = _bound("sp-1")
     await db.enqueue(
         "INSERT INTO space_posts(id, space_id, author, type, content, created_at,"
-        " image_urls_json) VALUES('old', 'sp-1', 'u-author', 'image', 'sunset',"
+        " image_urls_json) VALUES(?, 'sp-1', 'u-author', 'image', 'sunset',"
         " ?, '[\"api/media/pic.webp\"]')",
-        (old.strftime("%Y-%m-%d %H:%M:%S"),),
+        (pid, old.strftime("%Y-%m-%d %H:%M:%S")),
     )
     post = Post(
-        id="old",
+        id=pid,
         author="u-author",
         type=PostType.IMAGE,
         content="sunset",
@@ -420,7 +437,7 @@ async def test_an_expired_picture_post_leaves_album_and_search_and_sends_nothing
     )
     # The post arrived here as any post does: Posts album + search entry.
     await bus.publish(SpacePostCreated(post=post, space_id="sp-1"))
-    assert await gallery._repo.list_items_by_source_post("old")
+    assert await gallery._repo.list_items_by_source_post(pid)
     assert await search.search("sunset")
     bus.published.clear()
 
@@ -434,9 +451,14 @@ async def test_an_expired_picture_post_leaves_album_and_search_and_sends_nothing
     assert await sched._prune_once() == 1
 
     assert bus.published == []
-    assert await gallery._repo.list_items_by_source_post("old") == []
+    assert await gallery._repo.list_items_by_source_post(pid) == []
     assert await search.search("sunset") == []
     assert not (media / "pic.webp").exists()
+    row = await db.fetchone("SELECT deleted FROM space_posts WHERE id=?", (pid,))
+    if owner == "iid":
+        assert row["deleted"] == 1  # the owner keeps its tombstone
+    else:
+        assert row is None  # removed: nothing left that could travel
 
 
 async def test_a_failing_album_or_search_cleanup_does_not_stop_the_prune(env):
@@ -487,7 +509,7 @@ async def test_one_failing_space_does_not_stop_the_others(env):
     await db.enqueue(
         "INSERT INTO spaces(id, name, owner_instance_id, owner_username, "
         "identity_public_key, retention_days, retention_exempt_json) "
-        "VALUES('sp-0', 't', 'other-iid', 'u', ?, 7, '[]')",
+        "VALUES('sp-0', 't', 'iid', 'u', ?, 7, '[]')",
         ("ee" * 32,),
     )
     await _seed_post(db, "old", days_old=10)
@@ -501,6 +523,6 @@ async def test_one_failing_space_does_not_stop_the_others(env):
 
     posts.expire_posts = _expire  # type: ignore[method-assign]
     sched = SpaceRetentionScheduler(
-        space_repo=SqliteSpaceRepo(db), space_post_repo=posts
+        own_instance_id="iid", space_repo=SqliteSpaceRepo(db), space_post_repo=posts
     )
     assert await sched._prune_once() == 1

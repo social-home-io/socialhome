@@ -550,7 +550,7 @@ def test_retention_exempt_types_lenient_drops_only_malformed():
 
 def test_retention_cutoff_is_none_for_keep_forever():
     now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
-    for days in (None, 0, -3):
+    for days in (None, 0, -3, 0.5, 7.0, True, "7"):
         assert retention_cutoff(days, now) is None
 
 

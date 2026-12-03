@@ -4072,23 +4072,29 @@ content. It rides `space_meta` so every member household mirrors the host's
 values (a co-admin's settings page shows them instead of "Forever"). An older
 sender omits the keys, and the receiver then keeps what it already had.
 **Every household that holds the space enforces** retention on its own local
-copy — the host and each member alike, with the same horizon and exemptions
-(owner decision 2026-12-02; `SpaceRetentionScheduler`, one code path). An
-expired post is soft-deleted as a post delete is (content and media cleared,
-the row kept as its tombstone); its copy in the space's Posts album and its
-search entry go with it, and the files it showed go at once with their
-`space_media_refs` rows (`unlink_space_item_media`). The expiry is not
-announced: the sweep publishes no event, so nothing goes over the mesh, the
-channel or the GFS, and no §25.6 stream carries the tombstone of a post past
-the streaming household's own horizon — each household reaches the same
-state on its own. Comments are not swept on their own. A `retention_days`
-above `MAX_RETENTION_DAYS` (36 500) reads as that cap, and an exempt post
-type a household does not know stays an exemption (when in doubt, delete
-less). A member's
-tombstone commits exactly as the host's does in a sync page (identity and
-`created_at` only), and against a page sealed before the expiry it reads as
-"deleted here" (delete wins), so sync neither re-delivers nor re-creates the
-post. On the host, an inbound
+copy, with the same horizon and exemptions (owner decision 2026-12-02;
+`SpaceRetentionScheduler`). The **owner** soft-deletes an expired post as a
+post delete is (content and media cleared, the row kept as its tombstone);
+its §25.6 `posts_deleted` stream carries that tombstone as before — how a
+member on an older release, which never sweeps, learns the expiry. **Every
+other household removes its copy outright** (`purge_expired_posts`: the post
+with its comments, poll and schedule rows, in one transaction). It writes no
+tombstone, so its expiry has nothing to export and can never make another
+household delete a post — even when its retention is stale and shorter than
+the space's: the owner's stream or a sync-page fetch brings back a post the
+space keeps, and once the config is corrected it stays. Two kinds of post
+stay on such a household: one that anchors a bazaar listing (the listing's
+buyer conversations hang on it) and one with a legacy (not owner-bound) id,
+whose tombstone a member would not store for a post it no longer holds — the
+owner's tombstone soft-deletes those as before. On every household the
+expired post's copy in the space's Posts album and its search entry go too,
+and the files it showed go at once with their `space_media_refs` rows
+(`unlink_space_item_media`). The expiry is not announced: the sweep
+publishes no event, so nothing goes over the mesh, the channel or the GFS.
+Comments are not swept on their own. Only a whole number of days `>= 1` is
+a limit (`retention_cutoff`; anything else keeps forever), capped at
+`MAX_RETENTION_DAYS` (36 500); an exempt post type a household does not know
+stays an exemption (when in doubt, delete less). On the host, an inbound
 `SPACE_CONFIG_CHANGED` snapshot never overwrites the host's retention (a
 delegated admin's mirror may be stale). It also never overwrites the host's
 other local state: join code, geo-gate, bot toggle and dissolve bookkeeping.
@@ -4099,12 +4105,11 @@ fields.
 Retention also bounds §25.6 sync on **every** provider, host or member: a
 space with `retention_days` streams only the live posts and chat that
 retention keeps (exempt post types at any age), a space without it streams
-everything — there is no fixed size limit. Post tombstones take the same
-window: a post past the horizon is expired by every holder itself, so its
-tombstone never travels — and a household with a stale, shorter retention
-cannot make another delete a post it keeps. Gallery items and every other
-tombstone resource (comment, and the sticky / calendar-event / gallery /
-zone tombstones of migration 0085) always stream in full. See
+everything — there is no fixed size limit. Gallery items and every
+tombstone resource (post / comment, and the sticky / calendar-event /
+gallery / zone tombstones of migration 0085) always stream in full; the
+post tombstones are the owner's expiries (and every delete) — a member
+household's own expiry removes its copy and leaves no tombstone. See
 [`sync.md`](./sync.md#what-a-sync-streams).
 
 ```mermaid

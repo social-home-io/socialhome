@@ -497,12 +497,18 @@ def normalize_retention_exempt_types(
 MAX_RETENTION_DAYS: int = 36500
 
 
-def retention_cutoff(retention_days: int | None, now: datetime) -> str | None:
+def retention_cutoff(retention_days: object, now: datetime) -> str | None:
     """A space's retention horizon at *now* — naive UTC
     ``"YYYY-MM-DD HH:MM:SS"``; rows created before it are expired — or
-    ``None`` (keep forever: no limit, or one ``<= 0``). The one computation
-    the retention sweep, the chat prune and the §25.6 sync window share."""
-    if not retention_days or retention_days <= 0:
+    ``None`` (keep forever). Only a whole number of days ``>= 1`` is a
+    limit: ``None``, a bool, a fraction, a string or anything ``< 1`` keeps
+    forever — when in doubt, delete less. The one computation the retention
+    sweep, the chat prune and the §25.6 sync window share."""
+    if (
+        isinstance(retention_days, bool)
+        or not isinstance(retention_days, int)
+        or retention_days < 1
+    ):
         return None
     days = min(int(retention_days), MAX_RETENTION_DAYS)
     return (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")

@@ -1109,9 +1109,7 @@ async def test_covered_exporters_stream_only_rows_changed_since_a_stamp(db):
         "p-edit",
         "p-vote",
     }
-    assert [r["id"] for r in await changed(PostsDeletedExporter(posts, windows))] == [
-        "p-gone"
-    ]
+    assert [r["id"] for r in await changed(PostsDeletedExporter(posts))] == ["p-gone"]
     assert [
         r["post_id"] for r in await changed(PollsExporter(polls, posts, windows))
     ] == ["p-vote"]

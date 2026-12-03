@@ -2078,7 +2078,7 @@ def _wire_federation_stack(
             space_repo,
             profile_picture_repo,
         ),
-        "posts_deleted": PostsDeletedExporter(space_post_repo, sync_windows),
+        "posts_deleted": PostsDeletedExporter(space_post_repo),
         "posts": PostsExporter(space_post_repo, sync_windows),
         "comments_deleted": CommentsDeletedExporter(space_post_repo),
         "comments": CommentsExporter(space_post_repo, sync_windows),
@@ -6758,6 +6758,7 @@ def create_app(config: Config | None = None) -> web.Application:
         await page_lock_scheduler.start()
 
         space_retention_scheduler = SpaceRetentionScheduler(
+            own_instance_id=real_instance_id,
             space_repo=repos.space,
             space_post_repo=space_post_repo,
             media_dir=pathlib.Path(config.media_path),

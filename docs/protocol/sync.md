@@ -594,13 +594,12 @@ what the space's retention keeps (`federation/sync/space/window.py`):
     always did; its series row (delivered live) keeps its rule. Its
     version is part of the session shape, so an upgrade brings one full
     stream;
-  - the **comment tombstones**, and the **post tombstones inside the
-    retention window** — every household that holds the space runs the
-    post sweep on its own copy, which soft-deletes expired posts without
-    telling anyone, so a post past the horizon needs no tombstone and
-    none travels: a household holding a stale, shorter retention cannot
-    make others delete posts the space still keeps. Inside the window
-    these tombstones are how a delete reaches a household that missed it;
+  - the **post and comment tombstones** — the owner's post sweep
+    soft-deletes expired posts without telling anyone, so these
+    tombstones are how its expiry (or any old delete) reaches a household
+    that has not expired the post itself; every other household's sweep
+    removes its copy and leaves no tombstone, so its expiry never
+    travels;
   - pages, task lists and tasks (and their tombstones) — not governed by
     retention;
   - the sticky, calendar-event, gallery and zone tombstones (migration
@@ -1443,9 +1442,8 @@ Fail-safe toward more data, never less:
 **Edits outside the window.** The retention window applies to
 `created_at`, as on a full stream: an edit to a row older than the window
 is not streamed by any session (the receiver's own copy ages out the same
-way). Post tombstones take the same window (a post past it is expired by
-every holder on its own); the other tombstones are not windowed (except
-the chat's), so a delete of any age streams once, when it happens.
+way). Tombstones are not windowed (except the chat's), so a delete of any
+age streams once, when it happens.
 
 **Versioning.** The incremental session itself needs no bump: the
 chunks are the same records, a receiver applies them by primary key as

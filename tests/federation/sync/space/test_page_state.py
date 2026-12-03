@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import orjson
 import pytest
@@ -29,6 +29,7 @@ from socialhome.domain.post import (
     FileMeta,
     PostType,
 )
+from socialhome.federation.owner_bound_id import SPACE_POST_KIND, mint_owner_bound_id
 from socialhome.federation.sync.space.exporter import (
     RESOURCE_ORDER,
     collect_batches,
@@ -48,7 +49,6 @@ from socialhome.sync_page import (
     VectorBuilder,
     differing_buckets,
     fetched_record,
-    is_superseded,
     record_leaf,
     row_key,
 )
@@ -363,116 +363,138 @@ async def test_known_content_names_hash_without_their_bytes(homes):  # noqa: F81
 
 
 # ── Retention: every household prunes its own copy (2026-12-02) ──────────
+#
+# The owner soft-deletes an expired post (its tombstone streams, as on
+# main); any other household removes its copy outright, so its expiry has
+# nothing to export.
+
+#: An owner-bound post id (what every current post carries).
+BOUND = mint_owner_bound_id(SPACE_POST_KIND, space_id=SPACE, owner_user_id=ANNA)
+#: The member household's instance id (not the space's owner).
+MEMBER = "member-household"
 
 
-async def _set_retention(h: Home, days: int) -> None:
+async def _set_retention(h: Home, days: int | None) -> None:
     space = await h.repos.space.get(SPACE)
     assert space is not None
     await h.repos.space.save(replace(space, retention_days=days))
 
 
-def _sweep(h: Home) -> SpaceRetentionScheduler:
+def _sweep(h: Home, own: str) -> SpaceRetentionScheduler:
     return SpaceRetentionScheduler(
-        space_repo=h.repos.space, space_post_repo=h.repos.space_post
+        own_instance_id=own,
+        space_repo=h.repos.space,
+        space_post_repo=h.repos.space_post,
     )
 
 
-async def test_a_stale_shorter_retention_cannot_delete_posts_others_keep(
+async def _held(h: Home, post_id: str = BOUND) -> bool | None:
+    """``None``: no row; else whether the row is a tombstone."""
+    got = await h.repos.space_post.get(post_id)
+    return None if got is None else got[1].deleted
+
+
+async def _rows(h: Home, post_id: str = BOUND) -> int:
+    row = await h.db.fetchone(
+        "SELECT COUNT(*) AS n FROM space_posts WHERE id=?", (post_id,)
+    )
+    return row["n"]
+
+
+async def test_same_retention_settles_once_with_the_owners_tombstone(
     homes,  # noqa: F811
 ):
-    """Fable I1: a household whose stream is taken whole (the host, or a
-    delegated admin household acting as host — a moderator household's is
-    admitted per row) holds a stale, shorter retention and sweeps by it.
-    Its expiry tombstones are past its own horizon, so it never streams
-    them: the receiver, which keeps a longer retention, keeps the post."""
-    stale, receiver = homes  # ``stale`` streams as HOST: taken whole
-    await _post(stale)  # created T0 — past 7 days, inside 90
-    await _stream(stale, receiver)
-    await _set_retention(stale, 7)
-    await _set_retention(receiver, 90)
-    assert await _sweep(stale)._prune_once() == 1
-
-    exported = await collect_batches(
-        record_batches(stale.exporters["posts_deleted"], SPACE)
-    )
-    assert exported == []
-    await _stream(stale, receiver)
-    held = await receiver.repos.space_post.get("post-1")
-    assert held is not None and not held[1].deleted
-
-
-async def test_an_author_delete_inside_the_window_still_streams(homes):  # noqa: F811
-    """Only expiries are kept back: a delete of a post inside the horizon
-    still reaches a household that missed it."""
+    """Correct config: the member removes its copy; the owner's stream
+    does not bring it back (past the owner's window too); the owner's
+    tombstone then arrives once as a stub and stays — no churn on later
+    streams or sweeps, and both commit the same rows."""
     host, member = homes
-    await _post(host, "post-2", created_at=datetime.now(UTC))
+    await _post(host, BOUND)  # created T0 — past 7 days
     await _stream(host, member)
-    await _set_retention(host, 7)
-    await host.repos.space_post.soft_delete("post-2", space_id=SPACE)
-    await _stream(host, member)
-    held = await member.repos.space_post.get("post-2")
-    assert held is not None and held[1].deleted
+    for h in (host, member):
+        await _set_retention(h, 7)
 
+    assert await _sweep(member, MEMBER)._prune_once() == 1
+    assert await _held(member) is None
+    await _stream(host, member)  # the owner has not swept yet
+    assert await _held(member) is None
 
-async def test_a_member_s_own_retention_prune_agrees_with_sync(homes):  # noqa: F811
-    """A member with a shorter (stale) retention expires its copy of a post
-    the host keeps. Sync then neither re-delivers nor re-creates it, and
-    nothing is fetched or deleted for the bucket that now differs:
-
-    * the member's catch-up export cuts at its horizon — no live post, and
-      no tombstone either (past its own horizon);
-    * a host stream that still carries the live post leaves it deleted;
-    * against the host's page (the host's longer cutoff) the member's
-      tombstone sits in the post's bucket, but the live post the page
-      commits reads as "deleted here" (delete wins): nothing to fetch. The
-      host's page never commits the member's tombstone, so no household
-      can be handed it as a verified row.
-
-    Once both hold the same retention and have swept, one vector."""
-    host, member = homes
-    await _post(host)  # created T0 — past 7 days, inside 90
-    await _post(host, "post-2", created_at=datetime.now(UTC))  # fresh
-    await _stream(host, member)
-    await _set_retention(host, 90)
-    await _set_retention(member, 7)
-
-    assert await _sweep(host)._prune_once() == 0
-    assert await _sweep(member)._prune_once() == 1
-    held = await member.repos.space_post.get("post-1")
-    assert held is not None and held[1].deleted
-
-    for resource, want in (("posts", ["post-2"]), ("posts_deleted", [])):
-        exported = await collect_batches(
-            record_batches(member.exporters[resource], SPACE)
-        )
-        assert [r["id"] for r in exported] == want
-
-    await _stream(host, member)
-    held = await member.repos.space_post.get("post-1")
-    assert held is not None and held[1].deleted
-
-    page_cutoff = await _state(host).cutoff(SPACE)
-    h_vec, _ = await _state(host).vector(SPACE, cutoff=page_cutoff)
-    m_vec, _ = await _state(member).vector(SPACE, cutoff=page_cutoff)
-    bucket = row_key("posts", "post-1")[0]
-    assert bucket in differing_buckets(h_vec, m_vec)
-    local = await _state(member).rows_in(SPACE, [bucket], cutoff=page_cutoff)
-    assert is_superseded("posts", "post-1", local.gone)
-    tomb = row_key("posts_deleted", "post-1")[0]
-    host_rows = await _state(host).rows_in(SPACE, [tomb], cutoff=page_cutoff)
-    assert ("posts_deleted", "post-1") not in {
-        (r.resource, r.row_id) for r in host_rows.rows.get(tomb, [])
-    }
-    member_rows = await _state(member).rows_in(SPACE, [tomb], cutoff=page_cutoff)
-    assert ("posts_deleted", "post-1") in {
-        (r.resource, r.row_id) for r in member_rows.rows.get(tomb, [])
-    }
-
-    # The same retention on both, both swept: one vector.
-    await _set_retention(host, 7)
-    assert await _sweep(host)._prune_once() == 1
+    assert await _sweep(host, HOST)._prune_once() == 1
+    for _ in range(2):
+        await _stream(host, member)
+        assert await _held(member) is True
+        assert await _rows(member) == 1
+        assert await _sweep(member, MEMBER)._prune_once() == 0
     for cutoff in ("2026-10-01 00:00:00", await _state(host).cutoff(SPACE)):
         h_vec, h_rows = await _state(host).vector(SPACE, cutoff=cutoff)
         m_vec, m_rows = await _state(member).vector(SPACE, cutoff=cutoff)
         assert differing_buckets(h_vec, m_vec) == []
         assert (h_rows, h_vec) == (m_rows, m_vec)
+
+
+async def test_a_stale_shorter_member_self_heals_and_deletes_nothing_elsewhere(
+    homes,  # noqa: F811
+):
+    """A member whose retention is stale and shorter removes a post the
+    space keeps. Nothing of that travels (no tombstone exists); a stream
+    that brings the post back is undone by the next sweep while the config
+    is stale; once it is corrected, the post comes back and stays."""
+    host, member = homes
+    await _post(host, BOUND)
+    await _stream(host, member)
+    await _set_retention(host, 90)
+    await _set_retention(member, 7)
+
+    assert await _sweep(member, MEMBER)._prune_once() == 1
+    assert await _held(member) is None
+    assert (
+        await collect_batches(record_batches(member.exporters["posts_deleted"], SPACE))
+        == []
+    )
+    # The owner's page commits the post; the member lacks it (re-fetch).
+    bucket = row_key("posts", BOUND)[0]
+    h_vec, _ = await _state(host).vector(SPACE)
+    m_vec, _ = await _state(member).vector(
+        SPACE, cutoff=await _state(host).cutoff(SPACE)
+    )
+    assert bucket in differing_buckets(h_vec, m_vec)
+
+    await _stream(host, member)  # brings it back …
+    assert await _held(member) is False
+    assert await _sweep(member, MEMBER)._prune_once() == 1  # … stale: gone again
+    assert await _held(host) is False  # the owner never lost it
+
+    await _set_retention(member, 90)  # the config is corrected
+    await _stream(host, member)
+    assert await _held(member) is False
+    assert await _sweep(member, MEMBER)._prune_once() == 0
+    assert await _held(member) is False
+
+
+async def test_a_stale_then_corrected_acting_host_deletes_nothing_elsewhere(
+    homes,  # noqa: F811
+):
+    """Fable C1: a household whose stream is taken whole (a delegated admin
+    acting as host) — not the owner — sweeps with a stale 7 days, then its
+    config is corrected to 90. It removed its copy, so it holds no
+    tombstone: the receiver keeps the post, before and after."""
+    stale, receiver = homes  # ``stale`` streams as HOST: taken whole
+    await _post(stale, BOUND)
+    await _stream(stale, receiver)
+    await _set_retention(stale, 7)
+    await _set_retention(receiver, 90)
+    assert await _sweep(stale, "delegated-admin")._prune_once() == 1
+    assert await _held(stale) is None
+    for days in (7, 90):
+        await _set_retention(stale, days)
+        assert (
+            await collect_batches(
+                record_batches(stale.exporters["posts_deleted"], SPACE)
+            )
+            == []
+        )
+        await _stream(stale, receiver)
+        assert await _held(receiver) is False
+    await _set_retention(stale, None)  # even "keep forever" exports nothing
+    await _stream(stale, receiver)
+    assert await _held(receiver) is False

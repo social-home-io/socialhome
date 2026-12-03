@@ -16,7 +16,8 @@ Scope:
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import sqlite3
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
@@ -123,19 +124,15 @@ class AbstractSpacePostRepo(Protocol):
         self,
         space_id: str,
         *,
-        cutoff: str | None = None,
-        exempt_types: tuple[str, ...] = (),
         cursor: int | None = None,
         limit: int = 200,
         since: int | None = None,
     ) -> tuple[list[PostTombstone], int | None]:
         """One page of the space's deleted posts (``posts_deleted``),
-        newest first, inside the same retention window as
-        :meth:`list_sync_page` (``cutoff`` / ``exempt_types``): a post past
-        the horizon is one every holder expires itself, so its tombstone
-        never needs to travel — and a household with a stale, shorter
-        retention cannot make others delete what they keep. Identity only
-        (no content). Same ``(rows, next_cursor)`` paging."""
+        newest first — every one, whatever its age: a delete, or a retention
+        expiry on the host, must reach every household that holds the row.
+        Identity only (no content). Same ``(rows, next_cursor)`` paging as
+        :meth:`list_sync_page`."""
         ...
 
     async def list_since(
@@ -157,8 +154,27 @@ class AbstractSpacePostRepo(Protocol):
     ) -> list[Post]:
         """Soft-delete the live posts of ``space_id`` created before
         ``cutoff`` (naive UTC) whose type is not in ``exempt_types`` — the
-        retention prune every household runs on its copy — as :meth:`soft_delete` does. Returns them
+        host's retention prune — as :meth:`soft_delete` does. Returns them
         as held before, so the caller can free the files they showed."""
+        ...
+
+    async def purge_expired_posts(
+        self,
+        space_id: str,
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+        removable: Callable[[str, str], bool] | None = None,
+    ) -> list[Post]:
+        """The retention prune of a household that is NOT the space's owner:
+        the live posts :meth:`expire_posts` would pick are REMOVED, with
+        every child row (comments, poll, schedule — ``ON DELETE CASCADE``),
+        in one transaction. No tombstone is written, so the expiry has
+        nothing to export and cannot delete a post on any other household.
+        A post that anchors a bazaar listing is kept (the listing's buyer
+        conversations hang on it), and so is one ``removable(post_id,
+        author)`` refuses. Returns the posts as held before, so the caller
+        can free the files they showed."""
         ...
 
     async def edit(
@@ -495,15 +511,10 @@ class SqliteSpacePostRepo:
         self,
         space_id: str,
         *,
-        cutoff: str | None = None,
-        exempt_types: tuple[str, ...] = (),
         cursor: int | None = None,
         limit: int = 200,
         since: int | None = None,
     ) -> tuple[list[PostTombstone], int | None]:
-        window, window_params = retention_window_sql(
-            "created_at", cutoff, type_col="type", exempt_types=exempt_types
-        )
         changed, changed_params = changed_since_sql(
             page_stamp_col("sync_seq", since, cursor), since
         )
@@ -513,16 +524,9 @@ class SqliteSpacePostRepo:
                 " moderated, moderated_by FROM "
                 + _sync_page_source(since, cursor)
                 + " WHERE space_id=? AND deleted=1"
-                + window
                 + changed
                 + " AND rowid <= ? ORDER BY rowid DESC LIMIT ?",
-                (
-                    space_id,
-                    *window_params,
-                    *changed_params,
-                    sync_page_below(cursor),
-                    int(limit),
-                ),
+                (space_id, *changed_params, sync_page_below(cursor), int(limit)),
             )
         )
         tombstones = [
@@ -619,6 +623,41 @@ class SqliteSpacePostRepo:
                 (space_id, *chunk),
             )
         return posts
+
+    async def purge_expired_posts(
+        self,
+        space_id: str,
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+        removable: Callable[[str, str], bool] | None = None,
+    ) -> list[Post]:
+        exempt = orjson.dumps(sorted(set(exempt_types))).decode()
+
+        def _run(conn: sqlite3.Connection) -> list[dict]:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM space_posts p WHERE p.space_id=? AND p.deleted=0"
+                    " AND datetime(p.created_at) < datetime(?)"
+                    " AND p.type NOT IN (SELECT value FROM json_each(?))"
+                    " AND NOT EXISTS (SELECT 1 FROM bazaar_listings b"
+                    " WHERE b.post_id = p.id)",
+                    (space_id, cutoff, exempt),
+                ).fetchall()
+                if removable is None or removable(r["id"], r["author"])
+            ]
+            ids = [r["id"] for r in rows]
+            for start in range(0, len(ids), _EXPIRE_BATCH):
+                chunk = ids[start : start + _EXPIRE_BATCH]
+                marks = ", ".join("?" for _ in chunk)
+                conn.execute(
+                    f"DELETE FROM space_posts WHERE space_id=? AND id IN ({marks})",
+                    (space_id, *chunk),
+                )
+            return rows
+
+        return [_row_to_space_post(d) for d in await self._db.transact(_run)]
 
     async def edit(
         self,
