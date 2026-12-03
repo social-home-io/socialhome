@@ -455,6 +455,21 @@ async def test_a_child_already_seated_leaves_when_a_stranger_sits_down(net):
     assert await c.app_repo.get_pending_session(APP, c.uid("cleo"), sid) is None
 
 
+async def test_a_household_refused_later_takes_the_child_out(net):
+    """§CP.F3: the admin hides Cleo from the host's household (or the
+    pairing ends) while she sits at its table — she leaves it."""
+    hub, _b, c = _homes(net)
+    c.cp.protected.add(c.uid("cleo"))
+    sid = await _open(net, people=("ada", "cleo"))
+    await c.groups.join(app_id=APP, session_id=sid, actor_user_id=c.uid("cleo"))
+    await net.flush()
+    assert (await hub.group_repo.get(sid)).entry("c", "cleo").state == SEAT_SEATED
+    c.cp.direct_peers.discard("hub")
+    await c.groups.on_households_refused(c.uid("cleo"))
+    await net.flush()
+    assert (await hub.group_repo.get(sid)).entry("c", "cleo").state == SEAT_LEFT
+
+
 async def test_a_guardian_block_takes_the_child_out(net):
     hub, b, _c = _homes(net)
     sid = await _open(net)

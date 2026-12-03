@@ -116,10 +116,12 @@ class DmHistoryReceiver(ProtectionGateMixin):
                     message=msg.id,
                 )
                 continue
-            if await self._guardian_blocked_here(conversation_id, msg.sender_user_id):
+            if await self._guardian_blocked_here(
+                conversation_id, msg.sender_user_id, event.from_instance
+            ):
                 refuse(
                     event,
-                    "guardian block",
+                    "guardian block or DM rule",
                     conversation=conversation_id,
                     message=msg.id,
                 )
@@ -176,14 +178,28 @@ class DmHistoryReceiver(ProtectionGateMixin):
         return saved
 
     async def _guardian_blocked_here(
-        self, conversation_id: str, sender_user_id: str
+        self, conversation_id: str, sender_user_id: str, from_instance: str = ""
     ) -> bool:
         """Whether nobody here may receive *sender_user_id*'s messages in
-        this conversation (§CP.F2) — see the class docstring."""
-        blocked = await self._guardian_block_counterparts(sender_user_id)
-        if not blocked:
-            return False
+        this conversation — a guardian block (§CP.F2), or the DM rule
+        (§CP.F3: a protected account takes nothing from a household it may
+        not message, keyed on the sender's own household since the group
+        authority relays others') — see the class docstring. A system chat
+        is exempt from the DM rule, as on every other path."""
+        blocked = set(await self._guardian_block_counterparts(sender_user_id))
         conv = await self._conversation_repo.get(conversation_id)
+        sender_home = (
+            None
+            if (conv is not None and conv.is_system)
+            # One of our own people: the DM rule is about other households.
+            or await self._user_repo.get_by_user_id(sender_user_id) is not None
+            # A sender we know no home for: the household that sent it.
+            else await self._user_repo.get_instance_for_user(sender_user_id)
+            or from_instance
+            or None
+        )
+        if not blocked and (not sender_home or self._child_protection is None):
+            return False
         audience: set[str] = set()
         for m in await self._conversation_repo.list_members(conversation_id):
             if m.deleted_at is not None:
@@ -191,12 +207,19 @@ class DmHistoryReceiver(ProtectionGateMixin):
             user = await self._user_repo.get(m.username)
             if user is not None:
                 audience.add(user.user_id)
-        if not audience & blocked:
+        held = audience & blocked
+        if sender_home:
+            for uid in audience - held:
+                if await self._is_protected(uid) and not (
+                    await self._may_message_household(uid, sender_home)
+                ):
+                    held.add(uid)
+        if not held:
             return False
         return (
             conv is None
             or conv.type is not ConversationType.GROUP_DM
-            or audience <= blocked
+            or audience <= held
         )
 
     async def _personally_blocked_here(

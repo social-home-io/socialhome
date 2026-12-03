@@ -25,7 +25,9 @@ per (peer, user) pair — would be N lookups for the same batch; we
 prefer the bulk read.
 
 Fail-soft: a missing repo (``None``) or a repo error returns the empty
-set, i.e. default-visible. The contract matches the existing
+set, i.e. nobody hidden. (With a working repo the default is visible for
+an adult and hidden for a protected account until an admin allows it —
+owner 2026-12-02; see ``peer_user_visibility_repo``.) The contract matches the existing
 ``ProfileFederationOutbound._on_updated`` semantics — visibility lookup
 must never block federation outbound on a transient infra failure.
 """
@@ -62,7 +64,7 @@ class VisibilityMixin:
         Returns the empty set when ``self._visibility_repo`` is
         ``None`` (back-compat for test wiring that doesn't inject the
         repo) or when the repo raises (transient infra failure →
-        default-visible, not fail-closed).
+        nobody hidden, not fail-closed).
         """
         if self._visibility_repo is None:
             return frozenset()

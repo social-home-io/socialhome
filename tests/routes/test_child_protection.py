@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from socialhome import app_keys as K
 from socialhome.auth import sha256_token_hash
+from socialhome.services.child_protection_service import GuardianRequiredError
 
 from .conftest import _auth
 from .test_space_read_gate import _add_user, _seat
@@ -122,12 +125,142 @@ async def test_disable_protection_204(client):
     assert r.status == 204
 
 
+async def _admin_named(
+    client, username: str, uid: str, *, state="active", protected=False
+):
+    """An admin with a token. ``protected`` builds a row that is both — only
+    a legacy row (from before migration 0167) can be: it is inserted so."""
+    await client._db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin, state,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES(?,?,?,1,?,?,?,?)",
+        (
+            username,
+            uid,
+            username,
+            state,
+            int(protected),
+            int(protected),
+            15 if protected else None,
+        ),
+    )
+    await client._db.enqueue(
+        "INSERT INTO api_tokens(token_id, user_id, label, token_hash) VALUES(?,?,?,?)",
+        (f"t-{uid}", uid, "t", sha256_token_hash(f"{uid}-tok")),
+    )
+    return f"{uid}-tok"
+
+
+async def test_protecting_an_admin_says_to_remove_the_admin_rights_422(client):
+    await _seed_minor(client)
+    await client._db.enqueue("UPDATE users SET is_admin=1 WHERE user_id='lila-id'")
+    r = await client.post(
+        "/api/cp/users/lila/protection",
+        json={"enabled": True, "declared_age": 12},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 422
+    assert "remove the admin rights" in (await r.json())["error"]["detail"]
+
+
+async def test_a_protected_admin_cannot_lift_protection_403(client):
+    """Fable: a protected admin turned their own protection off (and so
+    their guardians' blocks) — or another child's."""
+    await _seed_minor(client)
+    await _protect_lila(client)
+    boss = await _admin_named(client, "boss", "boss-id", protected=True)
+    for username in ("boss", "lila"):
+        r = await client.post(
+            f"/api/cp/users/{username}/protection",
+            json={"enabled": False},
+            headers=_auth(boss),
+        )
+        assert r.status == 403
+    rows = await client._db.fetchall(
+        "SELECT child_protection_enabled FROM users WHERE username IN ('boss','lila')"
+    )
+    assert [r["child_protection_enabled"] for r in rows] == [1, 1]
+
+
+async def test_a_protected_admin_cannot_add_or_remove_a_guardian_403(client):
+    await _seed_minor(client)
+    await _seed_minor(client, username="mom", uid="mom-id")
+    await _seed_minor(client, username="dad", uid="dad-id")
+    await _protect_lila(client)
+    await client._db.enqueue(
+        "INSERT INTO cp_guardians(minor_user_id, guardian_user_id, granted_by)"
+        " VALUES('lila-id', 'mom-id', 'x')"
+    )
+    boss = await _admin_named(client, "boss", "boss-id", protected=True)
+    r = await client.delete(
+        "/api/cp/users/lila-id/guardians/mom-id", headers=_auth(boss)
+    )
+    assert r.status == 403
+    r = await client.post("/api/cp/users/lila-id/guardians/dad-id", headers=_auth(boss))
+    assert r.status == 403
+    rows = await client._db.fetchall("SELECT guardian_user_id FROM cp_guardians")
+    assert [r["guardian_user_id"] for r in rows] == ["mom-id"]
+
+
+async def test_guardian_and_minor_lists_take_an_unprotected_active_admin(client):
+    """Fable: the two CP lists gated on the session's admin flag; they take
+    the CP admin rule (an active admin who is not protected) like the rest,
+    and the subject and guardian keep their own reads."""
+    await _seed_minor(client)
+    await _seed_minor(client, username="mom", uid="mom-id")
+    await _protect_lila(client)
+    await client._db.enqueue(
+        "INSERT INTO cp_guardians(minor_user_id, guardian_user_id, granted_by)"
+        " VALUES('lila-id', 'mom-id', 'x')"
+    )
+    legacy = await _admin_named(client, "boss", "boss-id", protected=True)
+    gone = await _admin_named(client, "ex", "ex-id", state="inactive")
+    paths = ("/api/cp/users/lila-id/guardians", "/api/cp/minors?guardian_id=mom-id")
+    for path in paths:
+        r = await client.get(path, headers=_auth(legacy))
+        assert r.status == 403, path
+        r = await client.get(path, headers=_auth(gone))
+        assert r.status in (401, 403), path
+        r = await client.get(path, headers=_auth(client._tok))
+        assert r.status == 200, path
+    # The service alone decides, whatever the session's admin flag says:
+    # the subject and the guardian keep their own reads.
+    svc = client.server.app[K.child_protection_service_key]
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_guardians_for("lila-id", actor_user_id="ex-id")
+    assert await svc.list_guardians_for("lila-id", actor_user_id="lila-id") == [
+        "mom-id"
+    ]
+    assert await svc.list_minors_for("mom-id", actor_user_id="mom-id") == ["lila-id"]
+
+
 # ─── Guardians ───────────────────────────────────────────────────────────
+
+
+async def _protect_lila(client) -> None:
+    await client._db.enqueue(
+        "UPDATE users SET child_protection_enabled=1, is_minor=1,"
+        " declared_age=12 WHERE user_id='lila-id'"
+    )
+
+
+async def test_add_guardian_to_an_unprotected_account_422(client):
+    """A guardian only for a protected account (migration 0165)."""
+    await _seed_minor(client)
+    await _seed_minor(client, username="mom", uid="mom-id")
+    r = await client.post(
+        "/api/cp/users/lila-id/guardians/mom-id",
+        headers=_auth(client._tok),
+    )
+    assert r.status == 422
+    r = await client.get("/api/cp/users/lila-id/guardians", headers=_auth(client._tok))
+    assert (await r.json())["guardians"] == []
 
 
 async def test_add_guardian_admin_204(client):
     await _seed_minor(client)
     await _seed_minor(client, username="mom", uid="mom-id")
+    await _protect_lila(client)
     r = await client.post(
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
@@ -138,6 +271,7 @@ async def test_add_guardian_admin_204(client):
 async def test_list_guardians_admin_sees_all(client):
     await _seed_minor(client)
     await _seed_minor(client, username="mom", uid="mom-id")
+    await _protect_lila(client)
     r = await client.post(
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
@@ -154,6 +288,7 @@ async def test_list_guardians_admin_sees_all(client):
 async def test_remove_guardian_204(client):
     await _seed_minor(client)
     await _seed_minor(client, username="mom", uid="mom-id")
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
@@ -188,6 +323,7 @@ async def test_block_for_minor_succeeds_when_guardian(client):
         (sha256_token_hash(raw),),
     )
     # Admin assigns mom as guardian.
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/mom-id",
         headers=_auth(client._tok),
@@ -204,6 +340,26 @@ async def test_block_for_minor_succeeds_when_guardian(client):
         headers=_auth(raw),
     )
     assert r.status == 204
+
+
+async def test_admin_unblock_for_minor_204(client):
+    """A household admin removes a guardian block of a protected account —
+    after a lift + re-protection no guardian is left to do it."""
+    await _seed_minor(client)
+    await _protect_lila(client)
+    await client._db.enqueue(
+        "INSERT INTO cp_minor_blocks(minor_user_id, blocked_user_id, blocked_by)"
+        " VALUES('lila-id', 'bad-id', 'gone-guardian')"
+    )
+    r = await client.delete(
+        "/api/cp/minors/lila-id/blocks/bad-id",
+        headers=_auth(client._tok),
+    )
+    assert r.status == 204
+    row = await client._db.fetchone(
+        "SELECT 1 FROM cp_minor_blocks WHERE minor_user_id='lila-id'"
+    )
+    assert row is None
 
 
 # ─── Space age gate ──────────────────────────────────────────────────────
@@ -278,9 +434,12 @@ async def test_set_age_gate_invalid_value_422(client):
 
 
 async def test_audit_log_admin_can_read(client):
-    """The admin (seeded by the test fixture) may always read an audit log."""
+    """The admin (seeded by the test fixture) reads a protected account's
+    audit log."""
+    await _seed_minor(client)
+    await _protect_lila(client)
     r = await client.get(
-        "/api/cp/minors/anyone-uid/audit-log",
+        "/api/cp/minors/lila-id/audit-log",
         headers=_auth(client._tok),
     )
     assert r.status == 200
@@ -313,6 +472,7 @@ async def test_list_minors_for_self_guardian_200(client):
     """Every caller can list their own assigned minors."""
     await _seed_minor(client)
     # admin is a guardian of lila.
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/" + client._uid,
         headers=_auth(client._tok),
@@ -346,6 +506,7 @@ async def test_list_minors_other_guardian_requires_admin(client):
 
 async def test_list_blocks_as_guardian_200(client):
     await _seed_minor(client)
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/" + client._uid,
         headers=_auth(client._tok),
@@ -387,6 +548,7 @@ async def test_list_blocks_non_guardian_403(client):
 
 async def test_list_conversations_as_guardian_200(client):
     await _seed_minor(client)
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/" + client._uid,
         headers=_auth(client._tok),
@@ -420,6 +582,7 @@ async def test_list_conversations_non_guardian_403(client):
 
 async def test_list_dm_contacts_as_guardian_200(client):
     await _seed_minor(client)
+    await _protect_lila(client)
     await client.post(
         "/api/cp/users/lila-id/guardians/" + client._uid,
         headers=_auth(client._tok),
@@ -437,9 +600,11 @@ async def test_list_dm_contacts_as_guardian_200(client):
 
 
 async def test_membership_audit_admin_can_read(client):
-    """The seeded admin may always read the membership-audit trail."""
+    """The seeded admin reads a protected account's membership-audit trail."""
+    await _seed_minor(client)
+    await _protect_lila(client)
     r = await client.get(
-        "/api/cp/minors/anyone-uid/membership-audit",
+        "/api/cp/minors/lila-id/membership-audit",
         headers=_auth(client._tok),
     )
     assert r.status == 200
@@ -495,15 +660,17 @@ async def test_membership_audit_returns_recorded_rows(client):
 
 async def test_membership_audit_limit_clamped(client):
     """``limit`` query param is clamped to 1..200."""
+    await _seed_minor(client)
+    await _protect_lila(client)
     r = await client.get(
-        "/api/cp/minors/x/membership-audit?limit=100000",
+        "/api/cp/minors/lila-id/membership-audit?limit=100000",
         headers=_auth(client._tok),
     )
     assert r.status == 200
     # No crash — the service accepted the clamped value.
 
     r2 = await client.get(
-        "/api/cp/minors/x/membership-audit?limit=garbage",
+        "/api/cp/minors/lila-id/membership-audit?limit=garbage",
         headers=_auth(client._tok),
     )
     assert r2.status == 200
@@ -578,3 +745,74 @@ async def test_get_age_gate_answers_an_outsider_like_an_unknown_space(client):
     assert (await r.json()) == {"min_age": 16}
     r = await client.get("/api/cp/spaces/sp-teen/age-gate", headers=_auth(client._tok))
     assert (await r.json()) == {"min_age": 16}
+
+
+# ─── Guardian removes the minor from a space ─────────────────────────────
+
+
+async def test_guardian_kick_ends_the_minors_seat(client):
+    await _seed_minor(client)
+    mom = await _add_user(client, "mom", "mom-id")
+    await _protect_lila(client)
+    await client.post(
+        "/api/cp/users/lila-id/guardians/mom-id", headers=_auth(client._tok)
+    )
+    await _seed_space(client, sid="sp-k")
+    await _seat(client, "sp-k", "lila-id", "member")
+    r = await client.post(
+        "/api/cp/users/lila/protection",
+        json={"enabled": True, "declared_age": 12},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 204
+    r = await client.post("/api/cp/minors/lila-id/spaces/sp-k/kick", headers=mom)
+    assert r.status == 200
+    assert (await r.json())["removed"] is True
+    # Both audits name the guardian: the action and the membership change.
+    cp = client.app[K.child_protection_service_key]
+    actions = await cp.list_audit_log("lila-id")
+    assert any(
+        a["action"] == "kick_from_space" and a["guardian_id"] == "mom-id"
+        for a in actions
+    )
+    changes = await cp.get_membership_audit("lila-id", "mom-id")
+    assert [(c["action"], c["actor_id"]) for c in changes] == [("removed", "mom-id")]
+    row = await client._db.fetchone(
+        "SELECT 1 FROM space_members WHERE space_id='sp-k' AND user_id='lila-id'"
+    )
+    assert row is None
+    r = await client.post("/api/cp/minors/lila-id/spaces/sp-k/kick", headers=mom)
+    assert (await r.json())["removed"] is False
+
+
+async def test_kick_by_someone_not_the_minors_guardian_even_an_admin_403(client):
+    await _seed_minor(client)
+    await _seed_space(client, sid="sp-k")
+    await _seat(client, "sp-k", "lila-id", "member")
+    r = await client.post(
+        "/api/cp/minors/lila-id/spaces/sp-k/kick", headers=_auth(client._tok)
+    )
+    assert r.status == 403
+    row = await client._db.fetchone(
+        "SELECT 1 FROM space_members WHERE space_id='sp-k' AND user_id='lila-id'"
+    )
+    assert row is not None
+
+
+async def test_an_admin_reads_no_unprotected_persons_dm_list_403(client):
+    """The admin bypass of the guardian reads holds only for a protected
+    account (Fable review): an adult's DM list, spaces and audit trails
+    are nobody else's to read."""
+    await _seed_minor(client)
+    for path in (
+        "conversations",
+        "dm-contacts",
+        "spaces",
+        "blocks",
+        "audit-log",
+        "membership-audit",
+    ):
+        r = await client.get(
+            f"/api/cp/minors/lila-id/{path}", headers=_auth(client._tok)
+        )
+        assert r.status == 403, path

@@ -2450,14 +2450,21 @@ async def test_each_helper_is_asked_from_its_own_peoples_newest_row(
     """A helper replays only its own people's rows, so its resume starts at
     the newest row this household holds from ITS people (minus the fixed
     overlap) — read from the database, never from an ask to another
-    helper. Rotating A → B asks B from B's own point."""
+    helper. Rotating A → B asks B from B's own point. The rows are dated
+    relative to now: a fixed date falls behind the ``RESUME_MAX_AGE_S``
+    floor as the calendar moves on."""
+    newest_a = (datetime.now(UTC) - timedelta(hours=3)).replace(microsecond=0)
+    newest_b = (datetime.now(UTC) - timedelta(days=5)).replace(microsecond=0)
     sched, _contact, resume = _helper_sched(
         bus,
         queue,
         sync_manager,
         helpers=["mod-b", "admin-a"],
         own_instance_id="member-a",  # starts on admin-a
-        newest={"admin-a": "2026-11-09 10:00:00", "mod-b": "2026-11-01 08:00:00"},
+        newest={
+            "admin-a": newest_a.strftime("%Y-%m-%d %H:%M:%S"),
+            "mod-b": newest_b.strftime("%Y-%m-%d %H:%M:%S"),
+        },
     )
     for _ in range(2):
         await _round(sched)
@@ -2466,8 +2473,8 @@ async def test_each_helper_is_asked_from_its_own_peoples_newest_row(
     assert [
         (r["instance_id"], datetime.fromisoformat(r["since"])) for r in resume.requests
     ] == [
-        ("admin-a", datetime(2026, 11, 9, 10, tzinfo=UTC) - overlap),
-        ("mod-b", datetime(2026, 11, 1, 8, tzinfo=UTC) - overlap),
+        ("admin-a", newest_a - overlap),
+        ("mod-b", newest_b - overlap),
     ]
     assert scheduler_mod.HELPER_OVERLAP_S == 5 * 60
 
@@ -3538,3 +3545,101 @@ async def test_every_tick_pushes_the_sync_pages_that_waited(bus, queue, sync_man
     await sched._tick_once()
     await sched._tick_once()
     assert calls == [1, 1]
+
+
+async def test_a_deferred_sync_from_a_mesh_only_host_is_asked_again_over_the_mesh(
+    bus, queue, sync_manager, monkeypatch
+):
+    """Fable review I4: a host reached only over the mesh refused our BEGIN
+    (too many sessions). Its retry went through ``enqueue_sync_for_space``,
+    which drops a household without a row, so a mesh member waited for the
+    periodic tick while a paired one was asked again in seconds. The retry
+    rides the mesh catch-up, and the refused BEGIN does not count against
+    the catch-up's attempt cap (it was never served)."""
+    monkeypatch.setattr(scheduler_mod, "DEFERRED_SYNC_RETRY_S", 0.01)
+    fed = _FakeFederation()  # "host" has no row: mesh only
+    spaces = {SpaceType.HOUSEHOLD: [_space("sp", owner_instance_id="host")]}
+    sched = SpaceSyncScheduler(
+        bus=bus,
+        federation=fed,
+        federation_repo=_FakeFedRepo([]),
+        space_repo=_FakeSpaceRepo(spaces_by_type=spaces, members_by_space={}),
+        queue=queue,
+        sync_manager=sync_manager,
+        own_instance_id="self",
+    )
+    sched.wire()
+    await queue.start()
+    try:
+        await sched._tick_mesh_catchup()
+        assert fed.mesh_catchups == [("sp", "host")]
+        assert sched._mesh_catchup_attempts[("sp", "host")] == 1
+        await bus.publish(
+            SpaceSyncDeferred(
+                space_id="sp", provider_instance_id="host", reason="too_many_sessions"
+            )
+        )
+        assert sched._mesh_catchup_attempts.get(("sp", "host"), 0) == 0
+        for _ in range(100):
+            if len(fed.mesh_catchups) > 1:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await sched.stop()
+        await queue.stop()
+    assert fed.mesh_catchups == [("sp", "host"), ("sp", "host")]
+    assert fed.sent == []  # never a bare send to a household without a row
+
+
+async def test_an_incremental_refusal_takes_no_attempt_back(bus, queue, sync_manager):
+    """Fable round 3 I1: only a full catch-up BEGIN counts against the
+    mesh attempt cap, so only its refusal is taken back."""
+    fed = _FakeFederation()
+    sched = _plain_sched(bus, queue, sync_manager, fed)
+    sched.wire()
+    sched._mesh_catchup_attempts[("sp", "host")] = 3
+    try:
+        await bus.publish(
+            SpaceSyncDeferred(
+                space_id="sp",
+                provider_instance_id="host",
+                reason="too_many_sessions",
+                sync_mode="incremental",
+            )
+        )
+        assert sched._mesh_catchup_attempts[("sp", "host")] == 3
+    finally:
+        await sched.stop()
+
+
+async def test_a_deferred_mesh_retry_skips_a_household_no_longer_its_host(
+    bus, queue, sync_manager, monkeypatch
+):
+    """Fable round 3 M1: after the wait the retry goes only to a household
+    that still serves a space we still hold — never to one that left the
+    space's hosts in between."""
+    monkeypatch.setattr(scheduler_mod, "DEFERRED_SYNC_RETRY_S", 0.01)
+    fed = _FakeFederation()
+    spaces = {SpaceType.HOUSEHOLD: [_space("sp", owner_instance_id="host")]}
+    sched = SpaceSyncScheduler(
+        bus=bus,
+        federation=fed,
+        federation_repo=_FakeFedRepo([]),
+        space_repo=_FakeSpaceRepo(spaces_by_type=spaces, members_by_space={}),
+        queue=queue,
+        sync_manager=sync_manager,
+        own_instance_id="self",
+    )
+    sched.wire()
+    await queue.start()
+    try:
+        await bus.publish(
+            SpaceSyncDeferred(
+                space_id="sp", provider_instance_id="stranger", reason="node_capacity"
+            )
+        )
+        await asyncio.sleep(0.1)
+    finally:
+        await sched.stop()
+        await queue.stop()
+    assert fed.mesh_catchups == [] and fed.sent == []

@@ -191,7 +191,10 @@ async def test_protection_off_sends_the_full_profile_back(kid):
     assert statuses[-1]["text"] == "At school"
 
 
-async def test_protection_back_on_sends_the_name_only_again(kid):
+async def test_protection_back_on_covers_the_blocked_household_again(kid):
+    """Protection back on: the block covers Rex's household again. Existing
+    pairs keep what they see (owner 2026-12-03), so she is not removed
+    there — every profile it gets is the name only."""
     await _block(kid, REX)
     await kid._cp.disable_protection(
         minor_username="kid", actor_user_id=kid._ids["admin"]
@@ -200,9 +203,13 @@ async def test_protection_back_on_sends_the_name_only_again(kid):
     await kid._cp.enable_protection(
         minor_username="kid", declared_age=12, actor_user_id=kid._ids["admin"]
     )
-    blank, name_only = _profile_sends(kid, REX_HOME)
-    _assert_blank(kid, blank)
-    _assert_name_only(kid, name_only)
+    sends = _profile_sends(kid, REX_HOME)
+    # The placeholder that overwrites cached bytes, then the name only —
+    # never her bio or picture.
+    assert sends
+    assert all(p["bio"] is None and p["picture_hash"] is None for p in sends)
+    _assert_name_only(kid, sends[-1])
+    assert (REX_HOME, FET.USER_REMOVED, {"user_id": KID}) not in kid._sent
 
 
 async def test_unblock_keeps_the_household_covered_while_another_block_stands(kid):

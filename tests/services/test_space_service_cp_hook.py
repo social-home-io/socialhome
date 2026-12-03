@@ -180,11 +180,9 @@ async def test_add_member_skips_audit_for_non_minor(env):
         actor_username="admin",
         user_id="lila-id",
     )
-    entries = await cp_svc.get_membership_audit(
-        minor_user_id="lila-id",
-        requester_user_id="admin-id",
-    )
-    assert entries == []
+    # Read past the guardian/admin gate: it answers only for a protected
+    # account.
+    assert await cp_svc._repo.list_membership_audit("lila-id", limit=50) == []
 
 
 async def test_remove_member_appends_removed_audit_for_minor(env):

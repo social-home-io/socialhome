@@ -7,6 +7,7 @@ from socialhome.domain.space_media_fields import space_media_columns
 from socialhome.domain.space_media_ref import space_page_media_name
 from socialhome.repositories import media_reference_repo as mrr
 from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
+from socialhome.repositories.page_repo import encode_side_body
 
 pytestmark = pytest.mark.asyncio
 
@@ -990,10 +991,11 @@ async def test_a_live_pages_files_history_and_open_sides_are_live(db):
         ), name
 
 
-_SIDE = (
-    '{"content": "![s](api/media/side.webp) '
-    '[x](https://evil.example/api/media/notours.webp)",'
-    ' "cover_image_url": "api/media/sidecover.webp"}'
+# The stored shape (``encode_side_body``): the cover under ``cover``.
+_SIDE = encode_side_body(
+    "T",
+    "![s](api/media/side.webp) [x](https://evil.example/api/media/notours.webp)",
+    cover_image_url="api/media/sidecover.webp",
 )
 
 
@@ -1015,6 +1017,37 @@ async def test_a_conflict_sides_names_are_read_with_the_strict_pattern(db):
     assert not await repo.is_referenced("notours.webp")
     names = await repo.referenced_basenames()
     assert "side.webp" in names and "notours.webp" not in names
+    assert "sidecover.webp" in names
+
+
+async def test_a_legacy_bare_content_snapshot_keeps_its_pictures(db):
+    """A snapshot body from before v_48 is the bare page markdown
+    (``decode_side_body``'s fallback): its pictures stay referenced."""
+    await _seed_parents(db)
+    await _host_here(db)
+    await db.enqueue(
+        "INSERT INTO space_page_snapshots(page_id, space_id, snapshot_at, body,"
+        " snapshot_by, side, conflict) VALUES('pg', 'sp1', '2026-01-01', ?,"
+        " 'u1', 'theirs', 1)",
+        ("Old text ![p](api/media/legacy.webp)",),
+    )
+    repo = SqliteMediaReferenceRepo(db)
+    assert await repo.is_referenced("legacy.webp")
+    assert "legacy.webp" in await repo.referenced_basenames()
+
+
+async def test_a_legacy_conflict_side_cover_key_is_still_read(db):
+    """A side body written with the ``cover_image_url`` key still keeps its
+    cover referenced."""
+    await _seed_parents(db)
+    await _host_here(db)
+    await db.enqueue(
+        "INSERT INTO space_page_snapshots(page_id, space_id, snapshot_at, body,"
+        " snapshot_by, side, conflict) VALUES('pg', 'sp1', '2026-01-01', ?,"
+        " 'u1', 'theirs', 1)",
+        ('{"content": "", "cover_image_url": "api/media/oldcover.webp"}',),
+    )
+    assert await SqliteMediaReferenceRepo(db).is_referenced("oldcover.webp")
 
 
 async def test_content_names_of_an_item(db):
@@ -1610,3 +1643,36 @@ async def test_a_feed_attachment_reused_in_a_space_is_not_confined_to_it(db):
         ('["api/media/feedfile.pdf"]',),
     )
     assert not await repo.confined_to_space("feedfile.pdf", "sp1")
+
+
+async def _ref_row(db, name: str, space: str, *, at: str | None = None) -> None:
+    await db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin, created_at)"
+        " VALUES(?, 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1',"
+        " 'i', 'o', COALESCE(?, datetime('now')))",
+        (name, space, name[3:13].ljust(64, "0"), at),
+    )
+
+
+async def test_forget_space_media_refs_drops_exactly_the_named_rows(db):
+    """The descriptor rows of the named files go, whatever their space;
+    every other row stays, and an empty call writes nothing."""
+    await _two_spaces(db)
+    third = "sc-" + "c3" * 32 + ".webp"
+    await _ref_row(db, _SG_OWN, "sp1")
+    await _ref_row(db, _SG_OTHER, "sp2")
+    await _ref_row(db, third, "sp1")
+    repo = SqliteMediaReferenceRepo(db)
+    await repo.forget_space_media_refs([])
+    await repo.forget_space_media_refs([_SG_OWN, _SG_OTHER, "plain.webp"])
+    rows = await db.fetchall("SELECT local_name FROM space_media_refs")
+    assert {r["local_name"] for r in rows} == {third}
+
+
+async def test_stale_space_media_ref_names_reads_rows_older_than_the_cutoff(db):
+    await _two_spaces(db)
+    await _ref_row(db, _SG_OWN, "sp1", at="2026-01-01 00:00:00")
+    await _ref_row(db, _SG_OTHER, "sp1", at="2026-03-01 00:00:00")
+    repo = SqliteMediaReferenceRepo(db)
+    assert await repo.stale_space_media_ref_names("2026-02-01 00:00:00") == [_SG_OWN]

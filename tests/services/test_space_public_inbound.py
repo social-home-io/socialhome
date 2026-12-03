@@ -63,6 +63,7 @@ from socialhome.federation.owner_bound_id import (
 from socialhome.federation.pending_parent_buffer import PendingParentBuffer
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
+from socialhome.repositories.media_reference_repo import SqliteMediaReferenceRepo
 from socialhome.repositories.space_key_repo import SqliteSpaceKeyRepo
 from socialhome.repositories.space_post_repo import SqliteSpacePostRepo
 from socialhome.repositories.space_remote_member_repo import (
@@ -2721,3 +2722,34 @@ async def test_a_host_statement_on_the_channel_is_never_applied(item_env):
         "sp-1", epoch=sealed_epoch, payload=ct
     )
     assert dispatch.calls == []
+
+
+async def test_a_removal_frees_the_removed_posts_picture(env, tmp_path):
+    """A post removed from the channel frees the picture it showed, as a
+    live delete does — the relay wires the media dir into the applier."""
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    (media_dir / "pic.webp").write_bytes(b"x")
+    inbound = SpacePublicInbound(
+        bus=env["bus"],
+        space_repo=env["space_repo"],
+        space_crypto=env["crypto_obj"],
+        space_post_repo=env["post_repo"],
+        media_dir=media_dir,
+        media_refs=SqliteMediaReferenceRepo(env["db"]),
+    )
+    inbound.attach_identity(own_instance_id="us.home")
+    inbound.attach_writer_certs(env["certs"])
+    await _held_post(env)
+    await env["db"].enqueue(
+        "UPDATE space_posts SET type='image', media_url=? WHERE id=?",
+        ("api/media/pic.webp", "post-held"),
+    )
+    await _relay(
+        inbound,
+        _frame(
+            await _authority_envelope(env, _removal("post", "post-held", "post-held"))
+        ),
+    )
+    assert (await env["post_repo"].get("post-held"))[1].deleted
+    assert not (media_dir / "pic.webp").exists()

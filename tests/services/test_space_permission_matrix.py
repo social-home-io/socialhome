@@ -214,6 +214,14 @@ UNGATED_METHODS: frozenset[str] = frozenset(
         # it re-derives "none of our people is in it, or it ended" from our
         # own rows, so a caller can only release a space we already left.
         "release_unjoined_space",
+        # Startup sweep (#1449): the same release for spaces left before it
+        # existed, then the seats no shared space justifies. Run by
+        # ``app.py`` at startup; no actor, no route.
+        "sweep_unjoined_spaces",
+        # A local person's own leave decided for them: the caller authorises
+        # (``ChildProtectionService.kick_from_space`` checks the guardian of
+        # THIS minor first); no space role to gate.
+        "leave_for",
         # Federation inbound hook — the actor's role is validated inside
         # the method itself by looking up ``space_remote_members.role``;
         # there is no actor-username to thread through ``_require_admin``.
@@ -329,12 +337,14 @@ UNGATED_METHODS: frozenset[str] = frozenset(
         "file_admin_elevation_request",
         # §CP hooks (ProtectionGateMixin) — called only by
         # ChildProtectionService after an admin-gated protection change or a
-        # guardian-gated block. ``on_account_protected`` takes the account's
-        # own public spaces private (acting as their owner); no route reaches
-        # either, no actor to authorize.
+        # guardian-gated block, an admin's hide, an unpair or the startup
+        # reconcile. ``on_account_protected`` takes the account's own public
+        # spaces private (acting as their owner); no route reaches any of
+        # them, no actor to authorize.
         "on_account_protected",
         "on_guardian_block",
         "on_guardian_block_lifted",
+        "on_households_refused",
     }
 )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from socialhome.app_keys import platform_adapter_key
 from socialhome.platform.adapter import Capability
+from tests.household_admins import add_spare_admin
 
 
 def _auth(token: str) -> dict:
@@ -103,6 +104,7 @@ async def test_create_user_missing_fields_422(client):
 
 async def test_create_user_non_admin_403(client):
     # Demote the test admin to a regular user.
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         "UPDATE users SET is_admin=0 WHERE username='admin'",
     )

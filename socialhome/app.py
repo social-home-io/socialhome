@@ -434,7 +434,10 @@ from .services.push_service import PushService, load_or_create_vapid
 from .services.push_withdraw_service import PushWithdrawService
 from .services.realtime_service import RealtimeService
 from .services.recovery_kit_service import RecoveryKitService
-from .services.recovery_reconnect_service import RecoveryReconnectService
+from .services.recovery_reconnect_service import (
+    RecoveryReconnectService,
+    restored_from_kit_alone,
+)
 from .services.relay_policy import RelayPolicy
 from .services.report_scope import ReportScope
 from .services.report_service import ReportService
@@ -2001,6 +2004,7 @@ def _wire_federation_stack(
         local_area_budget=local_area_budget,
     )
     space_invite_handlers.attach_to(federation_service)
+    space_invite_handlers.attach_child_protection(app[K.child_protection_service_key])
     app[K.space_invite_handlers_key] = space_invite_handlers
     PeerDirectoryHandler(peer_space_directory_repo).attach_to(federation_service)
     private_invite_handler = PrivateSpaceInviteHandler(
@@ -2015,6 +2019,7 @@ def _wire_federation_stack(
         local_area_budget=local_area_budget,
     )
     private_invite_handler.attach_to(federation_service)
+    private_invite_handler.attach_child_protection(app[K.child_protection_service_key])
     app[K.private_invite_handler_key] = private_invite_handler
     # Overtaking album deletes no tombstone row can prove (legacy ids,
     # owner-less v_33 deletes) — restart-scoped; see legacy_album_deletes.
@@ -2045,11 +2050,17 @@ def _wire_federation_stack(
         pending_parents=pending_parent_buffer,
     )
     content_inbound.attach_to(federation_service)
-    PersonalCalendarInboundHandlers(
+    personal_calendar_handlers = PersonalCalendarInboundHandlers(
         bus=bus,
         calendar_repo=calendar_repo,
         user_repo=user_repo,
-    ).attach_to(federation_service)
+    )
+    # §CP.F2 / §CP.F3: an invite or answer passes only where a protected
+    # account may message (the DM rule) and no guardian block stands.
+    personal_calendar_handlers.attach_child_protection(
+        app[K.child_protection_service_key]
+    )
+    personal_calendar_handlers.attach_to(federation_service)
 
     # §25.6 Direct Space Sync — content transfer over DataChannel. What
     # streams is the space's retention window (everything when it keeps
@@ -3876,7 +3887,12 @@ def create_app(config: Config | None = None) -> web.Application:
     # calendar's member-filter strip stays hidden until the new member
     # manually clicks "+ New event" the first time.
     calendar_service.wire()
-    space_cal_service = SpaceCalendarService(space_cal_repo, bus)
+    space_cal_service = SpaceCalendarService(
+        space_cal_repo,
+        bus,
+        media_dir=pathlib.Path(config.media_path),
+        media_refs=repos.media_reference,
+    )
     # Phase E: subscribe to SpaceMemberLeft so leaving a space drops
     # your RSVPs on its events.
     space_cal_service.wire()
@@ -3898,6 +3914,7 @@ def create_app(config: Config | None = None) -> web.Application:
         media_transcode_repo=repos.media_transcode,
         cp_repo=repos.cp,
         gallery_repo=repos.gallery,
+        calendar_repo=repos.calendar,
     )
     realtime_service.wire()
 
@@ -4072,10 +4089,13 @@ def create_app(config: Config | None = None) -> web.Application:
 
     # ── Child protection service ────────────────────────────────────────
     child_protection_service = ChildProtectionService(repos.cp, user_repo, bus)
-    # Wire the space repo so `kick_from_space` can drop members directly
-    # (bypassing the admin-or-self guard on SpaceService.remove_member).
+    # The space repo for the guardian's space views; ``kick_from_space``
+    # ends a seat through the space service (attached at startup).
     child_protection_service.attach_space_repo(space_repo)
     child_protection_service.attach_conversation_repo(conversation_repo)
+    # An ended pairing is a household the DM rule (§CP.F3) now refuses:
+    # protected accounts step out of what still seats it.
+    child_protection_service.wire()
 
     # ── Personal user aliases (§4.1.6) ──────────────────────────────────
     # Viewer-private renames of other users (local or remote). Used by
@@ -4480,6 +4500,7 @@ def create_app(config: Config | None = None) -> web.Application:
         space_service,
         space_approval_service,
         space_cal_service,
+        calendar_service,
         bazaar_service,
         bazaar_thread_service,
         bazaar_faq_service,
@@ -5130,6 +5151,8 @@ def create_app(config: Config | None = None) -> web.Application:
         )
         # §CP.F1 age gate on add_member + §CP.R public-tier gate.
         real_space_service.attach_child_protection(child_protection_service)
+        # §CP — a guardian's removal of their minor is the minor's leave.
+        child_protection_service.attach_space_service(real_space_service)
         real_space_service.attach_local_area_budget(local_area_budget)
         # A follow of a space we hold no row for finds its host in a paired
         # household's directory or the cached GFS listing (v_96).
@@ -5258,6 +5281,9 @@ def create_app(config: Config | None = None) -> web.Application:
         space_item_outbox.attach(
             sender=gfs_channels.deliver_item, planner=gfs_channels.planned_gfs_ids
         )
+        # F6 — a space's held items go the moment its hold on a GFS ends
+        # (its epoch notice landed), not at their backoff.
+        gfs_channels.attach_item_outbox(space_item_outbox)
 
         async def _tell_unsent(space_id: str, author_user_id: str) -> None:
             # An item naming nobody is the household admins' to see.
@@ -5314,6 +5340,8 @@ def create_app(config: Config | None = None) -> web.Application:
             mention_resolver=SpaceMentionResolver(
                 space_repo, user_repo, repos.space_remote_member
             ),
+            media_dir=pathlib.Path(config.media_path),
+            media_refs=repos.media_reference,
         )
         # The GFS fans a relay out to every subscriber (it can't identify the
         # publisher to exclude it any more) — our own id is what the self-echo
@@ -5790,6 +5818,18 @@ def create_app(config: Config | None = None) -> web.Application:
         )
         invite_redeem_coordinator.attach_mailboxes(space_mailboxes, member_directory)
         real_space_service.attach_space_mailboxes(space_mailboxes)
+        # #1449 — spaces our people left before the release existed kept
+        # their household rows and the seats those justified. Idempotent;
+        # fail-soft. Before any transport starts, so no join races it;
+        # mailboxes a purged seat needed go at the mailbox sweep's tick.
+        # After a Recovery Kit alone it judges no seat (it would cut the
+        # households that kept theirs off).
+        try:
+            await real_space_service.sweep_unjoined_spaces(
+                judge_seats=not await restored_from_kit_alone(repos.instance_config)
+            )
+        except Exception:
+            log.exception("spaces: unjoined space sweep failed at startup")
         member_directory.attach_seat_ender(
             real_space_service.end_space_session_if_unused
         )
@@ -6723,8 +6763,14 @@ def create_app(config: Config | None = None) -> web.Application:
         await page_lock_scheduler.start()
 
         space_retention_scheduler = SpaceRetentionScheduler(
-            db,
             own_instance_id=real_instance_id,
+            space_repo=repos.space,
+            space_post_repo=space_post_repo,
+            media_dir=pathlib.Path(config.media_path),
+            media_refs=repos.media_reference,
+            # An expired post leaves the Posts album and search too.
+            unmirror_post=app[K.gallery_service_key].unmirror_post,
+            on_posts_pruned=app[K.search_service_key].remove_space_posts,
             # The space chats too (v_55); a pruned message leaves search.
             conversation_repo=conversation_repo,
             on_chat_pruned=app[K.search_service_key].remove_messages,
@@ -6833,6 +6879,12 @@ def create_app(config: Config | None = None) -> web.Application:
         #    c. After an upgrade (OURS increased since last boot), ask peers
         #       to re-advertise theirs — capabilities only, no content
         #       replay; one-shot per upgrade (persisted last-OURS).
+        #    d. §CP.F3: every protected account steps out of what seats a
+        #       household it may not exchange with — every gate is attached
+        #       above. Leaving a group or hanging up a call is a live send
+        #       per household, so it runs here too, last. Idempotent; a
+        #       failure is logged and retried at the next start, hide or
+        #       unpair. The message gates refuse on their own meanwhile.
         # The outbound this startup wired, taken now — not looked up when the
         # background step gets to it, so the announcement always goes to the
         # same object whatever replaces the app key later.
@@ -6855,6 +6907,10 @@ def create_app(config: Config | None = None) -> web.Application:
                 ("post-restore reconnect", recovery_reconnect_service.maybe_reconnect),
                 ("capabilities announcement", _announce_capabilities),
                 ("capability re-sync", _resync_capabilities),
+                (
+                    "child protection step-out reconcile",
+                    child_protection_service.reconcile_on_startup,
+                ),
             ]
         )
         await startup_announcer.start()
@@ -6887,8 +6943,6 @@ def create_app(config: Config | None = None) -> web.Application:
         # deletes) are published off the author's lock; send them while
         # the federation client and the database are still up.
         await app[K.highlight_service_key].stop()
-        # Background sync-page seals and root checks (they read the DB).
-        await app[K.sync_page_service_key].close()
         # Fresh-connect roster snapshots still being sent.
         await app[K.users_sync_outbound_key].drain()
         # Upload batches still open become their "new photos" rows first.
@@ -7042,6 +7096,12 @@ def create_app(config: Config | None = None) -> web.Application:
         sync_sched = app.get(K.space_sync_scheduler_key)
         if sync_sched is not None:
             await sync_sched.stop()
+        # Background sync-page seals, root checks and member fetches (they
+        # read the DB and send over the federation stack): ended while both
+        # are up, before the federation service stops. Closed, the service
+        # starts nothing more — a stream end or an inbound event after this
+        # is a no-op there.
+        await app[K.sync_page_service_key].close()
         # v_46 echo-triggered rotations / re-sends: drained (bounded) while
         # the database is still up.
         if space_authority_rotation is not None:

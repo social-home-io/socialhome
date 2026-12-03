@@ -12,6 +12,7 @@ Raises the usual domain exceptions:
 from __future__ import annotations
 
 import logging
+import pathlib
 import secrets
 import sqlite3
 import uuid
@@ -21,6 +22,11 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from ..domain.calendar import (
+    ANSWER_FOR_INVITE_STATUS,
+    INVITE_STATUS_FOR_ANSWER,
+    MAX_REMINDER_MINUTES,
+    MAX_REMINDERS_PER_OCCURRENCE,
+    OCCURRENCE_ID_SEPARATOR,
     Calendar,
     CalendarEvent,
     CalendarEventCopy,
@@ -29,19 +35,31 @@ from ..domain.calendar import (
     EventReminder,
     RsvpPastError,
     RSVPStatus,
+    RsvpWrite,
+    answer_stamp_after,
+    answer_stamp_settling,
     calendar_event_to_wire_dict,
     calendar_record,
     clean_attendees,
     clean_location,
     material_changes,
+    series_answer_key,
     validate_capacity,
 )
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import NotFoundError, WrongTypeError
+from ..domain.errors import (
+    CodedError,
+    InviteAnswerNeedsGuardianError,
+    InviteAnswerRefusedError,
+    InviteNeedsGuardianError,
+    NotFoundError,
+    WrongTypeError,
+)
 from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
     CalendarEventUpdated,
+    CalendarInviteAnswersChanged,
     SpaceMemberLeft,
     SpaceRsvpChanged,
     UserProvisioned,
@@ -73,11 +91,12 @@ from ..federation.owner_bound_id import (
     mint_owner_bound_id,
 )
 from ..infrastructure.event_bus import EventBus
+from ..media.cleanup import unlink_space_item_media
 from ..media_signer import strip_signature_query
 from ..repositories.calendar_repo import AbstractCalendarRepo, AbstractSpaceCalendarRepo
 from ..repositories.space_repo import AbstractSpaceRepo
 from ..utils.datetime import as_utc
-from ..utils.rrule import clean_rrule, expand_rrule
+from ..utils.rrule import clean_rrule
 from ..utils.timezones import is_valid_tz, parse_all_day_bound, parse_event_bound
 from .bus_publisher import BusPublisherMixin
 from .content_access import ContentAccessMixin
@@ -92,6 +111,7 @@ from .space_service import SpaceService
 
 if TYPE_CHECKING:
     from ..repositories.federation_repo import AbstractFederationRepo
+    from ..repositories.media_reference_repo import AbstractMediaReferenceRepo
     from ..repositories.user_repo import AbstractUserRepo
     from .space_media_sync_service import SpaceMediaSyncService
     from .space_moderation_service import ModerationSubmitter
@@ -290,11 +310,12 @@ _DEFAULT_CALENDAR_PALETTE: tuple[str, ...] = (
 )
 
 
-class CalendarService(_CoverGuard, BusPublisherMixin):
+class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
     """Personal calendar operations."""
 
     __slots__ = (
         "_bus",
+        "_child_protection",
         "_fed_repo",
         "_federation",
         "_household",
@@ -314,6 +335,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         self._federation = None
         self._fed_repo: AbstractFederationRepo | None = None
         self._user_repo: AbstractUserRepo | None = None
+        self._child_protection = None
 
     def attach_household_features(self, svc) -> None:
         """Wire :class:`PreferencesService` for toggle enforcement (§18)."""
@@ -384,8 +406,17 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
     async def _validate_attendees(
         self,
         attendees: list[str] | tuple[str, ...] | None,
+        *,
+        organiser: str,
+        calendar: Calendar,
     ) -> tuple[tuple[str, ...], dict[str, str]]:
         """Reject local user_ids; return (cleaned, instance_for_user).
+
+        An invite is a message from ``organiser`` to each attendee, and it
+        names the *calendar*'s owner and the calendar (review C2), so it
+        goes only to people the one sending rule lets both reach
+        (:meth:`_may_reach_from`: the DM rule, no guardian block) — refused
+        here with 403 ``INVITE_NEEDS_GUARDIAN``; nothing is sent.
 
         Personal-calendar invites are reserved for confirmed paired-
         instance users. Coordinating with a household member is done by
@@ -432,6 +463,8 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 raise ValueError(
                     f"attendee {uid!r} is not on a confirmed paired instance",
                 )
+            if not await self._may_reach_from(organiser, calendar, uid, home):
+                raise InviteNeedsGuardianError()
             instance_for_user[uid] = home
         return items, instance_for_user
 
@@ -706,7 +739,9 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         if end_dt < start_dt:
             raise ValueError("event end must not be before start")
 
-        attendee_tuple, instance_for_user = await self._validate_attendees(attendees)
+        attendee_tuple, instance_for_user = await self._validate_attendees(
+            attendees, organiser=created_by, calendar=cal
+        )
 
         group_uuid = _clean_client_event_uuid(client_event_uuid)
 
@@ -744,6 +779,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                     instance_for_user=instance_for_user,
                     fields=fields,
                     keep_app_fields=keep_app_fields,
+                    actor_user_id=created_by,
                 )
                 return updated, False
 
@@ -775,6 +811,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 instance_for_user=instance_for_user,
                 fields=fields,
                 keep_app_fields=keep_app_fields,
+                actor_user_id=created_by,
             )
             return updated, False
         await self._emit(CalendarEventCreated(event=saved))
@@ -794,6 +831,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         instance_for_user: dict[str, str],
         fields: dict,
         keep_app_fields: bool = False,
+        actor_user_id: str,
     ) -> CalendarEvent:
         """Apply a create payload onto an existing fan-out sibling.
 
@@ -827,6 +865,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
             instance_for_user = await self._resolve_attendee_instances(
                 prior.attendees,
             )
+        await self._require_actor_may_send(actor_user_id, instance_for_user)
         updated = replace(prior, **fields)
         await self._repo.save_event(updated)
         await self._emit(CalendarEventUpdated(event=updated))
@@ -870,6 +909,22 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         if result is None:
             raise NotFoundError(f"calendar event {event_id!r} not found")
         return result
+
+    async def get_event_or_series(self, event_id: str) -> CalendarEvent:
+        """The stored event ``event_id`` names: the row itself, or — for the
+        id a range read gives a later occurrence of a series,
+        ``<series id>@<its start>`` — that series (rule and all). Anything
+        else, an ``@`` id of a one-off event included, is
+        :class:`NotFoundError`."""
+        held = await self._repo.get_event(event_id)
+        if held is not None:
+            return held
+        series_id, sep, at = event_id.rpartition(OCCURRENCE_ID_SEPARATOR)
+        if sep and series_id:
+            series = await self._repo.get_event(series_id)
+            if series is not None and series.rrule and _is_instant(at):
+                return series
+        raise NotFoundError(f"calendar event {event_id!r} not found")
 
     async def list_events_in_range(
         self,
@@ -922,10 +977,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         location: object = _UNSET,
         tz: str | None = None,
         client_event_uuid: str | None = None,
-        actor_user_id: str | None = None,
+        actor_user_id: str,
     ) -> CalendarEvent:
         """Partial-update an existing event. Only fields the caller
         supplies are overwritten; the rest retain their current values.
+
+        ``actor_user_id`` (the editor) is required: the change goes to the
+        event's attendees, so the editor is sending too and the
+        protected-editor check (:meth:`_require_actor_may_send`) always
+        runs — no caller can skip it by leaving the editor out.
 
         ``client_event_uuid`` promotes a legacy event into a shared
         group; never clears an existing group id (``None`` = no change).
@@ -991,23 +1051,25 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
             assert cover_url is None or isinstance(cover_url, str)
             new_cover = _updated_cover_url(cover_url, existing.cover_url)
             if new_cover != existing.cover_url:
-                new_cover = await self._openable_cover(
-                    new_cover, user_id=actor_user_id or existing.created_by
-                )
+                new_cover = await self._openable_cover(new_cover, user_id=actor_user_id)
         if location is _UNSET:
             new_location = existing.location
         else:
             assert location is None or isinstance(location, str)
             new_location = clean_location(location)
         if attendees is not None:
+            cal = await self._repo.get_calendar(existing.calendar_id)
+            if cal is None:
+                raise NotFoundError(f"calendar {existing.calendar_id!r} not found")
             attendee_tuple, instance_for_user = await self._validate_attendees(
-                attendees,
+                attendees, organiser=existing.created_by, calendar=cal
             )
         else:
             attendee_tuple = existing.attendees
             instance_for_user = await self._resolve_attendee_instances(
                 existing.attendees,
             )
+        await self._require_actor_may_send(actor_user_id, instance_for_user)
         updated = replace(
             existing,
             summary=new_summary,
@@ -1086,6 +1148,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         organising instance via PERSONAL_CALENDAR_RSVP_UPDATED so the
         organiser's UI reflects the response.
         """
+        await self._require_calendar_enabled()
         if status not in ("accepted", "declined", "tentative"):
             raise ValueError(
                 "RSVP status must be one of accepted/declined/tentative",
@@ -1098,8 +1161,10 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 "RSVPs only apply to inbound invites — local events have "
                 "no organiser to reply to",
             )
-        now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        await self._require_invitee(existing, user_id)
+        _refuse_if_ended(existing)
+        now_iso = await self._invite_answer_stamp(event_id, user_id)
+        if await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -1107,7 +1172,8 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 updated_at=now_iso,
                 occurrence_at=existing.start.isoformat(),
             )
-        )
+        ):
+            await self._answers_changed(existing)
         await self._publish_rsvp(
             event=existing,
             user_id=user_id,
@@ -1116,6 +1182,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         )
 
     async def clear_rsvp(self, *, event_id: str, user_id: str) -> None:
+        await self._require_calendar_enabled()
         existing = await self._repo.get_event(event_id)
         if existing is None:
             return
@@ -1123,19 +1190,234 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
             raise ValueError(
                 "RSVPs only apply to inbound invites",
             )
-        await self._repo.remove_rsvp(
+        await self._require_invitee(existing, user_id)
+        _refuse_if_ended(existing)
+        stamp = await self._invite_answer_stamp(event_id, user_id)
+        if await self._repo.remove_rsvp(
             event_id,
             user_id,
             occurrence_at=existing.start.isoformat(),
-        )
+        ):
+            await self._answers_changed(existing)
         await self._publish_rsvp(
             event=existing,
             user_id=user_id,
             status=None,
-            updated_at=datetime.now(UTC).isoformat(),
+            updated_at=stamp,
+        )
+
+    async def _invite_answer_stamp(self, event_id: str, user_id: str) -> str:
+        """The stamp for the invitee's own answer or withdrawal: now, but
+        strictly after the answer it replaces
+        (:func:`~socialhome.domain.calendar.answer_stamp_after`), so a clock
+        stepped back never leaves the organiser's side with the older one."""
+        held = next(
+            (
+                r.updated_at
+                for r in await self._repo.list_rsvps(event_id)
+                if r.user_id == user_id
+            ),
+            None,
+        )
+        return answer_stamp_after(held)
+
+    # ── Invite answers in the app's words (going / maybe / declined) ────
+
+    async def answer_invite(self, *, event_id: str, user_id: str, answer: str) -> None:
+        """:meth:`set_rsvp` with the app's answer (the space RSVP words),
+        stored and sent as the invite's own status."""
+        status = INVITE_STATUS_FOR_ANSWER.get(answer)
+        if status is None:
+            raise ValueError("Answer going, maybe or declined.")
+        await self.set_rsvp(event_id=event_id, user_id=user_id, status=status)
+
+    async def withdraw_invite_answer(self, *, event_id: str, user_id: str) -> None:
+        """:meth:`clear_rsvp`, but an unknown event is a 404."""
+        await self.get_event(event_id)
+        await self.clear_rsvp(event_id=event_id, user_id=user_id)
+
+    async def invite_answers(self, event_id: str) -> list[CalendarRSVP]:
+        """Who answered a personal event, in the app's words: on the
+        organiser's household every invitee's answer, on an invitee's copy
+        their own. Readable like the event itself (household trust)."""
+        await self._require_calendar_enabled()
+        await self.get_event(event_id)
+        return [
+            replace(r, status=ANSWER_FOR_INVITE_STATUS[r.status])
+            for r in await self._repo.list_rsvps(event_id)
+            if r.status in ANSWER_FOR_INVITE_STATUS
+        ]
+
+    async def invite_answer_refusal(self, event_id: str, user_id: str) -> str | None:
+        """Why ``user_id`` can't answer (or withdraw an answer to) the
+        personal event ``event_id`` — the refusal's error code — or
+        ``None`` when they can. The SPA's answer buttons read it
+        (``can_answer``) instead of re-deriving the rule; it runs the
+        very check an answer runs (:meth:`_require_invitee`). An ended
+        invite is the SPA's own call (it shows "has ended")."""
+        event = await self.get_event(event_id)
+        if event.origin != "remote_invite":
+            return InviteAnswerRefusedError.code
+        try:
+            await self._require_invitee(event, user_id)
+        except CodedError as exc:
+            return exc.code
+        return None
+
+    async def _require_invitee(self, invite: CalendarEvent, user_id: str) -> None:
+        """Refuse an answer ``user_id`` can't give to ``invite``.
+
+        The answer reaches the organiser in ``user_id``'s name, so it is
+        theirs alone to give: the invite asks for answers, names them, and
+        is their own copy (each invitee's copy sits on their own calendar,
+        :mod:`~socialhome.services.federation_inbound.personal_calendar`).
+        Household trust — any member may read or write another's calendar
+        (§23.60) — stops here. Fails closed without a user directory. An
+        answer is a message to the organiser, so a guardian block between
+        the two refuses it as it refuses a DM (§CP.F2), and a protected
+        account answers only a household the DM rule lets it message
+        (§CP.F3, owner 2026-12-01: one rule for sending — the same
+        :meth:`_may_message_household` DMs and app invites ask). That one
+        is checked last, so nobody else learns the invitee is protected.
+        """
+        refused = (
+            not invite.rsvp_enabled
+            or user_id not in invite.attendees
+            or await self._guardian_blocked(user_id, invite.created_by)
+        )
+        if not refused:
+            user = (
+                await self._user_repo.get_by_user_id(user_id)
+                if self._user_repo is not None
+                else None
+            )
+            cal = await self._repo.get_calendar(invite.calendar_id)
+            refused = user is None or cal is None or cal.owner_username != user.username
+        if refused:
+            raise InviteAnswerRefusedError()
+        # A copy that names no household (the inbound handler never
+        # stores one) fails closed for a protected account: the DM rule
+        # refuses an empty (unknown) household.
+        if not await self._may_message_household(
+            user_id, invite.remote_instance_id or ""
+        ):
+            raise InviteAnswerNeedsGuardianError()
+
+    async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
+        """§CP.F2: a guardian blocked someone for a protected account —
+        their invites leave the account's calendar, as a new one from them
+        never lands
+        (:mod:`~socialhome.services.federation_inbound.personal_calendar`),
+        and their answers leave the events the account organised. Nothing
+        is sent: the blocked household is never told."""
+        if not await self._is_protected(minor_user_id):
+            return
+        await self._drop_from(minor_user_id, {blocked_user_id})
+
+    async def on_account_protected(self, user_id: str) -> None:
+        """§CP.F2: blocks a guardian set while the account was unprotected
+        start counting now — their organisers' invites leave too, and so do
+        their answers on the account's own events."""
+        counterparts = await self._guardian_block_counterparts(user_id)
+        await self._drop_from(user_id, counterparts)
+
+    async def _drop_from(
+        self, minor_user_id: str, counterparts: set[str] | frozenset[str]
+    ) -> None:
+        """Both §CP.F2 drops, each independent of the other: a failing one
+        is logged at WARNING and the other still runs; the first failure is
+        then raised so the protection gate runner reports it and the admin
+        retries (both drops are idempotent)."""
+        failure: Exception | None = None
+        for drop in (self._drop_invites_from, self._drop_answers_from):
+            try:
+                await drop(minor_user_id, counterparts)
+            except Exception as exc:  # noqa: BLE001 — re-raised after both run
+                log.warning(
+                    "§CP calendar %s failed for %s: %s",
+                    drop.__name__,
+                    minor_user_id,
+                    exc,
+                )
+                failure = failure or exc
+        if failure is not None:
+            raise failure
+
+    async def _drop_answers_from(
+        self, minor_user_id: str, answerers: set[str] | frozenset[str]
+    ) -> None:
+        """Remove the answers ``answerers`` stored on the events
+        ``minor_user_id`` organised — as a new one from them is not stored
+        (:mod:`~socialhome.services.federation_inbound.personal_calendar`).
+        Nothing is sent; an open answers list is told (ids only)."""
+        for answerer in sorted(answerers):
+            for event in await self._repo.list_events_answered_by(
+                organiser_user_id=minor_user_id, answerer_user_id=answerer
+            ):
+                if await self._repo.remove_rsvp(event.id, answerer):
+                    await self._answers_changed(event)
+
+    async def _drop_invites_from(
+        self, minor_user_id: str, organisers: set[str] | frozenset[str]
+    ) -> None:
+        """Remove the invites ``organisers`` sent ``minor_user_id``."""
+        if self._user_repo is None or not organisers:
+            return
+        minor = await self._user_repo.get_by_user_id(minor_user_id)
+        if minor is None:
+            return
+        for organiser in sorted(organisers):
+            for invite in await self._repo.list_invites_from(
+                owner_username=minor.username, organiser_user_id=organiser
+            ):
+                await self._repo.delete_event(invite.id)
+                # Open calendars drop it now, not on the next reload.
+                await self._emit(
+                    CalendarEventDeleted(event_id=invite.id, summary=invite.summary)
+                )
+
+    async def _answers_changed(self, event: CalendarEvent) -> None:
+        """The household's open views of ``event`` refetch its answers
+        (``calendar.rsvp_updated``, ids only, this household alone)."""
+        await self._emit(
+            CalendarInviteAnswersChanged(
+                event_id=event.id, calendar_id=event.calendar_id
+            )
         )
 
     # ── Federation helpers ──────────────────────────────────────────────
+
+    async def _require_actor_may_send(
+        self, actor_user_id: str, instance_for_user: dict[str, str]
+    ) -> None:
+        """Household trust lets a member edit another member's event, but
+        the change then goes to its attendees: the editor is sending too,
+        so a protected editor may change it only while the one sending rule
+        (:meth:`_may_exchange`) lets them reach every attendee it goes to
+        (Fable review N1). Refused with 403 ``INVITE_NEEDS_GUARDIAN``
+        before anything is stored. Every caller names the editor."""
+        for uid, home in instance_for_user.items():
+            if not await self._may_exchange(actor_user_id, uid, home):
+                raise InviteNeedsGuardianError()
+
+    async def _may_reach_from(
+        self, organiser: str, calendar: Calendar, uid: str, home: str
+    ) -> bool:
+        """Whether an event by *organiser* on *calendar* may reach attendee
+        *uid* of *home*: the one sending rule (:meth:`_may_exchange`) for
+        the organiser and — the payload names her and her calendar — for
+        the calendar's owner too (review C2: an adult's event on a
+        protected account's calendar reaches no household she may not)."""
+        if not await self._may_exchange(organiser, uid, home):
+            return False
+        owner = (
+            await self._user_repo.get(calendar.owner_username)
+            if self._user_repo is not None
+            else None
+        )
+        if owner is None or owner.user_id == organiser:
+            return True
+        return await self._may_exchange(owner.user_id, uid, home)
 
     async def _resolve_attendee_instances(
         self,
@@ -1181,8 +1463,26 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
         # the same peer share a single delivery.
         targets: dict[str, list[str]] = {}
         for uid, inst_id in instance_for_user.items():
+            # An event stored before its organiser was protected (or a
+            # block was set) keeps its attendees, but a change reaches only
+            # those the one sending rule still allows; a deletion only
+            # removes, so it goes to everyone.
+            if (
+                event_type is not FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+                and not await self._may_reach_from(
+                    event.created_by, calendar, uid, inst_id
+                )
+            ):
+                continue
             targets.setdefault(inst_id, []).append(uid)
-        payload_base = _personal_event_payload(event, calendar)
+        # A deletion only removes: it carries the id, never the content
+        # (the receiver reads nothing else), so it may go to every
+        # attendee without the content reaching anyone the rule refuses.
+        payload_base = (
+            {"event_id": event.id}
+            if event_type is FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+            else _personal_event_payload(event, calendar)
+        )
         for inst_id, uids in targets.items():
             payload = dict(payload_base)
             payload["attendee_user_ids"] = sorted(uids)
@@ -1238,6 +1538,23 @@ class CalendarService(_CoverGuard, BusPublisherMixin):
                 evt_type,
                 event.remote_instance_id,
             )
+
+
+def _is_instant(value: str) -> bool:
+    """Does ``value`` spell a tz-aware ISO-8601 instant (an occurrence's
+    start, as an occurrence id carries it)?"""
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _refuse_if_ended(invite: CalendarEvent) -> None:
+    """An answer to an ended one-off invite is history: refused like a
+    space event's (``RSVP_PAST``). A series takes one answer for the whole
+    series, so it stays open."""
+    if not invite.rrule and invite.end < datetime.now(UTC):
+        raise RsvpPastError()
 
 
 def _personal_event_payload(event: CalendarEvent, calendar: Calendar) -> dict:
@@ -1297,8 +1614,10 @@ class SpaceCalendarService(
         "_federation",
         "_file_hasher",
         "_household",
+        "_media_dir",
         "_media_gfs",
         "_media_guard",
+        "_media_refs",
         "_media_sync",
         "_moderation",
         "_repo",
@@ -1309,9 +1628,16 @@ class SpaceCalendarService(
         self,
         space_calendar_repo: AbstractSpaceCalendarRepo,
         bus: EventBus | None = None,
+        *,
+        media_dir: pathlib.Path | None = None,
+        media_refs: AbstractMediaReferenceRepo | None = None,
     ) -> None:
         self._repo = space_calendar_repo
         self._bus = bus
+        #: A deleted event's cover goes unless another row names it
+        #: (``unlink_space_item_media``). ``None``: the orphan sweep's.
+        self._media_dir = media_dir
+        self._media_refs = media_refs
         self._federation = None
         # Optional helpers used solely for the tz resolution chain at
         # event create time. Tests that don't touch tz can skip both.
@@ -1907,6 +2233,9 @@ class SpaceCalendarService(
             event_id=event_id,
             actor_user_id=actor_user_id,
         )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, space_id, "calendar", existing
+        )
 
     async def resolve_space_id(self, event_id: str) -> str | None:
         """Return the ``space_id`` that owns ``event_id`` or None.
@@ -2168,7 +2497,7 @@ class SpaceCalendarService(
         if occ_dt + duration < datetime.now(UTC):
             raise RsvpPastError()
         occ_iso = occ_dt.isoformat()
-        now_iso = datetime.now(UTC).isoformat()
+        now_iso = await self._answer_stamp(event_id, user_id, occ_iso)
         # Phase C: capacity-aware "going" routing. Only "going" is
         # affected — "maybe" never counts toward capacity, "declined"
         # frees a slot (which then auto-promotes the waitlist below).
@@ -2185,7 +2514,7 @@ class SpaceCalendarService(
                     user_id=user_id,
                     occ_iso=occ_iso,
                 )
-        await self._repo.upsert_rsvp(
+        written = await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -2195,6 +2524,13 @@ class SpaceCalendarService(
             ),
             space_id=space_id,
         )
+        if written is RsvpWrite.STALE:
+            # A newer answer landed between the stamp and the write: nothing
+            # changed, nothing to tell.
+            return
+        if not written:
+            # The event went (or its rule changed) since it was read above.
+            raise NotFoundError(f"event {event_id!r} not found")
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
@@ -2225,27 +2561,40 @@ class SpaceCalendarService(
         event_id: str,
         user_id: str,
         occurrence_at: datetime | str | None = None,
+        settle_stamp: str | None = None,
     ) -> None:
-        """Clear ``user_id``'s RSVP for an occurrence of ``event_id``."""
+        """Clear ``user_id``'s RSVP for an occurrence of ``event_id``.
+        ``settle_stamp``: another person's request is denied, stamped just
+        after the request the caller checked (``answer_stamp_settling``) —
+        the delete then takes only that request, never a newer answer that
+        landed since (404); without it the owner withdraws their own."""
         result = await self._repo.get_event(event_id)
         if result is None:
             return
         space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        await self._repo.remove_rsvp(
-            event_id,
-            user_id,
-            occurrence_at=occ_iso,
-            space_id=space_id,
-        )
+        stamp = settle_stamp or await self._answer_stamp(event_id, user_id, occ_iso)
+        if (
+            not await self._repo.remove_rsvp(
+                event_id,
+                user_id,
+                occurrence_at=occ_iso,
+                space_id=space_id,
+                updated_at=settle_stamp,
+            )
+            and settle_stamp is not None
+        ):
+            raise NotFoundError(
+                f"no pending request for user {user_id!r} on this occurrence",
+            )
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
             user_id=user_id,
             occurrence_at=occ_iso,
             status=None,  # signals delete
-            updated_at=datetime.now(UTC).isoformat(),
+            updated_at=stamp,
         )
         await self._publish_rsvp_changed(
             space_id=space_id,
@@ -2299,9 +2648,16 @@ class SpaceCalendarService(
         ``minutes_before`` is the offset; ``fire_at`` is computed as
         ``occurrence - minutes_before``. The reminder lives in the
         scheduler's queue until either delivered or removed.
+
+        Bounded: ``0 <= minutes_before <=`` :data:`MAX_REMINDER_MINUTES`
+        (a year), and at most :data:`MAX_REMINDERS_PER_OCCURRENCE`
+        reminders per person and occurrence — a new offset beyond it is
+        refused (``ValueError``), a held one is updated.
         """
-        if minutes_before < 0:
-            raise ValueError("minutes_before must be >= 0")
+        if not 0 <= minutes_before <= MAX_REMINDER_MINUTES:
+            raise ValueError(
+                f"minutes_before must be between 0 and {MAX_REMINDER_MINUTES}"
+            )
         result = await self._repo.get_event(event_id)
         if result is None:
             raise NotFoundError(f"event {event_id!r} not found")
@@ -2315,7 +2671,10 @@ class SpaceCalendarService(
             minutes_before=int(minutes_before),
             fire_at=fire_at_dt.isoformat(),
         )
-        await self._repo.upsert_reminder(reminder)
+        if not await self._repo.upsert_reminder(reminder):
+            raise ValueError(
+                f"at most {MAX_REMINDERS_PER_OCCURRENCE} reminders per occurrence"
+            )
         return reminder
 
     async def remove_reminder(
@@ -2326,6 +2685,8 @@ class SpaceCalendarService(
         minutes_before: int,
         occurrence_at: datetime | str | None = None,
     ) -> None:
+        if not 0 <= minutes_before <= MAX_REMINDER_MINUTES:
+            return  # no reminder can have that offset
         result = await self._repo.get_event(event_id)
         if result is None:
             return
@@ -2401,8 +2762,10 @@ class SpaceCalendarService(
         space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        existing = await self._existing_rsvp(event_id, user_id, occ_iso)
-        if existing != RSVPStatus.REQUESTED:
+        # One read for the check and the stamp: an answer of theirs landing
+        # after it is newer than the stamp, so the write refuses (Fable R1).
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        if held is None or held.status != RSVPStatus.REQUESTED:
             raise NotFoundError(
                 f"no pending request for user {user_id!r} on this occurrence",
             )
@@ -2412,8 +2775,8 @@ class SpaceCalendarService(
             or await self._going_count(event_id, occ_iso) < event.capacity
             else RSVPStatus.WAITLIST
         )
-        now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        now_iso = answer_stamp_settling(held.updated_at)
+        if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -2422,7 +2785,11 @@ class SpaceCalendarService(
                 occurrence_at=occ_iso,
             ),
             space_id=space_id,
-        )
+        ):
+            # Their newer answer landed meanwhile: no request left to settle.
+            raise NotFoundError(
+                f"no pending request for user {user_id!r} on this occurrence",
+            )
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=event_id,
@@ -2454,8 +2821,8 @@ class SpaceCalendarService(
         _space_id, event = result
         occ_dt = self._resolve_occurrence(event, occurrence_at)
         occ_iso = occ_dt.isoformat()
-        existing = await self._existing_rsvp(event_id, user_id, occ_iso)
-        if existing != RSVPStatus.REQUESTED:
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        if held is None or held.status != RSVPStatus.REQUESTED:
             raise NotFoundError(
                 f"no pending request for user {user_id!r} on this occurrence",
             )
@@ -2465,6 +2832,7 @@ class SpaceCalendarService(
             event_id=event_id,
             user_id=user_id,
             occurrence_at=occ_dt,
+            settle_stamp=answer_stamp_settling(held.updated_at),
         )
 
     async def _existing_rsvp(
@@ -2480,6 +2848,30 @@ class SpaceCalendarService(
             if r.user_id == user_id:
                 return r.status
         return None
+
+    async def _held_answer(
+        self, event_id: str, user_id: str, occ_iso: str
+    ) -> CalendarRSVP | None:
+        """The answer held here for ``user_id`` on one occurrence."""
+        return next(
+            (
+                r
+                for r in await self._repo.list_rsvps(event_id, occurrence_at=occ_iso)
+                if r.user_id == user_id
+            ),
+            None,
+        )
+
+    async def _answer_stamp(self, event_id: str, user_id: str, occ_iso: str) -> str:
+        """The stamp for the person's own answer on one occurrence: now, but
+        strictly after the answer it replaces
+        (:func:`~socialhome.domain.calendar.answer_stamp_after`), however far
+        within the skew limit the clock that stamped that one runs ahead of
+        ours. (A settle of another person's request is stamped
+        :func:`~socialhome.domain.calendar.answer_stamp_settling` from the
+        very answer it checked.)"""
+        held = await self._held_answer(event_id, user_id, occ_iso)
+        return answer_stamp_after(held.updated_at if held is not None else None)
 
     async def _going_count(self, event_id: str, occ_iso: str) -> int:
         return sum(
@@ -2524,8 +2916,8 @@ class SpaceCalendarService(
             return
         candidates.sort(key=lambda r: r.updated_at)
         promoted = candidates[0]
-        now_iso = datetime.now(UTC).isoformat()
-        await self._repo.upsert_rsvp(
+        now_iso = answer_stamp_settling(promoted.updated_at)
+        if not await self._repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=promoted.event_id,
                 user_id=promoted.user_id,
@@ -2534,7 +2926,9 @@ class SpaceCalendarService(
                 occurrence_at=occ_iso,
             ),
             space_id=space_id,
-        )
+        ):
+            return  # their newer answer landed meanwhile
+
         await self._publish_federation_rsvp(
             space_id=space_id,
             event_id=promoted.event_id,
@@ -2563,9 +2957,9 @@ class SpaceCalendarService(
         * Non-recurring + omitted → ``event.start``.
         * Non-recurring + given matching ``event.start`` → accepted.
         * Recurring + omitted → :class:`ValueError`.
-        * Recurring + given → must match one of the rrule's expanded
-          occurrences within a 1-year window from the seed; otherwise
-          :class:`ValueError`.
+        * Recurring + given → must be one of the series' dates
+          (:func:`series_answer_key`: its start or a date the rule emits
+          within the expansion cap); otherwise :class:`ValueError`.
         """
         is_recurring = bool(event.rrule)
         if occurrence_at is None:
@@ -2584,29 +2978,18 @@ class SpaceCalendarService(
                 raise ValueError(
                     "non-recurring events: occurrence_at must equal event.start",
                 )
-            return occ_dt
-        # Recurring — check the rrule actually emits this occurrence.
-        window_end = max(
-            occ_dt + timedelta(seconds=1),
-            event.start + timedelta(days=365 * 5),
-        )
-        starts = {
-            s
-            for s, _ in expand_rrule(
-                event.start,
-                event.end,
-                event.rrule,
-                window_start=event.start,
-                window_end=window_end,
-                tz=event.tz,
-            )
-        }
-        if occ_dt not in starts:
+            # The same instant in the event's own spelling: the key its
+            # answers and reminders are stored and moved under (0161).
+            return event.start
+        # Recurring — one of the series' own dates, keyed as the range read
+        # spells it (the rule every writer of an answer goes through).
+        key = series_answer_key(event, occ_dt.isoformat())
+        if key is None:
             raise ValueError(
                 f"occurrence_at {occ_dt.isoformat()} is not a valid occurrence "
                 f"of event {event.id}",
             )
-        return occ_dt
+        return datetime.fromisoformat(key)
 
     async def _publish_federation_event_saved(
         self,

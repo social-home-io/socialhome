@@ -160,6 +160,47 @@ rule, it covers 1:1s only; groups ignore personal blocks:
 Locally the blocker can't send into a 1:1 with a remote person they blocked
 either, and that 1:1 drops out of their list.
 
+### The DM rule (§CP.F3)
+
+A protected account exchanges DMs only with connected households that are
+allowed to see it (owner rule 2026-12-02): a confirmed pair
+(`remote_instances`, `source='manual'`) allowed to see her — a protected
+account only after an admin allows it there (`peer_user_visibility`,
+`PATCH /api/pairing/connections/{instance_id}/visible-users` — the
+household's consent; with no switch set she is hidden). How the pair came about (QR or the §11 trust relay) does not
+matter; a mesh-only or a space-session household, an unpaired one or one
+the account is hidden from is refused. Like a
+guardian block it never leaves the household. On the way out the account
+can't start a DM or a group with such a household's people, add them,
+or send, edit, react, rename a group, type or call into a person-made
+conversation that seats them (`403 DM_NEEDS_GUARDIAN`); nobody may seat
+the account beside such a household in a group (`DM_GROUP_NOT_ALLOWED`).
+On the way in (WARNING `guardian block or DM rule`), keyed on the
+sender's own household (a group's authority relays others'): a
+`DM_MESSAGE`, `DM_HISTORY_CHUNK` row or reaction from such a household is
+refused when the account is its only local audience, and in a group is
+stored for the others and not pushed to the account live; a `CALL_OFFER`
+never rings it. Household and space chats are exempt. A protected
+account never shares a group with such a household: turning protection
+on steps it out of every group seating one (as a guardian block does),
+and a `DM_GROUP_ROSTER` that would seat it beside one — the authority
+included — leaves it out (WARNING `DM rule: a protected account is not
+seated`), ending an existing seat and telling the authority. A household
+that becomes refused later steps the account out the same way: when the
+pairing ends (`PeerUnpaired`) every protected account here leaves each
+group still seating that household, and when the admin hides a protected
+account from a household it leaves each group seating that one, and hangs
+up a live call with it; turning protection on runs the same step-out for
+every household it refuses (a hide an admin set, or a pair that isn't
+manual — existing pairs keep what they see, owner 2026-12-03)
+(`ProtectionGateMixin.on_households_refused`; a
+failed step-out answers the hide with `422`, and re-sending the hide
+retries it). A roster's dropped entries still count their household, so
+the rule fails closed. Should a seat escape
+anyway, the message list never shows a protected reader what such a
+household's people wrote there. A 1:1 from
+before protection stays, with nothing new passing either way.
+
 ### Guardian blocks (§CP.F2)
 
 A guardian can block a person (local or on another household) for a

@@ -123,6 +123,14 @@ redeemer's household is the only party that knows the redeemer's declared
 age, so it must run this check; the host's per-token seat of the remote
 member is inert without the receiver's mapping + key.
 
+**Protected invitee (§CP.F3):** an inbound ``SPACE_PRIVATE_INVITE`` or
+``SPACE_INVITE`` for a protected account is dropped silently, as a DM
+would be, unless the sending household may exchange with her — the DM
+rule (a confirmed paired household allowed to see her: only after an
+admin allows it) and no guardian block between her and the inviter. A
+relayed ``SPACE_INVITE_VIA`` names no household we know, so it is
+dropped for her (fail closed).
+
 **§D1b anti-hijack:** before seating, the receiver refuses any ACK (and any
 ``SPACE_PRIVATE_INVITE``) whose ``space_id`` collides with a space it
 **already holds under a different host** — otherwise a malicious issuer

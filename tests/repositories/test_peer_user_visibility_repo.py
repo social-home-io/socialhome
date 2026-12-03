@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from socialhome.repositories.cp_repo import SqliteCpRepo
 from socialhome.repositories.peer_user_visibility_repo import (
     SqlitePeerUserVisibilityRepo,
 )
@@ -35,22 +36,26 @@ async def repo(tmp_dir):
     await db.shutdown()
 
 
-async def test_is_visible_defaults_true_when_no_row(repo):
-    assert await repo.is_visible("peer-1", "uid-alice") is True
-    assert await repo.is_visible("peer-1", "uid-lily") is True
+async def _visible(repo, instance_id: str, user_id: str) -> bool:
+    return user_id not in await repo.hidden_user_ids_for_peer(instance_id)
 
 
-async def test_set_visibility_then_is_visible_returns_value(repo):
+async def test_adults_are_visible_when_no_row(repo):
+    assert await _visible(repo, "peer-1", "uid-alice") is True
+    assert await _visible(repo, "peer-1", "uid-lily") is True
+
+
+async def test_set_visibility_then_reads_back(repo):
     await repo.set_visibility(
         instance_id="peer-1",
         user_id="uid-lily",
         visible=False,
         set_by="uid-alice",
     )
-    assert await repo.is_visible("peer-1", "uid-lily") is False
+    assert await _visible(repo, "peer-1", "uid-lily") is False
     # Other users / peers stay default-visible.
-    assert await repo.is_visible("peer-1", "uid-alice") is True
-    assert await repo.is_visible("other-peer", "uid-lily") is True
+    assert await _visible(repo, "peer-1", "uid-alice") is True
+    assert await _visible(repo, "other-peer", "uid-lily") is True
 
 
 async def test_set_visibility_upserts_in_place(repo):
@@ -66,7 +71,7 @@ async def test_set_visibility_upserts_in_place(repo):
         visible=True,
         set_by="uid-alice",
     )
-    assert await repo.is_visible("peer-1", "uid-lily") is True
+    assert await _visible(repo, "peer-1", "uid-lily") is True
     rows = await repo.list_for_peer("peer-1")
     # One row, flipped — not two.
     matching = [r for r in rows if r.user_id == "uid-lily"]
@@ -117,3 +122,52 @@ async def test_list_for_peer_empty_for_unknown_peer(repo):
 
 async def test_hidden_user_ids_for_peer_empty_when_no_rows(repo):
     assert await repo.hidden_user_ids_for_peer("peer-1") == frozenset()
+
+
+async def test_a_protected_account_is_hidden_until_an_admin_allows_it(repo):
+    """Owner 2026-12-02: no row hides a protected account (an adult stays
+    visible); an explicit allow shows it, an explicit hide hides it."""
+    await repo._db.enqueue(
+        "UPDATE users SET child_protection_enabled=1 WHERE user_id='uid-lily'"
+    )
+    assert await _visible(repo, "peer-1", "uid-lily") is False
+    assert await _visible(repo, "peer-1", "uid-alice") is True
+    assert await _visible(repo, "peer-1", "uid-nobody") is True
+    assert await repo.hidden_user_ids_for_peer("peer-1") == {"uid-lily"}
+    await repo.set_visibility(
+        instance_id="peer-1", user_id="uid-lily", visible=True, set_by="uid-alice"
+    )
+    assert await _visible(repo, "peer-1", "uid-lily") is True
+    assert await repo.hidden_user_ids_for_peer("peer-1") == frozenset()
+    await repo.set_visibility(
+        instance_id="peer-1", user_id="uid-lily", visible=False, set_by="uid-alice"
+    )
+    assert await _visible(repo, "peer-1", "uid-lily") is False
+    assert await repo.hidden_user_ids_for_peer("peer-1") == {"uid-lily"}
+
+
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("row", [None, True, False])
+async def test_the_dm_rule_reads_the_switch_as_every_outbound_gate(
+    repo, protected, row
+):
+    """Parity (review B4): the DM rule's SQL twin
+    (``SqliteCpRepo.get_remote_instance_status``) gives the same verdict as
+    the outbound gates' ``hidden_user_ids_for_peer`` — adult / protected ×
+    no row / allowed / hidden."""
+    db = repo._db
+    await db.enqueue(
+        "UPDATE users SET child_protection_enabled=? WHERE user_id='uid-lily'",
+        (1 if protected else 0,),
+    )
+    if row is not None:
+        await repo.set_visibility(
+            instance_id="peer-1", user_id="uid-lily", visible=row, set_by=None
+        )
+    status = await SqliteCpRepo(db).get_remote_instance_status(
+        "peer-1", user_id="uid-lily"
+    )
+    assert status is not None
+    expected = row if row is not None else not protected
+    assert status["visible"] is expected
+    assert await _visible(repo, "peer-1", "uid-lily") is expected

@@ -12,7 +12,13 @@ from socialhome.crypto import (
     generate_identity_keypair,
 )
 from socialhome.db.database import AsyncDatabase
-from socialhome.domain.gallery import GalleryAlbum, GalleryItem, ItemCursor, ItemSort
+from socialhome.domain.gallery import (
+    GalleryAlbum,
+    GalleryItem,
+    ItemCursor,
+    ItemSort,
+    SpaceItemInsert,
+)
 from socialhome.repositories.gallery_repo import SqliteGalleryRepo
 from tests.repositories.sync_page_plans import query_plans, set_statistics
 
@@ -479,16 +485,22 @@ async def two_spaces(env):
     await repo.create_album(_album("alb-1", space_id="sp-1"))
     await repo.create_album(_album("alb-2", space_id="sp-2"))
     await repo.create_album(_album("alb-home", space_id=None))
-    assert await repo.create_item_in_space(
-        _item("it-2", album_id="alb-2"), space_id="sp-2"
+    assert (
+        await repo.create_item_in_space(
+            _item("it-2", album_id="alb-2"), space_id="sp-2"
+        )
+        is SpaceItemInsert.INSERTED
     )
     return db, repo
 
 
 async def test_create_item_in_space_inserts_and_counts(two_spaces):
     _db, repo = two_spaces
-    assert await repo.create_item_in_space(
-        _item("it-1", album_id="alb-1"), space_id="sp-1"
+    assert (
+        await repo.create_item_in_space(
+            _item("it-1", album_id="alb-1"), space_id="sp-1"
+        )
+        is SpaceItemInsert.INSERTED
     )
     assert (await repo.get_item("it-1")).album_id == "alb-1"
     assert (await repo.get_album("alb-1")).item_count == 1
@@ -496,16 +508,22 @@ async def test_create_item_in_space_inserts_and_counts(two_spaces):
 
 async def test_create_item_in_space_redelivery_is_idempotent(two_spaces):
     _db, repo = two_spaces
-    assert await repo.create_item_in_space(
-        _item("it-2", album_id="alb-2"), space_id="sp-2"
+    assert (
+        await repo.create_item_in_space(
+            _item("it-2", album_id="alb-2"), space_id="sp-2"
+        )
+        is SpaceItemInsert.HELD_ALREADY
     )
     assert (await repo.get_album("alb-2")).item_count == 1
 
 
 async def test_create_item_in_space_refuses_album_of_another_space(two_spaces):
     _db, repo = two_spaces
-    assert not await repo.create_item_in_space(
-        _item("it-evil", album_id="alb-2"), space_id="sp-1"
+    assert (
+        await repo.create_item_in_space(
+            _item("it-evil", album_id="alb-2"), space_id="sp-1"
+        )
+        is SpaceItemInsert.REFUSED
     )
     assert await repo.get_item("it-evil") is None
     assert (await repo.get_album("alb-2")).item_count == 1
@@ -513,8 +531,11 @@ async def test_create_item_in_space_refuses_album_of_another_space(two_spaces):
 
 async def test_create_item_in_space_refuses_household_album(two_spaces):
     _db, repo = two_spaces
-    assert not await repo.create_item_in_space(
-        _item("it-evil", album_id="alb-home"), space_id="sp-1"
+    assert (
+        await repo.create_item_in_space(
+            _item("it-evil", album_id="alb-home"), space_id="sp-1"
+        )
+        is SpaceItemInsert.REFUSED
     )
     assert await repo.get_item("it-evil") is None
     assert (await repo.get_album("alb-home")).item_count == 0
@@ -617,7 +638,10 @@ async def test_an_item_uploaded_by_a_remote_member_is_stored(two_spaces):
         width=10,
         height=10,
     )
-    assert await repo.create_item_in_space(item, space_id="sp-1")
+    assert (
+        await repo.create_item_in_space(item, space_id="sp-1")
+        is SpaceItemInsert.INSERTED
+    )
     got = await repo.get_item("it-remote")
     assert got is not None and got.uploaded_by == REMOTE_USER
 
@@ -788,7 +812,10 @@ async def test_item_filenames_drop_a_query_string(two_spaces):
         width=1,
         height=1,
     )
-    assert await repo.create_item_in_space(item, space_id="sp-1")
+    assert (
+        await repo.create_item_in_space(item, space_id="sp-1")
+        is SpaceItemInsert.INSERTED
+    )
     got = await repo.get_item("it-q")
     assert got.url.endswith("/q.webp") and got.thumbnail_url.endswith("/q-t.webp")
 
@@ -893,8 +920,11 @@ async def test_a_space_item_delete_keeps_a_file_free_tombstone(two_spaces):
     assert not await repo.is_item_deleted("it-2", space_id="sp-1")
     # Nothing deletes it twice or brings it back.
     assert not await repo.delete_item_in_space("it-2", space_id="sp-2")
-    assert await repo.create_item_in_space(
-        _item("it-2", album_id="alb-2"), space_id="sp-2"
+    assert (
+        await repo.create_item_in_space(
+            _item("it-2", album_id="alb-2"), space_id="sp-2"
+        )
+        is SpaceItemInsert.HELD_ALREADY
     )
     assert (await _item_row(db, "it-2"))["deleted_at"] is not None
     assert await repo.get_item("it-2") is None
@@ -933,8 +963,11 @@ async def test_an_album_tombstone_takes_its_items_and_is_never_revived(two_space
     assert not await repo.update_album_in_space(
         "alb-2", {"name": "Back"}, space_id="sp-2"
     )
-    assert not await repo.create_item_in_space(
-        _item("it-late", album_id="alb-2"), space_id="sp-2"
+    assert (
+        await repo.create_item_in_space(
+            _item("it-late", album_id="alb-2"), space_id="sp-2"
+        )
+        is SpaceItemInsert.REFUSED
     )
     assert (await _album_row(db, "alb-2"))["name"] == ""
     # Its items are not streamed as item tombstones: the album's covers them.

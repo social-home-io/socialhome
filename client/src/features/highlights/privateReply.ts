@@ -9,8 +9,15 @@
  * expires. A household member is addressed by username, someone from a
  * paired household by user id. Resolves to the conversation id, so the
  * caller can link to the chat.
+ *
+ * A protected account may message only households allowed to see her
+ * (§CP.F3): :func:`privateReplyRefusal` asks the server
+ * (``GET /api/friends/{id}`` → ``can_message`` / ``message_refused``) so
+ * the viewer can say why instead of offering a reply the server refuses.
  */
 import { api } from '@/api'
+import { refusalCode } from '@/apiErrors'
+import { currentUser } from '@/store/auth'
 import { householdUsers } from '@/store/householdUsers'
 
 export interface PrivateReply {
@@ -32,4 +39,21 @@ export async function replyPrivately({ frameId, authorId, content, via }: Privat
     content: content.trim(),
   })
   return conv.id
+}
+
+/** Why the viewer may not reply privately to ``authorId`` — the server's
+ *  refusal code — or ``null`` when she may (or it can't tell: the send
+ *  then answers for itself). Only a protected viewer is ever refused, so
+ *  only she asks. */
+export async function privateReplyRefusal(authorId: string): Promise<string | null> {
+  if (currentUser.value?.protected !== true) return null
+  try {
+    const row = await api.get(`/api/friends/${encodeURIComponent(authorId)}`) as {
+      can_message?: boolean
+      message_refused?: string | null
+    }
+    return refusalCode(row?.can_message, row?.message_refused)
+  } catch {
+    return null
+  }
 }

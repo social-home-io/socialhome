@@ -20,6 +20,7 @@ from socialhome.domain.federation import (
 )
 from socialhome.platform.federation_base import MANUAL_BASE_KEY
 from socialhome.platform.ha.adapter import HaAdapter
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -237,6 +238,7 @@ async def test_get_base_requires_admin(client):
     """Non-admin user cannot read the base."""
     # Demote the admin in the seeded test client.
     db = client.app[_db_key]
+    await add_spare_admin(db)
     await db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),

@@ -86,6 +86,27 @@ async def test_save_and_get_post(env):
     assert fetched.content == "Hello space!"
 
 
+async def test_insert_event_card_once_per_linked_event(env):
+    """``insert_event_card`` inserts only while no post links the event, in
+    one statement — a second card for the same event is refused (False),
+    concurrent callers included."""
+    first = replace(_post("card-1"), type=PostType.EVENT, linked_event_id="ev-1")
+    second = replace(_post("card-2"), type=PostType.EVENT, linked_event_id="ev-1")
+    results = await asyncio.gather(
+        env.repo.insert_event_card(env.space_id, first),
+        env.repo.insert_event_card(env.space_id, second),
+    )
+    assert sorted(results) == [False, True]
+    rows = await env.db.fetchall(
+        "SELECT id FROM space_posts WHERE linked_event_id='ev-1'"
+    )
+    assert len(rows) == 1
+    other = replace(_post("card-3"), type=PostType.EVENT, linked_event_id="ev-2")
+    assert await env.repo.insert_event_card(env.space_id, other) is True
+    got = await env.repo.get("card-3")
+    assert got is not None and got[1].linked_event_id == "ev-2"
+
+
 async def test_get_missing_post(env):
     """get returns None for an unknown post id."""
     assert await env.repo.get("nope") is None
@@ -1629,3 +1650,162 @@ async def test_a_quiet_comments_check_reads_the_change_stamps(env, stats, delete
     )
     for plan in later:
         assert "idx_space_post_comments_sync_seq" not in plan, plan
+
+
+async def test_expire_posts_soft_deletes_old_unexempt_posts_and_returns_them(env):
+    """The retention prune: posts past the cutoff go as a soft_delete does
+    (content and media cleared), returned as held before; an exempt type
+    and a fresh post stay."""
+    old = datetime.now(UTC) - timedelta(days=10)
+    await env.repo.save(
+        env.space_id,
+        replace(
+            _post("old"),
+            created_at=old,
+            type=PostType.IMAGE,
+            media_url="api/media/a.webp",
+        ),
+    )
+    await env.repo.save(
+        env.space_id, replace(_post("old-poll"), created_at=old, type=PostType.POLL)
+    )
+    await env.repo.save(env.space_id, _post("fresh"))
+    cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    expired = await env.repo.expire_posts(
+        env.space_id, cutoff=cutoff, exempt_types={"poll"}
+    )
+    assert [p.id for p in expired] == ["old"]
+    assert expired[0].media_url == "api/media/a.webp"
+    _sid, gone = await env.repo.get("old")
+    assert gone.deleted and gone.content is None and gone.media_url is None
+    assert not (await env.repo.get("old-poll"))[1].deleted
+    assert not (await env.repo.get("fresh"))[1].deleted
+    # A second pass finds nothing left to expire.
+    assert (
+        await env.repo.expire_posts(env.space_id, cutoff=cutoff, exempt_types={"poll"})
+        == []
+    )
+
+
+async def _child_counts(env, post_id: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for table, where in (
+        ("space_posts", "id=?"),
+        ("space_post_comments", "post_id=?"),
+        ("space_polls", "post_id=?"),
+        ("space_poll_options", "post_id=?"),
+        (
+            "space_poll_votes",
+            "option_id IN (SELECT id FROM space_poll_options WHERE post_id=?)",
+        ),
+        ("space_schedule_slots", "post_id=?"),
+        ("space_schedule_poll_meta", "post_id=?"),
+    ):
+        row = await env.db.fetchone(
+            f"SELECT COUNT(*) AS n FROM {table} WHERE {where}", (post_id,)
+        )
+        counts[table] = row["n"]
+    return counts
+
+
+async def test_purge_posts_removes_the_posts_with_every_child(env):
+    """A household that is not the owner expires a post by removing its
+    copy outright — no tombstone, so nothing can travel — and its comments
+    (replies too), poll and schedule rows go with it in the same
+    transaction; nothing is left orphaned. Exempt, fresh and already
+    deleted posts stay."""
+    old = datetime.now(UTC) - timedelta(days=10)
+    await env.repo.save(
+        env.space_id,
+        replace(_post("old"), created_at=old, media_url="api/media/a.webp"),
+    )
+    await env.repo.save(
+        env.space_id, replace(_post("old-poll"), created_at=old, type=PostType.POLL)
+    )
+    await env.repo.save(env.space_id, replace(_post("old-gone"), created_at=old))
+    await env.repo.soft_delete("old-gone", space_id=env.space_id)
+    await env.repo.save(env.space_id, _post("fresh"))
+    await env.repo.add_comment(_comment("c-1", "old"), space_id=env.space_id)
+    await env.repo.add_comment(
+        replace(_comment("c-2", "old"), parent_id="c-1"), space_id=env.space_id
+    )
+    for sql, params in (
+        ("INSERT INTO space_polls(post_id, question) VALUES('old', 'q')", ()),
+        (
+            "INSERT INTO space_poll_options(id, post_id, text) VALUES('o-1', 'old', 'a')",
+            (),
+        ),
+        (
+            "INSERT INTO space_poll_votes(option_id, voter_user_id) VALUES('o-1', 'u')",
+            (),
+        ),
+        (
+            "INSERT INTO space_schedule_poll_meta(post_id, title) VALUES('old', 't')",
+            (),
+        ),
+        (
+            (
+                "INSERT INTO space_schedule_slots(id, post_id, slot_date)"
+                " VALUES('s-1', 'old', '2026-12-24')"
+            ),
+            (),
+        ),
+    ):
+        await env.db.enqueue(sql, params)
+    cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+
+    picked = await env.repo.list_expired_posts(
+        env.space_id, cutoff=cutoff, exempt_types={"poll"}, purgeable=True
+    )
+    assert [p.id for p in picked] == ["old"]
+    # Only the ids asked for, and only while they still qualify.
+    purged = await env.repo.purge_posts(
+        env.space_id,
+        ["old", "fresh", "old-poll", "old-gone"],
+        cutoff=cutoff,
+        exempt_types={"poll"},
+    )
+
+    assert [p.id for p in purged] == ["old"]
+    assert purged[0].media_url == "api/media/a.webp"  # as held, for its files
+    assert await env.repo.get("old") is None
+    assert set((await _child_counts(env, "old")).values()) == {0}
+    assert await env.db.fetchall("PRAGMA foreign_key_check") == []
+    assert not (await env.repo.get("old-poll"))[1].deleted
+    assert (await env.repo.get("old-gone"))[1].deleted  # a tombstone stays
+    assert not (await env.repo.get("fresh"))[1].deleted
+    assert (
+        await env.repo.purge_posts(
+            env.space_id, ["old"], cutoff=cutoff, exempt_types={"poll"}
+        )
+        == []
+    )
+    assert (
+        await env.repo.list_expired_posts(
+            env.space_id, cutoff=cutoff, exempt_types={"poll"}, purgeable=True
+        )
+        == []
+    )
+
+
+async def test_purge_posts_keeps_a_bazaar_listing_post(env):
+    """A listing's post anchors the listing and, through it, the buyers'
+    conversations (ON DELETE CASCADE): removing it would delete people's
+    chats, so it is kept — when in doubt, delete less."""
+    old = datetime.now(UTC) - timedelta(days=10)
+    await env.repo.save(
+        env.space_id, replace(_post("listing"), created_at=old, type=PostType.BAZAAR)
+    )
+    await env.db.enqueue(
+        "INSERT INTO bazaar_listings(post_id, space_id, seller_user_id, mode,"
+        " title, end_time, currency) VALUES('listing', ?, 'uid-alice', 'fixed',"
+        " 'Bike', '2027-01-01T00:00:00+00:00', 'EUR')",
+        (env.space_id,),
+    )
+    cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    assert (
+        await env.repo.list_expired_posts(env.space_id, cutoff=cutoff, purgeable=True)
+        == []
+    )
+    assert await env.repo.purge_posts(env.space_id, ["listing"], cutoff=cutoff) == []
+    assert await env.repo.get("listing") is not None

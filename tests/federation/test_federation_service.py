@@ -53,6 +53,7 @@ from socialhome.domain.federation import (
     RemoteInstance,
 )
 from socialhome.domain.federation_capabilities import OURS, FederationCapability
+from socialhome.domain.federation_retention import relayed_route_key
 from socialhome.domain.media_chunking import (
     FRAME_OVERHEAD_BYTES,
     HTTPS_CHUNK_BYTES,
@@ -531,8 +532,13 @@ class InMemoryOutboxRepo:
     async def purge_terminal(self, cutoff_iso: str, *, limit: int = 5000) -> int:
         return 0
 
-    async def count_pending_for(self, instance_id: str) -> int:
-        return 0
+    async def count_pending_for(self, instance_id: str, *, except_types=()) -> int:
+        return sum(
+            1
+            for e in self.enqueued
+            if e["instance_id"] == instance_id
+            and FederationEventType(e["event_type"]).value not in except_types
+        )
 
     async def count_failed_for(self, instance_id: str) -> int:
         return 0
@@ -1370,6 +1376,85 @@ async def test_inbound_inbox_validation():
         raw_body=raw_body,
     )
     assert result == {"status": "ok"}
+
+
+async def _slow_inbox_setup(monkeypatch, *, handler_s: float, threshold_s: float):
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    peer_kp = generate_identity_keypair()
+    session_key = os.urandom(32)
+    inst, _ = _make_remote_instance(km, peer_kp=peer_kp, session_key=session_key)
+    await fed_repo.save_instance(inst)
+    svc, _ = _make_service(federation_repo=fed_repo, key_manager=km)
+    monkeypatch.setattr(federation_service_mod, "INBOX_SLOW_WARN_S", threshold_s)
+
+    async def _handler(_event) -> None:
+        await asyncio.sleep(handler_s)
+
+    svc._event_registry.register(FederationEventType.USER_UPDATED, _handler)
+    raw_body = _make_valid_envelope(
+        svc=svc,
+        peer_kp=peer_kp,
+        session_key=session_key,
+        km=km,
+        peer_inst=inst,
+        payload={"display_name": "secret-content-xyz"},
+    )
+    return svc, inst, raw_body
+
+
+@pytest.mark.asyncio
+async def test_a_slow_inbox_request_is_a_warning_naming_its_type_and_time(
+    monkeypatch, caplog
+):
+    """F5: an inbox request that outlasts the threshold is logged at WARNING
+    with its event type, sender and how long validation and the handlers
+    took — never its content or the inbox id."""
+    svc, inst, raw_body = await _slow_inbox_setup(
+        monkeypatch, handler_s=0.05, threshold_s=0.01
+    )
+    with caplog.at_level(logging.WARNING):
+        await svc.handle_inbound_envelope(
+            inbox_id=inst.local_inbox_id, raw_body=raw_body
+        )
+    slow = [r for r in caplog.records if "slow inbox" in r.getMessage()]
+    assert len(slow) == 1
+    assert slow[0].levelno == logging.WARNING
+    text = slow[0].getMessage()
+    assert "user_updated" in text
+    assert inst.id in text
+    assert "handlers" in text
+    assert "secret-content-xyz" not in text
+    assert inst.local_inbox_id not in text
+
+
+@pytest.mark.asyncio
+async def test_a_fast_inbox_request_logs_nothing(monkeypatch, caplog):
+    svc, inst, raw_body = await _slow_inbox_setup(
+        monkeypatch, handler_s=0.0, threshold_s=5.0
+    )
+    with caplog.at_level(logging.WARNING):
+        await svc.handle_inbound_envelope(
+            inbox_id=inst.local_inbox_id, raw_body=raw_body
+        )
+    assert not [r for r in caplog.records if "slow inbox" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_refused_inbox_request_is_logged_too(monkeypatch, caplog):
+    """A request refused after a slow wait still names what was slow."""
+    svc, inst, raw_body = await _slow_inbox_setup(
+        monkeypatch, handler_s=0.0, threshold_s=0.0
+    )
+    await svc.handle_inbound_envelope(inbox_id=inst.local_inbox_id, raw_body=raw_body)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(ValueError):
+        await svc.handle_inbound_envelope(
+            inbox_id=inst.local_inbox_id, raw_body=raw_body
+        )
+    slow = [r for r in caplog.records if "slow inbox" in r.getMessage()]
+    assert len(slow) == 1
+    assert "user_updated" in slow[0].getMessage()
 
 
 @pytest.mark.asyncio
@@ -7108,6 +7193,25 @@ async def test_drop_queued_drops_only_that_households_envelopes_of_those_types()
     ]
 
 
+async def test_has_queued_for_answers_per_household():
+    """A seat with an envelope still queued must not be purged with it."""
+    outbox = InMemoryOutboxRepo()
+    svc, _ = _make_service(outbox_repo=outbox)
+    await outbox.enqueue(
+        instance_id="peer-b",
+        event_type=FederationEventType.SPACE_INSTANCE_LEFT,
+        payload_json="{}",
+    )
+    await outbox.enqueue(
+        instance_id="peer-c",
+        event_type=FederationEventType.INSTANCE_CAPABILITIES_UPDATED,
+        payload_json="{}",
+    )
+    assert await svc.has_queued_for("peer-b") is True
+    # The start-up capabilities announce keeps no seat alive.
+    assert await svc.has_queued_for("peer-c") is False
+
+
 async def test_drop_queued_with_key_prefix_drops_only_that_households_keyed_rows():
     """A highlight's removal drops what is still queued for the highlight
     to that household (outbox key prefix) — nothing else."""
@@ -8018,6 +8122,36 @@ async def test_a_delegated_admin_serving_as_host_tries_everyone(monkeypatch):
     assert sorted(tried) == ["gfs-follower", "gfs-member", "mesh-follower"]
 
 
+class _HeldSpaces:
+    """A space repo holding the rows in *held* (``raises`` — every lookup
+    fails)."""
+
+    def __init__(self, held: set[str], *, raises: bool = False) -> None:
+        self.held = held
+        self.raises = raises
+
+    async def get(self, space_id):
+        if self.raises:
+            raise RuntimeError("db gone")
+        if space_id not in self.held:
+            return None
+        return types.SimpleNamespace(id=space_id)
+
+
+@pytest.mark.asyncio
+async def test_holds_space_is_true_only_for_a_space_we_hold_and_fails_toward_true():
+    """A route leg is pure transit (evicted first) only for a space we hold
+    no row for; anything we cannot decide reads as held (ordinary row)."""
+    km = _make_kek_manager()
+    svc, _ = _make_service(federation_repo=InMemoryFederationRepo(), key_manager=km)
+    assert await svc.holds_space("sp") is True  # no space store wired
+    svc.attach_space_write_gate(_HeldSpaces({"sp"}), _Seats(set()))
+    assert await svc.holds_space("sp") is True
+    assert await svc.holds_space("other") is False
+    svc.attach_space_write_gate(_HeldSpaces(set(), raises=True), _Seats(set()))
+    assert await svc.holds_space("other") is True
+
+
 @pytest.mark.parametrize(
     ("host", "row_source", "claim", "want"),
     [
@@ -8691,3 +8825,177 @@ async def test_a_lan_address_is_never_announced_with_a_reply_key(monkeypatch):
     p.svc_b.attach_web_base(_lan)
     fields = await p.svc_b.direct_request_fields(p.a_id)
     assert "reply_key" in fields and "web_address" not in fields
+
+
+@pytest.mark.asyncio
+async def test_a_relayed_leg_is_queued_as_a_payload_ref_row():
+    """F5 (Fable N1): a relay's leg handed to the outbox is a payload-ref row,
+    sealed only when it goes — like a failed live send — so the outbox can
+    send a large leg to a GFS-seated hop as a binary frame
+    (``relay_outbox_frame`` needs ``payload_id``), and its routing
+    ``space_id`` is kept with the payload."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _session_key = _make_remote_instance(km)
+    await fed_repo.save_instance(inst)
+    svc, _own_kp = _make_service(
+        federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
+    )
+    woken: list[bool] = []
+    svc._outbox_wake = lambda: woken.append(True)
+    assert await svc.queue_relayed(
+        inst.id,
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload={"route_id": "r"},
+        space_id="sp-1",
+        row_key=relayed_route_key("leg-1"),
+    )
+    (row,) = outbox_repo.enqueued
+    assert row["payload_json"] == "" and row["payload_id"] is not None
+    # Evicted before our own rows at the per-peer cap (its own key: a
+    # key is latest-only per peer, so no two legs share one).
+    assert row["supersede_key"] == relayed_route_key("leg-1")
+    assert outbox_repo.payloads[row["payload_id"]].space_id == "sp-1"
+    assert woken == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_relayed_leg_to_a_household_without_a_live_row_is_not_queued():
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _session_key = _make_remote_instance(km)
+    await fed_repo.save_instance(
+        dataclasses.replace(inst, status=PairingStatus.UNPAIRING)
+    )
+    svc, _own_kp = _make_service(
+        federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
+    )
+    for target in (inst.id, "nobody"):
+        assert not await svc.queue_relayed(
+            target,
+            event_type=FederationEventType.SPACE_ROUTED,
+            payload={"route_id": "r"},
+            space_id=None,
+            row_key=relayed_route_key("leg"),
+        )
+    assert outbox_repo.enqueued == []
+
+
+def test_the_slow_inbox_warning_survives_a_routed_payload_that_is_no_dict(
+    monkeypatch, caplog
+):
+    """Fable m6: the WARNING runs in a ``finally`` — it must never raise."""
+    monkeypatch.setattr(federation_service_mod, "INBOX_SLOW_WARN_S", 0.0)
+    ctx = federation_service_mod.InboundContext()
+    ctx.event = FederationEvent(
+        msg_id="m",
+        event_type=FederationEventType.SPACE_ROUTED,
+        from_instance="peer",
+        to_instance="me",
+        timestamp="2026-05-22T00:00:00Z",
+        payload=["not", "a", "dict"],  # type: ignore[arg-type]
+    )
+    with caplog.at_level(logging.WARNING):
+        federation_service_mod._warn_if_slow_inbox(ctx, time.monotonic(), None)
+    assert any("space_routed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event_type",
+    [FederationEventType.SPACE_ROUTED, FederationEventType.SPACE_ROUTE_STALE],
+)
+async def test_a_queued_routed_leg_never_goes_through_the_host_hop(event_type):
+    """Fable round-3 M1: a relayed leg queued for a directory-seated member
+    whose mailbox is out of reach was wrapped into a host hop, which the
+    host refuses ("not seat vocabulary") — and the row counted as delivered.
+    A leg is already a route: the host hop does not apply (``None``), so
+    the caller keeps its own outcome and retries."""
+    km = _make_kek_manager()
+    fed_repo = InMemoryFederationRepo()
+    outbox_repo = InMemoryOutboxRepo()
+    inst, _session_key = _make_remote_instance(km)
+    inst = dataclasses.replace(
+        inst, source=InstanceSource.SPACE_SESSION, relay_via=None
+    )
+    await fed_repo.save_instance(inst)
+    svc, _own_kp = _make_service(
+        federation_repo=fed_repo, outbox_repo=outbox_repo, key_manager=km
+    )
+    hop = MagicMock()
+    hop.send = AsyncMock(side_effect=AssertionError("no host hop for a leg"))
+    svc._host_hop = hop
+    assert await svc.queue_relayed(
+        inst.id,
+        event_type=event_type,
+        payload={"route_id": "r"},
+        space_id="sp-1",
+        row_key=relayed_route_key("leg"),
+    )
+    (row,) = outbox_repo.enqueued
+    entry = OutboxEntry(
+        id=row["id"],
+        instance_id=inst.id,
+        event_type=event_type,
+        payload_json="",
+        status="pending",
+        attempts=3,
+        next_attempt_at="2026-01-01T00:00:00+00:00",
+        created_at="2026-01-01T00:00:00+00:00",
+        payload_id=row["payload_id"],
+        space_id="sp-1",
+    )
+    assert await svc.host_hop_outbox_entry(entry, inst) is None
+    hop.send.assert_not_called()
+
+
+def _routed_leg(svc, inst, http=None, **kwargs):
+    if http is not None:
+        svc._http_client = http
+    return svc.send_event(
+        to_instance_id=inst.id,
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload={"route_id": "r"},
+        space_id="sp-1",
+        row_key=relayed_route_key("leg-1"),
+        **kwargs,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_relay_legs_row_key_takes_no_part_in_latest_only_state():
+    """A relay leg's ``row_key`` only labels the outbox row its failed
+    live send leaves: a delivered leg claims no latest-only state (no
+    ``drop_superseded`` read per relayed leg) and a send cut off after
+    the claim (cancelled) leaves no ``_state_sends`` entry behind."""
+    svc, outbox_repo, inst = await _offline_peer_service(_ok_http())
+    outbox_repo.drop_superseded = AsyncMock(side_effect=AssertionError("no"))
+    assert (await _routed_leg(svc, inst)).ok
+    cancelled = MagicMock()
+    cancelled.post = MagicMock(side_effect=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await _routed_leg(svc, inst, http=cancelled)
+    assert svc._state_sends == {}
+    assert outbox_repo.enqueued == []
+
+
+@pytest.mark.asyncio
+async def test_a_relay_legs_failed_live_send_queues_one_row_under_its_key():
+    """The failed live send queues the leg under its routed-relay key
+    (evicted before our own rows at the cap); the stop path queueing the
+    same leg again replaces that row — one row, never two."""
+    svc, outbox_repo, inst = await _offline_peer_service(_failing_http())
+    result = await _routed_leg(svc, inst)
+    assert result.error == DELIVERY_ERROR_QUEUED
+    assert svc._state_sends == {}
+    assert await svc.queue_relayed(
+        inst.id,
+        event_type=FederationEventType.SPACE_ROUTED,
+        payload={"route_id": "r"},
+        space_id="sp-1",
+        row_key=relayed_route_key("leg-1"),
+    )
+    (row,) = outbox_repo.enqueued
+    assert row["supersede_key"] == relayed_route_key("leg-1")

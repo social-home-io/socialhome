@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import orjson
 import pytest
 
+from socialhome.domain.errors import AdminCannotBeProtectedError
 from socialhome.domain.user import RemoteUser, UserStatus
 
 
@@ -1087,3 +1088,156 @@ async def test_set_preference_key_starts_over_on_a_broken_blob(env):
     assert orjson.loads(got.preferences_json) == {"k": [1, 2]}
     with pytest.raises(ValueError):
         await env.user_repo.set_preference_key(u.user_id, 'a"b', 1)
+
+
+@pytest.mark.parametrize("protected_after_read", [True, False])
+async def test_a_stale_save_never_writes_protection(env, protected_after_read):
+    """Fable review: a profile save reads the row, then writes all of it. A
+    protection toggle in between must survive the stale write — protection
+    is written only by the child-protection repo, never by a user save."""
+    from dataclasses import replace
+
+    await env.user_svc.provision(username="kid", display_name="Kid")
+    if not protected_after_read:
+        await env.db.enqueue(
+            "UPDATE users SET child_protection_enabled=1, is_minor=1,"
+            " declared_age=12, date_of_birth='2014-01-01' WHERE username='kid'"
+        )
+    stale = await env.user_repo.get("kid")
+    await env.db.enqueue(
+        "UPDATE users SET child_protection_enabled=?, is_minor=?,"
+        " declared_age=?, date_of_birth=? WHERE username='kid'",
+        (1, 1, 12, "2014-01-01") if protected_after_read else (0, 0, None, None),
+    )
+    await env.user_repo.save(replace(stale, display_name="Kiddo"))
+    row = await env.db.fetchone(
+        "SELECT display_name, child_protection_enabled, is_minor, declared_age,"
+        " date_of_birth FROM users WHERE username='kid'"
+    )
+    assert row["display_name"] == "Kiddo"
+    expect = (1, 1, 12, "2014-01-01") if protected_after_read else (0, 0, None, None)
+    assert (
+        row["child_protection_enabled"],
+        row["is_minor"],
+        row["declared_age"],
+        row["date_of_birth"],
+    ) == expect
+
+
+async def test_a_token_of_a_row_still_marked_deleted_is_refused(env):
+    """One definition of active (``state='active' AND deleted_at IS NULL``,
+    as ``User.is_active``): a row an older HAOS boot left half-reactivated
+    signs nobody in."""
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    alice = await env.user_repo.get("alice")
+    await env.user_repo.create_api_token(alice.user_id, "hash-half", "laptop")
+    await env.db.enqueue(
+        "UPDATE users SET deleted_at='2026-01-01T00:00:00+00:00' WHERE username='alice'"
+    )
+    assert await env.user_repo.get_user_by_token_hash("hash-half") is None
+
+
+async def test_count_usable_admins(env):
+    """Active (one definition), admin and not protected."""
+    for name in ("a", "b", "c", "d", "e"):
+        await env.user_svc.provision(username=name, display_name=name)
+    await env.db.enqueue(
+        "UPDATE users SET is_admin=1 WHERE username IN ('a','b','c','d')"
+    )
+    await env.db.enqueue("UPDATE users SET state='inactive' WHERE username='b'")
+    await env.db.enqueue(
+        "UPDATE users SET deleted_at='2026-01-01T00:00:00+00:00' WHERE username='c'"
+    )
+    # A legacy row that is both (inserted so; no update can make one).
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled) VALUES('f', 'f-id', 'F', 1, 1)"
+    )
+    assert await env.user_repo.count_usable_admins() == 2  # a, d
+
+
+async def test_a_racing_promotion_of_a_protected_row_answers_the_coded_error(env):
+    """The service refuses first; a promotion racing a protection hits
+    migration 0167's trigger and still answers ADMIN_PROTECTED (422), not
+    a raw IntegrityError (500)."""
+    await env.user_svc.provision(username="kid", display_name="Kid")
+    await env.db.enqueue(
+        "UPDATE users SET child_protection_enabled=1 WHERE username='kid'"
+    )
+    with pytest.raises(AdminCannotBeProtectedError):
+        await env.user_repo.set_admin("kid", True)
+
+
+async def _feed_token_for(env, username: str) -> str:
+    """A space calendar feed link (``.ics`` URL token) of *username*."""
+    user = await env.user_repo.get(username)
+    await env.db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username,"
+        " identity_public_key) VALUES('sp-feed', 'S', 'inst-x', ?, ?)",
+        (username, "aabb" * 16),
+    )
+    await env.db.enqueue(
+        "INSERT INTO space_calendar_feed_tokens(user_id, space_id, token_hash)"
+        " VALUES(?, 'sp-feed', 'feed-hash')",
+        (user.user_id,),
+    )
+    return user.user_id
+
+
+async def _live_feed_tokens(env, user_id: str) -> int:
+    return int(
+        await env.db.fetchval(
+            "SELECT COUNT(*) FROM space_calendar_feed_tokens"
+            " WHERE user_id=? AND revoked_at IS NULL",
+            (user_id,),
+        )
+    )
+
+
+async def test_end_sessions_revokes_calendar_feed_links(env):
+    """Final review N3: a feed link is a credential like a token — ending
+    the sessions revokes it, so a reactivated person's old ``.ics`` URLs
+    stay dead (coming back is a fresh start)."""
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    alice = await env.user_repo.get("alice")
+    await env.user_repo.create_api_token(alice.user_id, "hash-a", "laptop")
+    uid = await _feed_token_for(env, "alice")
+    await env.user_repo.end_sessions(uid, "alice")
+    assert await _live_feed_tokens(env, uid) == 0
+    assert await env.user_repo.get_user_by_token_hash("hash-a") is None
+
+
+async def test_deprovision_then_reactivate_brings_no_feed_link_back(env):
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    await env.user_svc.provision(username="boss", display_name="Boss")
+    await env.user_repo.set_admin("boss", True)
+    uid = await _feed_token_for(env, "alice")
+    await env.user_svc.deprovision("alice")
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    assert (await env.user_repo.get("alice")).is_active()
+    assert await _live_feed_tokens(env, uid) == 0
+
+
+async def test_reactivate_revokes_tokens_in_the_same_write(env):
+    """Final review N2: reactivating and revoking the tokens from before
+    are one transaction — a token is never live on an active row in
+    between."""
+    await env.user_svc.provision(username="alice", display_name="Alice")
+    alice = await env.user_repo.get("alice")
+    await env.user_repo.create_api_token(alice.user_id, "hash-old", "laptop")
+    await env.user_repo.soft_delete("alice")
+    calls: list[str] = []
+    real_enqueue = env.db.enqueue
+
+    async def _spy(sql, *args, **kw):
+        calls.append(sql)
+        return await real_enqueue(sql, *args, **kw)
+
+    env.db.enqueue = _spy
+    try:
+        await env.user_repo.reactivate("alice", is_admin=False)
+    finally:
+        env.db.enqueue = real_enqueue
+    assert calls == []
+    assert (await env.user_repo.get("alice")).is_active()
+    assert await env.user_repo.get_user_by_token_hash("hash-old") is None

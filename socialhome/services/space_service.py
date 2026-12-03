@@ -197,7 +197,6 @@ from ..domain.media_constraints import (
     SPACE_ICON_MAX_DIMENSION,
     SPACE_IMAGE_EMBED_MAX_BYTES,
     SPACE_IMAGE_MAX_SOURCE_PIXELS,
-    space_media_ref,
 )
 from ..domain.mention import Mention
 from ..domain.picture_hash import compute_picture_hash
@@ -220,6 +219,7 @@ from ..domain.space import (
     INVITE_VIA_GFS_LEGACY,
     INVITE_VIA_INTERNAL,
     INVITE_VIAS,
+    MAX_RETENTION_DAYS,
     NEW_SPACE_FEATURES,
     PUBLIC_SPACE_TIERS,
     SETTINGS_AUTHORITY_ROLES,
@@ -295,7 +295,6 @@ from ..domain.space import (
 )
 from ..domain.space_app_table import SpaceAppNotAllowedError
 from ..domain.space_item import reaction_emoji_ok
-from ..domain.space_media_fields import item_media_urls
 from ..domain.space_place import PlacePin, validate_place_pin
 from ..domain.space_roster_digest import (
     RosterSeat,
@@ -314,7 +313,7 @@ from ..federation.invite_link_forward import (
     REVOKE_INVITE_LINK_ACTION,
 )
 from ..infrastructure.event_bus import EventBus
-from ..media.cleanup import media_basename, unlink_unreferenced
+from ..media.cleanup import unlink_space_item_media
 from ..media.image_processor import ImageProcessor
 from ..media.profile_picture import (
     PROFILE_PICTURE_MAX_DIMENSION,
@@ -1995,6 +1994,94 @@ class SpaceService(
                 continue
             await self.revoke_space_session_if_orphaned(instance_id, notify=False)
         return bool(households)
+
+    async def sweep_unjoined_spaces(self, *, judge_seats: bool = True) -> int:
+        """Startup (idempotent): the release for spaces our people left
+        before :meth:`release_unjoined_space` existed (#1449). Such a space
+        kept every household row, so its households stayed fan-out targets
+        and their §D2b seats never looked orphaned — the host's
+        ``SPACE_SESSION_CLEANUP`` was refused back then, since our stale
+        rows still said we shared the space.
+
+        Runs :meth:`release_unjoined_space` (the one rule,
+        :func:`member_household_here`) for every space that has household
+        rows, then ends every confirmed seat nothing justifies any more (no
+        shared space, no live seat in a space we host) and nothing is queued
+        on (the purge would drop it). No notice: each side ends its own.
+        Each space and seat fails on its own. Mailboxes a purged seat
+        needed go at the mailbox sweep's next tick (they are not loaded
+        yet). Startup only, before any transport or join runs: it takes no
+        seating or redeem lock. See ``docs/protocol/spaces.md``. Returns how
+        many spaces were released."""
+        released = 0
+        for space_id in await self._spaces.list_spaces_with_instances():
+            try:
+                if await self.release_unjoined_space(space_id):
+                    released += 1
+            except Exception:
+                log.exception("spaces: startup release of %s failed", space_id)
+        if released:
+            log.warning(
+                "spaces: released %d space(s) no person of ours is in any more",
+                released,
+            )
+        if not judge_seats or self._federation_repo is None or self._federation is None:
+            # ``judge_seats=False`` after a Recovery Kit alone: the seats came
+            # back without the people, rosters and rows that justify them,
+            # and the other side keeps its half (no notice is sent) — ending
+            # ours would cut it off: its next redeem of an invite of ours
+            # goes over its seat and dies here, and a redeem of ours
+            # re-seats us with the roles reversed. Leaves, kicks and
+            # dissolves still end such a seat (see docs/protocol/spaces.md).
+            return released
+        # Every confirmed peer; only a space-session seat can end here
+        # (``revoke_space_session_if_orphaned`` leaves any other alone).
+        seats = await self._federation_repo.list_instances(
+            status=PairingStatus.CONFIRMED.value,
+        )
+        if not await self._users.list_active():
+            # No person here yet — the boot between a Recovery Kit restore
+            # (seats come back) and the data backup's import (the spaces
+            # and rosters that justify them come back): nothing to judge by.
+            return released
+        justified = await self._households_our_spaces_need()
+        for seat in seats:
+            if seat.id in justified:
+                continue
+            try:
+                if await self._federation.has_queued_for(seat.id):
+                    continue
+                await self.revoke_space_session_if_orphaned(seat.id, notify=False)
+            except Exception:
+                log.exception("spaces: startup seat check of %s failed", seat.id)
+        return released
+
+    async def _households_our_spaces_need(self) -> set[str]:
+        """Every household a space this household is a member household of
+        (:func:`member_household_here`) still needs: its acting hosts, the
+        households its ``space_instances`` rows name and those its roster
+        seats. Judged by membership, not by ``space_instances`` alone — a
+        restore brings seats and rosters back before those rows, and a
+        redeem's row can be cut by a crash."""
+        own = self._own_instance_id or ""
+        needed: set[str] = set()
+        for space in await self._spaces.list_all():
+            if not await member_household_here(
+                self._spaces, space, own_instance_id=own
+            ):
+                continue
+            needed.update(
+                await acting_hosts(
+                    self._spaces, self._remote_members, space, own_instance_id=own
+                )
+            )
+            needed.update(await self._spaces.list_member_instances(space.id))
+            if self._remote_members is not None:
+                needed.update(
+                    m.instance_id
+                    for m in await self._remote_members.list_for_space(space.id)
+                )
+        return needed
 
     async def end_space_session_if_unused(self, instance_id: str) -> bool:
         """v_89 — a household left a space's member directory: end its
@@ -3884,9 +3971,10 @@ class SpaceService(
             ):
                 return space
 
-        # Retention is enforced by the host alone, and the host pins its own
-        # values against an inbound config snapshot (our mirror may be stale —
-        # see ``keep_local_space_state``). So a seed-holding delegated admin's
+        # Every household enforces retention on its own copy, but the host's
+        # values are the space's: the host pins them against an inbound
+        # config snapshot (our mirror may be stale — see
+        # ``keep_local_space_state``). So a seed-holding delegated admin's
         # retention change, applied to our mirror below, ALSO travels to the
         # host as a forwarded edit carrying just those fields.
         if (
@@ -4943,12 +5031,57 @@ class SpaceService(
         target = await self._spaces.get_member(space_id, user_id)
         if target is None:
             return
+        await self._leave_local_seat(
+            space,
+            target,
+            actor_user_id=actor.user_id,
+            is_self=is_self,
+            delegated_local=delegated_local,
+        )
+
+    async def leave_for(
+        self, space_id: str, *, user_id: str, actor_user_id: str
+    ) -> bool:
+        """End a local person's seat as THEIR OWN leave, decided by someone
+        the caller has authorised to decide it for them — a guardian for
+        their minor (§CP, ``ChildProtectionService.kick_from_space``). The
+        same path as a self-leave: the row, the roster tombstone, the host's
+        ``SPACE_INSTANCE_LEFT`` (paired, mesh or GFS relay), the rotation
+        where this household mints keys, and the release once nobody of
+        ours is left. ``actor_user_id`` is who the audit names. Returns
+        ``False`` when the person holds no seat."""
+        space = await self._require_space(space_id)
+        target = await self._spaces.get_member(space_id, user_id)
+        if target is None:
+            return False
+        await self._leave_local_seat(
+            space,
+            target,
+            actor_user_id=actor_user_id,
+            is_self=True,
+            delegated_local=await self._executes_locally_as_delegated_admin(space),
+        )
+        return True
+
+    async def _leave_local_seat(
+        self,
+        space: Space,
+        target: SpaceMember,
+        *,
+        actor_user_id: str,
+        is_self: bool,
+        delegated_local: bool,
+    ) -> None:
+        """The one way a local seat ends on a leave or a local removal: the
+        seat (:meth:`_end_local_seat`), the rotation where we mint, then the
+        release."""
+        space_id = space.id
         if target.role == SpaceRole.OWNER:
             raise SpacePermissionError(
                 "owner cannot be removed (transfer ownership first)"
             )
         await self._end_local_seat(
-            space, target, actor_user_id=actor.user_id, is_self=is_self
+            space, target, actor_user_id=actor_user_id, is_self=is_self
         )
         # A follower's leave (unfollow) or removal (not a ban) does not
         # rotate at once: the rotation is owed and batched (v_96,
@@ -6037,8 +6170,9 @@ class SpaceService(
             case "update_config":
                 kwargs = {k: v for k, v in p.items() if k in self._REMOTE_CONFIG_FIELDS}
                 if kwargs.get("retention_exempt_types") is not None:
-                    # Lenient on the wire: drop a value we don't know (a newer
-                    # peer's post type, garbage) rather than fail the edit. A
+                    # Lenient on the wire: drop what is malformed (garbage)
+                    # rather than fail the edit; a newer peer's post type
+                    # stays an exemption (delete less). A
                     # null stays null ("leave the stored list alone").
                     kwargs["retention_exempt_types"] = normalize_retention_exempt_types(
                         kwargs["retention_exempt_types"]
@@ -10299,24 +10433,11 @@ class SpaceService(
         space_id, post = await self._post_in_space(post_id, space_id)
         if post.deleted:
             return
-        # Capture media URLs before soft_delete nulls them; unlinked after
-        # the PostDeleted publish unmirrors the shared gallery item. Every
-        # file the post shows (the registry's ``posts`` fields — its
-        # attachment included) that is a space file — never a reserved
-        # (DM / GFS copy / transient) name or junk a legacy synced row kept
-        # unvalidated. A bazaar wrapper's photos live on its listing row,
-        # which outlives the post and keeps them referenced.
-        # Its GFS reader copies (``sg-``) go too when this space's
-        # ``space_media_refs`` name them.
-        urls = item_media_urls("posts", post)
-        copies = (
-            await self._media_refs.gfs_copies_in_space(
-                space_id, [n for n in map(media_basename, urls) if n]
-            )
-            if self._media_refs is not None
-            else set()
-        )
-        media = [u for u in urls if space_media_ref(u) or media_basename(u) in copies]
+        # The post as held now names its files; soft_delete nulls them.
+        # They are freed after the PostDeleted publish unmirrors the shared
+        # gallery item (``unlink_space_item_media``). A bazaar wrapper's
+        # photos live on its listing row, which outlives the post and keeps
+        # them referenced.
         moderated_by: str | None = None
         if post.author != actor_user_id:
             # Moderation path — actor needs content authority
@@ -10359,13 +10480,9 @@ class SpaceService(
                 author_user_id=post.author,
             )
         )
-        # The names came with the post — possibly from another household —
-        # so a file goes only when no other row (any space, feed, DM,
-        # gallery, …) still points at it.
-        await unlink_unreferenced(self._media_dir, self._media_refs, media)
-        if copies and self._media_refs is not None:
-            # A freed reader copy's descriptor row goes too.
-            await self._media_refs.forget_freed_gfs_copies(space_id, copies)
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, space_id, "posts", post
+        )
 
     async def add_reaction(
         self,
@@ -10608,6 +10725,9 @@ class SpaceService(
                 actor_user_id=actor_user_id,
                 author_user_id=comment.author,
             ),
+        )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, space_id, "comments", comment
         )
 
     async def _require_comment_right(self, space_id: str, user_id: str) -> None:
@@ -10982,8 +11102,13 @@ class SpaceService(
         space = await self._spaces.get(space_id)
         if space is None:
             return
-        await self._end_local_seat(space, existing, actor_user_id=user_id, is_self=True)
-        await self.release_unjoined_space(space_id)
+        await self._leave_local_seat(
+            space,
+            existing,
+            actor_user_id=user_id,
+            is_self=True,
+            delegated_local=False,  # a follower's seat never rotates at once
+        )
 
     async def list_subscriptions(self, user_id: str) -> list[dict]:
         return await self._spaces.list_subscriptions_for_user(user_id)
@@ -11735,10 +11860,11 @@ def space_metadata_fields(space: Space) -> dict:
         # Retention policy ("delete posts older than N days" + the kept post
         # types). Config, not content: member households mirror it so a
         # co-admin seated on another household sees — and doesn't blindly
-        # re-save — the host's real values. Only the host enforces it (the
-        # sweep skips mirrored spaces) and the host pins its own values
-        # against an inbound snapshot. An older receiver ignores the keys; an
-        # older sender omits them and the receiver keeps what it has.
+        # re-save — the host's real values. Every household that holds the
+        # space enforces them on its own copy (the retention sweep), and the
+        # host pins its own values against an inbound snapshot. An older
+        # receiver ignores the keys; an older sender omits them and the
+        # receiver keeps what it has.
         "retention_days": space.retention_days,
         "retention_exempt_types": list(space.retention_exempt_types),
     }
@@ -12917,8 +13043,9 @@ def keep_local_space_state(
 
     * Host-local state (join code, geo-gate, bot toggle, dissolve bookkeeping)
       never federates; the stored value always wins.
-    * Retention is mirrored (it rides ``space_meta``) but enforced by the host
-      alone, so the host pins its own values — a co-admin's mirror may be
+    * Retention is mirrored (it rides ``space_meta``) and every household
+      enforces it on its own copy, but the host's values are the space's, so
+      the host pins them — a co-admin's mirror may be
       stale, and a co-admin's retention edit reaches the host as a forwarded
       ``update_config`` instead. A member household takes the host's values
       when the snapshot carries them, and keeps what it has when an older
@@ -12966,7 +13093,7 @@ def _coerce_retention_days(value: object) -> int | None:
     """
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
-    return value
+    return min(value, MAX_RETENTION_DAYS)
 
 
 def _coerce_roster_sequence(meta: dict) -> int:

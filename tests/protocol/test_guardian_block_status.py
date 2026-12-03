@@ -141,6 +141,15 @@ async def env(aiohttp_client, tmp_dir, monkeypatch):
     await cp.enable_protection(
         minor_username="kid", declared_age=12, actor_user_id=ids["admin"]
     )
+    # The admin allows the child on both pairs: a protected account is
+    # hidden from a household until then (owner 2026-12-02), and turning
+    # protection on drops the allows she had as an adult (review A2).
+    for peer in (REX_HOME, ANN_HOME):
+        await db.enqueue(
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
+            " VALUES(?, ?, 1)",
+            (peer, ids["kid"]),
+        )
     await cp.add_guardian(
         minor_user_id=ids["kid"],
         guardian_user_id=ids["admin"],

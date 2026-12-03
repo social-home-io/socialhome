@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import functools
 import hashlib
 import hmac
 import logging
@@ -25,11 +26,18 @@ import os
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import aiohttp
 import orjson as _orjson
@@ -144,7 +152,9 @@ from .gfs_relay_transport import (
     relay_envelope_fits,
 )
 from .host_equivalence import acting_hosts, serves_as_host
+from .host_hop import hop_may_carry
 from .inbound_retry import InboundRetry
+from .inbound_turn import yield_inbound_turn
 from .inbound_validator import (
     RESERVED_REPLAY_PREFIXES,
     ROUTED_REPLAY_PREFIX,
@@ -300,6 +310,11 @@ DIRECT_LINK_POLL_S: float = 0.2
 RELAY_THROTTLE_RETRY_S: float = 3.0
 #: v_97 — direct links with seats kept at once (either side opened them).
 MAX_SEAT_LINKS: int = 8
+#: An HTTPS-inbox request whose validation + handlers take longer than this
+#: is logged at WARNING with its event type and the time each half took
+#: (F5). Half the sender's 10 s POST timeout: past it the sender is close to
+#: giving up and retrying an envelope we are still working on.
+INBOX_SLOW_WARN_S: float = 5.0
 
 #: A writer seat's role values (a household holding none only follows).
 _WRITER_ROLE_VALUES: frozenset[str] = frozenset(r.value for r in WRITER_ROLES)
@@ -322,6 +337,12 @@ UNPAIR_SEND_RACE_S: float = 300.0
 #: the scheduler asks again after a capacity refusal and takes any of them
 #: as the host's answer (v_92 trigger 10).
 _BEGIN_REFUSALS = frozenset({"too_many_sessions", "node_capacity", "rate_limited"})
+
+#: ``SPACE_SYNC_DIRECT_FAILED`` reason a requester answers an OFFER for a sync
+#: it holds no request for (asked before a restart, or given up) — it ends
+#: the provider's session, which would otherwise hold one of the requester's
+#: session slots until the provider's 30-min reaper.
+SYNC_NOT_REQUESTED = "not_requested"
 
 #: Maximum allowed clock skew for inbound envelopes (§24.11 §5).
 _TIMESTAMP_SKEW_SECONDS = 300
@@ -447,6 +468,55 @@ _FILE_TRAFFIC: frozenset[FederationEventType] = frozenset(
         FederationEventType.SPACE_MEDIA_WANTED,
     }
 )
+
+
+def _known_event_type(value: object) -> str:
+    """*value* when it names a :class:`FederationEventType`, else ``"?"`` —
+    a string off an envelope that may never have verified goes into a log
+    line only when it is one of ours."""
+    if isinstance(value, FederationEventType):
+        return value.value
+    if isinstance(value, str) and value in FederationEventType._value2member_map_:
+        return value
+    return "?"
+
+
+def _warn_if_slow_inbox(
+    ctx: InboundContext, started: float, validated: float | None
+) -> None:
+    """F5: one WARNING for an HTTPS-inbox request slower than
+    :data:`INBOX_SLOW_WARN_S` — its event type (a routed envelope's inner
+    type too, the routing field a relay reads anyway), its sender and how
+    long validation and the handlers took. Never content, never the inbox
+    id."""
+    took = time.monotonic() - started
+    if took < INBOX_SLOW_WARN_S:
+        return
+    event = ctx.event
+    event_type = _known_event_type(
+        event.event_type if event is not None else ctx.envelope.get("event_type")
+    )
+    if (
+        event is not None
+        and event.event_type is FederationEventType.SPACE_ROUTED
+        and isinstance(event.payload, dict)
+    ):
+        event_type += "/" + _known_event_type(event.payload.get("inner_event_type"))
+    sender = getattr(ctx.instance, "from_instance", None) or "?"
+    if validated is None:
+        split = "refused or failed in validation"
+    else:
+        split = (
+            f"validation {validated - started:.1f} s, "
+            f"handlers {time.monotonic() - validated:.1f} s"
+        )
+    log.warning(
+        "federation inbox: slow inbox request %s from %s took %.1f s (%s)",
+        event_type,
+        sender,
+        took,
+        split,
+    )
 
 
 class _HostSeen(Protocol):
@@ -604,6 +674,7 @@ class FederationService:
         "_stopping",
         "_sync_begin_admitted",
         "_sync_manager",
+        "_sync_stream_tasks",
         "_transport",
         "_typing_service",
         "_unpaired_at",
@@ -786,6 +857,10 @@ class FederationService:
         self._deferred_mesh_cap_logged: set[str] = set()
         #: Set by :meth:`stop`; no new deferred work is armed after it.
         self._stopping = False
+        #: The §25.6 streams this household serves (an initial / periodic
+        #: stream, a REQUEST_MORE slice): owned here, so :meth:`stop` ends
+        #: them before app cleanup closes the database they read (F8).
+        self._sync_stream_tasks: set[asyncio.Task[None]] = set()
         # Envelope crypto delegate (encrypt/decrypt/sign/verify). Keeps the
         # AES-256-GCM + Ed25519 surface unit-testable in isolation. When
         # the hybrid suite is configured the PQ signer is attached so
@@ -1181,6 +1256,23 @@ class FederationService:
         state — a queued envelope was sealed under the rules of its time
         (a guardian block, §CP.F2, may have come since)."""
         return await self._outbox_repo.delete_pending_of_types(instance_id, event_types)
+
+    async def has_queued_for(self, instance_id: str) -> bool:
+        """Whether any envelope for ``instance_id`` is still pending in the
+        outbox (one pinned on the ceiling backoff included) — a seat that
+        carries one must not be purged, or the envelope goes with it. The
+        capabilities announce every start queues for every seat is left
+        out: it says nothing a seat that ends needs, and counting it kept a
+        stale seat alive for good."""
+        return (
+            await self._outbox_repo.count_pending_for(
+                instance_id,
+                except_types=frozenset(
+                    {FederationEventType.INSTANCE_CAPABILITIES_UPDATED.value}
+                ),
+            )
+            > 0
+        )
 
     async def drop_queued_with_key_prefix(self, instance_id: str, prefix: str) -> int:
         """Drop the not-yet-delivered envelopes for ``instance_id`` whose
@@ -2287,6 +2379,19 @@ class FederationService:
             )
         return True
 
+    def _spawn_sync_stream(
+        self, stream: Callable[[], Coroutine[Any, Any, None]], *, name: str
+    ) -> None:
+        """Run one §25.6 stream we serve as a tracked task: it outlives the
+        handler that started it (a stream takes minutes), and :meth:`stop`
+        cancels and awaits it before the database closes. None starts once
+        stopping — the requester asks again after our restart."""
+        if self._stopping:
+            return
+        task: asyncio.Task[None] = asyncio.create_task(stream(), name=name)
+        self._sync_stream_tasks.add(task)
+        task.add_done_callback(self._sync_stream_tasks.discard)
+
     def _spawn_mesh_claim_answer(self, instance_id: str) -> None:
         """Answer *instance_id*'s claim in a tracked task: the answer is a
         send over the mesh and must not hold up the inbound event that
@@ -2368,13 +2473,29 @@ class FederationService:
 
     # ─── Lifecycle ────────────────────────────────────────────────────────
 
-    async def claim_routed(self, route_id: str) -> bool:
+    async def claim_routed(self, origin: str, route_id: str) -> bool:
         """v_98, the replay fix — whether the forward leg *route_id* (random,
-        origin-signed) is new to us: claimed through :meth:`note_replay_id`
-        in its reserved namespace (an envelope ``msg_id`` there is refused
-        at parse), durable over a restart for the relay window. ``True`` the
-        first time only."""
-        return not await self.note_replay_id(f"{ROUTED_REPLAY_PREFIX}{route_id}")
+        origin-signed) from *origin* (the authenticated ``path[0]``) is new
+        to us: claimed through :meth:`note_replay_id` in its reserved
+        namespace (an envelope ``msg_id`` there is refused at parse), durable
+        over a restart for the relay window. ``True`` the first time only.
+
+        v_99: keyed per origin (``routed:<origin>:<route_id>``), so a
+        household that learned a route id as a relay cannot pre-claim it
+        with a SPACE_ROUTED of its own."""
+        # TRIPWIRE (v_99): a route taken before the upgrade restart sits
+        # under the legacy key ``routed:<route_id>`` — honoured read-only
+        # (never written again, or a pre-claim would return); it blocks a
+        # route id and a retransmit's retry_of alike. Drop this read 25 h
+        # (REPLAY_CACHE_WINDOW) after v_99 ships, with its tests
+        # test_v99_a_legacy_claim_is_honoured_read_only and
+        # test_v99_a_legacy_claim_also_blocks_a_retransmit_naming_it
+        # (tests/federation/test_federation_service_handlers.py).
+        if self._replay_cache.contains(f"{ROUTED_REPLAY_PREFIX}{route_id}"):
+            return False
+        return not await self.note_replay_id(
+            f"{ROUTED_REPLAY_PREFIX}{origin}:{route_id}"
+        )
 
     async def warm_replay_cache(self) -> None:
         """Load recent replay-cache entries from the DB into memory.
@@ -2447,6 +2568,7 @@ class FederationService:
         payload: dict,
         space_id: str | None = None,
         outbox_key: str | None = None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> DeliveryResult:
         """Encrypt, sign, and deliver a federation event to a peer.
@@ -2455,6 +2577,12 @@ class FederationService:
         state events of :func:`supersede_key` — for a sender whose key can't
         be read off the payload (v_67: a routed reaction's reactor is sealed
         inside it). Local only, never on the wire.
+
+        ``row_key`` only labels the outbox row a failed send leaves (a relay
+        leg's :func:`~socialhome.domain.federation_retention.relayed_route_key`,
+        evicted first at the per-peer cap) — no latest-only state: nothing
+        is claimed for the live send and nothing superseded when it lands.
+        Ignored when the send has a state key of its own.
 
         ``queue=False`` — a failed send is not put in the outbox: it is
         reported :data:`DELIVERY_ERROR_DROPPED` and the caller retries on its
@@ -2515,6 +2643,7 @@ class FederationService:
                 payload=payload,
                 space_id=space_id,
                 outbox_key=outbox_key,
+                row_key=row_key,
                 queue=queue,
             )
 
@@ -2565,6 +2694,16 @@ class FederationService:
         sealed to it and origin-signed, which is what authenticates the
         SDP's DTLS fingerprints end to end."""
         if not await self._holds_row(to_instance_id):
+            # Sent from inside the handler of the signal before it (an
+            # ANSWER to an OFFER) that reached us over a neighbour's
+            # DataChannel — and the route this may have to discover is
+            # answered on that same channel. What is left of that handler
+            # is this send and its handshake's own bookkeeping, so it hands
+            # the channel's turn back (:mod:`.inbound_turn`). Any link signal
+            # sent from a handler's own task yields (an OFFER of a handshake
+            # restart too): keep ``open_direct_link`` out of inbound
+            # handlers' own tasks.
+            yield_inbound_turn()
             return await self.send_with_mesh_fallback(
                 to_instance_id=to_instance_id,
                 event_type=event_type,
@@ -2582,18 +2721,26 @@ class FederationService:
         payload: dict,
         space_id: str | None,
         outbox_key: str | None,
+        row_key: str | None = None,
         queue: bool = True,
     ) -> DeliveryResult:
         """:meth:`send_event` past the lookup: live, or queued on failure
-        (or behind a seat's pending row). ``queue``: see :meth:`send_event`."""
+        (or behind a seat's pending row). ``queue`` / ``row_key``: see
+        :meth:`send_event`."""
         to_instance_id = instance.id
+        # §4.4.7 latest-only state (online status, a pin on a space map):
+        # at most one queued row per person (and space) for this peer.
+        # A moment's delete is keyed by who signed it, so the outbox can cap
+        # how many it keeps 30 days per relayed origin (adversarial review F2).
+        state_key = outbox_key or self._state_key(event_type, space_id, payload)
         if await self._must_queue_behind(instance, event_type):
             return await self._queue_behind(
                 to_instance_id,
                 event_type=event_type,
                 payload=payload,
                 space_id=space_id,
-                state_key=outbox_key or self._state_key(event_type, space_id, payload),
+                state_key=state_key,
+                row_key=row_key,
             )
 
         envelope_dict = self._seal_envelope(
@@ -2609,11 +2756,6 @@ class FederationService:
                 error="key_decrypt_error",
             )
         msg_id = envelope_dict["msg_id"]
-        # §4.4.7 latest-only state (online status, a pin on a space map):
-        # at most one queued row per person (and space) for this peer.
-        # A moment's delete is keyed by who signed it, so the outbox can cap
-        # how many it keeps 30 days per relayed origin (adversarial review F2).
-        state_key = outbox_key or self._state_key(event_type, space_id, payload)
         state_ticket = self._claim_state_send(to_instance_id, state_key)
 
         # Dispatch the envelope. When a FederationTransport facade is
@@ -2789,7 +2931,7 @@ class FederationService:
                 event_type=event_type,
                 payload_json="",
                 msg_id=msg_id,
-                supersede_key=state_key,
+                supersede_key=state_key or row_key,
                 payload_ref=self._outbox_payload(event_type, space_id, payload),
             )
         except RelayedRowDropped:
@@ -2866,6 +3008,44 @@ class FederationService:
             and await self._outbox_repo.has_pending_row(instance.id)
         )
 
+    async def queue_relayed(
+        self,
+        to_instance_id: str,
+        *,
+        event_type: FederationEventType,
+        payload: dict,
+        space_id: str | None,
+        row_key: str | None,
+    ) -> bool:
+        """Hand a relay's forward (F5: past its in-memory budget, or left
+        at stop) to the outbox as a payload-ref row — sealed only when it
+        goes, like a failed live send, so a large leg to a GFS-seated hop
+        still leaves as a binary frame and a session-key change meanwhile
+        costs nothing. ``row_key`` is the leg's own
+        :func:`~socialhome.domain.federation_retention.relayed_route_key`
+        (the one its live send's failure queues under, so a leg queued
+        both ways keeps one row): the per-peer cap evicts it before any
+        row of our own. ``None`` for a leg that is not pure transit — the
+        ordinary row. ``False`` when the hop holds no (live) row or the
+        outbox refused the row."""
+        if await self._federation_repo.get_instance(to_instance_id) is None:
+            return False
+        try:
+            row_id = await self._outbox_repo.enqueue(
+                instance_id=to_instance_id,
+                event_type=event_type,
+                payload_json="",
+                supersede_key=row_key,
+                payload_ref=self._outbox_payload(event_type, space_id, payload),
+            )
+        except RelayedRowDropped:
+            return False
+        if row_id is None:
+            return False
+        if self._outbox_wake is not None:
+            self._outbox_wake()
+        return True
+
     async def _queue_behind(
         self,
         to_instance_id: str,
@@ -2874,10 +3054,11 @@ class FederationService:
         payload: dict,
         space_id: str | None,
         state_key: str | None,
+        row_key: str | None = None,
     ) -> DeliveryResult:
         """Queue a live send :meth:`_must_queue_behind` holds to the outbox,
         due now: the outbox's ordering gate hands it out only once every
-        older row of the seat is gone."""
+        older row of the seat is gone. ``row_key``: see :meth:`send_event`."""
         self._settle_state_send(
             to_instance_id,
             state_key,
@@ -2888,7 +3069,7 @@ class FederationService:
                 instance_id=to_instance_id,
                 event_type=event_type,
                 payload_json="",
-                supersede_key=state_key,
+                supersede_key=state_key or row_key,
                 payload_ref=self._outbox_payload(event_type, space_id, payload),
             )
         except RelayedRowDropped:
@@ -3428,6 +3609,9 @@ class FederationService:
             or entry.payload_id is None
             or instance.source is not InstanceSource.SPACE_SESSION
             or instance.relay_via
+            # A row the host would refuse as a hop's inner event (a relayed
+            # route leg, say) must not count as delivered through it.
+            or not hop_may_carry(entry.event_type)
         ):
             return None
         stored, payload_json = await self._outbox_payload_json(entry.payload_id)
@@ -5350,6 +5534,20 @@ class FederationService:
             return frozenset()
         return hosts
 
+    async def holds_space(self, space_id: str) -> bool:
+        """Does this household hold a row for ``space_id`` (a seat in it:
+        host, member or follower)? Decides whether a route leg we pass on
+        is pure transit (``SpaceRoutedHandler._pure_transit``). Fails
+        toward ``True`` (no space store wired, a lookup that raised): the
+        leg then keeps the ordinary outbox row."""
+        if self._space_repo is None:
+            return True
+        try:
+            return await self._space_repo.get(space_id) is not None
+        except Exception:
+            log.debug("space %s: holds lookup failed", space_id, exc_info=True)
+            return True
+
     async def reaches_host_directly(self, space_id: str) -> bool:
         """Does THIS household reach ``space_id``'s host other than through
         a GFS — a paired row, or a version it claimed over the mesh — or
@@ -6034,12 +6232,15 @@ class FederationService:
         return None
 
     async def stop(self) -> None:
-        """Refuse new deferred sends, cancel pending ones, wait for them.
+        """Refuse new deferred sends and sync streams, cancel the pending
+        ones, close every sync session, and wait for them all.
 
         Idempotent. Like ``SpaceRoutedHandler.stop`` this is cancel-and-gather
         over ad-hoc, self-removing tasks — there is no loop to drain. App
         cleanup awaits it before the routed handler and the transport stop,
-        since a deferred send rides both.
+        since a deferred send rides both, and before the database closes,
+        which the §25.6 streams we serve and the chunk drains of the ones we
+        receive both use (F8).
         """
         self._stopping = True
         # An inbound event waiting for its second try gets it now.
@@ -6049,11 +6250,20 @@ class FederationService:
             for t in (
                 *self._deferred_mesh_tasks.values(),
                 *self._mesh_claim_answer_tasks,
+                # The §25.6 streams we serve read the database app cleanup
+                # closes right after (F8): ended here, mid-stream — the
+                # requester's next BEGIN re-streams what it missed.
+                *self._sync_stream_tasks,
             )
             if not t.done()
         ]
         for task in tasks:
             task.cancel()
+        if self._sync_manager is not None:
+            # Requester-side drains apply chunks to the database too: every
+            # sync session closes (its RTC handle with it, a clean EOF for
+            # the peer) and its drain is awaited with the rest (F8).
+            tasks.extend(self._sync_manager.close_all())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._deferred_mesh_queues.clear()
@@ -6085,13 +6295,19 @@ class FederationService:
 
         pipeline: InboundPipeline = self._inbound_pipeline  # type: ignore[assignment]
         ctx = InboundContext(raw_body=raw_body, inbox_id=inbox_id)
-        result = await pipeline.run(ctx)
+        started = time.monotonic()
+        validated: float | None = None
+        try:
+            result = await pipeline.run(ctx)
+            validated = time.monotonic()
 
-        # Early-response means a step (e.g. idempotency) short-circuited —
-        # always after the signature check and the decrypt (``drop``).
-        if ctx.early_response is None and ctx.event is not None:
-            # Dispatch the validated event.
-            await self._dispatch_event(ctx.event)
+            # Early-response means a step (e.g. idempotency) short-circuited
+            # — always after the signature check and the decrypt (``drop``).
+            if ctx.early_response is None and ctx.event is not None:
+                # Dispatch the validated event.
+                await self._dispatch_event(ctx.event)
+        finally:
+            _warn_if_slow_inbox(ctx, started, validated)
 
         if (
             # Only once the payload opened under the pair key (the decrypt
@@ -6989,6 +7205,16 @@ class FederationService:
             # The stream ended; the channel closing after this is its normal
             # end, not a cut (``_on_sync_stream_cut``).
             session.sentinel_landed = True
+        if await self._reached_over_mesh_only(event.from_instance):
+            # A relay-mode stream from a household reached only over the
+            # mesh: its sentinel is handled on a neighbour's DataChannel,
+            # and the route this may have to rediscover answers on that
+            # channel. What is left here is this send and the deferred
+            # close of our own session; the subscribers after this one
+            # only book the finished stream (the scheduler's slot, the
+            # status row) — nothing a later frame reads in order. So the
+            # turn is handed back (:mod:`.inbound_turn`).
+            yield_inbound_turn()
         try:
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
@@ -7014,7 +7240,8 @@ class FederationService:
         # task, which ``close_session`` cancels: defer the close to the next
         # loop iteration so this delivery returns first. The cancel lands at
         # the drain's next await — fine while later subscribers of this event
-        # don't await I/O (today only the scheduler's synchronous handler).
+        # do nothing that must finish in that task (the scheduler's slot
+        # bookkeeping; the status service records in a task of its own).
         asyncio.get_running_loop().call_soon(
             self._sync_manager.close_session, event.sync_id
         )
@@ -7027,7 +7254,8 @@ class FederationService:
         ``SPACE_SYNC_DIRECT_FAILED`` reply via the relay so the
         requester can fall back.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         payload = event.payload
         sync_id = payload.get("sync_id") or ""
@@ -7093,7 +7321,12 @@ class FederationService:
             # makes a requester retry into the rate limit forever. Route
             # every rejection (``not_a_member``, ``rate_limited``,
             # ``too_many_sessions``, ``node_capacity``) through the mesh
-            # fallback so it lands either way.
+            # fallback so it lands either way. It keeps the DataChannel
+            # turn (no ``yield_inbound_turn``): other handlers of
+            # SPACE_SYNC_BEGIN run after this one in the same dispatch, and
+            # a refusal (``rate_limited`` comes before the seat check) can
+            # be had by any household, which must not spend the channel's
+            # yield budget (Fable review).
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
                 event_type=decision.next_event,
@@ -7172,8 +7405,10 @@ class FederationService:
                     record.rtc.close()
                     record.rtc = None
                 if self._space_sync_service is not None:
-                    asyncio.create_task(
-                        self._space_sync_service.stream_initial(record),
+                    self._spawn_sync_stream(
+                        functools.partial(
+                            self._space_sync_service.stream_initial, record
+                        ),
                         name=f"space-sync-https-initial-{sync_id}",
                     )
             return
@@ -7203,8 +7438,8 @@ class FederationService:
                 if record.rtc is not None:
                     record.rtc.close()
                     record.rtc = None
-                asyncio.create_task(
-                    self._space_sync_service.stream_initial(record),
+                self._spawn_sync_stream(
+                    functools.partial(self._space_sync_service.stream_initial, record),
                     name=f"space-sync-quiet-{sync_id}",
                 )
                 return
@@ -7238,7 +7473,8 @@ class FederationService:
         fix the channel-open watcher set a local ``_ready`` event that
         nothing waited on — the happy path produced no useful state.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         payload = event.payload
         sync_id = payload.get("sync_id") or ""
@@ -7266,13 +7502,14 @@ class FederationService:
                     sync_id,
                     event.from_instance,
                 )
-                return
-            log.warning(
-                "sync %s: unsolicited SPACE_SYNC_OFFER from %s — we never "
-                "requested this sync; dropping",
-                sync_id,
-                event.from_instance,
-            )
+            else:
+                log.warning(
+                    "sync %s: unsolicited SPACE_SYNC_OFFER from %s — we never "
+                    "requested this sync; dropping",
+                    sync_id,
+                    event.from_instance,
+                )
+            await self._release_unanswered_offer(sync_id, event.from_instance, space_id)
             return
         if pending.provider_instance_id != event.from_instance:
             log.warning(
@@ -7327,12 +7564,51 @@ class FederationService:
             payload={"sync_id": sync_id, "sdp_answer": sdp_answer},
             space_id=space_id,
         )
+        if self._stopping:
+            # stop() ran while this handler waited (it closed every session
+            # then): this one would be owned by nobody (F8).
+            self._sync_manager.close_session(sync_id)
+            return
         record = self._sync_manager.get_session(sync_id)
         if record is not None and record.rtc is not None:
             record.rtc_watcher = asyncio.create_task(
                 self._watch_requester_rtc(record, event.from_instance),
                 name=f"space-sync-watch-{sync_id}",
             )
+
+    async def _release_unanswered_offer(
+        self, sync_id: str, provider_instance_id: str, space_id: str
+    ) -> None:
+        """Tell a provider we will not answer its ``SPACE_SYNC_OFFER``.
+
+        Its session for us is held from the BEGIN on — one of the
+        :data:`~.sync_manager.MAX_ACTIVE_SESSIONS_PER_INSTANCE` it allows
+        our household — and without an answer only its 30-min reaper frees
+        it. BEGINs we queued while it was down, redelivered by our outbox
+        after we restarted, are answered with OFFERs no process of ours can
+        take, and three of those refused our next BEGINs (a rejoin's sync)
+        ``too_many_sessions`` for that long. The
+        ``SPACE_SYNC_DIRECT_FAILED`` the ICE watcher sends on a timeout ends
+        the session on the provider (a party to it), on every version.
+        Only to a paired household (an OFFER never comes over the mesh) and
+        never from the outbox: the session lives in the provider's memory,
+        so a late answer means nothing. Never while we still hold a session
+        under that id (a duplicate OFFER after its request aged out): that
+        stream is ours and stays."""
+        if self._sync_manager is not None and self._sync_manager.has_session(sync_id):
+            return
+        if not await self.is_confirmed_peer(provider_instance_id):
+            return
+        try:
+            await self.send_event(
+                to_instance_id=provider_instance_id,
+                event_type=FederationEventType.SPACE_SYNC_DIRECT_FAILED,
+                payload={"sync_id": sync_id, "reason": SYNC_NOT_REQUESTED},
+                space_id=space_id,
+                queue=False,
+            )
+        except Exception:
+            log.exception("sync %s: failed to release the provider's session", sync_id)
 
     async def _watch_requester_rtc(
         self,
@@ -7467,7 +7743,8 @@ class FederationService:
         it was asked for: bounded and growing (the scheduler's
         ``DEFERRED_SYNC_RETRY_S`` × attempt, at most
         ``MAX_DEFERRED_SYNC_RETRIES`` until the space completes)."""
-        if record.sentinel_landed or self._sync_manager is None:
+        if record.sentinel_landed or self._sync_manager is None or self._stopping:
+            # Stopping: stop() closes the session; nothing is asked again.
             return
         if self._sync_manager.get_session(record.sync_id) is not record:
             # Closed already (reaped, ended) — not this drain's to report.
@@ -7553,10 +7830,22 @@ class FederationService:
         # requester recorded at begin_session time.
         if session.requester_instance_id != event.from_instance:
             return
-        asyncio.create_task(
-            self._space_sync_service.stream_initial(session),
+        self._spawn_sync_stream(
+            functools.partial(self._space_sync_service.stream_initial, session),
             name=f"space-sync-initial-{sync_id}",
         )
+
+    async def _reached_over_mesh_only(self, instance_id: str) -> bool:
+        """``True`` when we hold no row for *instance_id* — a send to it
+        rides the mesh and may rediscover a route, so a DataChannel handler
+        about to make it hands its turn back (:mod:`.inbound_turn`). A
+        failed read answers ``False``: the handler keeps its turn and its
+        send still goes out."""
+        try:
+            return not await self._holds_row(instance_id)
+        except Exception:
+            log.warning("reading the row of %s failed", instance_id, exc_info=True)
+            return False
 
     async def _session_peer_hears_refusal(
         self, instance_id: str, space_id: str, payload: dict | None
@@ -7594,7 +7883,8 @@ class FederationService:
         and a bounced BEGIN here would land back at the requester
         as a federation event they don't expect.
         """
-        if self._sync_manager is None:
+        # Stopping (F8): no new sync session is made once stop() closed them.
+        if self._sync_manager is None or self._stopping:
             return
         sync_id = event.payload.get("sync_id") or ""
         if not sync_id:
@@ -7620,24 +7910,31 @@ class FederationService:
             session is not None or event.payload.get("reason") not in _BEGIN_REFUSALS
         ):
             return
-        if session is not None:
-            if session.provider_instance_id == self._own_instance_id:
-                # Provider-side cleanup only — close the session, drop
-                # the RTC handle. The requester will mint a fresh BEGIN
-                # against us with ``prefer_direct=False``.
-                self._sync_manager.close_session(sync_id)
-                return
-        elif event.payload.get("reason") in _BEGIN_REFUSALS:
+        if session is not None and (
+            session.provider_instance_id == self._own_instance_id
+        ):
+            # Provider-side cleanup only — close the session, drop
+            # the RTC handle. The requester will mint a fresh BEGIN
+            # against us with ``prefer_direct=False``.
+            self._sync_manager.close_session(sync_id)
+            return
+        if event.payload.get("reason") in _BEGIN_REFUSALS:
             # The provider refused a BEGIN we sent (S-6 / S-8: it caps
-            # concurrent syncs per household, and BEGINs per hour). No session was ever
-            # made, so there is nothing to relay — the sync is simply owed.
-            # A household that restarts and asks one host for more spaces
-            # than the cap used to lose the rest until the 30-minute tick.
+            # concurrent syncs per household, and BEGINs per hour). No
+            # session was made there, so there is nothing to relay — the
+            # sync is simply owed. A household that restarts and asks one
+            # host for more spaces than the cap used to lose the rest until
+            # the 30-minute tick. A mesh requester holds a receive session
+            # registered before its BEGIN went out: it is closed here too —
+            # a relay retry would only be refused again at once, with no
+            # back-off, for as long as the host stays full.
             request = self._sync_manager.pending_sync_request(sync_id)
             if (
                 request is not None
                 and request.provider_instance_id == event.from_instance
             ):
+                if session is not None:
+                    self._sync_manager.close_session(sync_id)
                 self._sync_manager.forget_sync_request(sync_id)
                 log.info(
                     "space sync %s from %s deferred (%s) — asking again",
@@ -7663,6 +7960,12 @@ class FederationService:
             # needs most: a mesh-only requester has no row for its provider,
             # so a plain ``send_event`` here is an un-queued drop. The
             # fallback short-circuits to ``send_event`` for a CONFIRMED peer.
+            if await self._reached_over_mesh_only(event.from_instance):
+                # ``trigger_relay_sync`` moved the session to relay mode
+                # already; the BEGIN is all that is left, so the DataChannel
+                # turn is handed back before the send may rediscover a
+                # route answered on that channel (:mod:`.inbound_turn`).
+                yield_inbound_turn()
             await self.send_with_mesh_fallback(
                 to_instance_id=event.from_instance,
                 event_type=decision.next_event,
@@ -7852,8 +8155,10 @@ class FederationService:
                 getattr(session, "requester_instance_id", ""),
             )
             return
-        asyncio.create_task(
-            self._space_sync_service.stream_request_more(session, cleaned),
+        self._spawn_sync_stream(
+            functools.partial(
+                self._space_sync_service.stream_request_more, session, cleaned
+            ),
             name=f"space-sync-more-{sync_id}",
         )
 

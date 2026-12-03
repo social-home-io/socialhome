@@ -4,6 +4,12 @@
  * Admin-only surface that lets the household set protection on / off per
  * user, supply a ``declared_age`` + optional DOB, and manage the list of
  * guardians for each protected minor.
+ *
+ * "Guardians and blocks" on a protected row opens its guardians and the
+ * people its guardians blocked (§CP.F2) — an admin who is nobody's
+ * guardian can remove a block here (the Parent dashboard lists only the
+ * minors the caller guards). An admin can't be protected (the server
+ * refuses it), so an admin's row offers no "Mark as minor".
  */
 import { useEffect } from 'preact/hooks'
 import { signal, useSignal } from '@preact/signals'
@@ -14,8 +20,10 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Spinner } from '@/components/Spinner'
 import { showToast } from '@/components/Toast'
 import type { User } from '@/types'
-import { t } from '@/i18n/i18n'
 import { ChildrenUploadSetting } from '@/features/gallery/ChildrenUploadSetting'
+import { personLabel } from '@/utils/names'
+import { normaliseTimestamp, relativeDocsTime } from '@/utils/relativeTime'
+import { formatLocale, t } from '@/i18n/i18n'
 
 interface MinorFormState {
   username: string
@@ -41,6 +49,62 @@ const pendingDisable = signal<string | null>(null)
 /** Guardian admin state for the currently expanded minor. */
 const guardiansFor = signal<string | null>(null)
 const guardians = signal<string[]>([])
+
+interface BlockRow {
+  blocked_user_id: string
+  blocked_by: string
+  blocked_at: string
+}
+
+/** The open minor's guardian blocks: ``null`` while loading. */
+const blocks = signal<BlockRow[] | null>(null)
+const blocksFailed = signal(false)
+/** Names for blocked people of other households (``/api/friends``): the
+ *  block rows carry ids only. user_id → {name, household}. */
+const remoteNames = signal<Record<string, { name: string, household: string }>>({})
+/** The block waiting for the admin's confirmation. */
+const pendingUnblock = signal<{ minorId: string, minorName: string, blockedId: string, name: string } | null>(null)
+
+/** Bumps on every block load: only the latest answer may land, so a slow
+ *  reply for one child never shows (or offers Unblock) under another. */
+let blocksSeq = 0
+
+async function loadBlocks(minorUserId: string) {
+  const seq = ++blocksSeq
+  blocksFailed.value = false
+  blocks.value = null
+  const [rows, friends] = await Promise.allSettled([
+    api.get(`/api/cp/minors/${minorUserId}/blocks`) as Promise<{ blocks: BlockRow[] }>,
+    api.get('/api/friends') as Promise<{
+      households?: Array<{ display_name: string, members: Array<{ user_id: string, display_name: string }> }>
+    }>,
+  ])
+  if (seq !== blocksSeq || guardiansFor.value !== minorUserId) return
+  if (friends.status === 'fulfilled') {
+    const names: Record<string, { name: string, household: string }> = {}
+    for (const h of friends.value?.households ?? []) {
+      for (const m of h.members ?? []) names[m.user_id] = { name: m.display_name, household: h.display_name }
+    }
+    remoteNames.value = names
+  }
+  if (rows.status === 'fulfilled') {
+    blocks.value = rows.value?.blocks ?? []
+  } else {
+    blocks.value = []
+    blocksFailed.value = true
+  }
+}
+
+async function unblock(minorUserId: string, blockedUserId: string) {
+  pendingUnblock.value = null
+  try {
+    await api.delete(`/api/cp/minors/${minorUserId}/blocks/${blockedUserId}`)
+    showToast(t('cp.dash.block_removed'), 'info')
+  } catch (e: unknown) {
+    showToast((e as Error).message || t('cp.dash.unblock_failed'), 'error')
+  }
+  void loadBlocks(minorUserId)
+}
 
 async function load() {
   loading.value = true
@@ -127,7 +191,11 @@ export default function CpAdminPanel() {
     // Reload when another admin toggles protection elsewhere.
     const off = ws.on('cp.protection_enabled', () => { void load() })
     const off2 = ws.on('cp.protection_disabled', () => { void load() })
-    return () => { off(); off2() }
+    // A guardian (or another admin) changed the open minor's blocks.
+    const reloadBlocks = () => { if (guardiansFor.value) void loadBlocks(guardiansFor.value) }
+    const off3 = ws.on('cp.block_added', reloadBlocks)
+    const off4 = ws.on('cp.block_removed', reloadBlocks)
+    return () => { off(); off2(); off3(); off4() }
   }, [])
 
   if (loading.value) return <Spinner />
@@ -168,18 +236,26 @@ export default function CpAdminPanel() {
                     {protectedUser ? (
                       <>
                         <Button variant="secondary"
+                                aria-expanded={guardiansFor.value === u.user_id}
                                 onClick={() => {
                                   guardiansFor.value =
                                     guardiansFor.value === u.user_id ? null : u.user_id
-                                  if (guardiansFor.value) void loadGuardians(u.user_id)
+                                  if (guardiansFor.value) {
+                                    void loadGuardians(u.user_id)
+                                    void loadBlocks(u.user_id)
+                                  }
                                 }}>
-                          {t('cp.guardians')}
+                          {t('cp.manage')}
                         </Button>
                         <Button variant="secondary"
                                 onClick={() => pendingDisable.value = u.username}>
                           {t('cp.remove')}
                         </Button>
                       </>
+                    ) : u.is_admin ? (
+                      // The server refuses protection on an admin: say so
+                      // instead of offering a button that fails.
+                      <span class="sh-muted sh-cp-table__note">{t('cp.admin_cant_protect')}</span>
                     ) : (
                       <Button
                         variant="secondary"
@@ -193,9 +269,12 @@ export default function CpAdminPanel() {
                     )}
                   </td>
                 </tr>
-                {guardiansFor.value === u.user_id && (
+                {/* Lifting protection ends every guardian link: no list
+                  * stays open for someone who can't have one. */}
+                {protectedUser && guardiansFor.value === u.user_id && (
                   <tr role="row"><td role="cell" colspan={4} class="sh-cp-guardians-row">
                     <GuardianList minorUserId={u.user_id} allUsers={users.value} />
+                    <BlockList minorUserId={u.user_id} minorName={u.display_name} allUsers={users.value} />
                   </td></tr>
                 )}
               </>
@@ -219,6 +298,21 @@ export default function CpAdminPanel() {
         message={t('cp.remove_body')}
         onConfirm={() => pendingDisable.value && disableProtection(pendingDisable.value)}
         onCancel={() => pendingDisable.value = null}
+      />
+
+      <ConfirmDialog
+        open={pendingUnblock.value !== null}
+        title={t('cp.blocks.confirm_title', { person: pendingUnblock.value?.name ?? '' })}
+        message={t('cp.blocks.confirm_body', {
+          user: pendingUnblock.value?.minorName ?? '',
+          person: pendingUnblock.value?.name ?? '',
+        })}
+        confirmLabel={t('cp.dash.unblock')}
+        onConfirm={() => {
+          const p = pendingUnblock.value
+          if (p) void unblock(p.minorId, p.blockedId)
+        }}
+        onCancel={() => pendingUnblock.value = null}
       />
     </section>
   )
@@ -286,7 +380,10 @@ function GuardianList({ minorUserId, allUsers }: {
   minorUserId: string
   allUsers: User[]
 }) {
-  const candidates = allUsers.filter(u => u.user_id !== minorUserId)
+  // A protected account is nobody's guardian (the server refuses it).
+  const candidates = allUsers.filter(
+    u => u.user_id !== minorUserId && !protection.value[u.user_id]?.is_minor,
+  )
   const picker = useSignal<string>('')
 
   return (
@@ -324,6 +421,72 @@ function GuardianList({ minorUserId, allUsers }: {
           }
         }}>{t('cp.guardian_add')}</Button>
       </div>
+    </div>
+  )
+}
+
+function BlockList({ minorUserId, minorName, allUsers }: {
+  minorUserId: string
+  minorName: string
+  allUsers: User[]
+}) {
+  const nameOf = (id: string): { name: string, household: string | null } => {
+    const local = allUsers.find(x => x.user_id === id)
+    if (local) return { name: personLabel(local.display_name, local.username), household: null }
+    const remote = remoteNames.value[id]
+    return remote
+      ? { name: personLabel(remote.name), household: remote.household }
+      : { name: personLabel(), household: null }
+  }
+  return (
+    <div class="sh-cp-block-list">
+      <strong>{t('cp.blocks.title')}</strong>
+      <p class="sh-muted">{t('cp.blocks.hint', { user: minorName })}</p>
+      {blocks.value === null ? (
+        <Spinner />
+      ) : blocksFailed.value ? (
+        <div class="sh-row" role="alert">
+          <span>{t('cp.blocks.load_failed')}</span>
+          <Button variant="secondary" onClick={() => void loadBlocks(minorUserId)}>
+            {t('common.try_again')}
+          </Button>
+        </div>
+      ) : blocks.value.length === 0 ? (
+        <p class="sh-muted">{t('cp.dash.no_blocks')}</p>
+      ) : (
+        <ul>
+          {blocks.value.map(b => {
+            const who = nameOf(b.blocked_user_id)
+            return (
+              <li key={b.blocked_user_id} class="sh-row sh-cp-block-row">
+                <span class="sh-cp-block-row__who">
+                  <span>{who.name}</span>
+                  {who.household && (
+                    <span class="sh-muted"> · {who.household}</span>
+                  )}
+                  <span class="sh-muted sh-cp-block-row__since">
+                    <time
+                      dateTime={normaliseTimestamp(b.blocked_at)}
+                      title={new Date(normaliseTimestamp(b.blocked_at)).toLocaleString(formatLocale())}
+                    >
+                      {t('cp.dash.since', { when: relativeDocsTime(normaliseTimestamp(b.blocked_at)) })}
+                    </time>
+                  </span>
+                </span>
+                <Button
+                  variant="secondary"
+                  aria-label={t('cp.blocks.unblock_aria', { person: who.name })}
+                  onClick={() => pendingUnblock.value = {
+                    minorId: minorUserId, minorName, blockedId: b.blocked_user_id, name: who.name,
+                  }}
+                >
+                  {t('cp.dash.unblock')}
+                </Button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </div>
   )
 }

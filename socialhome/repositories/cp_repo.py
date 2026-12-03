@@ -18,12 +18,15 @@ Tables touched:
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from typing import Protocol, runtime_checkable
 
 import orjson
 
 from ..db import AsyncDatabase
+from ..domain.errors import AdminCannotBeProtectedError, LastAdminError
+from .user_repo import ACTIVE_USER_SQL
 
 
 #: Every user a guardian block separates from a viewer, in either direction
@@ -127,12 +130,12 @@ class AbstractCpRepo(Protocol):
         self,
         minor_user_id: str,
     ) -> list[dict]: ...
-    async def remove_minor_from_blocked_user_spaces(
+    async def list_spaces_shared_with(
         self,
         *,
         minor_user_id: str,
         blocked_user_id: str,
-    ) -> None: ...
+    ) -> list[str]: ...
 
     # Audit log
     async def append_audit(
@@ -184,14 +187,21 @@ class AbstractCpRepo(Protocol):
     async def get_user_protection(self, user_id: str) -> dict | None: ...
     async def list_protection_status(self) -> list[dict]: ...
 
-    # DM gate (§CP.F3)
+    # DM gate (§CP.F3): ``{status, source, visible}`` — ``visible`` is
+    # whether *user_id* is visible to the household (the per-pair
+    # ``peer_user_visibility`` switch; no row → visible for an adult,
+    # hidden for a protected account).
     async def get_remote_instance_status(
         self,
         instance_id: str,
+        *,
+        user_id: str,
     ) -> dict | None: ...
 
     # Admin check
-    async def is_admin(self, user_id: str) -> bool: ...
+    async def is_admin(self, user_id: str) -> bool:
+        """An active local household admin."""
+        ...
 
 
 # ─── SQLite implementation ───────────────────────────────────────────────
@@ -214,11 +224,40 @@ class SqliteCpRepo:
         declared_age: int,
         date_of_birth: str | None,
     ) -> None:
-        await self._db.enqueue(
-            "UPDATE users SET child_protection_enabled=1, is_minor=1,"
-            " declared_age=?, date_of_birth=? WHERE username=?",
-            (declared_age, date_of_birth, minor_username),
-        )
+        """Protect the account. Existing pairs keep what they see (owner
+        2026-12-03): when protection turns *on* (it was off), every pair
+        confirmed now gets the explicit allow that "no row" meant for an
+        adult, in the same transaction — insert only, so a hide or an allow
+        an admin set stays. Only a household paired later starts hidden (no
+        row = hidden for a protected account), as does a space seat — not
+        a pair, it gets no switch. Re-saving a protected account changes no
+        row."""
+
+        def _txn(conn) -> None:
+            conn.execute(
+                "INSERT OR IGNORE INTO peer_user_visibility"
+                "(instance_id, user_id, visible)"
+                " SELECT ri.id, u.user_id, 1 FROM remote_instances ri"
+                " JOIN users u ON u.username=? AND u.child_protection_enabled=0"
+                " WHERE ri.status='confirmed' AND ri.source='manual'",
+                (minor_username,),
+            )
+            conn.execute(
+                "UPDATE users SET child_protection_enabled=1, is_minor=1,"
+                " declared_age=?, date_of_birth=? WHERE username=?",
+                (declared_age, date_of_birth, minor_username),
+            )
+
+        try:
+            await self._db.transact(_txn)
+        except sqlite3.IntegrityError as exc:
+            # Only a race reaches here (the service refuses an admin
+            # first): migration 0167's refusals, as coded answers.
+            if "last usable admin" in str(exc):
+                raise LastAdminError() from exc
+            if "not an admin" in str(exc):
+                raise AdminCannotBeProtectedError() from exc
+            raise
 
     async def disable_protection(self, minor_username: str) -> None:
         await self._db.enqueue(
@@ -377,17 +416,22 @@ class SqliteCpRepo:
             for r in rows
         ]
 
-    async def remove_minor_from_blocked_user_spaces(
+    async def list_spaces_shared_with(
         self,
         *,
         minor_user_id: str,
         blocked_user_id: str,
-    ) -> None:
-        await self._db.enqueue(
-            "DELETE FROM space_members WHERE user_id=? AND space_id IN "
-            "(SELECT space_id FROM space_members WHERE user_id=?)",
+    ) -> list[str]:
+        """Every space the minor sits in together with the blocked person
+        (§CP.F2) — the caller ends each seat through the leave path."""
+        rows = await self._db.fetchall(
+            "SELECT DISTINCT m.space_id FROM space_members m"
+            " WHERE m.user_id=? AND m.space_id IN"
+            " (SELECT space_id FROM space_members WHERE user_id=?)"
+            " ORDER BY m.space_id",
             (minor_user_id, blocked_user_id),
         )
+        return [r["space_id"] for r in rows]
 
     # ── audit log ──────────────────────────────────────────────────────
 
@@ -540,23 +584,46 @@ class SqliteCpRepo:
     async def get_remote_instance_status(
         self,
         instance_id: str,
+        *,
+        user_id: str,
     ) -> dict | None:
+        """The pair with *instance_id* and whether *user_id* is visible to
+        it — ``None`` when there is no such pair."""
         row = await self._db.fetchone(
-            "SELECT status, source FROM remote_instances WHERE id=?",
-            (instance_id,),
+            "SELECT r.status, r.source, v.visible,"
+            " (SELECT child_protection_enabled FROM users WHERE user_id = ?)"
+            "   AS protected"
+            " FROM remote_instances r"
+            " LEFT JOIN peer_user_visibility v"
+            " ON v.instance_id = r.id AND v.user_id = ?"
+            " WHERE r.id = ?",
+            (user_id, user_id, instance_id),
         )
         if row is None:
             return None
+        # No row: visible for an adult, hidden for a protected account until
+        # an admin allows it (owner 2026-12-02). Twin of
+        # ``SqlitePeerUserVisibilityRepo.hidden_user_ids_for_peer`` — keep the
+        # two in step (the DM rule must read the switch the way every
+        # outbound visibility gate does; a parity test in
+        # ``tests/repositories/test_peer_user_visibility_repo.py`` holds them).
+        if row["visible"] is None:
+            visible = not bool(int(row["protected"] or 0))
+        else:
+            visible = bool(int(row["visible"]))
         return {
             "status": row["status"],
             "source": row["source"] or "manual",
+            "visible": visible,
         }
 
     # ── admin check ────────────────────────────────────────────────────
 
     async def is_admin(self, user_id: str) -> bool:
+        """An ACTIVE local admin — a deprovisioned row keeps its flag but
+        no admin reach."""
         row = await self._db.fetchone(
-            "SELECT is_admin FROM users WHERE user_id=?",
+            f"SELECT is_admin FROM users WHERE user_id=? AND {ACTIVE_USER_SQL}",
             (user_id,),
         )
         return row is not None and bool(int(row["is_admin"] or 0))

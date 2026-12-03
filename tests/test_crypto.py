@@ -355,6 +355,19 @@ def test_replay_cache_seen_twice():
     assert rc.seen("x") is True
 
 
+def test_replay_cache_contains_is_read_only():
+    rc = ReplayCache()
+    assert rc.contains("x") is False
+    assert rc.seen("x") is False, "contains() must not record the id"
+    assert rc.contains("x") is True
+
+
+def test_replay_cache_contains_honours_the_window():
+    rc = ReplayCache(window=timedelta(hours=1))
+    rc.seen("x", now=datetime.now(UTC) - timedelta(hours=2))
+    assert rc.contains("x") is False
+
+
 def test_replay_cache_different_ids_independent():
     """Seeing ID 'a' does not mark ID 'b' as seen."""
     rc = ReplayCache()

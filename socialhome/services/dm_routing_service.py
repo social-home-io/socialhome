@@ -411,7 +411,8 @@ class DmRoutingService(VisibilityMixin):
         """Build + dispatch an outbound DM_RELAY envelope.
 
         §CP.F3: if the sender is a protected minor we refuse to relay
-        unless the target is directly paired (the 1-hop path).
+        unless the DM rule allows the target (a confirmed paired household
+        the minor is not hidden from).
         """
         if self._child_protection is not None:
             allowed = await self._child_protection.is_dm_allowed(

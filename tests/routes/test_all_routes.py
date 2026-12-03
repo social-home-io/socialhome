@@ -509,6 +509,16 @@ async def test_users_token_empty_label(client):
     assert r.status == 422
 
 
+async def test_users_token_reserved_ha_integration_label(client):
+    """POST /api/me/tokens refuses the HA integration's label (422): it
+    marks the HA owner, who can't be deprovisioned."""
+    h = _auth(client._tok)
+    r = await client.post(
+        "/api/me/tokens", json={"label": " ha integration (auto)"}, headers=h
+    )
+    assert r.status == 422
+
+
 async def test_users_delete_nonexistent_token(client):
     """DELETE /api/me/tokens/{id} for missing token."""
     h = _auth(client._tok)

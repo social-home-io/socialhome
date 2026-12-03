@@ -16,7 +16,10 @@ function _friendsPayload(opts: {
     instance_id: string
     display_name: string
     supports_group_dm?: boolean
-    members: Array<{ user_id: string; remote_username: string; display_name: string }>
+    members: Array<{
+      user_id: string; remote_username: string; display_name: string
+      can_message?: boolean; message_refused?: string | null
+    }>
   }>
 }) {
   const localMembers = [
@@ -325,5 +328,69 @@ describe('NewDmDialog — submit routing', () => {
     expect(gran.disabled).toBe(true)
     expect(gran.classList.contains('sh-newdm-row--disabled')).toBe(true)
     expect(gran.textContent).toContain("Gran's house needs a Social Home update")
+  })
+
+  it("a person the server says she can't message is greyed out with the reason, never picked", async () => {
+    // The server's own verdict (``can_message`` / ``message_refused`` on
+    // /api/friends) — the picker never re-derives the DM rule.
+    const post = vi.fn()
+    const get = vi.fn(async () =>
+      _friendsPayload({
+        meId: 'u-kiki',
+        localMembers: [
+          { user_id: 'u-mum', username: 'mum', display_name: 'Mum' },
+        ],
+        remoteHouseholds: [
+          {
+            instance_id: 'inst-b',
+            display_name: 'The Okafors',
+            supports_group_dm: true,
+            members: [
+              {
+                user_id: 'u-ada', remote_username: 'ada', display_name: 'Ada',
+                can_message: false, message_refused: 'DM_NEEDS_GUARDIAN',
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    vi.doMock('@/api', () => ({ api: { get, post } }))
+    vi.doMock('@/store/auth', () => ({
+      currentUser: { value: { user_id: 'u-kiki', username: 'kiki' } },
+    }))
+    const { NewDmDialog, openNewDm } = await import('./NewDmDialog')
+    openNewDm()
+    await new Promise((r) => setTimeout(r, 0))
+    const { container, findByRole } = render(<NewDmDialog />)
+    await findByRole('dialog')
+    const rows = container.querySelectorAll<HTMLButtonElement>('.sh-newdm-row')
+    const mum = rows[0]
+    const ada = rows[1]
+    expect(mum.disabled).toBe(false)
+    expect(ada.disabled).toBe(true)
+    expect(ada.getAttribute('aria-disabled')).toBe('true')
+    expect(ada.classList.contains('sh-newdm-row--disabled')).toBe(true)
+    expect(ada.textContent).toContain("This household can't see you. A grown-up decides who can.")
+    ada.click()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(container.querySelector('.sh-newdm-chip')).toBeNull()
+  })
+
+  it('reads a row without can_message (an older server) as one she may message', async () => {
+    const { flattenFriends } = await import('./NewDmDialog')
+    const rows = flattenFriends(_friendsPayload({
+      meId: 'u-me',
+      remoteHouseholds: [{
+        instance_id: 'i', display_name: 'H',
+        members: [
+          { user_id: 'a', remote_username: 'a', display_name: 'A' },
+          { user_id: 'b', remote_username: 'b', display_name: 'B', can_message: false, message_refused: null },
+        ],
+      }],
+    }) as never)
+    expect(rows.find(r => r.user_id === 'a')!.message_refused).toBeNull()
+    // Refused without a code: still refused, with the generic code.
+    expect(rows.find(r => r.user_id === 'b')!.message_refused).toBe('DM_NOT_ALLOWED')
   })
 })

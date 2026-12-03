@@ -16,13 +16,19 @@ from ....domain.calendar import (
     clean_location,
     coerce_capacity,
     is_occurrence_id,
+    material_changes,
 )
-from ....domain.events import CalendarEventDeleted
+from ....domain.events import (
+    CalendarEventCreated,
+    CalendarEventDeleted,
+    CalendarEventUpdated,
+)
 from ....domain.federation import FederationEvent
 from ....domain.media_constraints import space_media_ref
 from ....domain.space_item import stored_stamp
 from ....domain.space_media_fields import item_media_urls
 from ....domain.space_media_sync import SyncHint, SyncSource, parse_moment
+from ....media.cleanup import unlink_space_item_media
 from ....services.calendar_service import (
     calendar_event_too_large,
     log_calendar_event_not_stored,
@@ -113,6 +119,65 @@ class CalendarMixin(ReceiverBase):
             )
             if from_host and isinstance(r.get("rsvps"), list):
                 await self._persist_rsvps(event, r, space_id)
+            if held_here is not None:
+                await self._announce_update(held_here, space_id)
+            elif held_event is None:
+                await self._announce_new(event.id, space_id)
+            # As after a live update: answers that waited for this event, or
+            # for a date its rule now has, land.
+            await self._space_calendar_repo.flush_pending_rsvps(
+                event.id, space_id=space_id
+            )
+
+    async def _announce_update(self, before: CalendarEvent, space_id: str) -> None:
+        """Tell this household an event it held changed by sync, as a live
+        ``SPACE_CALENDAR_EVENT_UPDATED`` does: one ``CalendarEventUpdated``
+        with the material changes, so its people coming hear of a move and
+        their personal-calendar copies, the feed card and open calendars
+        follow it. A move learned only by sync used to reach none of them.
+
+        Only when the stored row really changed (read back after the write,
+        so a full stream re-sending what is held publishes nothing): a sync
+        is no new edit, and a live update that arrives after it finds
+        nothing changed either — nobody is told twice. A sync record names
+        no editor, so the update carries no ``actor_user_id`` (the bell
+        names nobody either)."""
+        after = await self._space_calendar_repo.get_event(before.id)
+        if after is None or after[0] != space_id or after[1] == before:
+            return
+        await self._bus.publish(
+            CalendarEventUpdated(
+                event=after[1], material_changes=material_changes(before, after[1])
+            )
+        )
+
+    async def _announce_new(self, event_id: str, space_id: str) -> None:
+        """Tell this household of an event it first learned by sync, as a
+        live ``SPACE_CALENDAR_EVENT_CREATED`` does — so it gets this
+        household's own feed card (every household mints its own; sync
+        carries none but the host's) and open calendars show it. Members
+        are equal on every path, whichever provider or page brought it.
+
+        ``synced`` keeps it quiet: no bell, no HA event, as for a post
+        learned by sync — and its card is dated no later than the event's
+        start (``CalendarFeedBridge``), so a series running since long ago
+        lands back in the feed, not on top. A one-off event that already
+        ended gets nothing (a joiner catching up on the past wants no new
+        cards); a series always counts as upcoming.
+
+        Read back after the write, so only a row really stored here is
+        announced — an occurrence-shaped id never is (refused by
+        ``_calendar_from_record`` and the 0089 trigger). The feed bridge's
+        ``linked_event_id`` guard keeps a later live create from carding
+        it twice."""
+        stored = await self._space_calendar_repo.get_event(event_id)
+        if stored is None or stored[0] != space_id:
+            return
+        event = stored[1]
+        ends = parse_moment(event.end)
+        if not event.rrule and ends is not None and ends < datetime.now(UTC):
+            return
+        await self._bus.publish(CalendarEventCreated(event=event, synced=True))
 
     async def _persist_schedules(
         self, space_id: str, records: list[dict[str, Any]], *, provider: str
@@ -233,10 +298,37 @@ class CalendarMixin(ReceiverBase):
         approved (→ going / waitlist) or denied (gone), a waitlisted seat
         promoted to going while the occurrence has room."""
         keep = await self._local_people(space_id)
+        # A one-off event has one occurrence, its start: the repository
+        # holds (and resolves any named occurrence to) its stored start, so
+        # both sides here are keyed by the one start of the stored row,
+        # whatever start the host's row still names (a host from before
+        # migration 0161) or however the record spelt it.
+        stored = await self._space_calendar_repo.get_event(event.id)
+        one_off_key = (
+            stored[1].start.isoformat()
+            if stored is not None and not stored[1].rrule
+            else None
+        )
         held = {
-            (h.user_id, h.occurrence_at): h
+            (h.user_id, one_off_key or h.occurrence_at): h
             for h in await self._space_calendar_repo.list_rsvps(event.id)
         }
+        # The host's answer under the start is the one it shows; a row under
+        # another start stands in only for a person with none there (a host
+        # from before 0161 still holding a moved event's answers) — never
+        # for a per-date answer a series left behind when its rule went.
+        at_start = (
+            {
+                str(a.get("user_id") or "")
+                for a in r["rsvps"]
+                if isinstance(a, dict)
+                # Under the start as we store it, or as the host spells it.
+                and str(a.get("occurrence_at") or "")
+                in (one_off_key, str(r.get("start") or ""))
+            }
+            if one_off_key is not None
+            else set()
+        )
         wanted: dict[tuple[str, str], CalendarRSVP] = {}
         stamps: dict[tuple[str, str], datetime | None] = {}
         for a in r["rsvps"]:
@@ -247,8 +339,14 @@ class CalendarMixin(ReceiverBase):
             status = str(a.get("status") or "")
             if not user_id or not occurrence_at or status not in RSVPStatus.ALL:
                 continue
+            if one_off_key is not None and occurrence_at != one_off_key:
+                if user_id in at_start and occurrence_at != str(r.get("start") or ""):
+                    continue
+                occurrence_at = one_off_key
             stamp = stored_stamp(a.get("updated_at"))
             key = (user_id, occurrence_at)
+            if key in stamps and _older(stamp, stamps[key]):
+                continue  # two stand-ins for one person: the newer counts
             stamps[key] = stamp
             wanted[key] = CalendarRSVP(
                 event_id=event.id,
@@ -303,8 +401,15 @@ class CalendarMixin(ReceiverBase):
             mine = stored_stamp(have.updated_at)
             if mine is not None and mine > snapshot:
                 continue
+            # The snapshot is the withdrawal's stamp: re-checked inside the
+            # write's transaction, so an answer that landed live since the
+            # read above (newer than the host's list) is never deleted.
             await self._space_calendar_repo.remove_rsvp(
-                event.id, key[0], occurrence_at=key[1], space_id=space_id
+                event.id,
+                key[0],
+                occurrence_at=key[1],
+                space_id=space_id,
+                updated_at=snapshot.isoformat(),
             )
 
     async def _persist_schedule_state(
@@ -375,6 +480,9 @@ class CalendarMixin(ReceiverBase):
                 ):
                     await self._bus.publish(
                         CalendarEventDeleted(event_id=event_id, space_id=space_id)
+                    )
+                    await unlink_space_item_media(
+                        self._media_dir, self._media_refs, space_id, "calendar", held[1]
                     )
                 continue
             if not from_host or await self._space_calendar_repo.is_event_deleted(
@@ -461,3 +569,9 @@ def _calendar_from_record(r: dict[str, Any], *, provider: str) -> CalendarEvent 
         # live event's default.
         announce_in_feed=bool(r.get("announce_in_feed", True)),
     )
+
+
+def _older(stamp: datetime | None, than: datetime | None) -> bool:
+    """Is an answer stamped ``stamp`` older than one stamped ``than``? An
+    unstamped answer is older than any stamped one."""
+    return than is not None and (stamp is None or stamp < than)

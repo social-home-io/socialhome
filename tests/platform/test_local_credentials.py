@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from socialhome.db.database import AsyncDatabase
 from socialhome.platform import local_credentials
 from socialhome.platform.local_credentials import (
     LocalCredentialStore,
@@ -92,3 +93,29 @@ async def test_password_checks_are_bounded(monkeypatch):
     store = LocalCredentialStore(_Db({}))
     await asyncio.gather(*(store.issue_bearer_token(f"u{i}", "x") for i in range(20)))
     assert peak == local_credentials.VERIFY_CONCURRENCY
+
+
+@pytest.mark.security
+async def test_no_sign_in_for_a_deprovisioned_person(tmp_dir):
+    """Fable 5: a password sign-in while deprovisioned minted a token that
+    came alive when the person was brought back."""
+    db = AsyncDatabase(tmp_dir / "c.db", batch_timeout_ms=10)
+    await db.startup()
+    try:
+        await db.enqueue(
+            "INSERT INTO platform_users(username, display_name, is_admin,"
+            " password_hash) VALUES('bob', 'Bob', 0, ?)",
+            (hash_password("right-pass"),),
+        )
+        await db.enqueue(
+            "INSERT INTO users(username, user_id, display_name, state, deleted_at)"
+            " VALUES('bob', 'bob-id', 'Bob', 'inactive', '2026-12-01')"
+        )
+        store = LocalCredentialStore(db)
+        assert await store.issue_bearer_token("bob", "right-pass") is None
+        await db.enqueue(
+            "UPDATE users SET state='active', deleted_at=NULL WHERE username='bob'"
+        )
+        assert await store.issue_bearer_token("bob", "right-pass") is not None
+    finally:
+        await db.shutdown()

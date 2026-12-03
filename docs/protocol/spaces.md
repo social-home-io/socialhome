@@ -180,7 +180,26 @@ safely.
 `SPACE_GALLERY_ITEM_UPDATED` (v_79), `SPACE_GALLERY_ITEM_DELETED`. An item names its album by id, and a
 receiver files it only into an album it already holds **for that space**
 (`AbstractGalleryRepo.create_item_in_space`) — so the album has to arrive
-first. Until v_33 albums reached another household only in the §25.6
+first. An item that overtakes its album (the album's create still in the
+sender's outbox for a household that was offline) is **held**, not
+dropped: in the same parent-wait buffer as comments and polls
+(`PendingParentBuffer`, kind `album` — in memory, bounded per sender and
+overall, 10 min; nothing is stored or fetched while it waits), then
+replayed through the §24.11 gates and the handler once the album lands
+(live, or created by a §25.6 stream). An
+album held here for another space, or deleted here, is a refusal, never a
+wait. An edit or a delete of an item not held here (and not deleted here,
+nor naming an album deleted here) waits for **that item** (kind
+`gallery_item`, released when the item's create lands live — a replayed
+create releases it right after), not for the album it names: a move names
+only its new album, and the album's share of the buffer may be full. A
+move into an album not held here yet waits for that album the same way. An
+item the §25.6 stream inserts releases its wait too (`GalleryItemSynced`,
+published only for a row really inserted — never `GalleryItemUploaded`, so
+catch-up history fires no "new photos" notification): an edit or a delete
+made after the stream's snapshot is not lost until the next stream.
+
+Until v_33 albums reached another household only in the §25.6
 initial sync: an album created after the other households joined existed
 on its creator's household alone, and every item uploaded into it was
 refused everywhere else (the picture bytes arrived over the media outbox,
@@ -352,7 +371,10 @@ approval" below.
 `SPACE_ROUTE_STALE` (v_28+). Generic source-routed envelope, the
 discovery probe that finds the path, and the signed nack a restarted
 target sends back so the origin re-discovers instead of waiting out its
-route cache. See "Mesh routing (SPACE_ROUTED)" below. From v_89 a
+route cache — or, with `reason: "hop_down"`, the unsigned nack a relay
+sends when a hop further on cannot take a flagged envelope (with
+`reason: "hop_queued"`, v_99, when its leg was only queued). See "Mesh
+routing (SPACE_ROUTED)" below. From v_89 a
 `space_session` seat (a household seated from an invite link or a member
 card) may send or be forwarded a `SPACE_ROUTED` in exactly one shape, the
 **host hop**: three hops `[member, host, member]`, the routing space's host
@@ -1089,7 +1111,14 @@ post only removes that post's own files: a file goes only once no other
 row — in any space, the household feed, DMs, the gallery, a listing — still
 references it (`media/cleanup.py:unlink_unreferenced`,
 `repositories/media_reference_repo.py`). The same rule covers every other
-delete path and the space purge.
+delete path and the space purge: a post, comment or calendar event deleted
+here (a retention expiry included), by a remote or relayed (`SPACE_ITEM`) delete, or by a §25.6
+tombstone frees its files — and their `space_media_refs` rows — at once
+(`unlink_space_item_media`: only its space files and this space's GFS
+copies), not at the next orphan sweep. A comment's picture keeps the name
+its sender chose, which any member could point at a file still in flight
+here, so a comment delete frees only the GFS copies its descriptor rows
+prove; its other files go with the orphan sweep, past its grace.
 
 ### The §25.6 catch-up stream
 
@@ -1338,13 +1367,15 @@ member household, not only on the host:
   `SPACE_POST_UPDATED` / `_DELETED` its post. When that parent is **absent**
   here (no row at all), the write is held in a second bounded, expiring
   buffer (`socialhome/federation/pending_parent_buffer.py`: 512 entries, at
-  most 128 and 512 KiB from any one sending household, 64 per parent, 64 KiB
-  per item, 4 MiB in all, 10 min; each entry is charged its payload plus a
-  fixed 512 B; both buffers share `socialhome/federation/bounded_hold.py`)
+  most 128 and 512 KiB from any one sending household, 64 per parent (16 of
+  them from any one sending household), 64 KiB per item, 4 MiB in all,
+  10 min; each entry is charged its payload plus a fixed 512 B; both buffers
+  share `socialhome/federation/bounded_hold.py`)
   and replayed through the same post-decrypt gates and handlers
   (`FederationService.replay_held`) when the parent lands
   (`SpacePostCreated`, `SpacePostSynced`, `CommentAdded`, and
-  `SpaceCommentSynced` for a comment a §25.6 sync stored). Every held write
+  `SpaceCommentSynced` for a comment a §25.6 sync stored, `GalleryItemSynced`
+  for a gallery item one inserted). Every held write
   has passed the §24.11 gates (signature, writer household, ban, archive). A
   **create** is held only after its claimed author is bound to the sender.
   An **edit or delete** is held *before* its authorship check, because that
@@ -1356,6 +1387,17 @@ member household, not only on the host:
   cannot be held (a cap hit) is refused as before, and a reply is never
   stored without its parent comment; a parent that never arrives drops the
   write when its entry expires (DEBUG, not WARNING).
+  The per-parent share of 16 (and the per-sender totals) is charged to the
+  sending household as the inbound pipeline sees it. On a `SPACE_ROUTED`
+  inner, a `SPACE_ITEM` and a GFS `space_item` / channel frame that is the
+  **verified origin** — the route's origin-signed `path[0]`, the origin the
+  author signature and writer cert prove — so a mesh relay or a GFS that
+  only passed a write on is never charged for it. On the host's §25.6
+  resume / resync replay of a member's row and on a moderation release it
+  is the host / the approving household: no origin anyone signed exists
+  per item there. That is acceptable because the replay sends parents
+  before their children (little is held at all) and a write refused at the
+  cap heals on the next sync.
 - **Edit order.** `SPACE_POST_UPDATED` and `SPACE_COMMENT_UPDATED` carry the
   sender's `edited_at` (tz-aware ISO 8601, the same stamp the author's GFS
   `post_edit` signs). Receivers apply an edit only over an older stored
@@ -3927,8 +3969,34 @@ version), the content keys and the sync pages. One rule
 people sit in that has not ended) decides it all: the release, whether a
 roster entry makes a row (a late or replayed entry for a space we left makes
 none, so the rejoin's first row is a real one), and which spaces the sync
-scheduler asks for — so rows a household kept
-from before this change cost nothing.
+scheduler asks for. Spaces left before the release existed kept their
+rows (still fan-out targets, still justifying their households' seats —
+the owner's `SPACE_SESSION_CLEANUP` was refused then, since the stale rows
+said the space was still shared): at every start
+`SpaceService.sweep_unjoined_spaces` runs the same release for each space
+that has rows, then ends every confirmed §D2b seat no space we are a
+member household of still needs — judged by membership (its acting hosts,
+its `space_instances` rows and its roster seats), never by the rows alone,
+since a backup restore brings seats and rosters back without them — and
+nothing is queued on (a queued leave keeps its seat until it is out; the
+start-up capabilities announce does not count). That also ends the seats of
+spaces whose rows migration 0160 dropped. With no person here yet (the boot
+between a Recovery Kit restore and the backup's import) it judges no seat.
+After a Recovery Kit alone (no data backup, and none can follow once a
+person exists) it never judges a seat: the seats come back without the
+people, rosters and `space_instances` that justified them, while the
+other side keeps its half (the sweep sends no notice). Ending ours would
+cut it off — its redeem of an invite we mint goes over its seat and dies
+at our pipeline, and our redeem of one of its invites re-seats us with
+the redeemer / issuer roles reversed (the session keys are role-anchored),
+so nothing decrypts after the ACK. Such seats end through the usual
+leave, kick and dissolve paths. The host still seats our people from
+before the restore (they come back with new ids); nothing ends those
+seats.
+Each space and seat fails on its own. No notice is sent; each side ends its own. A runtime pass, not a migration:
+the seats hold live keys, connections and outboxes only
+`PeerUnpairService.purge` can end, and a SQL copy of
+`member_household_here` beside it would be a second rule to keep in step.
 
 ```mermaid
 sequenceDiagram
@@ -3987,9 +4055,10 @@ it to the space's current value before running the edit, so neither a
 delegation-ON self-authorized edit nor an owner-approved one can grant
 or revoke delegation. Unknown / non-forwardable actions are dropped at
 the door (no phantom approval is recorded). A forwarded
-`retention_exempt_types` is sanitised on the host: values that are not a
-`PostType` (a newer peer's type, garbage) are dropped rather than failing
-the rest of the edit.
+`retention_exempt_types` is sanitised on the host: a malformed value
+(garbage) is dropped rather than failing the rest of the edit; a
+well-formed name the host does not know (a newer peer's post type) stays an
+exemption — when in doubt, delete less.
 
 A forwarded `update_config` is an **edit**: an absent field means "leave it
 alone", never "reset to the default". The SPA sends only the fields the admin
@@ -4001,9 +4070,39 @@ host's. An edit with nothing left to forward sends nothing.
 **Retention** (`retention_days`, `retention_exempt_types`) is config, not
 content. It rides `space_meta` so every member household mirrors the host's
 values (a co-admin's settings page shows them instead of "Forever"). An older
-sender omits the keys, and the receiver then keeps what it already had. Only
-the host **enforces** retention: the sweep skips spaces hosted elsewhere, so a
-mirror never deletes posts on its own. On the host, an inbound
+sender omits the keys, and the receiver then keeps what it already had.
+**Every household that holds the space enforces** retention on its own local
+copy, with the same horizon and exemptions (owner decision 2026-12-02;
+`SpaceRetentionScheduler`). The **owner** soft-deletes an expired post as a
+post delete is (content and media cleared, the row kept as its tombstone);
+its §25.6 `posts_deleted` stream carries that tombstone as before — how a
+member on an older release, which never sweeps, learns the expiry. **Every
+other household removes its copy outright** (`purge_posts`: the post
+with its comments, poll and schedule rows, in one transaction). It writes no
+tombstone, so its expiry has nothing to export and can never make another
+household delete a post — even when its retention is stale and shorter than
+the space's: the owner's stream or a sync-page fetch brings back a post the
+space keeps, and once the config is corrected it stays. Such a household
+waits two days past the horizon (`MEMBER_PURGE_GRACE`) before it removes a
+copy, so the owner's tombstone normally settles the post first and its copy
+agrees with the owner's sync pages; the removal is the fallback for an owner
+that stays away. An owner offline longer than the grace leaves its old
+sync pages naming the post live while members have removed it; a member
+that compares pages may fetch it back from a household still holding it
+and remove it again at the next sweep, until the owner's tombstone
+arrives — bounded churn, never a deletion elsewhere. Two kinds of post
+stay on such a household: one that anchors a bazaar listing (the listing's
+buyer conversations hang on it) and one with a legacy (not owner-bound) id,
+whose tombstone a member would not store for a post it no longer holds — the
+owner's tombstone soft-deletes those as before. On every household the
+expired post's copy in the space's Posts album and its search entry go too,
+and the files it showed go at once with their `space_media_refs` rows
+(`unlink_space_item_media`). The expiry is not announced: the sweep
+publishes no event, so nothing goes over the mesh, the channel or the GFS.
+Comments are not swept on their own. Only a whole number of days `>= 1` is
+a limit (`retention_cutoff`; anything else keeps forever), capped at
+`MAX_RETENTION_DAYS` (36 500); an exempt post type a household does not know
+stays an exemption (when in doubt, delete less). On the host, an inbound
 `SPACE_CONFIG_CHANGED` snapshot never overwrites the host's retention (a
 delegated admin's mirror may be stale). It also never overwrites the host's
 other local state: join code, geo-gate, bot toggle and dissolve bookkeeping.
@@ -4017,8 +4116,8 @@ retention keeps (exempt post types at any age), a space without it streams
 everything — there is no fixed size limit. Gallery items and every
 tombstone resource (post / comment, and the sticky / calendar-event /
 gallery / zone tombstones of migration 0085) always stream in full; the
-post tombstones are how the host's retention expiry reaches member
-households, which never sweep. See
+post tombstones are the owner's expiries (and every delete) — a member
+household's own expiry removes its copy and leaves no tombstone. See
 [`sync.md`](./sync.md#what-a-sync-streams).
 
 ```mermaid
@@ -4185,6 +4284,24 @@ to forward back through itself, and gates forwards on
 ``peer_supports(min_version=6)`` so sub-v_6 peers are invisible to the
 mesh. ROUTE_FOUND responses ride back along the cached caller chain
 (``request_id → caller_instance_id``, TTL 60 s).
+
+A household handles a peer's DataChannel frames one at a time, in order —
+over a DataChannel that is the only ordering a sender gets. A ROUTE_FOUND
+often comes back on the same channel as the frame whose handler asked for
+the route, so a handler that waits for it would wait behind itself. The
+handlers that do this — each audited so that nothing after the send depends
+on the frames behind it — hand the channel's turn back before that send
+(`federation/inbound_turn.py`), only toward a household reached over the
+mesh (no row): the RTC ANSWER (or other link signal) to a member reached
+only over the mesh (v_98, `send_link_signal`), and the §25.6 sync replies
+to such a household — the `SPACE_SYNC_COMPLETE` after a stream's sentinel
+and the relay BEGIN after `SPACE_SYNC_DIRECT_FAILED`. The refusal of a
+BEGIN keeps its turn: other handlers of that event run after it, and any
+household can provoke a refusal. The receive loop
+reads on while the send finishes as its own task. Every other
+handler keeps its turn to the end. At most four handlers per channel run on
+like this; past that the next one keeps its turn (and its discovery may
+time out, as before). Nothing changes on the wire.
 
 #### Cache lifetimes are ordered, not equal
 
@@ -4511,8 +4628,17 @@ already run. The origin then applies, in order, each a fail-closed drop:
    still be sealing under a stale key. Not the 60 s ephemeral window — a
    relay's outbox retry ladder can deliver a stale-sealed envelope to a
    rebooted target well after that, and its nack must still land on a
-   live record. A nack for a send we never made, or one past the window,
-   is a no-op;
+   live record. A send whose first leg was only **queued** — the GFS
+   relay's `202` (accepted, maybe held up to a day, never reported
+   later), a relay throttle or 429, or any failure our outbox took it
+   for — keeps its record for the queue's life instead
+   (`RELAY_TIMESTAMP_SKEW_SECONDS`, a day plus the live skew; it also
+   covers our outbox's ~9.7 h retry ladder), since that copy can reach
+   the target hours after its key expired — only for an inner of the
+   always-kept class (≤ 64 KiB), and only while fewer than 256 records
+   (`_MAX_QUEUED_PENDING_ROUTED`) hold that window; past it a queued send
+   keeps the normal one, so day-long records never crowd out live ones. A nack for a send we never
+   made, or one past the window, is a no-op;
 2. `path[-1]` is that record's target;
 3. `target_identity_pk` equals the identity pk the origin **pinned at
    discovery** (`RouteDiscoveryService.cached_target_identity_pk`) — a
@@ -4617,7 +4743,11 @@ healed by the member's next §25.6 sync (on its restart and at least every
 
 | Case | How often | Heal |
 |---|---|---|
-| The target was away longer than the origin's pending window (270 s) | every longer outage | its catch-up sync on restart |
+| The target was away longer than the origin's pending window (270 s; a day when the first leg was only queued, or a relay further on reported `hop_queued` (v_99)) | every longer outage | its catch-up sync on restart |
+| A relay's onward leg was queued (its outbox, or a GFS `202`) and reached the target after its key expired, and some hop between that relay and the origin is below v_99 (or the target is below v_99, or the relay budget is full — 64 records per first hop, 256 in all — or the inner is over 64 KiB) | a relay hop that is down for longer than the pending window, on a path with an older hop | no `hop_queued` reached the origin, so its record kept only the 270 s window and the target's nack finds none; healed by §25.6 sync. From v_99 on an all-v_99 path the relay's `hop_queued` keeps the record for the queue's life and the late nack re-routes and retransmits |
+| A relay's flagged leg waited in its memory longer than 270 s behind a hanging next hop before it was queued | a next hop that hangs (not refuses) for minutes | the origin's record is already gone, so the relay sends no `hop_queued` (it would find nothing) and the target's late nack finds none; healed by §25.6 sync |
+| A relay's queued transit leg (its `routed-relay:` outbox row) was evicted by a later relayed row at the per-peer cap after its `hop_queued` went out | a relay whose next hop stays down while over 1000 rows queue for it | no `hop_down` follows, so the origin keeps its record for the queued window and nothing comes back; healed by §25.6 sync |
+| A flagged leg went past the relay's in-memory budget into its outbox, and later hits `relay_too_large` / `unknown_instance` when the outbox sends it | a relay under load whose next hop then goes away | lost without a nack (as before hop nacks); content healed by §25.6 sync |
 | The record was demoted under the 16 MiB budget (newer large sends) | > ~32 frame-sized sends within 270 s | sync; the newest of a page's saves is the one kept |
 | The retransmit itself was nacked (the target restarted twice) | rare | sync |
 | The one deferred attempt still found no route | the target stayed unreachable > ~35 s after its nack | sync |
@@ -4700,6 +4830,192 @@ rediscovers naturally. The nack only shortens that outage; it never
 widens the trust surface (see
 [`capabilities.md`](./capabilities.md) for the v_28 row).
 
+### Hop-down nack (relay-originated, `reason: "hop_down"` / `"hop_queued"`)
+
+**Trigger.** A hop further along the route can never take the envelope —
+the relay's next hop is not paired with it any more (`unknown_instance`),
+the frame is one the relay can never carry (`relay_too_large`), the
+relay cannot open its key to that hop (`key_decrypt_error`), its outbox is
+full of its own rows and will not take a relayed one
+(`relayed_row_dropped`), the send raised, or the relay's outbox refuses a
+leg handed to it past its in-memory budget. Before, such a forward was dropped and nobody was told;
+the origin kept routing through the dead hop until its route cache
+expired.
+
+**Opt-in flag.** An origin that keeps a pending record adds the plaintext
+routing flag `hop_nack: true` to its forward `SPACE_ROUTED` payload (a
+host hop keeps no record and sets nothing). A relay that sees the flag
+keeps it on its forward; an older relay rebuilds the forward payload field
+by field and drops the flag, so a relay that still sees it knows every hop
+behind it understands the nack. The forward itself is sent exactly as an
+unflagged one (`queue=True`): delivered, accepted by a GFS (`202`),
+back-pressure (429, throttle) or a transient failure the outbox took are
+all healed by the outbox, with **no** nack. Only the undeliverable cases
+above send `SPACE_ROUTE_STALE` to the hop the envelope came from (the
+§24.11-authenticated `path[position]`), in order with that hop's other
+legs, and log `next hop <id> down (<error>); hop_down nack to <id>` at
+`INFO`:
+
+```
+{
+  "route_id":     "<32 hex>",
+  "path":         ["a", "b", "c", "d"],
+  "position":     2,                  # the relay that SENT it (its own index)
+  "reason":       "hop_down",
+  "stale_eph_pk": "<32 b64url>"       # the key the envelope was SEALED under
+}                                     # (the sealed blob's plaintext target_eph_pk;
+                                      #  nothing is stale — it binds the nack to the send)
+```
+
+No signature and no identity pk; no content (encryption-first).
+
+**Walk-back.** Every relay applies the same structural checks as for the
+target's nack (a plausible `route_id`, path cap, position range,
+`path[position] == from`, `path[position - 1] == self`, dedup on
+`route_id` (`hop_queued`: its own slot), seat and `v_28` gates for the next
+hop) and skips only the identity-pk derive check. A nack with a `reason`
+other than `hop_down` or (v_99) `hop_queued` is dropped at every hop — no fallback; a nack without `reason` is the
+target's signed one.
+
+**At the origin.** Honoured only for a live pending record whose target is
+`path[-1]`, whose sealed-under key is `stale_eph_pk` and whose path equals
+the nack's `path` exactly; then the same steps as a verified stale nack:
+consume the record, `invalidate_if_eph`, cache-first rediscovery, one
+retransmit flagged as a retry (a retry's nack gives up), one deferred
+attempt if no route is found. The origin's dedup slot for a `route_id` is
+taken only once a nack (either kind) matched the record, so a bad nack
+from the first hop cannot burn it for the genuine one. Its recovery line
+ends `(hop_down nack)` or `(stale nack)`.
+
+**One copy only (`retry_of`, v_99).** A retransmit to a target at v_99 —
+after either kind of nack — names the route it repeats inside its seal:
+`sealed.retry_of` is the
+original `route_id` encrypted under the same origin→target key as the
+body (own nonce, AAD `space-routed-retry-of:v1:<route_id>`), so relays see
+ciphertext only and cannot forge or move it. The target claims both route
+ids in its replay cache before it dispatches, so whichever copy arrives
+second — the original that did get through after all, or the retransmit —
+is dropped. The value is always also bound into the body's AAD
+(`…|retry_of=<route_id>`), so the box cannot be stripped: without it the
+body does not open, and a box beside a body sealed without it does not
+open either (no unbound fallback). A target below v_99, or of unknown
+version (no row, no mesh claim), gets no `retry_of` at all — it never
+shipped in a release before v_99 — so a relay on both paths can still have
+such a target take the item twice, as in every release so far. The origin
+knows the target's version from its row or the target's mesh claim, so a
+relay that controls every path between the target and the origin can keep
+the origin at "unknown version" by dropping the target's version claim; it
+then gets that legacy residual back — at most one duplicate per route id,
+no content. Claims are
+per origin: `routed:<origin>:<route_id>`, origin = the authenticated
+`path[0]` — and a route id is lowercase hex only (`send_routed` mints 32),
+so it can never carry the key's `:` separator.
+
+**Queued leg (`reason: "hop_queued"`, v_99,
+`MIN_FOR_ROUTE_QUEUED_NACK`).** A relay's own leg of a flagged envelope
+that is only QUEUED — a 429 or relay throttle, a failure its outbox took,
+a GFS `202`, or the outbox taking it past the relay's in-memory budget —
+may reach the target after the key it was sealed under expired. The
+target's signed stale nack must then still find the origin's record,
+which otherwise lives only 270 s (the origin itself only knows when ITS
+first leg was queued). So the relay sends the same nack shape with
+`"reason": "hop_queued"` back to the hop the envelope came from, walked
+back exactly like `hop_down` (same structural checks, logged `leg to <id>
+queued (<why>); hop_queued nack to <id>` at `INFO`) — but only to a hop
+at v_99 (an older hop would drop the reason; the nack ends there, logged at
+`INFO`), never to a seat, at most once per route id from each household
+(the slot is taken only once the nack may go), and in a dedup slot of its own,
+so it never suppresses the target's stale nack or a `hop_down` that
+follows. The flag is the same `hop_nack`: no new wire field. The origin
+honours it only for a live record whose path, target and sealed-under key
+it names exactly (as for `hop_down`), whose target is at v_99 (so a
+retransmit carries a bound `retry_of`, below), and then only keeps that
+record for the queue's life (`_QUEUED_PENDING_ROUTED_TTL_S`, the GFS
+queue's skew window): inner ≤ 64 KiB, never the retransmit's own record
+(no payload; its nack gives up), never pushed further by a second
+`hop_queued`. Relay-claimed windows have their own budget, apart from the
+origin's own queued first legs (256): at most 64 records per first hop
+(`path[1]`, the household every such nack arrives from) and 256 in all,
+so no relay — nor plain GFS `202` traffic — can switch the late-nack heal
+off for the origin's own queued legs or for routes through other first
+hops; a refused extension is logged at `INFO`. A relay sends no
+`hop_queued` for a leg that waited in its memory longer than the origin's
+270 s window (the record is gone already). It consumes nothing, invalidates nothing and
+retransmits nothing; the target's late signed nack is then honoured as
+usual (re-route + one retransmit with `retry_of`). A delivered leg sends
+no nack; an undeliverable one keeps `hop_down`.
+
+**What an unsigned nack allows.** Only a household on the path can start
+one: each hop takes it only from the authenticated `path[position]`, and
+the origin only for its own record's exact path, target and key. Such a
+household could already drop the envelope; what a nack adds is a
+retransmit (also triggered by a forward that failed after the next hop
+took it), and `retry_of` keeps that to one dispatch at a v_99 target: it is
+bound into the body's AAD (as `sent_at` is), so a stripped retransmit does
+not open. A target below v_99 (or of unknown version) gets no `retry_of`, so
+there a malicious relay on BOTH paths (the original's and the
+retransmit's) can still have the inner dispatched a second time — one
+replay per `route_id`, no content exposed. The effect stays bounded to one
+invalidation and one retransmit per `route_id`. A relay whose outbox is full
+(`relayed_row_dropped`) nacks once per flagged leg it cannot keep; each origin
+re-sends that leg once. Route-id claims at the target are per origin from
+v_99 (`routed:<origin>:<route_id>`, `retry_of` under the same origin), so an
+on-path household that learned `R` can no longer pre-claim it with an
+envelope of its own. Over the upgrade restart a route taken under the legacy
+key `routed:<route_id>` is still refused, read-only (that key is never
+written again), as a route id and as a retransmit's `retry_of`; the read goes
+25 h (the replay window) after v_99 ships. Likewise the target keeps the
+state for its reply leg (`send_routed_reply`, e.g. an invite-link redeem's
+ACK) per `(origin, route_id)` and only once a forward leg passed every gate
+and claim, so such a household cannot redirect that reply to its own key
+and path either.
+
+**Cost.** Per undeliverable flagged leg: one nack of ~0.3 KB walked back
+over at most 7 hops (path cap 8), then at the origin one route
+invalidation, at most one discovery flood per target (single-flight +
+negative cooldown) and one retransmit of an item that would otherwise be
+lost. A relay with N flagged envelopes in flight toward a hop that
+vanished sends N nacks (N × ≤ 7 × 0.3 KB), and the origins re-send those N
+items once each; no fan-out, no repeat per `route_id`. Per queued flagged
+relay leg (v_99): one `hop_queued` of ~0.3 KB walked back over at most 7
+hops (≤ ~2.1 KB), and at the origin at most one record kept longer
+(≤ 64 KiB; ≤ 64 such records per first hop, 256 in all, apart from the
+origin's own 256); no flood, no retransmit. A relay throttled toward a hop
+with N flagged legs in flight sends N nacks (N × ≤ 7 × 0.3 KB) — the first
+`hop_queued` per route id per household only. A lying on-path relay can
+keep records (bounded as above) for the day window, and can also time the
+one retransmit within that window: replay the original envelope to the
+target after its key expired, which elicits the target's genuine signed
+stale nack. The origin extends only for a target at v_99, so that
+retransmit carries a bound `retry_of` and the target's 25 h claim drops it
+as a duplicate; an out-of-order late delivery is otherwise equivalent to
+an honestly queued leg.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as HFS A<br/>(origin)
+    participant B as HFS B<br/>(relay)
+    participant C as HFS C<br/>(relay)
+    participant D as HFS D<br/>(target)
+    A->>B: SPACE_ROUTED (hop_nack: true)
+    B->>C: SPACE_ROUTED (hop_nack kept)
+    C-xD: forward undeliverable (unpaired / too large)
+    C->>B: SPACE_ROUTE_STALE<br/>(reason=hop_down, position=2,<br/>stale_eph_pk)<br/>(a queued leg: reason=hop_queued,<br/>A only keeps its record longer)
+    B->>A: SPACE_ROUTE_STALE (position=1)
+    Note over A: record live, same path,<br/>target and key?<br/>invalidate, rediscover
+    A->>B: SPACE_ROUTED (retry, new route_id,<br/>sealed retry_of)
+    B->>D: SPACE_ROUTED
+    Note over D: claims route_id AND retry_of:<br/>a second copy is dropped
+```
+
+**Older peers.** An older relay strips the flag (so no hop behind it
+sends a hop nack), an older target ignores the flag and is sent no `retry_of`, and
+an older hop handed a hop nack drops it as malformed (no `sig`) — the
+behaviour before. The flag only ever reaches relays that understand it.
+`hop_queued` (v_99) goes only to a hop whose row says v_99; below it the
+nack ends at that hop and the origin keeps the 270 s window, as before.
+
 ### What relays can and cannot see
 
 | Field                | Relay sees? | Notes                                          |
@@ -4714,7 +5030,10 @@ widens the trust surface (see
 | `sealed.nonce`       | yes         |                                                |
 | `sealed.ciphertext`  | yes (bytes) | undecipherable without the matching priv half  |
 | **inner payload**    | **no**      | only the target can derive the seal key        |
-| `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
+| `hop_nack`           | yes         | opt-in routing flag: "tell me if a hop further on is down" |
+| `sealed.retry_of`    | yes (bytes) | a retransmit's original `route_id`, sent only to a v_99 target: ciphertext under the origin→target key, also bound into the body's AAD — a relay cannot read, forge or move it, and stripping it leaves a body that does not open |
+| `SPACE_ROUTE_STALE.*` (v_28+) | yes | `route_id` / `path` / `position` / `target_identity_pk` / `stale_eph_pk` / `sig` / `sig_suite` (or, a relay's hop-down nack, `reason` instead of the key and signature) — routing + validation data the relay already saw on the forward leg (`target_eph_pk`) or the discovery leg (identity pk); the nack carries **no content** |
+| `SPACE_ROUTE_STALE.reason = "hop_queued"` (v_99) | yes | tells the upstream relays (and the origin) that `path[position+1]` was not reachable live at that moment (the leg was queued, or went only via the GFS) — transport state, no content |
 
 For the discovery leg, relays also see ROUTE_FOUND's
 `target_identity_pk` + `target_eph_sig` (v_21+) — public key + a

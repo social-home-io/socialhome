@@ -484,3 +484,19 @@ async def test_a_file_waiting_too_long_keeps_its_locator_for_retry(db):
     await box.run_once(media=True)
     [unsent] = await box.unsent("sp", "anna")
     assert (unsent.error, unsent.retryable) == ("too_old", True)
+
+
+async def test_expedite_for_one_space_wakes_only_its_rows(db):
+    """F6: a space's hold on a GFS ended — its rows go now; another space
+    on that GFS keeps its backoff (a Retry-After it was given)."""
+    clock, gfs = _Clock(), _Gfs()
+    gfs.answers["g1"] = [PublishOutcome.transient(60.0)] * 2
+    box = _outbox(db, clock, gfs)
+    await _queue(box, "mine")
+    await _queue(box, "theirs", space_id="sp-other")
+    await box.run_once()
+    assert len(gfs.tries) == 2
+    gfs.answers["g1"] = []
+    await box.expedite("g1", space_id="sp")
+    await box.run_once()
+    assert [p for _g, p in gfs.accepted] == ["mine"]

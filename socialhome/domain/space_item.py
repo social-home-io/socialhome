@@ -216,7 +216,7 @@ _C = WRITER_SCOPE_COMMENT
 #: secrets (rekeys, key shares, grants, moderation submissions, DMs, bazaar
 #: threads and offers, app sessions, sync, media blobs) are never items
 #: either. The v1 shapes above stay on the channel for the types they carry
-#: until v_98.
+#: until a minimum-version floor exists (none today).
 #:
 #: Scope (M5): the post-shaped types — posts and what rides a post (a poll,
 #: a schedule, a Bazaar listing) and their authors' own follow-ups — need a
@@ -453,6 +453,20 @@ def stored_stamp(raw: object, *, now: datetime | None = None) -> datetime | None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return item_stamp(parsed.isoformat(), now=now)
+
+
+def stored_stamp_iso(raw: object, *, now: datetime | None = None) -> str | None:
+    """:func:`stored_stamp` spelt as one UTC ISO instant
+    (``2026-06-24T18:00:00+00:00``) — one spelling per instant, bounded in
+    size. ``None`` when it names no instant, or one outside the UTC range
+    (``0001-01-01T00:00:00+01:00`` overflows ``astimezone``)."""
+    stamp = stored_stamp(raw, now=now)
+    if stamp is None:
+        return None
+    try:
+        return stamp.astimezone(UTC).isoformat()
+    except ValueError, OverflowError:
+        return None
 
 
 def reaction_emoji_ok(emoji: object, *, legacy: bool = False) -> TypeGuard[str]:

@@ -38,6 +38,17 @@ RECONNECTED_AT_KEY = "recovery.reconnected_at"
 AUTHORITY_ROTATED_FOR_KEY = "authority.rotated_after_restore"
 
 
+async def restored_from_kit_alone(instance_config: AbstractInstanceConfigRepo) -> bool:
+    """Whether this household came back from a Recovery Kit with no data
+    backup imported after it: the trust layer (identity, seats, ``spaces``)
+    is back, the people, rosters and ``space_instances`` are not — and a
+    backup can't follow once a person exists. Both markers are never
+    cleared."""
+    return bool(await instance_config.get(RECOVERED_AT_KEY)) and not (
+        await instance_config.get(BACKUP_RESTORED_AT_KEY)
+    )
+
+
 class RecoveryReconnectService:
     """One-shot post-restore peer reconnect (see module docstring)."""
 

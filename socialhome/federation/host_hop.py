@@ -52,6 +52,23 @@ log = logging.getLogger(__name__)
 #: ``DeliveryResult.error`` when no host hop can carry a send.
 HOST_HOP_UNAVAILABLE: str = "host_hop_unavailable"
 
+
+def hop_may_carry(inner_type: FederationEventType) -> bool:
+    """Whether a host hop carries *inner_type*: an event a seat may send
+    directly too (the §D2b vocabulary — the hop never widens it), never a
+    route itself, and never an RTC signal (Fable A1: a direct link is
+    signalled between the two ends themselves, never through a host). The
+    one rule for the hop's own check (:meth:`HostHop.allows`) and for the
+    outbox handing a row to it
+    (:meth:`~socialhome.federation.federation_service.FederationService
+    .host_hop_outbox_entry`)."""
+    return (
+        inner_type in SPACE_SESSION_ALLOWED_EVENT_TYPES
+        and inner_type is not FederationEventType.SPACE_ROUTED
+        and inner_type not in RTC_SIGNAL_EVENT_TYPES
+    )
+
+
 CardLookup = Callable[[str, str], Awaitable[MemberCard | None]]
 #: ``(space_id, target)`` → the households a hop toward *target* may go
 #: through, best first: only ones *target* takes as its host (never us).
@@ -199,13 +216,7 @@ class HostHop:
         acting as host for it (never through any other member)."""
         if not space_id or len(path) != 3 or len(set(path)) != 3:
             return False
-        if (
-            inner_type not in SPACE_SESSION_ALLOWED_EVENT_TYPES
-            or inner_type is FederationEventType.SPACE_ROUTED
-            # Fable A1: a direct link is signalled between the two ends
-            # themselves (their relay), never through a host.
-            or inner_type in RTC_SIGNAL_EVENT_TYPES
-        ):
+        if not hop_may_carry(inner_type):
             log.info("host hop: an inner %r is not seat vocabulary", inner_type.value)
             return False
         me = self._own_instance_id

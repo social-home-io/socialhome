@@ -36,6 +36,7 @@ from ..domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
     CalendarEventUpdated,
+    CalendarInviteAnswersChanged,
     CommentAdded,
     CommentDeleted,
     CommentUpdated,
@@ -142,6 +143,7 @@ from ..domain.events import (
     TimetableDeleted,
     TimetableSaved,
     UserCameOnline,
+    UserDeprovisioned,
     UserPreferencesChanged,
     UserProfileUpdated,
     UserResumedActive,
@@ -169,6 +171,7 @@ from .space_bot_service import (
 )
 
 if TYPE_CHECKING:
+    from ..repositories.calendar_repo import AbstractCalendarRepo
     from ..repositories.cp_repo import AbstractCpRepo
     from ..repositories.gallery_repo import AbstractGalleryRepo
     from ..repositories.media_transcode_repo import AbstractMediaTranscodeRepo
@@ -199,6 +202,7 @@ class RealtimeService:
 
     __slots__ = (
         "_bus",
+        "_calendar_repo",
         "_conversation_repo",
         "_cp_repo",
         "_gallery_repo",
@@ -221,6 +225,7 @@ class RealtimeService:
         media_transcode_repo: AbstractMediaTranscodeRepo | None = None,
         cp_repo: AbstractCpRepo | None = None,
         gallery_repo: AbstractGalleryRepo | None = None,
+        calendar_repo: AbstractCalendarRepo | None = None,
     ) -> None:
         self._bus = bus
         self._ws = ws
@@ -253,6 +258,11 @@ class RealtimeService:
         # even an id-only frame tells that an album exists and is busy.
         # Without it every household frame reaches everyone (test stacks).
         self._gallery_repo = gallery_repo
+        # The household's own calendars: a calendar frame goes to the
+        # household only for a calendar id found here (and to a space's
+        # members for a space id) — any other id reaches nobody. Without it
+        # no calendar is the household's (test stacks).
+        self._calendar_repo = calendar_repo
 
     def attach_media_signer(self, signer: MediaUrlSigner) -> None:
         """Late binding — signer is built after RealtimeService.__init__."""
@@ -355,6 +365,9 @@ class RealtimeService:
         self._bus.subscribe(CalendarEventCreated, self._on_calendar_created)
         self._bus.subscribe(CalendarEventUpdated, self._on_calendar_updated)
         self._bus.subscribe(CalendarEventDeleted, self._on_calendar_deleted)
+        self._bus.subscribe(
+            CalendarInviteAnswersChanged, self._on_invite_answers_changed
+        )
         self._bus.subscribe(ConnectionReachable, self._on_connection_reachable)
         self._bus.subscribe(ConnectionUnreachable, self._on_connection_unreachable)
         self._bus.subscribe(PeerUnpaired, self._on_peer_unpaired)
@@ -366,6 +379,7 @@ class RealtimeService:
         self._bus.subscribe(GalleryItemRestored, self._on_gallery_item_restored)
         self._bus.subscribe(GalleryItemUpdated, self._on_gallery_item_updated)
         self._bus.subscribe(UserStatusChanged, self._on_user_status)
+        self._bus.subscribe(UserDeprovisioned, self._on_user_deprovisioned)
         self._bus.subscribe(PresenceUpdated, self._on_presence_updated)
         # Online status (session presence) — orthogonal to physical
         # ``presence.updated``. Drives the green/amber dot on avatars.
@@ -620,6 +634,9 @@ class RealtimeService:
             "space_id": event.space_id,
             "comment": _safe(event.comment),
         }
+        # Ids only. Every space delete names its space (calendar service,
+        # live inbound, sync receiver); only a household or personal event's
+        # delete has none and goes to the household.
         if event.space_id:
             await self._broadcast_space(event.space_id, frame)
         else:
@@ -1407,20 +1424,49 @@ class RealtimeService:
         else:
             await self._broadcast_household(frame)
 
-    async def _broadcast_calendar_event(self, frame: dict, *, calendar_id: str) -> None:
-        """Route a calendar WS frame by scope.
+    async def _on_invite_answers_changed(
+        self, event: CalendarInviteAnswersChanged
+    ) -> None:
+        """A personal invite's answers changed on this household: its open
+        views refetch them. The space path's ``calendar.rsvp_updated``
+        frame, here without counts — ids only, no names, no statuses — and
+        to this household alone (a personal calendar is the household's,
+        like :meth:`_broadcast_calendar_event`'s non-space branch)."""
+        await self._broadcast_household(
+            {
+                "type": "calendar.rsvp_updated",
+                "event_id": event.event_id,
+                "calendar_id": event.calendar_id,
+            }
+        )
 
-        Space-scoped calendars use ``calendar_id == space_id``; those
-        frames fan out to that space's members only — never the whole
-        household — so a non-member local user can't see a space's
-        calendar content (matches the §encryption-first non-member rule
-        the post / comment handlers already follow). Personal / household
-        calendars (``calendar_id`` is not a space) fan to the household.
+    async def _broadcast_calendar_event(self, frame: dict, *, calendar_id: str) -> None:
+        """Route a calendar WS frame to its calendar's audience, and only it.
+
+        A space calendar's ``calendar_id`` is the space id: the frame goes
+        to that space's members only — never the whole household — so a
+        local non-member never sees a space's calendar content (the
+        §encryption-first non-member rule the post / comment handlers
+        follow). One of the household's own calendars (``calendars``) goes
+        to the household. Any other id — a space not held here, a calendar
+        since removed — has no audience here and the frame reaches nobody:
+        there is no fallback to the household.
         """
-        if calendar_id and await self._space_repo.get(calendar_id) is not None:
+        if not calendar_id:
+            return
+        if await self._space_repo.get(calendar_id) is not None:
             await self._broadcast_space(calendar_id, frame)
-        else:
+        elif (
+            self._calendar_repo is not None
+            and await self._calendar_repo.get_calendar(calendar_id) is not None
+        ):
             await self._broadcast_household(frame)
+        else:
+            log.debug(
+                "calendar frame %s for calendar %s: no audience here — dropped",
+                frame.get("type"),
+                calendar_id,
+            )
 
     # ─── Connections (peer reachability) ──────────────────────────────────
 
@@ -1592,6 +1638,11 @@ class RealtimeService:
                 "changed": dict(event.changed),
             }
         )
+
+    async def _on_user_deprovisioned(self, event: UserDeprovisioned) -> None:
+        """A deprovisioned person's open tabs end with them: their token no
+        longer signs in, and a live socket must not keep the session."""
+        await self._ws.close_user(event.user_id)
 
     # ─── Child Protection (§23.107) ──────────────────────────────────────
 

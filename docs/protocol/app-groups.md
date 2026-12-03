@@ -145,8 +145,10 @@ The hub is never told why someone isn't at a table:
   out: an **ordinary leave** to the hub; only that person is told why
   (`app.group` frame, `reason: "cant_play"`).
 - A **protected account** sits only where every player is someone it may
-  already message — its own household, or a household it paired with
-  directly (§CP.F3). Checked at the invite, at Join and on every roster.
+  already message — its own household, or a confirmed paired household
+  allowed to see her (a protected account: only after an admin allows
+  it; §CP.F3). Checked at the invite, at Join, on every
+  roster and when a household becomes refused (hidden, or unpaired).
 - The app's age rating applies as for 1:1 invites.
 
 **Residuals.** A leave a household makes for its person right after

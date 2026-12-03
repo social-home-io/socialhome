@@ -13,6 +13,7 @@ from socialhome.domain.federation_capabilities import (
     feature_keys_missing_below,
     features_missing_below,
 )
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -57,6 +58,7 @@ async def test_compat_requires_admin(client):
     """A non-admin token gets 403."""
     db = client._db
     # Demote the seeded admin user.
+    await add_spare_admin(db)
     await db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),
@@ -160,6 +162,7 @@ async def test_compat_excludes_pending_peers(client):
 async def test_resync_requires_admin(client):
     """A non-admin token gets 403."""
     db = client._db
+    await add_spare_admin(db)
     await db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),
@@ -285,6 +288,7 @@ async def test_resync_v19_peer_space_scope_is_200(client):
 
 async def test_external_url_requires_admin(client):
     db = client._db
+    await add_spare_admin(db)
     await db.enqueue("UPDATE users SET is_admin=0 WHERE user_id=?", (client._uid,))
     for call in (
         client.get("/api/admin/federation/external-url", headers=_auth(client._tok)),
@@ -544,6 +548,7 @@ async def test_external_url_get_reports_automatic_source_when_not_honoured(
 
 async def test_ice_servers_requires_admin(client):
     db = client._db
+    await add_spare_admin(db)
     await db.enqueue("UPDATE users SET is_admin=0 WHERE user_id=?", (client._uid,))
     resp = await client.get(
         "/api/admin/federation/ice-servers", headers=_auth(client._tok)

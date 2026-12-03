@@ -49,7 +49,7 @@ async def local_audience(
             continue
         if user.user_id == actor_user_id and not include_actor:
             continue
-        if system and (user.state != "active" or user.deleted_at is not None):
+        if system and not user.is_active():
             continue
         if (
             system

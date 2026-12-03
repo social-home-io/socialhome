@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
-from socialhome.app_keys import ws_manager_key
+from socialhome.app_keys import user_service_key, ws_manager_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
@@ -296,3 +296,85 @@ async def test_expired_status_reads_as_unset_before_sweep(client):
     # Re-arming the expiry of an expired status doesn't resurrect it.
     resp = await _patch_me(client, {"status_clear_after": "1h"})
     assert (await resp.json())["status"]["text"] is None
+
+
+async def _bob(client) -> tuple[str, object]:
+    me = await (await client.get("/api/me", headers=_auth(client._bob_token))).json()
+    return me["user_id"], client.app[_db_key]
+
+
+async def test_a_protected_account_cannot_be_made_an_admin_422(client):
+    """Fable: a protected admin promoted an accomplice who then lifted its
+    protection. A protected account is not an admin — promoting one is
+    refused."""
+    bob_id, db = await _bob(client)
+    await db.enqueue(
+        "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=15"
+        " WHERE user_id=?",
+        (bob_id,),
+    )
+    r = await client.patch(
+        f"/api/users/{bob_id}",
+        json={"is_admin": True},
+        headers=_auth(client._admin_token),
+    )
+    assert r.status == 422
+    assert (await r.json())["error"]["code"] == "ADMIN_PROTECTED"
+    row = await db.fetchone("SELECT is_admin FROM users WHERE user_id=?", (bob_id,))
+    assert row["is_admin"] == 0
+
+
+async def test_a_legacy_protected_admin_has_no_admin_route(client):
+    """A row that was both before the rule (migration 0167 repairs none, and
+    lets no row newly become both — so it is inserted that way) reaches no
+    admin route: the session carries no admin rights."""
+    bob_id, db = await _bob(client)
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES('boss', 'boss-id', 'Boss', 1, 1, 1, 15)",
+    )
+    await db.enqueue(
+        "INSERT INTO api_tokens(token_id, user_id, label, token_hash)"
+        " VALUES('tb', 'boss-id', 't', ?)",
+        (sha256_token_hash("boss-tok"),),
+    )
+    r = await client.patch(
+        f"/api/users/{bob_id}", json={"is_admin": True}, headers=_auth("boss-tok")
+    )
+    assert r.status == 403
+
+
+async def test_a_deprovisioned_users_token_is_refused_401(client):
+    _bob_id, _db = await _bob(client)
+    svc = client.app[user_service_key]
+    await svc.deprovision("bob")
+    r = await client.get("/api/me", headers=_auth(client._bob_token))
+    assert r.status == 401
+    # Revoked, not only refused (owner decision): coming back is a fresh
+    # sign-in.
+    await svc.provision(username="bob", display_name="Bob")
+    r = await client.get("/api/me", headers=_auth(client._bob_token))
+    assert r.status == 401
+
+
+async def test_the_last_usable_admin_is_not_demoted_beside_a_protected_one(client):
+    """Fable 3: the last-admin guard counted a protected (or inactive) admin
+    as one who could still run the household."""
+    _bob_id, db = await _bob(client)
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES('boss', 'boss-id', 'Boss', 1, 1, 1, 15)",
+    )
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin, state)"
+        " VALUES('gone', 'gone-id', 'Gone', 1, 'inactive')",
+    )
+    r = await client.patch(
+        f"/api/users/{client._admin_uid}",
+        json={"is_admin": False},
+        headers=_auth(client._admin_token),
+    )
+    assert r.status == 409
+    assert (await r.json())["error"]["code"] == "LAST_ADMIN"

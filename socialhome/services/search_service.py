@@ -121,7 +121,9 @@ class SearchService:
         await self._index_post(event.post, space_id=None)
 
     async def _on_post_deleted(self, event: PostDeleted) -> None:
-        await self._repo.delete(scope=SCOPE_POST, ref_id=event.post_id)
+        # A space post is indexed under the space scope.
+        scope = SCOPE_POST if event.space_id is None else SCOPE_SPACE_POST
+        await self._repo.delete(scope=scope, ref_id=event.post_id)
 
     async def _on_comment_added(self, event: CommentAdded) -> None:
         # Comments are part of the parent post's hit; we don't index
@@ -193,6 +195,11 @@ class SearchService:
         """Drop messages cleared without an event (space-chat retention)."""
         for message_id in message_ids:
             await self._repo.delete(scope=SCOPE_MESSAGE, ref_id=message_id)
+
+    async def remove_space_posts(self, post_ids: list[str]) -> None:
+        """Drop space posts cleared without an event (space retention)."""
+        for post_id in post_ids:
+            await self._repo.delete(scope=SCOPE_SPACE_POST, ref_id=post_id)
 
     # ─── User / space indexing (§23.2) ────────────────────────────────────
     #

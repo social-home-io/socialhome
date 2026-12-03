@@ -121,7 +121,7 @@ async def test_delete_event_emits_deleted(env):
 
 async def test_update_event_unknown_raises(env):
     with pytest.raises(KeyError):
-        await env.svc.update_event("ghost", summary="x")
+        await env.svc.update_event("ghost", summary="x", actor_user_id="u-x")
 
 
 async def test_update_event_empty_summary_raises(env):
@@ -138,7 +138,9 @@ async def test_update_event_empty_summary_raises(env):
         created_by="u1",
     )
     with pytest.raises(ValueError):
-        await env.svc.update_event(event.id, summary="   ")
+        await env.svc.update_event(
+            event.id, summary="   ", actor_user_id=event.created_by
+        )
 
 
 async def test_update_event_end_before_start_raises(env):
@@ -159,6 +161,7 @@ async def test_update_event_end_before_start_raises(env):
             event.id,
             start="2026-01-01T12:00:00Z",
             end="2026-01-01T11:00:00Z",
+            actor_user_id=event.created_by,
         )
 
 
@@ -182,6 +185,7 @@ async def test_update_event_full_happy(env):
         description="Weekly",
         attendees=["u1", "u2"],
         rrule="FREQ=WEEKLY",
+        actor_user_id=event.created_by,
     )
     assert updated.summary == "Standup"
     assert updated.all_day is True

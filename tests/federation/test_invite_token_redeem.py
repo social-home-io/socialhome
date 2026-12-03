@@ -37,6 +37,7 @@ from socialhome.crypto import (
 )
 from socialhome.domain.events import SpaceMemberJoined, SpaceRemoteSeatLive
 from socialhome.domain.federation import (
+    DeliveryResult,
     FederationEvent,
     FederationEventType,
     InstanceSource,
@@ -421,17 +422,17 @@ class _FakeFederationService:
 
         # Returning a SimpleNamespace mimics DeliveryResult enough for
         # the coordinator's needs — it never inspects the return value.
-        return SimpleNamespace(ok=True, instance_id=to_instance_id)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
     async def peer_supports(self, instance_id, *, min_version):
         return self._peer_min_version >= min_version
 
-    async def claim_routed(self, route_id: str) -> bool:
-        # v_98 replay fix: the durable claim, in memory for the test.
+    async def claim_routed(self, origin: str, route_id: str) -> bool:
+        # v_98 replay fix (per origin, v_99): the durable claim, in memory.
         claimed = self.__dict__.setdefault("_claimed_routes", set())
-        if route_id in claimed:
+        if (origin, route_id) in claimed:
             return False
-        claimed.add(route_id)
+        claimed.add((origin, route_id))
         return True
 
     def space_write_gates(self, *, hold_for_seat: bool = True) -> list:
@@ -483,7 +484,7 @@ class _LinkedFederationService(_FakeFederationService):
             }
         )
         if self.peer is None:
-            return SimpleNamespace(ok=False, instance_id=to_instance_id)
+            return DeliveryResult(ok=False, instance_id=to_instance_id)
         ev = FederationEvent(
             msg_id="m-" + event_type.value,
             event_type=event_type,
@@ -499,7 +500,7 @@ class _LinkedFederationService(_FakeFederationService):
         handlers = peer_reg.bindings.get(event_type, [])
         for handler in handlers:
             await handler(ev)
-        return SimpleNamespace(ok=True, instance_id=to_instance_id)
+        return DeliveryResult(ok=True, instance_id=to_instance_id)
 
 
 # ── Coordinator factory ───────────────────────────────────────────────

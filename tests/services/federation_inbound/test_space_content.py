@@ -10,7 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from socialhome.domain.calendar import CalendarRSVP
+from socialhome.crypto import generate_identity_keypair
+from socialhome.domain.calendar import (
+    CalendarEvent,
+    CalendarRSVP,
+    RsvpWrite,
+    answer_supersedes,
+)
 from socialhome.domain.events import (
     BazaarBidPlaced,
     BazaarBidWithdrawn,
@@ -41,7 +47,7 @@ from socialhome.domain.events import (
 )
 from socialhome.domain.federation import FederationEvent, FederationEventType
 from socialhome.domain.file_hashes import space_content_media_name
-from socialhome.domain.gallery import GalleryItem
+from socialhome.domain.gallery import GalleryItem, SpaceItemInsert
 from socialhome.domain.page import Page
 from socialhome.domain.post import (
     BID_STATES,
@@ -59,13 +65,20 @@ from socialhome.domain.space_media_ref import SpaceMediaLocalization
 from socialhome.domain.sticky import DEFAULT_STICKY_COLOR, MAX_STICKY_CONTENT_LENGTH
 from socialhome.domain.task import Task, TaskList, TaskPriority, TaskStatus
 from socialhome.domain.timetable import Timetable, TimetableEntry, to_wire_dict
-from socialhome.domain.user import SYSTEM_AUTHOR
+from socialhome.domain.user import SYSTEM_AUTHOR, User
+from socialhome.federation.encoder import FederationEncoder
 from socialhome.federation.owner_bound_id import (
     GALLERY_ALBUM_KIND,
     SPACE_TASK_LIST_KIND,
     mint_owner_bound_id,
 )
+from socialhome.federation.pending_parent_buffer import (
+    DEFAULT_MAX_PER_SENDER,
+    PendingParentBuffer,
+)
+from socialhome.federation.sync.space.receiver import SpaceSyncReceiver
 from socialhome.infrastructure.event_bus import EventBus
+from socialhome.infrastructure.ws_manager import WebSocketManager
 from socialhome.repositories.bazaar_repo import OfferStateError
 from socialhome.services.federation_inbound import SpaceContentInboundHandlers
 from socialhome.services.federation_inbound.space_content import _deleter
@@ -77,7 +90,25 @@ from socialhome.services.gallery_service import (
 from socialhome.services.inbound_media_store import space_direct_media_name
 from socialhome.services.legacy_album_deletes import LegacyAlbumDeletes
 from socialhome.services.media_file_hasher import MediaFileHasher
+from socialhome.services.realtime_service import RealtimeService
 from socialhome.services.space_media_names import SpaceMediaNamer
+from tests.federation.sync.space import receiver_fakes
+from tests.federation.sync.space.receiver_fakes import (
+    _SYNC_REFS,
+    _BazaarRepoStub,
+    _CalendarRepoStub,
+    _FakeCrypto,
+    _FakeFedRepo,
+    _FakeRepos,
+    _make_peer,
+    _PageRepoStub,
+    _PostRepoStub,
+    _send,
+    _SpaceRepoStub,
+    _StickyRepoStub,
+    _TaskRepoStub,
+    _ZoneRepoStub,
+)
 
 
 class _FakeRegistry:
@@ -414,6 +445,7 @@ class _FakeSpaceCalendarRepo:
         # Buffer keyed the same way; status="removed" means apply-as-delete on flush.
         self.buffer: dict = {}
         self.flush_calls: list[str] = []
+        self.dropped: list[str] = []
         #: ``(event_id, space_id)`` of the tombstones held here (0085).
         self.tombstones: set[tuple[str, str]] = set()
 
@@ -450,16 +482,37 @@ class _FakeSpaceCalendarRepo:
     async def upsert_rsvp(self, rsvp, *, space_id):
         owner = self._events.get(rsvp.event_id)
         if owner is None or owner[0] != space_id:
-            return False
-        self.rsvps[(rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)] = rsvp
-        return True
+            return RsvpWrite.REFUSED
+        key = (rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)
+        held = self.rsvps.get(key)
+        if held is not None and not answer_supersedes(
+            rsvp.updated_at, getattr(held, "updated_at", None)
+        ):
+            return RsvpWrite.STALE
+        self.rsvps[key] = rsvp
+        return RsvpWrite.STORED
 
-    async def remove_rsvp(self, event_id, user_id, *, occurrence_at, space_id):
+    async def remove_rsvp(
+        self, event_id, user_id, *, occurrence_at, space_id, updated_at=None
+    ):
         owner = self._events.get(event_id)
         if owner is None or owner[0] != space_id:
             return False
+        held = self.rsvps.get((event_id, user_id, occurrence_at))
+        if (
+            updated_at is not None
+            and held is not None
+            and not answer_supersedes(updated_at, getattr(held, "updated_at", None))
+        ):
+            return False
         self.rsvps.pop((event_id, user_id, occurrence_at), None)
         return True
+
+    async def drop_pending_rsvp(
+        self, *, event_id, user_id, occurrence_at, space_id, updated_at
+    ):
+        self.dropped.append(updated_at)
+        self.buffer.pop((event_id, user_id, occurrence_at), None)
 
     async def buffer_pending_rsvp(
         self,
@@ -2020,7 +2073,7 @@ async def test_calendar_saved_missing_end_drops(repos, handlers):
 async def test_calendar_deleted(repos, handlers):
     repos["calendar"]._events["e-1"] = (
         "sp-1",
-        SimpleNamespace(created_by="u-author", summary="Picnic"),
+        SimpleNamespace(created_by="u-author", summary="Picnic", rrule=None),
     )
     await handlers._on_calendar_deleted(
         _event(
@@ -2043,7 +2096,7 @@ async def test_calendar_deleted_publishes_space_scoped_bus_event(bus, repos, han
     bus.subscribe(CalendarEventDeleted, _capture)
     repos["calendar"]._events["e-1"] = (
         "sp-1",
-        SimpleNamespace(created_by="u-author", summary="Picnic"),
+        SimpleNamespace(created_by="u-author", summary="Picnic", rrule=None),
     )
     await handlers._on_calendar_deleted(
         _event(
@@ -2082,6 +2135,73 @@ async def test_calendar_inbound_publishes_bus_event(bus, repos, handlers):
     )
     assert len(received) == 1
     assert received[0].event.id == "e-fed"
+
+
+class _RtUsers:
+    """This household's people: u-member sits in sp-1, u-outsider does not."""
+
+    async def list_active(self):
+        return [
+            User(user_id=uid, username=uid, display_name=uid)
+            for uid in ("u-member", "u-outsider")
+        ]
+
+    async def list_blockers(self, blocked_user_id):
+        return frozenset()
+
+
+class _RtSpaces:
+    async def get(self, space_id):
+        return object() if space_id == "sp-1" else None
+
+    async def list_local_member_user_ids(self, space_id):
+        return ["u-member"] if space_id == "sp-1" else []
+
+
+class _RtSocket:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+        self.closed = False
+
+    async def send_str(self, msg):
+        self.sent.append(msg)
+
+
+async def test_a_peer_named_calendar_id_never_widens_the_frame_audience(
+    bus, repos, handlers
+):
+    """A space event's calendar is its space, whatever ``calendar_id`` the
+    sender wrote: realtime routes a calendar frame by it and falls back to
+    the whole household for an id that is no space, so a writer household
+    sending ``calendar_id: "x"`` used to push the event's full wire to this
+    household's non-members. Created and updated both reach members only."""
+    ws = WebSocketManager()
+    RealtimeService(bus, ws, user_repo=_RtUsers(), space_repo=_RtSpaces()).wire()
+    member, outsider = _RtSocket(), _RtSocket()
+    await ws.register("u-member", member)
+    await ws.register("u-outsider", outsider)
+    base = {
+        "id": "e-leak",
+        "calendar_id": "x",
+        "summary": "Members only",
+        "created_by": "u-remote",
+        "actor_user_id": "u-remote",
+        "start": "2026-09-01T18:00:00+00:00",
+        "end": "2026-09-01T20:00:00+00:00",
+    }
+    await handlers._on_calendar_saved(
+        _event(FederationEventType.SPACE_CALENDAR_EVENT_CREATED, base, space_id="sp-1")
+    )
+    await handlers._on_calendar_saved(
+        _event(
+            FederationEventType.SPACE_CALENDAR_EVENT_UPDATED,
+            {**base, "summary": "Members only, moved"},
+            space_id="sp-1",
+        )
+    )
+    assert any("calendar.created" in m for m in member.sent)
+    assert any("calendar.updated" in m for m in member.sent)
+    assert outsider.sent == []
 
 
 async def test_calendar_inbound_edit_publishes_updated_with_actor_and_changes(
@@ -2137,7 +2257,7 @@ async def test_calendar_inbound_delete_carries_the_still_coming_cohort(
     bus.subscribe(CalendarEventDeleted, _capture)
     repos["calendar"]._events["e-1"] = (
         "sp-1",
-        SimpleNamespace(created_by="u-author", summary="Picnic"),
+        SimpleNamespace(created_by="u-author", summary="Picnic", rrule=None),
     )
     for uid, status in (
         ("u-going", "going"),
@@ -2169,8 +2289,6 @@ async def test_calendar_inbound_delete_carries_the_still_coming_cohort(
 
 async def test_rsvp_updated_applies_when_event_present(repos, handlers):
     """RSVP arriving after the event lands → applied directly."""
-    from socialhome.domain.calendar import CalendarEvent
-
     seed = datetime(2026, 4, 18, 10, 0, tzinfo=UTC)
     repos["calendar"]._events["e-known"] = (
         "sp-1",
@@ -2199,6 +2317,123 @@ async def test_rsvp_updated_applies_when_event_present(repos, handlers):
     key = ("e-known", "u-2", seed.isoformat())
     assert key in repos["calendar"].rsvps
     assert repos["calendar"].rsvps[key].status == "going"
+
+
+async def test_a_delayed_older_rsvp_never_overwrites_a_newer_one(repos, handlers):
+    """Answers apply by their sender's stamp, not by arrival: an older
+    answer (or withdrawal) that arrives after a newer one changes nothing,
+    and is not buffered to come back later."""
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-lww"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-lww",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-1",
+        ),
+    )
+
+    def answer(et, status, stamp):
+        body = {
+            "event_id": "e-lww",
+            "user_id": "u-2",
+            "occurrence_at": seed.isoformat(),
+            "updated_at": stamp,
+        }
+        if status:
+            body["status"] = status
+        return _event(et, body, space_id="sp-1")
+
+    await handlers._on_rsvp_updated(
+        answer(FederationEventType.SPACE_RSVP_UPDATED, "going", "2026-11-10T12:00:00Z")
+    )
+    await handlers._on_rsvp_updated(
+        answer(
+            FederationEventType.SPACE_RSVP_UPDATED, "declined", "2026-11-10T11:00:00Z"
+        )
+    )
+    assert repos["calendar"].buffer == {}
+    await handlers._on_rsvp_deleted(
+        answer(FederationEventType.SPACE_RSVP_DELETED, None, "2026-11-10T11:30:00Z")
+    )
+    key = ("e-lww", "u-2", seed.isoformat())
+    assert repos["calendar"].rsvps[key].status == "going"
+    assert repos["calendar"].buffer == {}
+    # The withdrawal's stamp rides to the buffer drop (older rows only).
+    assert repos["calendar"].dropped == ["2026-11-10T11:30:00Z"]
+
+
+async def test_an_organisers_settling_write_cannot_pin_an_answer_ahead(repos, handlers):
+    """Fable L1: a write another household makes on a member's answer (here
+    the organiser approving a request) is authorised by the transition, not
+    by its stamp — a stamp ahead of our clock is capped at now (and kept
+    after the request it settles), so the member's own later answer still
+    wins. Only the member's own household gets the clock-skew allowance."""
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-cap"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-cap",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-org",
+            capacity=3,
+        ),
+    )
+    key = ("e-cap", "u-2", seed.isoformat())
+    repos["calendar"].rsvps[key] = CalendarRSVP(
+        event_id="e-cap",
+        user_id="u-2",
+        status="requested",
+        updated_at="2026-11-10T12:00:00+00:00",
+        occurrence_at=seed.isoformat(),
+    )
+    auth = repos["auth"]
+    own = auth.acts_for
+
+    async def organiser_only(event, space_id, user_id, *, any_role=False):
+        await own(event, space_id, user_id, any_role=any_role)
+        return user_id == "u-org"
+
+    auth.acts_for = organiser_only
+    now = datetime.now(UTC)
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-cap",
+                "user_id": "u-2",
+                "occurrence_at": seed.isoformat(),
+                "status": "going",
+                "updated_at": (now + timedelta(seconds=299)).isoformat(),
+            },
+            space_id="sp-1",
+        )
+    )
+    approved = repos["calendar"].rsvps[key]
+    assert approved.status == "going"
+    assert datetime.fromisoformat(approved.updated_at) <= datetime.now(UTC)
+    # The member's own change of mind a moment later wins.
+    auth.acts_for = own
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-cap",
+                "user_id": "u-2",
+                "occurrence_at": seed.isoformat(),
+                "status": "declined",
+                "updated_at": (datetime.now(UTC) + timedelta(seconds=1)).isoformat(),
+            },
+            space_id="sp-1",
+        )
+    )
+    assert repos["calendar"].rsvps[key].status == "declined"
 
 
 async def test_rsvp_updated_buffers_when_event_missing(repos, handlers):
@@ -2924,13 +3159,18 @@ class _FakeGalleryRepo:
     async def create_item_in_space(self, item, *, space_id, bump_count=True):
         if self.fail_create:
             raise RuntimeError("fk-violation simulated")
-        if not self._album_in(item.album_id, space_id):
-            return False
+        # As the SQL: the album must be a row of this space (held, live).
+        if await self.get_album(item.album_id) is None or not self._album_in(
+            item.album_id, space_id
+        ):
+            return SpaceItemInsert.REFUSED
+        if item.id in self.items_by_id:
+            return SpaceItemInsert.HELD_ALREADY
         self.created.append(item)
         self.items_by_id[item.id] = item
         if bump_count:
             self.counts[item.album_id] = self.counts.get(item.album_id, 0) + 1
-        return True
+        return SpaceItemInsert.INSERTED
 
     async def edit_item_in_space(self, item_id, *, space_id, patch, to_album_id=None):
         item = self.items_by_id.get(item_id)
@@ -3290,6 +3530,374 @@ async def test_an_album_then_an_item_by_a_remote_member_both_land(
         _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
     )
     assert [i.uploaded_by for i in gallery.created] == ["u-remote"]
+
+
+def _album_wait_handlers(bus, repos, buffer=None):
+    """Gallery handlers wired to a real parent-wait buffer, whose replay
+    re-runs the held event through its handler (as
+    ``FederationService.replay_held`` dispatches it)."""
+    gallery = _FakeGalleryRepo()
+    buffer = buffer if buffer is not None else PendingParentBuffer()
+    buffer.attach_bus(bus)
+    replayed: list[str] = []
+
+    class _Fed(_FakeFederationService):
+        async def replay_held(self, event, *, reason):
+            replayed.append(reason)
+            match event.event_type:
+                case FederationEventType.SPACE_GALLERY_ITEM_UPDATED:
+                    await h._on_gallery_item_updated(event)
+                case FederationEventType.SPACE_GALLERY_ITEM_DELETED:
+                    await h._on_gallery_item_deleted(event)
+                case _:
+                    await h._on_gallery_item_saved(event)
+
+    h = SpaceContentInboundHandlers(
+        bus=bus,
+        authorship=repos["auth"],
+        post_repo=repos["post"],
+        page_repo=repos["page"],
+        sticky_repo=repos["sticky"],
+        task_repo=repos["task"],
+        calendar_repo=repos["calendar"],
+        gallery_repo=gallery,
+        pending_parents=buffer,
+        legacy_album_deletes=LegacyAlbumDeletes(),
+    )
+    h.attach_to(_Fed())
+    return h, gallery, buffer, replayed
+
+
+async def test_a_gallery_item_ahead_of_its_album_waits_for_it(bus, repos):
+    """F7: the album's create went to the sender's outbox, its item came
+    first — the item is held, and lands once the album does."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+    item = {"id": "gi-late", "album_id": "alb-late", "uploaded_by": "u-remote"}
+    await h._on_gallery_item_saved(
+        _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
+    )
+    assert gallery.created == [] and len(buffer) == 1
+    await h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id="alb-late"),
+            space_id="sp-1",
+        )
+    )
+    assert replayed == ["album alb-late landed"]
+    assert [i.id for i in gallery.created] == ["gi-late"] and len(buffer) == 0
+
+
+async def test_a_delete_of_a_held_item_waits_with_it(bus, repos):
+    """Fable F7 I1: the uploader deletes the photo while its create waits
+    for the album. The delete waits for the photo and replays right after
+    the create, so the photo does not come back."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+    item = {"id": "gi-late", "album_id": "alb-late", "uploaded_by": "u-remote"}
+    await h._on_gallery_item_saved(
+        _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
+    )
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-late"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 2
+    await h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id="alb-late"),
+            space_id="sp-1",
+        )
+    )
+    assert len(replayed) == 2 and len(buffer) == 0
+    assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+
+
+async def test_a_held_delete_replays_after_the_photos_sync_insert(bus, repos):
+    """End to end: a real ``SPACE_GALLERY_ITEM_DELETED`` for a photo not
+    held here waits in the real parent-wait buffer; the §25.6 stream that
+    then inserts the photo (the real receiver, on the same bus) releases it
+    with ``GalleryItemSynced``, the delete replays through the real handler
+    (``replay_held``) and the photo is gone — and its described files are
+    never kept for the GFS cache (M-3)."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+
+    async def _recount(album_id):
+        return 0
+
+    gallery.recount_items = _recount  # type: ignore[attr-defined]
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-1"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 1 and gallery.deleted == []
+    peer_inst, peer_kp = _make_peer()
+    collector = _FakeRepos()
+    receiver = SpaceSyncReceiver(
+        bus=bus,
+        encoder=FederationEncoder(generate_identity_keypair().private_key),
+        crypto=_FakeCrypto(),
+        federation_repo=_FakeFedRepo(peer_inst),
+        space_repo=_SpaceRepoStub(collector),
+        space_post_repo=_PostRepoStub(collector),
+        space_task_repo=_TaskRepoStub(collector),
+        page_repo=_PageRepoStub(collector),
+        sticky_repo=_StickyRepoStub(collector),
+        space_calendar_repo=_CalendarRepoStub(collector),
+        gallery_repo=gallery,
+        zone_repo=_ZoneRepoStub(collector),
+        bazaar_repo=_BazaarRepoStub(collector),
+    )
+    sink = receiver_fakes._GfsMediaSink()
+    receiver.attach_gfs_media(sink)
+    await _send(
+        receiver,
+        peer_kp,
+        "gallery",
+        [
+            {
+                "kind": "item",
+                "id": "gi-late",
+                "album_id": "alb-1",
+                "uploaded_by": "u-remote",
+                "url": "api/media/a.webp",
+                "media_refs": _SYNC_REFS,
+            }
+        ],
+    )
+    assert [i.id for i in gallery.created] == ["gi-late"]
+    assert len(replayed) == 1
+    assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+    assert len(buffer) == 0
+    assert sink.kept == []
+
+
+def _late_item_create(h, album_id="alb-late", item_id="gi-late"):
+    return h._on_gallery_item_saved(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+            {"id": item_id, "album_id": album_id, "uploaded_by": "u-remote"},
+            space_id="sp-1",
+        )
+    )
+
+
+def _late_album(h, album_id):
+    return h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id=album_id),
+            space_id="sp-1",
+        )
+    )
+
+
+def _late_move(to_album, item_id="gi-late"):
+    return _event(
+        FederationEventType.SPACE_GALLERY_ITEM_UPDATED,
+        {
+            "id": item_id,
+            "actor_user_id": "u-remote",
+            "caption": "moved",
+            "album_id": to_album,
+        },
+        space_id="sp-1",
+    )
+
+
+async def test_a_move_of_a_held_item_lands_when_the_new_album_comes_first(bus, repos):
+    """F7: the photo waits for album A, the edit moves it to album B. B
+    lands first — the edit waits for the photo, not for B, so it is not
+    replayed (and lost) before the photo exists."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    await _late_item_create(h)
+    await h._on_gallery_item_updated(_late_move("alb-new"))
+    assert len(buffer) == 2
+    await _late_album(h, "alb-new")
+    assert gallery.item_edits == [] and len(buffer) == 2
+    await _late_album(h, "alb-late")
+    got = gallery.items_by_id["gi-late"]
+    assert (got.album_id, got.caption) == ("alb-new", "moved")
+    assert len(buffer) == 0
+
+
+async def test_a_move_of_a_held_item_lands_when_the_old_album_comes_first(bus, repos):
+    """A lands, the photo and its edit replay — B is still missing, so the
+    edit waits again for B and the move lands once B does."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    await _late_item_create(h)
+    await h._on_gallery_item_updated(_late_move("alb-new"))
+    await _late_album(h, "alb-late")
+    assert gallery.items_by_id["gi-late"].album_id == "alb-late"
+    assert gallery.item_edits == [] and len(buffer) == 1
+    await _late_album(h, "alb-new")
+    got = gallery.items_by_id["gi-late"]
+    assert (got.album_id, got.caption) == ("alb-new", "moved")
+    assert len(buffer) == 0
+
+
+async def test_a_move_of_a_held_item_into_an_album_held_here_waits(bus, repos):
+    """The edit names an album this household already holds: it still
+    waits for the photo (it used to be dropped as "no such item")."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    await _late_item_create(h)
+    await h._on_gallery_item_updated(_late_move("alb-2"))
+    assert len(buffer) == 2
+    await _late_album(h, "alb-late")
+    got = gallery.items_by_id["gi-late"]
+    assert (got.album_id, got.caption) == ("alb-2", "moved")
+    assert len(buffer) == 0
+
+
+async def test_a_delete_waits_for_its_photo_while_the_albums_bucket_is_full(bus, repos):
+    """The album's share of the buffer is full (other senders' items): the
+    delete waits under the photo instead, so the photo does not come back
+    when its album lands."""
+    h, gallery, buffer, _ = _album_wait_handlers(
+        bus, repos, PendingParentBuffer(max_per_key=1)
+    )
+    await _late_item_create(h)
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-late"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 2
+    await _late_album(h, "alb-late")
+    assert gallery.deleted == ["gi-late"] and "gi-late" not in gallery.items_by_id
+    assert len(buffer) == 0
+
+
+async def test_an_edit_or_delete_of_a_deleted_item_is_not_held(bus, repos):
+    """A photo deleted here never comes back, so nothing waits for it."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    gallery.tombstoned_items.add("gi-late")
+    await h._on_gallery_item_updated(_late_move("alb-late"))
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-late"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 0
+
+
+async def test_an_edit_or_delete_naming_an_album_deleted_here_is_not_held(bus, repos):
+    """Its create can never land (the album is gone here), so nothing waits
+    for the item: refused as before, no slot taken."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    gallery.tombstoned_albums["alb-gone"] = ("sp-1", "u-remote")
+    await h._on_gallery_item_updated(_late_move("alb-gone"))
+    await h._on_gallery_item_deleted(
+        _event(
+            FederationEventType.SPACE_GALLERY_ITEM_DELETED,
+            {"id": "gi-late", "album_id": "alb-gone"},
+            space_id="sp-1",
+        )
+    )
+    assert len(buffer) == 0
+
+
+async def test_an_album_of_another_space_releases_nothing(bus, repos):
+    """The hold is keyed on the gated space: the same album id landing in
+    another space replays nothing."""
+    h, gallery, buffer, replayed = _album_wait_handlers(bus, repos)
+    item = {"id": "gi-late", "album_id": "alb-late", "uploaded_by": "u-remote"}
+    await h._on_gallery_item_saved(
+        _event(FederationEventType.SPACE_GALLERY_ITEM_CREATED, item, space_id="sp-1")
+    )
+    await h._on_gallery_album_created(
+        _event(
+            FederationEventType.SPACE_GALLERY_ALBUM_CREATED,
+            _album_payload(id="alb-late"),
+            space_id="sp-b",
+        )
+    )
+    assert replayed == [] and gallery.created == [] and len(buffer) == 1
+
+
+async def test_an_item_for_a_deleted_or_foreign_album_is_never_held(
+    bus, repos, caplog, monkeypatch
+):
+    """Only an absent album is waited for: one deleted here (a tombstone or
+    a remembered legacy delete), or held in another space, is a refusal as
+    before — and nothing is kept, nor any of its files looked at."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+
+    async def _no_files(self, *_a, **_kw):
+        raise AssertionError("files looked at for a refused item")
+
+    monkeypatch.setattr(SpaceContentInboundHandlers, "_localize_media", _no_files)
+    gallery.tombstoned_albums["alb-new"] = ("sp-1", "u-owner")
+    gallery.album_space["alb-b"] = "sp-b"
+    h._legacy_album_deletes.record("sp-1", "alb-late")
+    with caplog.at_level("WARNING"):
+        for album_id in ("alb-new", "alb-b", "alb-late"):
+            await h._on_gallery_item_saved(
+                _event(
+                    FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+                    {"id": f"gi-{album_id}", "album_id": album_id, "uploaded_by": "u"},
+                    space_id="sp-1",
+                )
+            )
+    assert gallery.created == [] and len(buffer) == 0
+    assert "gallery album alb-new is not in space sp-1" in caplog.text
+    assert "gallery album alb-b is not in space sp-1" in caplog.text
+    assert "gallery album alb-late is not in space sp-1" in caplog.text
+
+
+async def test_a_flood_of_items_for_a_missing_album_stays_bounded(
+    bus, repos, monkeypatch
+):
+    """A sender naming albums that never come cannot grow memory past its
+    share of the buffer, and nothing reaches the database or the media
+    store before the album lands."""
+    h, gallery, buffer, _ = _album_wait_handlers(bus, repos)
+    localized: list[str] = []
+    real = SpaceContentInboundHandlers._localize_media
+
+    async def _spy(self, event, space_id, item_id, urls, **kw):
+        localized.append(item_id)
+        return await real(self, event, space_id, item_id, urls, **kw)
+
+    monkeypatch.setattr(SpaceContentInboundHandlers, "_localize_media", _spy)
+    for n in range(DEFAULT_MAX_PER_SENDER + 50):
+        gallery.missing.add(f"alb-x{n}")
+        await h._on_gallery_item_saved(
+            _event(
+                FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+                {"id": f"gi-{n}", "album_id": f"alb-x{n}", "uploaded_by": "u"},
+                space_id="sp-1",
+            )
+        )
+    assert len(buffer) == DEFAULT_MAX_PER_SENDER
+    assert gallery.created == [] and localized == []
+
+
+async def test_an_item_ahead_of_its_album_without_a_buffer_is_refused(
+    gallery_handlers, caplog
+):
+    """No buffer wired (or it is full): refused and logged, as before."""
+    handlers, gallery = gallery_handlers
+    with caplog.at_level("WARNING"):
+        await handlers._on_gallery_item_saved(
+            _event(
+                FederationEventType.SPACE_GALLERY_ITEM_CREATED,
+                {"id": "gi-1", "album_id": "alb-late", "uploaded_by": "u"},
+                space_id="sp-1",
+            )
+        )
+    assert gallery.created == []
+    assert "gallery album alb-late is not in space sp-1" in caplog.text
 
 
 async def test_gallery_album_created_needs_an_owner_and_a_name(gallery_handlers):
@@ -4992,7 +5600,9 @@ async def test_rsvp_updated_cross_space_is_refused(other_space, handlers, caplog
 
 async def test_rsvp_deleted_cross_space_is_refused(other_space, handlers, caplog):
     occ = "2026-05-15T18:00:00+00:00"
-    other_space["calendar"].rsvps[("e-b", "u-9", occ)] = object()
+    other_space["calendar"].rsvps[("e-b", "u-9", occ)] = SimpleNamespace(
+        user_id="u-9", status="going", updated_at=""
+    )
     with caplog.at_level("WARNING"):
         await handlers._on_rsvp_deleted(
             _event(
@@ -6046,7 +6656,10 @@ def _writes(repos) -> tuple:
 
 def _prime(repos, seed):
     _seed(repos, seed)
-    repos["calendar"]._events["e-1"] = ("sp-1", SimpleNamespace(created_by="u-author"))
+    repos["calendar"]._events["e-1"] = (
+        "sp-1",
+        SimpleNamespace(created_by="u-author", rrule=None),
+    )
     repos["poll"].valid_options.add(("p-1", "o-1"))
     repos["poll"].no_poll.add("p-new")
 
@@ -6378,6 +6991,12 @@ class _NoRefs:
         return False
 
     async def referenced_basenames(self):
+        return set()
+
+    async def forget_space_media_refs(self, names):
+        return None
+
+    async def gfs_copies_in_space(self, space_id, names):
         return set()
 
 
@@ -8164,3 +8783,165 @@ async def test_a_bazaar_listing_named_by_a_non_string_is_dropped(bazaar_handlers
         )
     # Only the honest string id (the last one) lands.
     assert [x.post_id for x in bazaar.saved] == ["bzr-1"]
+
+
+async def _settle(repos, handlers, *, user_id, held_at, sent_at, status="going"):
+    """The organiser's household (u-org) settles ``user_id``'s request
+    held here stamped ``held_at``, its write stamped ``sent_at``."""
+    seed = datetime(2099, 4, 18, 10, 0, tzinfo=UTC)
+    repos["calendar"]._events["e-set"] = (
+        "sp-1",
+        CalendarEvent(
+            id="e-set",
+            calendar_id="sp-1",
+            summary="x",
+            start=seed,
+            end=seed,
+            created_by="u-org",
+            capacity=3,
+        ),
+    )
+    key = ("e-set", user_id, seed.isoformat())
+    repos["calendar"].rsvps[key] = CalendarRSVP(
+        event_id="e-set",
+        user_id=user_id,
+        status="requested",
+        updated_at=held_at,
+        occurrence_at=seed.isoformat(),
+    )
+    auth = repos["auth"]
+    own = auth.acts_for
+
+    async def organiser_only(event, space_id, uid, *, any_role=False):
+        await own(event, space_id, uid, any_role=any_role)
+        return uid == "u-org"
+
+    auth.acts_for = organiser_only
+    await handlers._on_rsvp_updated(
+        _event(
+            FederationEventType.SPACE_RSVP_UPDATED,
+            {
+                "event_id": "e-set",
+                "user_id": user_id,
+                "occurrence_at": seed.isoformat(),
+                "status": status,
+                "updated_at": sent_at,
+            },
+            space_id="sp-1",
+        )
+    )
+    auth.acts_for = own
+    return repos["calendar"].rsvps[key]
+
+
+async def test_a_delayed_settling_write_never_beats_a_newer_answer(repos, handlers):
+    """Fable F2: a settle sent before the member's newer answer (here a
+    fresh request) is older than it, and stays older — its stamp is never
+    raised above what was sent."""
+    now = datetime.now(UTC)
+    got = await _settle(
+        repos,
+        handlers,
+        user_id="u-2",
+        held_at=(now - timedelta(seconds=5)).isoformat(),
+        sent_at=(now - timedelta(seconds=60)).isoformat(),
+    )
+    assert got.status == "requested"
+
+
+async def test_a_settle_of_a_request_stamped_ahead_still_applies(repos, handlers):
+    """The requester's clock runs ahead of ours: the organiser stamped the
+    approval just after the request, and it applies here though both are
+    ahead of our clock."""
+    ahead = datetime.now(UTC) + timedelta(seconds=200)
+    got = await _settle(
+        repos,
+        handlers,
+        user_id="u-2",
+        held_at=ahead.isoformat(),
+        sent_at=(ahead + timedelta(microseconds=1)).isoformat(),
+    )
+    assert got.status == "going"
+
+
+async def test_a_settle_is_stamped_just_after_what_it_settles_everywhere(
+    repos, handlers
+):
+    """Fable N1: every household — the member's own included — stores a
+    settle one microsecond after the answer it settles, whatever the
+    settler's clock said, so a later promotion stamped by another clock
+    never splits households."""
+    held = (datetime.now(UTC) - timedelta(seconds=30)).replace(microsecond=0)
+    for user_id in ("u-seller", "u-2"):  # one of our people, and not
+        got = await _settle(
+            repos,
+            handlers,
+            user_id=user_id,
+            held_at=held.isoformat(),
+            sent_at=(datetime.now(UTC) + timedelta(seconds=120)).isoformat(),
+        )
+        assert (got.status, got.updated_at) == (
+            "going",
+            (held + timedelta(microseconds=1)).isoformat(),
+        ), user_id
+
+
+async def test_a_settle_is_checked_and_stamped_against_one_read(repos, handlers):
+    """Fable R2: the receiver's gate (``_rsvp_allowed``) and the settle's
+    stamp read the member's answer separately. A member's newer decline
+    landing between them let a settle stamped ahead (an older peer stamps
+    ``now``) be re-stamped after the decline and overwrite it. Gate and
+    stamp now share one read: the settle stays older than the decline."""
+    now = datetime.now(UTC)
+    asked = (now - timedelta(seconds=60)).isoformat()
+    declined = (now - timedelta(seconds=1)).isoformat()
+    cal = repos["calendar"]
+    read = cal.list_rsvps
+    calls = 0
+
+    async def decline_lands_after_the_first_read(event_id, *, occurrence_at=None):
+        nonlocal calls
+        calls += 1
+        rows = await read(event_id, occurrence_at=occurrence_at)
+        if calls == 1:
+            key = next(k for k in cal.rsvps if k[1] == "u-2")
+            cal.rsvps[key] = CalendarRSVP(
+                event_id=key[0],
+                user_id="u-2",
+                status="declined",
+                updated_at=declined,
+                occurrence_at=key[2],
+            )
+        return rows
+
+    cal.list_rsvps = decline_lands_after_the_first_read
+    got = await _settle(
+        repos, handlers, user_id="u-2", held_at=asked, sent_at=now.isoformat()
+    )
+    cal.list_rsvps = read
+    assert got.status == "declined"
+
+
+async def test_a_remote_event_delete_frees_its_cover(gallery_env, repos):
+    """A remote space event delete frees the cover the event showed right
+    away, not at the next orphan sweep."""
+    handlers, _gallery, media, _seen = gallery_env
+    (media / "cover.webp").write_bytes(b"x")
+    repos["calendar"]._events["e-1"] = (
+        "sp-1",
+        SimpleNamespace(
+            created_by="u-author",
+            summary="Picnic",
+            rrule=None,
+            cover_url="api/media/cover.webp",
+        ),
+    )
+    await handlers._on_calendar_deleted(
+        _event(
+            FederationEventType.SPACE_CALENDAR_EVENT_DELETED,
+            {"id": "e-1"},
+            space_id="sp-1",
+        )
+    )
+    assert repos["calendar"].deleted == ["e-1"]
+    assert not (media / "cover.webp").exists()

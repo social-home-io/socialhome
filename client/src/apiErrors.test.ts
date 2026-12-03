@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { apiErrorMessage } from './apiErrors'
+import { apiErrorMessage, refusalCode, refusalText } from './apiErrors'
 import { setLocale } from '@/i18n/i18n'
 
 describe('apiErrorMessage — known codes', () => {
@@ -9,6 +9,41 @@ describe('apiErrorMessage — known codes', () => {
     expect(apiErrorMessage(422, '/api/conversations/dm', {
       code: 'DM_SELF', detail: 'cannot DM yourself',
     })).toBe("You can't start a conversation with yourself. Pick someone else.")
+  })
+
+  it('tells a protected account why a DM is refused and who decides (DM rule, §CP.F3)', async () => {
+    // The rule is per-pair visibility now: pairing directly doesn't help,
+    // an admin allowing her to be seen there does.
+    expect(apiErrorMessage(403, '/api/conversations/dm', {
+      code: 'DM_NEEDS_GUARDIAN', detail: 'x',
+    })).toBe("This household can't see you. A grown-up decides who can.")
+    expect(apiErrorMessage(403, '/api/calendars/events/e/rsvp', {
+      code: 'INVITE_ANSWER_NEEDS_GUARDIAN', detail: 'x',
+    })).toBe("This household can't see you. A grown-up decides who can.")
+    await setLocale('de')
+    expect(apiErrorMessage(403, '/api/conversations/c/messages', {
+      code: 'DM_NEEDS_GUARDIAN', detail: 'x',
+    })).toBe('Dieser Haushalt kann dich nicht sehen. Erwachsene entscheiden, wer das kann.')
+  })
+
+  it('translates the admin guards instead of showing their English detail', async () => {
+    expect(apiErrorMessage(409, '/api/users/u', { code: 'LAST_ADMIN', detail: 'x' }))
+      .toBe("The household's last admin can't be removed or made a regular member.")
+    expect(apiErrorMessage(409, '/api/admin/ha-users/a/provision', { code: 'HA_OWNER', detail: 'x' }))
+      .toBe("This is the Home Assistant owner's account. It can't be removed or protected.")
+    await setLocale('de')
+    expect(apiErrorMessage(422, '/api/cp/protection', { code: 'ADMIN_PROTECTED', detail: 'x' }))
+      .toBe('Ein Admin kann nicht geschützt werden. Entferne zuerst die Admin-Rechte.')
+  })
+
+  it('no locale still tells a protected account to pair directly', async () => {
+    for (const loc of ['en', 'de', 'nl', 'fr', 'es'] as const) {
+      await setLocale(loc)
+      for (const code of ['DM_NEEDS_GUARDIAN', 'INVITE_ANSWER_NEEDS_GUARDIAN']) {
+        const text = apiErrorMessage(403, '/x', { code, detail: 'x' })
+        expect(text).not.toMatch(/directly|direkt|rechtstreeks|directement|directamente|koppel|jumel|vincul|\bpair/i)
+      }
+    }
   })
 
   it('names an oversized or undownloadable app bundle, not a generic failure', () => {
@@ -496,5 +531,23 @@ describe('apiErrorMessage — private albums and children (gallery D6/D7)', () =
     expect(apiErrorMessage(403, '/api/gallery/albums/a/items', {
       code: 'CHILD_UPLOAD_OFF', detail: 'x',
     })).toMatch(/turned off for children/)
+  })
+})
+
+describe('refusalCode / refusalText — the server verdict on "may she?"', () => {
+  afterEach(async () => { await setLocale('en') })
+
+  it('is null unless the server says no; a no without a code is the generic refusal', () => {
+    expect(refusalCode(undefined, null)).toBeNull()
+    expect(refusalCode(true, 'DM_NEEDS_GUARDIAN')).toBeNull()
+    expect(refusalCode(false, 'DM_NEEDS_GUARDIAN')).toBe('DM_NEEDS_GUARDIAN')
+    expect(refusalCode(false, null)).toBe('DM_NOT_ALLOWED')
+    expect(refusalCode(false, '')).toBe('DM_NOT_ALLOWED')
+  })
+
+  it('words a code as the refused send would, and an unknown one generically', () => {
+    expect(refusalText('DM_NEEDS_GUARDIAN')).toBe("This household can't see you. A grown-up decides who can.")
+    expect(refusalText('DM_NOT_ALLOWED')).toBe("You can't message this person.")
+    expect(refusalText('SOMETHING_NEW')).toBe("You can't message this person.")
   })
 })

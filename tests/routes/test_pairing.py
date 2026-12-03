@@ -28,6 +28,7 @@ from socialhome.app_keys import (
     peer_gfs_relay_service_key,
     peer_home_sharing_service_key,
     peer_unpair_service_key,
+    peer_user_visibility_repo_key,
     platform_adapter_key,
 )
 from socialhome.app_keys import (
@@ -55,6 +56,7 @@ from socialhome.federation.peer_pairing_client import sign_peer_body
 from socialhome.repositories.dm_routing_repo import SqliteDmRoutingRepo
 from socialhome.services.auto_pair_inbox import AUTO_PAIR_REQUEST_TTL_SECONDS
 from socialhome.services.dm_routing_service import DmRoutingService
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -890,6 +892,38 @@ async def test_visible_users_patch_hides_user_and_sends_user_removed(make_client
     assert captured[0]["payload"] == {"user_id": extra_uid}
 
 
+async def test_every_hide_sends_user_removed_again(make_client):
+    """A hide is idempotent on the wire too (review A3): re-sending it — or
+    hiding a protected account that is hidden by default — tells the
+    household again, once per hide request even when it names her twice."""
+    from socialhome.app_keys import federation_service_key
+    from socialhome.domain.federation import FederationEventType
+
+    captured: list[tuple[str, FederationEventType, dict]] = []
+
+    class _Recorder:
+        async def stop(self) -> None:
+            """App cleanup cancels deferred mesh re-sends; nothing to cancel."""
+
+        async def send_event(self, *, to_instance_id, event_type, payload):
+            captured.append((to_instance_id, event_type, payload))
+
+    client = await make_client({federation_service_key: _Recorder()})
+    await client.app[federation_repo_key].save_instance(_fake_instance("peer-vis-6"))
+    extra_uid = await _seed_extra_user(client, "ivy")
+    hide = {"user_id": extra_uid, "visible": False}
+    removed = ("peer-vis-6", FederationEventType.USER_REMOVED, {"user_id": extra_uid})
+    for updates in ([hide], [hide, hide]):
+        captured.clear()
+        r = await client.patch(
+            "/api/pairing/connections/peer-vis-6/visible-users",
+            json={"updates": updates},
+            headers=_auth(client._tok),
+        )
+        assert r.status == 200
+        assert captured == [removed]
+
+
 async def test_visible_users_patch_unhide_sends_user_updated(client, monkeypatch):
     fed_repo = client.app[federation_repo_key]
     await fed_repo.save_instance(_fake_instance("peer-vis-3"))
@@ -986,6 +1020,27 @@ async def test_visible_users_404_for_unknown_peer(client):
     assert r.status == 404
 
 
+async def test_visible_users_404_for_a_space_seat(client):
+    """A household seated through a space isn't a pair: no switch is set
+    there, so none survives an upgrade to a pair and pre-answers its
+    "a new pair starts hidden" default for a protected account."""
+    await _seed_peer(client, "peer-seat", source=InstanceSource.SPACE_SESSION)
+    extra_uid = await _seed_extra_user(client, "lily")
+    r = await client.get(
+        "/api/pairing/connections/peer-seat/visible-users",
+        headers=_auth(client._tok),
+    )
+    assert r.status == 404
+    r = await client.patch(
+        "/api/pairing/connections/peer-seat/visible-users",
+        json={"updates": [{"user_id": extra_uid, "visible": True}]},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 404
+    vis = client.app[peer_user_visibility_repo_key]
+    assert await vis.list_for_peer("peer-seat") == []
+
+
 async def test_visible_users_requires_admin(client):
     fed_repo = client.app[federation_repo_key]
     await fed_repo.save_instance(_fake_instance("peer-vis-6"))
@@ -993,6 +1048,7 @@ async def test_visible_users_requires_admin(client):
     from socialhome.app_keys import db_key as _db_key
 
     db = client.app[_db_key]
+    await add_spare_admin(db)
     await db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),
@@ -1495,6 +1551,7 @@ async def test_connections_listing_never_carries_inbox_url(client):
 async def test_transport_detail_admin_only(client):
     """Non-admin user gets 403."""
     db = client.app[_db_key]
+    await add_spare_admin(db)
     await db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?",
         (client._uid,),

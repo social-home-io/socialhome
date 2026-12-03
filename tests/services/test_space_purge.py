@@ -30,6 +30,9 @@ class _FakeRefs:
     async def space_files(self, space_id: str) -> list[str]:
         return list(self.space)
 
+    async def forget_space_media_refs(self, names) -> None:
+        return None
+
 
 class _FakeSpaceRepo:
     def __init__(self) -> None:

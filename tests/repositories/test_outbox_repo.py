@@ -18,6 +18,7 @@ from socialhome.domain.federation_retention import (
     moment_delete_key,
     relayed_delete_prefix,
     relayed_moment_key,
+    relayed_route_key,
 )
 from socialhome.domain.outbox import OutboxPayload, RelayedRowDropped
 from socialhome.infrastructure.outbox_processor import (
@@ -1887,3 +1888,116 @@ async def test_pending_targets_for_space_is_bounded(env):
     for i in range(5):
         await _enqueue_ref(env, "peer-a", f"m-{i}", pid=f"p-{i}")
     assert len(await _targets(env, limit=3)) == 3
+
+
+async def test_count_pending_for_leaves_out_the_types_asked(env):
+    for et in (
+        FederationEventType.SPACE_INSTANCE_LEFT,
+        FederationEventType.INSTANCE_CAPABILITIES_UPDATED,
+    ):
+        await env.outbox_repo.enqueue(
+            instance_id="peer", event_type=et, payload_json="{}"
+        )
+    caps = FederationEventType.INSTANCE_CAPABILITIES_UPDATED.value
+    left = FederationEventType.SPACE_INSTANCE_LEFT.value
+    assert await env.outbox_repo.count_pending_for("peer") == 2
+    assert (
+        await env.outbox_repo.count_pending_for("peer", except_types=frozenset()) == 2
+    )
+    assert (
+        await env.outbox_repo.count_pending_for("peer", except_types=frozenset({caps}))
+        == 1
+    )
+    assert (
+        await env.outbox_repo.count_pending_for(
+            "peer", except_types=frozenset({caps, left})
+        )
+        == 0
+    )
+
+
+async def test_at_the_cap_a_relayed_route_leg_goes_before_our_own_rows(
+    env, monkeypatch
+):
+    """A ``SPACE_ROUTED`` / ``SPACE_ROUTE_STALE`` leg we only pass on for
+    another origin is keyed under the relayed-route prefix, so at the
+    per-peer cap it is evicted before any row of our own — even an older
+    one — on the single-row and the multi-row path alike."""
+    monkeypatch.setattr(outbox_mod, "MAX_PENDING_PER_PEER", 3)
+    await _seed_pending(
+        env,
+        "ours-old",
+        instance_id="peer",
+        event_type=FederationEventType.SPACE_POST_CREATED,
+        created_at="2025-12-31T00:00:00+00:00",
+    )
+    await _seed_keyed(
+        env,
+        "relayed-leg",
+        key=relayed_route_key("leg-1"),
+        event_type=FederationEventType.SPACE_ROUTED,
+        created_at="2026-01-02T00:00:00+00:00",
+    )
+    await _seed_pending(
+        env,
+        "ours-new",
+        instance_id="peer",
+        event_type=FederationEventType.SPACE_POST_CREATED,
+        created_at="2026-01-03T00:00:00+00:00",
+    )
+    newest = await env.outbox_repo.enqueue(
+        instance_id="peer",
+        event_type=FederationEventType.SPACE_POST_CREATED,
+        payload_json="{}",
+        msg_id="ours-newest",
+    )
+    assert await _pending_ids(env, "peer") == {"ours-old", "ours-new", newest}
+    # A transit leg at the cap with no relayed row left is refused, never
+    # evicting one of our own rows (the relay then hop_down-nacks it, so its
+    # origin re-routes). Only pure transit carries this key: a leg of a space
+    # we are in (members are equal on any path) is an ordinary row.
+    with pytest.raises(RelayedRowDropped):
+        await env.outbox_repo.enqueue(
+            instance_id="peer",
+            event_type=FederationEventType.SPACE_ROUTED,
+            payload_json="{}",
+            msg_id="relayed-leg-2",
+            supersede_key=relayed_route_key("leg-2"),
+        )
+    assert await _pending_ids(env, "peer") == {"ours-old", "ours-new", newest}
+
+
+async def test_at_the_cap_our_multi_row_send_evicts_a_newer_transit_leg_first(
+    env, monkeypatch
+):
+    """The multi-row path (``enqueue_refs`` → ``_make_room_for``): our own
+    row at the cap evicts a relayed route leg — even the NEWEST row —
+    before an older row of our own."""
+    monkeypatch.setattr(outbox_mod, "MAX_PENDING_PER_PEER", 2)
+    await _seed_pending(
+        env,
+        "ours-old",
+        instance_id="peer",
+        event_type=FederationEventType.SPACE_POST_CREATED,
+        created_at="2025-12-31T00:00:00+00:00",
+    )
+    await _seed_keyed(
+        env,
+        "relayed-leg",
+        key=relayed_route_key("leg-1"),
+        event_type=FederationEventType.SPACE_ROUTED,
+        created_at="2026-01-02T00:00:00+00:00",
+    )
+    written = await env.outbox_repo.enqueue_refs(
+        instance_ids=["peer"],
+        event_type=FederationEventType.SPACE_POST_CREATED,
+        supersede_key=None,
+        payload_ref=_stored("p-ours"),
+    )
+    assert await _pending_ids(env, "peer") == {"ours-old", written["peer"]}
+
+
+def test_two_relayed_route_legs_never_share_a_key():
+    """A key is latest-only per peer: two legs must never collapse."""
+    assert relayed_route_key("a") != relayed_route_key("b")
+    assert relayed_route_key("a").startswith(fr.EVICT_FIRST_KEY_PREFIXES)

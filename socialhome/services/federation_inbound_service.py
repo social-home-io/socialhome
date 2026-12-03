@@ -167,6 +167,7 @@ from ..federation.space_scope import (
 )
 from ..infrastructure.event_bus import EventBus
 from ..infrastructure.hlc import HLC, HLC_MAX_DRIFT_MS
+from ..media.cleanup import unlink_space_item_media
 from ..media.profile_picture import (
     PROFILE_PICTURE_MAX_DIMENSION,
     reencode_peer_picture,
@@ -939,14 +940,16 @@ class FederationInboundService(ProtectionGateMixin):
             event, conv_id, message_id, sender_user_id, recipients
         ):
             return
-        withheld = await self._guardian_withheld(conv_id, sender_user_id, recipients)
+        withheld = await self._guardian_withheld(
+            conv_id, sender_user_id, recipients, event.from_instance
+        )
         if withheld is None:
             # §CP.F2 — fail closed: nothing is stored and no conversation is
             # opened; the media bytes that follow are refused by the same
             # rule (see :meth:`_media_blob_guardian_refused`).
             refuse(
                 event,
-                "guardian block",
+                "guardian block or DM rule",
                 conversation=conv_id,
                 message=message_id,
                 sender=sender_user_id,
@@ -1466,18 +1469,31 @@ class FederationInboundService(ProtectionGateMixin):
         conv_id: str,
         sender_user_id: str,
         recipients: tuple,
+        from_instance: str | None = None,
     ) -> frozenset[str] | None:
-        """§CP.F2: the local members an inbound DM must not reach.
+        """§CP.F2 / §CP.F3: the local members an inbound DM must not reach.
 
         ``None`` refuses the message outright — a 1:1 (or a conversation
         not here yet) whose local party a guardian block separates from the
         sender, or a group where every local member is. Otherwise the ids to
         leave out of the local fan-out (empty when nobody is blocked).
+
+        With *from_instance* the DM rule holds on the way in too (owner
+        2026-12-01, as for calendar invites): a protected account takes no
+        message from a household it may not message. A system chat is
+        exempt, as on the way out.
         """
         blocked = await self._guardian_block_counterparts(sender_user_id)
-        if not blocked:
-            return frozenset()
         conv = await self._conversation_repo.get(conv_id)
+        dm_rule = (
+            from_instance is not None
+            and (conv is None or not conv.is_system)
+            # One of our own people (a group authority's echo): the DM rule
+            # is about other households.
+            and await self._user_repo.get_by_user_id(sender_user_id) is None
+        )
+        if not blocked and not dm_rule:
+            return frozenset()
         if conv is not None:
             audience = set(await self._local_member_ids(conv_id))
         else:
@@ -1487,6 +1503,19 @@ class FederationInboundService(ProtectionGateMixin):
                 if local is not None:
                     audience.add(local.user_id)
         withheld = audience & blocked
+        if dm_rule:
+            # Keyed on the sender's own household — a group's authority
+            # relays other households' members — and on the household that
+            # sent it when the sender isn't known here yet.
+            home = (
+                await self._user_repo.get_instance_for_user(sender_user_id)
+                or from_instance
+            )
+            for uid in audience - withheld:
+                if await self._is_protected(uid) and not (
+                    await self._may_message_household(uid, str(home))
+                ):
+                    withheld.add(uid)
         if not withheld:
             return frozenset()
         if conv is None or conv.type is not ConversationType.GROUP_DM:
@@ -1521,7 +1550,10 @@ class FederationInboundService(ProtectionGateMixin):
                 )
                 seat_uid = remote.user_id if remote is not None else None
             if seat_uid and (
-                await self._guardian_withheld(conv_id, seat_uid, ()) is None
+                await self._guardian_withheld(
+                    conv_id, seat_uid, (), event.from_instance
+                )
+                is None
                 # §Privacy: a 1:1 whose local party blocked the seat.
                 or await self._personally_blocked_dm(conv_id, seat_uid, ())
             ):
@@ -1785,7 +1817,7 @@ class FederationInboundService(ProtectionGateMixin):
         if msg is None:
             conv_id = named
             if await self._media_blob_guardian_refused(event, conv_id):
-                refuse(event, "guardian block", message=message_id)
+                refuse(event, "guardian block or DM rule", message=message_id)
                 return False
             return True
         reason: str | None = None
@@ -2043,10 +2075,12 @@ class FederationInboundService(ProtectionGateMixin):
         if reason is not None:
             refuse(event, reason, message=message_id, user=user_id)
             return
-        withheld = await self._guardian_withheld(msg.conversation_id, user_id, ())
+        withheld = await self._guardian_withheld(
+            msg.conversation_id, user_id, (), event.from_instance
+        )
         if withheld is None:
-            # §CP.F2 — same rule as the message itself.
-            refuse(event, "guardian block", message=message_id, user=user_id)
+            # §CP.F2 / §CP.F3 — same rule as the message itself.
+            refuse(event, "guardian block or DM rule", message=message_id, user=user_id)
             return
         if action != "remove" and await self._personally_blocked_dm(
             msg.conversation_id, user_id, ()
@@ -2897,6 +2931,8 @@ class FederationInboundService(ProtectionGateMixin):
             event, space_id, post_id, action=ContentAction.DELETE
         ):
             return
+        # The post as held names the files it showed; soft_delete nulls them.
+        held = await self._space_post_repo.get(post_id)
         moderated_by = event.payload.get("moderated_by")
         if not moderated_by:
             # v_42 names the user who made the delete; anyone but the
@@ -2904,7 +2940,6 @@ class FederationInboundService(ProtectionGateMixin):
             # this household's §25.6 ``posts_deleted`` tombstone can name
             # the moderator to a household that missed this event.
             actor = payload_actor(event)
-            held = await self._space_post_repo.get(post_id)
             if actor and held is not None and held[1].author != actor:
                 moderated_by = actor
         if not await self._space_post_repo.soft_delete(
@@ -2926,6 +2961,10 @@ class FederationInboundService(ProtectionGateMixin):
                 origin_instance_id=event.from_instance,
             )
         )
+        if held is not None:
+            await unlink_space_item_media(
+                self._media_dir, self._media_refs, space_id, "posts", held[1]
+            )
 
     async def _on_space_post_reaction(self, event: FederationEvent) -> None:
         """v_93 — a member's reaction on a space post, added or removed.
@@ -3265,6 +3304,8 @@ class FederationInboundService(ProtectionGateMixin):
             return
         if not await self._owned_comment_mutation_allowed(event, space_id, comment_id):
             return
+        # The comment as held names the file it showed; the delete nulls it.
+        held = await self._space_post_repo.get_comment(comment_id)
         if not await self._space_post_repo.soft_delete_comment(
             comment_id,
             space_id=space_id,
@@ -3277,9 +3318,8 @@ class FederationInboundService(ProtectionGateMixin):
             )
             return
         # Decrement the comment's REAL parent, not the payload's post id.
-        deleted = await self._space_post_repo.get_comment(comment_id)
-        if deleted is not None:
-            post_id = deleted.post_id
+        if held is not None:
+            post_id = held.post_id
         await self._space_post_repo.decrement_comment_count(
             post_id,
             space_id=space_id,
@@ -3292,6 +3332,10 @@ class FederationInboundService(ProtectionGateMixin):
                 origin_instance_id=event.from_instance,
             ),
         )
+        if held is not None:
+            await unlink_space_item_media(
+                self._media_dir, self._media_refs, space_id, "comments", held
+            )
 
     # ── Space content authorship (§24.11) ──────────────────────────────
 

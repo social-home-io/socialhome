@@ -2554,6 +2554,12 @@ button.sh-mention:hover { text-decoration: underline; text-underline-offset: 2px
   gap: 8px;
   min-height: 44px;
 }
+.sh-person-sheet__refused {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--sh-text-muted);
+  font-size: var(--sh-font-size-sm);
+}
 .sh-person-sheet__rows { border-top: 1px solid var(--sh-border); }
 .sh-person-sheet__row {
   display: grid;
@@ -3110,6 +3116,11 @@ button.sh-mention:hover { text-decoration: underline; text-underline-offset: 2px
 }
 .sh-post-menu button:hover {
   background: color-mix(in srgb, var(--sh-bg) 70%, transparent);
+}
+/* A menu item is a tap target on a phone: never under the compact
+ * tap height, however short its label ("Add to my calendar" was 33 px). */
+@media (pointer: coarse) {
+  .sh-post-menu button { min-height: var(--sh-tap-target-compact); }
 }
 .sh-post-menu-danger { color: var(--sh-danger) !important; }
 .sh-post-menu button:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -6389,6 +6400,41 @@ body.sh-dm-thread-open .sh-messages {
   margin-top: var(--sh-space-sm);
   flex-wrap: wrap;
 }
+/* Who answered a personal-calendar invite (the organiser's view,
+   InviteAnswers): one row per invitee, name then answer pill. */
+.sh-invite-answers { margin-top: var(--sh-space-sm); }
+.sh-invite-answers__heading {
+  margin: 0 0 var(--sh-space-xs);
+  font-size: var(--sh-font-size-sm);
+  color: var(--sh-text-muted);
+  font-weight: 600;
+}
+.sh-invite-answers__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sh-space-xs);
+}
+.sh-invite-answers__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sh-space-sm);
+}
+.sh-invite-answers__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sh-invite-answers__row .sh-event-status-pill { flex-shrink: 0; }
+/* Why a protected account's answer buttons are off (the DM rule). */
+.sh-invite-answers__reason {
+  margin: var(--sh-space-xs) 0 0;
+  font-size: var(--sh-font-size-sm);
+  color: var(--sh-text-muted);
+  overflow-wrap: anywhere;
+}
 .sh-event-admin {
   justify-content: flex-end;
   padding-top: var(--sh-space-sm);
@@ -6440,9 +6486,8 @@ body.sh-dm-thread-open .sh-messages {
 
   .sh-event-rsvp { gap: var(--sh-space-xs); }
   .sh-event-admin {
-    /* Edit + Delete + ⋯ trio fits on one row on a 320-360px phone if
-     * we shrink button padding slightly. The kebab is anchored right
-     * via margin-left:auto in the JSX wrapper. */
+    /* The row's actions (Edit + Delete, or Delete + Report in a
+     * space) fit on one row on a 320-360px phone with a tighter gap. */
     gap: var(--sh-space-xs);
   }
   /* Page header: the "+ New event" button takes its own row above the
@@ -20451,17 +20496,19 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   background: var(--sh-border);
   color: var(--sh-text);
 }
+/* Theme tokens, not fixed RGB: the fixed dark inks read ~1.5:1 on the
+   dark surfaces (an invite's answer list shows these in both themes). */
 .sh-event-status-pill--going {
-  background: rgba(34, 197, 94, 0.16);
-  color: rgb(22, 101, 52);
+  background: color-mix(in srgb, var(--sh-success) 20%, transparent);
+  color: var(--sh-success);
 }
 .sh-event-status-pill--maybe {
-  background: rgba(251, 191, 36, 0.16);
-  color: rgb(133, 77, 14);
+  background: color-mix(in srgb, var(--sh-warning) 20%, transparent);
+  color: var(--sh-warning);
 }
 .sh-event-status-pill--declined {
-  background: rgba(148, 163, 184, 0.18);
-  color: rgb(71, 85, 105);
+  background: color-mix(in srgb, var(--sh-text-muted) 20%, transparent);
+  color: var(--sh-text-muted);
 }
 .sh-event-status-pill--requested {
   background: rgba(168, 85, 247, 0.16);
@@ -20662,7 +20709,7 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   font-size: 0.9em;
 }
 
-/* ReminderPicker — chips + active state + custom input. */
+/* ReminderPicker — one row of toggle chips on an opened space event. */
 .sh-reminder-picker {
   border-top: 1px solid var(--sh-border);
   padding-top: var(--sh-space-md);
@@ -20677,36 +20724,6 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   font-size: 0.9em;
   color: var(--sh-text-muted);
 }
-.sh-reminder-list {
-  list-style: none;
-  margin: 0 0 var(--sh-space-sm);
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sh-space-xs);
-}
-.sh-reminder-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3em;
-  padding: 0.25em 0.6em;
-  background: var(--sh-primary-soft, rgba(33, 150, 243, 0.12));
-  color: var(--sh-primary-text);
-  border-radius: 999px;
-  font-size: 0.9em;
-}
-.sh-reminder-remove {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font-size: 1.1em;
-  line-height: 1;
-  padding: 0;
-}
-.sh-reminder-remove:hover {
-  color: var(--sh-danger);
-}
 .sh-reminder-presets {
   display: flex;
   flex-wrap: wrap;
@@ -20716,7 +20733,9 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   border: 1px solid var(--sh-border);
   background: transparent;
   border-radius: 999px;
+  min-height: 36px;
   padding: 0.3em 0.8em;
+  color: var(--sh-text);
   cursor: pointer;
   font-size: 0.9em;
   transition: background 0.12s ease, border-color 0.12s ease;
@@ -20730,21 +20749,6 @@ ul.sh-ha-users { list-style: none; margin: 0; padding: 0; }
   color: var(--sh-primary-text);
   font-weight: 500;
 }
-.sh-reminder-chip--custom {
-  font-style: italic;
-}
-.sh-reminder-custom {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sh-space-xs);
-}
-.sh-reminder-custom-input {
-  width: 5rem;
-  padding: 0.3em 0.5em;
-  border: 1px solid var(--sh-border);
-  border-radius: var(--sh-radius-sm);
-}
-
 /* SubscribeFeed — private iCal link, rendered inside a Modal on the
  * space Calendar tab (so no card chrome of its own). */
 .sh-subscribe-feed {
@@ -21725,6 +21729,15 @@ span.sh-hlv__who { cursor: default; }
   box-shadow: inset 0 0 0 3px #F08A4B;
 }
 .sh-hlv__reply { display: flex; align-items: center; gap: 8px; }
+/* A protected viewer the author's household can't see: the reason in
+ * place of the reply field (reactions stay). */
+.sh-hlv__refused {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: var(--sh-font-size-sm);
+  line-height: 1.4;
+  text-align: center;
+}
 /* Beats the global field rule (``input:not([type=…])…``, 0-3-1). */
 .sh-hlv .sh-hlv__reply input.sh-hlv__replyin {
   flex: 1;
@@ -28105,6 +28118,9 @@ button.sh-page-editor-status {
 .sh-conn-person .sh-avatar { flex-shrink: 0; }
 .sh-conn-person .grow { flex: 1; min-width: 0; font-size: var(--sh-font-size-sm); font-weight: 600; overflow-wrap: anywhere; }
 .sh-conn-person__role { color: var(--sh-text-muted); font-weight: 400; }
+/* A protected account's line under the name, and her "Allow" (≥ 44 px). */
+.sh-conn-person__sub { display: block; color: var(--sh-text-muted); font-weight: 400; font-size: var(--sh-font-size-xs); }
+.sh-conn-person .sh-btn { flex-shrink: 0; min-height: 44px; }
 .sh-conn-person input { width: 20px; height: 20px; margin: 12px; accent-color: var(--sh-primary-fill); flex-shrink: 0; }
 .sh-conn-tech { border-radius: var(--sh-radius-lg); border: 1px solid var(--sh-border); background: var(--sh-bg); min-width: 0; }
 .sh-conn-tech > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--sh-space-xs) 0 var(--sh-space-md); cursor: pointer; font-weight: 600; font-size: var(--sh-font-size-sm); border-radius: var(--sh-radius-lg); }
@@ -30799,6 +30815,23 @@ body:has(.sh-gviewer) .sh-modal-overlay { z-index: calc(var(--sh-z-lightbox) + 1
  * status on the right, the buttons on a line of their own) so the long
  * "Mark as minor" buttons never push past the card. */
 .sh-cp-table__actions .sh-btn { margin: 2px var(--sh-space-xs) 2px 0; }
+/* A protected row's open panel: guardians, then guardian blocks. */
+.sh-cp-block-list {
+  margin-top: var(--sh-space-md);
+  padding-top: var(--sh-space-sm);
+  border-top: 1px dashed var(--sh-border);
+}
+.sh-cp-block-list > p { margin: var(--sh-space-xs) 0; font-size: var(--sh-font-size-sm); }
+.sh-cp-block-list ul { list-style: none; margin: 0; padding: 0; }
+.sh-cp-block-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sh-space-sm);
+  padding: var(--sh-space-xs) 0;
+}
+.sh-cp-block-row__who { min-width: 0; overflow-wrap: anywhere; }
+.sh-cp-block-row__since { display: block; font-size: var(--sh-font-size-sm); }
+.sh-cp-table__note { font-size: var(--sh-font-size-sm); }
 @media (max-width: 640px) {
   .sh-cp-table,
   .sh-cp-table tbody,

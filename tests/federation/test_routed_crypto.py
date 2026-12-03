@@ -703,3 +703,125 @@ def test_a_malformed_sent_at_is_refused_never_guessed(raw):
 
 def test_no_sent_at_reads_as_none():
     assert rc.sealed_sent_at({}) is None
+
+
+# ── A retransmit names the route it repeats, sealed (retry_of) ─────────
+
+
+def _seal_retry(
+    retry_of: str | None,
+    *,
+    route_id: str = "r-new",
+    keys: tuple[str, str, str, str] | None = None,
+) -> tuple:
+    o_priv, o_pub, t_priv, t_pub = keys or _ephemeral_pair()
+    sealed = rc.seal_inner_body(
+        body=b'{"post_id":"p1"}',
+        body_suite=EVENT_BODY_SUITE_JSON,
+        origin_eph_priv_b64=o_priv,
+        origin_eph_pub_b64=o_pub,
+        target_eph_pub_b64=t_pub,
+        route_id=route_id,
+        inner_event_type="space_post_created",
+        retry_of=retry_of,
+    )
+    return sealed, t_priv
+
+
+def test_retry_of_round_trips_sealed_and_is_bound_into_the_body():
+    """v_99: the box is sent only to a v_99 target and always bound into the
+    body's AAD — the body opens with it, never without it."""
+    sealed, t_priv = _seal_retry("a" * 32)
+    # Never in the clear: a relay sees ciphertext only.
+    assert "a" * 32 not in str(sealed)
+    assert (
+        rc.unseal_retry_of(sealed=sealed, target_eph_priv_b64=t_priv, route_id="r-new")
+        == "a" * 32
+    )
+    assert _open(sealed, t_priv, "a" * 32) == b'{"post_id":"p1"}'
+    with pytest.raises(InvalidTag):
+        _open(sealed, t_priv, None)
+
+
+def test_no_retry_of_is_none_and_keeps_todays_shape():
+    sealed, t_priv = _seal_retry(None)
+    assert rc.ROUTED_RETRY_OF_FIELD not in sealed
+    assert (
+        rc.unseal_retry_of(sealed=sealed, target_eph_priv_b64=t_priv, route_id="r-new")
+        is None
+    )
+
+
+def test_retry_of_is_bound_to_its_route_and_cannot_be_forged():
+    sealed, t_priv = _seal_retry("a" * 32)
+    with pytest.raises(ValueError):
+        rc.unseal_retry_of(sealed=sealed, target_eph_priv_b64=t_priv, route_id="r-x")
+    tampered = dict(sealed)
+    tampered[rc.ROUTED_RETRY_OF_FIELD] = sealed[rc.ROUTED_RETRY_OF_FIELD][:-2] + "AA"
+    with pytest.raises(ValueError):
+        rc.unseal_retry_of(
+            sealed=tampered, target_eph_priv_b64=t_priv, route_id="r-new"
+        )
+
+
+def test_retry_of_under_an_unknown_kem_suite_is_refused():
+    """Fable round-2 M-a: its key comes from the body's KEM, so an unknown
+    suite is refused by ``unseal_retry_of`` itself, never opened."""
+    sealed, t_priv = _seal_retry("a" * 32)
+    with pytest.raises(ValueError):
+        rc.unseal_retry_of(
+            sealed={**sealed, "kem_suite": "rot13"},
+            target_eph_priv_b64=t_priv,
+            route_id="r-new",
+        )
+
+
+# ── v_99: retry_of bound into the body's AAD ───────────────────────────
+
+
+def _open(sealed: dict, t_priv: str, retry_of: str | None) -> bytes:
+    _suite, body = rc.unseal_inner_body(
+        sealed=sealed,
+        target_eph_priv_b64=t_priv,
+        route_id="r-new",
+        inner_event_type="space_post_created",
+        retry_of=retry_of,
+    )
+    return body
+
+
+def test_a_bound_body_does_not_open_once_a_relay_strips_retry_of():
+    """The v_99 fix: a relay on both paths that drops the box would make the
+    target take the item twice; bound in the AAD, the body no longer opens."""
+    sealed, t_priv = _seal_retry("a" * 32)
+    stripped = {k: v for k, v in sealed.items() if k != rc.ROUTED_RETRY_OF_FIELD}
+    assert (
+        rc.unseal_retry_of(
+            sealed=stripped, target_eph_priv_b64=t_priv, route_id="r-new"
+        )
+        is None
+    )
+    with pytest.raises(InvalidTag):
+        _open(stripped, t_priv, None)
+
+
+def test_a_bound_body_does_not_open_under_another_retry_of():
+    sealed, t_priv = _seal_retry("a" * 32)
+    with pytest.raises(InvalidTag):
+        _open(sealed, t_priv, "b" * 32)
+
+
+def test_a_box_beside_an_unbound_body_does_not_open():
+    """No unbound fallback (#1467 never shipped in a release, so no origin
+    sends a box with an unbound body): a box grafted next to a body sealed
+    without it — under the same origin→target key — is refused."""
+    keys = _ephemeral_pair()
+    unbound, t_priv = _seal_retry(None, keys=keys)
+    with_box, _t = _seal_retry("a" * 32, keys=keys)
+    grafted = unbound | {rc.ROUTED_RETRY_OF_FIELD: with_box[rc.ROUTED_RETRY_OF_FIELD]}
+    retry_of = rc.unseal_retry_of(
+        sealed=grafted, target_eph_priv_b64=t_priv, route_id="r-new"
+    )
+    assert retry_of == "a" * 32
+    with pytest.raises(InvalidTag):
+        _open(grafted, t_priv, retry_of)

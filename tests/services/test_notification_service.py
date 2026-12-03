@@ -1327,6 +1327,37 @@ async def test_calendar_event_created_on_space_calendar_notifies_members(stack):
     )
 
 
+async def test_calendar_event_first_learned_by_sync_rings_no_bell(stack):
+    """An event this household catches up on by §25.6 sync gets its feed
+    card, but no bell — as for a post learned by sync."""
+    alice = await stack.provision_user("alice-sync")
+    bob = await stack.provision_user("bob-sync")
+    space_svc = SpaceService(
+        stack.space_repo,
+        SqliteSpacePostRepo(stack.db),
+        SqliteUserRepo(stack.db),
+        stack.bus,
+        own_instance_id="iid",
+    )
+    space = await space_svc.create_space(owner_username="alice-sync", name="Crew")
+    await space_svc.add_member(
+        space.id, actor_username="alice-sync", user_id=bob.user_id
+    )
+    event = CalendarEvent(
+        id="se-sync",
+        calendar_id=space.id,
+        summary="Saturday ride",
+        created_by=alice.user_id,
+        start=datetime(2026, 5, 1, 9, tzinfo=UTC),
+        end=datetime(2026, 5, 1, 12, tzinfo=UTC),
+    )
+    await stack.bus.publish(CalendarEventCreated(event=event, synced=True))
+    assert not any(
+        n.type == "calendar_event_created"
+        for n in await stack.notif_repo.list(bob.user_id, limit=10)
+    )
+
+
 async def test_remote_space_dissolved_notifies_each_member(stack):
     """A remote SPACE_DISSOLVED archived the space read-only; every local
     member gets a one-time ``space_dissolved`` notification (the space is

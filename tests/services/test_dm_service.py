@@ -973,6 +973,41 @@ async def test_dm_message_outbound_skips_peers_where_sender_is_hidden(stack):
     assert msgs[0].content == "secret"
 
 
+async def test_a_dm_delete_reaches_a_peer_the_sender_was_hidden_from_since(stack):
+    """A delete follows the message, not today's visibility (review B1): a
+    message sent before the sender was hidden (or became protected, hidden
+    until allowed) must not stay there. The envelope carries ids only."""
+    from socialhome.domain.federation import FederationEventType
+    from socialhome.services.dm_service import DmService
+
+    fed = _FakeFederationService()
+    fed_repo = _FakeFederationRepo({"peer-hidden": _confirmed_peer("peer-hidden")})
+    vis_repo = _FakeVisibilityRepo()
+    anna = await stack.provision_user("anna")
+    await stack.provision_user("bob")
+    await stack.provision_user("carl")
+    gdm = await stack.dm_svc.create_group_dm(
+        creator_username="anna", member_usernames=["bob", "carl"], name="cross-hh"
+    )
+    stack.dm_svc = DmService(
+        stack.dm_svc._convos,
+        stack.dm_svc._users,
+        stack.dm_svc._bus,
+        visibility_repo=vis_repo,
+    )
+    stack.dm_svc.attach_federation(fed, fed_repo, own_instance_id="self")
+    await _attach_remote_member(
+        stack, conversation_id=gdm.id, instance_id="peer-hidden", username="dora"
+    )
+    msg = await stack.dm_svc.send_message(gdm.id, sender_username="anna", content="hi")
+    vis_repo.hide("peer-hidden", anna.user_id)
+    await stack.dm_svc.delete_message(msg.id, actor_username="anna")
+    [sent] = [
+        s for s in fed.sent if s["type"] == FederationEventType.DM_MESSAGE_DELETED
+    ]
+    assert sent["to"] == "peer-hidden"
+
+
 async def test_dm_message_outbound_no_repo_fans_to_every_peer(stack):
     """Without a visibility_repo (default None), all confirmed peers receive."""
     from socialhome.domain.federation import FederationEventType
@@ -1261,6 +1296,9 @@ class _FakeGuardianBlocks:
 
     def register_gate(self, gate) -> None:
         pass
+
+    async def is_protected(self, user_id: str) -> bool:
+        return False
 
     async def guardian_block_counterparts(self, user_id: str) -> frozenset[str]:
         self.reads += 1

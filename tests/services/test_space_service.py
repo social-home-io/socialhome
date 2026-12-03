@@ -42,6 +42,7 @@ from socialhome.domain.events import (
     SpaceDelegationBlocked,
     SpaceJoinRequested,
     SpaceMemberJoined,
+    SpaceMemberLeft,
     SpaceModerationQueued,
     SpacePostCreated,
     SpaceRemoteSeatLive,
@@ -65,7 +66,7 @@ from socialhome.domain.media_constraints import (
     SPACE_COVER_MAX_BYTES,
     SPACE_ICON_MAX_BYTES,
 )
-from socialhome.domain.post import FileMeta, PostType
+from socialhome.domain.post import Comment, CommentType, FileMeta, PostType
 from socialhome.domain.relay_media_frame import SPACE_CONFIG_ITEM_MAX_BYTES as _CFG_MAX
 from socialhome.domain.space import (
     AlreadyMemberError,
@@ -1605,7 +1606,7 @@ async def test_delegated_admin_without_seed_forwards(stack):
 
 
 async def test_delegated_admin_retention_edit_also_forwards_to_host(stack):
-    """The host alone enforces retention and pins it against inbound config
+    """The host's retention is the space's: it pins it against inbound config
     snapshots (a delegated admin's mirror may be stale). So a seed-holding
     delegated admin's retention change is applied to its mirror AND forwarded
     to the host as a remote-admin ``update_config`` carrying ONLY the
@@ -1918,32 +1919,47 @@ async def test_delegated_admin_local_edit_converges_with_member(stack, tmp_dir):
     assert updated.retention_exempt_types == ("poll", "schedule")
 
 
-async def test_update_config_rejects_unknown_exempt_type(stack):
-    """A value that isn't a post type (e.g. the old UI's ``pages``) can
-    never match ``space_posts.type`` — reject it rather than store a
-    silently-ignored exemption."""
+async def test_update_config_keeps_an_unknown_exempt_type(stack):
+    """When in doubt, delete less: a well-formed type this build does not
+    know (a newer household's post type) stays an exemption — it never
+    matches a row here, and a re-save of the list never fails on it."""
     await stack.provision_user("anna")
     space = await stack.space_svc.create_space(
         owner_username="anna",
         name="Exempt",
     )
-    with pytest.raises(ValueError, match="pages"):
+    await stack.space_svc.update_config(
+        space.id,
+        actor_username="anna",
+        retention_exempt_types=["poll", "newtype"],
+    )
+    refreshed = await stack.space_svc._require_space(space.id)
+    assert refreshed.retention_exempt_types == ("newtype", "poll")
+
+
+async def test_update_config_rejects_a_malformed_exempt_type(stack):
+    await stack.provision_user("anna")
+    space = await stack.space_svc.create_space(
+        owner_username="anna",
+        name="Exempt",
+    )
+    with pytest.raises(ValueError):
         await stack.space_svc.update_config(
             space.id,
             actor_username="anna",
-            retention_exempt_types=["poll", "pages"],
+            retention_exempt_types=["poll", "Not A Type!"],
         )
     refreshed = await stack.space_svc._require_space(space.id)
     assert refreshed.retention_exempt_types == ()
 
 
-async def test_create_space_rejects_unknown_exempt_type(stack):
+async def test_create_space_rejects_a_malformed_exempt_type(stack):
     await stack.provision_user("anna")
     with pytest.raises(ValueError):
         await stack.space_svc.create_space(
             owner_username="anna",
             name="Exempt",
-            retention_exempt_types=["gallery"],
+            retention_exempt_types=["gal lery"],
         )
 
 
@@ -12298,6 +12314,249 @@ async def test_a_space_we_host_or_still_sit_in_is_never_released(stack):
     assert await stack.space_svc.release_unjoined_space("no-such-space") is False
 
 
+# ─── A guardian ends a minor's seat: the same leave (§CP) ──────────────────
+
+
+async def test_a_guardians_removal_is_the_minors_leave_on_every_household(stack):
+    """The seat ends through the one leave path: the host hears
+    ``SPACE_INSTANCE_LEFT`` and the household is released when the minor
+    was its last person there. The guardian is the audited actor."""
+    space, (minor,), fed, purger = await _joined_stub(stack, people=("minor",))
+    guardian = await stack.provision_user("mom")
+    assert await stack.space_svc.leave_for(
+        space.id, user_id=minor.user_id, actor_user_id=guardian.user_id
+    )
+    assert await stack.space_repo.get_member(space.id, minor.user_id) is None
+    assert [c["to_instance_id"] for c in _leaves(fed)] == ["host-h"]
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    purger.purge.assert_awaited_once_with("peer-c")
+    assert not await stack.space_svc.leave_for(
+        space.id, user_id=minor.user_id, actor_user_id=guardian.user_id
+    )
+
+
+async def test_a_guardians_removal_in_a_space_we_host_rotates_and_keeps_rows(
+    stack, monkeypatch
+):
+    """Hosted here: the leave rotates the content key (we mint it) and the
+    other households' rows stay — we host the space."""
+    await stack.provision_user("hosty")
+    space = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    minor = await stack.provision_user("kid")
+    await stack.space_repo.save_member(
+        SpaceMember(
+            space_id=space.id, user_id=minor.user_id, role="member", joined_at="t"
+        )
+    )
+    await stack.space_repo.add_space_instance(space.id, "peer-c")
+    rekeys = await _rekeys(stack, monkeypatch)
+    left: list = []
+    stack.bus.subscribe(SpaceMemberLeft, left.append)
+    assert await stack.space_svc.leave_for(
+        space.id, user_id=minor.user_id, actor_user_id="mom-id"
+    )
+    assert rekeys == [space.id]
+    assert [e.user_id for e in left] == [minor.user_id]
+    assert "peer-c" in await stack.space_repo.list_member_instances(space.id)
+
+
+async def test_a_guardians_removal_of_a_following_minor_does_not_rotate(
+    stack, monkeypatch
+):
+    await stack.provision_user("hosty")
+    space = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    minor = await stack.provision_user("kid")
+    await stack.space_repo.save_member(
+        SpaceMember(
+            space_id=space.id, user_id=minor.user_id, role="subscriber", joined_at="t"
+        )
+    )
+    rekeys = await _rekeys(stack, monkeypatch)
+    assert await stack.space_svc.leave_for(
+        space.id, user_id=minor.user_id, actor_user_id="mom-id"
+    )
+    assert rekeys == []
+
+
+async def test_a_guardians_removal_never_ends_an_owners_seat(stack):
+    owner = await stack.provision_user("kidowner")
+    space = await stack.space_svc.create_space(owner_username="kidowner", name="K")
+    with pytest.raises(SpacePermissionError):
+        await stack.space_svc.leave_for(
+            space.id, user_id=owner.user_id, actor_user_id="mom-id"
+        )
+
+
+# ─── Startup: spaces left before the release existed (#1449) ──────────────
+
+
+def _seat_list(stack, fed, purger, seats):
+    """Our confirmed §D2b seats are *seats*; the federation repo hands them
+    to the sweep and answers ``get_instance`` for them. ``fed.has_queued_for``
+    says nothing is queued unless a test says otherwise."""
+    by_id = {
+        iid: SimpleNamespace(id=iid, source=InstanceSource.SPACE_SESSION)
+        for iid in seats
+    }
+    fed_repo = stack.space_svc._federation_repo
+    fed_repo.list_instances = AsyncMock(side_effect=lambda **_: list(by_id.values()))
+    fed_repo.get_instance = AsyncMock(side_effect=by_id.get)
+    fed.has_queued_for = AsyncMock(return_value=False)
+    purger.purge.side_effect = lambda iid: by_id.pop(iid, None)
+
+
+async def test_the_startup_sweep_releases_a_space_left_before_the_release(stack):
+    """A space whose last person of ours left before #1449 kept every
+    household row: the sweep drops them through the one release path, and
+    ends every seat no shared space needs any more — the host's too, whose
+    ``SPACE_SESSION_CLEANUP`` we refused back then (our stale rows said we
+    still shared the space)."""
+    space, (leaver,), fed, purger = await _joined_stub(stack)
+    await stack.space_repo.delete_member(space.id, leaver.user_id)
+    _seat_list(stack, fed, purger, ["host-h", "peer-c"])
+    assert await stack.space_svc.sweep_unjoined_spaces() == 1
+    assert await stack.space_repo.list_member_instances(space.id) == []
+    assert sorted(c.args[0] for c in purger.purge.await_args_list) == [
+        "host-h",
+        "peer-c",
+    ]
+    fed.send_event.assert_not_awaited()
+
+
+async def test_the_startup_sweep_keeps_a_seat_with_something_queued_on_it(stack):
+    """A leave still queued on the host's seat (a restart right after it)
+    is never dropped with the seat: the seat waits for the next boot or the
+    host's own cleanup."""
+    space, (leaver,), fed, purger = await _joined_stub(stack)
+    await stack.space_repo.delete_member(space.id, leaver.user_id)
+    _seat_list(stack, fed, purger, ["host-h", "peer-c"])
+    fed.has_queued_for = AsyncMock(side_effect=lambda iid: iid == "host-h")
+    await stack.space_svc.sweep_unjoined_spaces()
+    assert [c.args[0] for c in purger.purge.await_args_list] == ["peer-c"]
+
+
+async def test_the_startup_sweep_keeps_spaces_we_host_or_still_sit_in(stack):
+    """Our own space (even with nobody of ours in it) and a space where one
+    of our people — a follower counts — still sits keep every row and seat."""
+    space, _people, fed, purger = await _joined_stub(stack, role="subscriber")
+    await stack.provision_user("hosty")
+    ours = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    await stack.space_repo.add_space_instance(ours.id, "peer-d")
+    await stack.db.enqueue("DELETE FROM space_members WHERE space_id=?", (ours.id,))
+    _seat_list(stack, fed, purger, ["host-h", "peer-c", "peer-d"])
+    assert await stack.space_svc.sweep_unjoined_spaces() == 0
+    assert len(await stack.space_repo.list_member_instances(space.id)) == 2
+    assert "peer-d" in await stack.space_repo.list_member_instances(ours.id)
+    purger.purge.assert_not_awaited()
+
+
+async def test_the_startup_sweep_keeps_a_seat_our_hosted_roster_holds(stack):
+    """A household seated in a space we host whose ``space_instances`` row a
+    crash cut (the redeem's ACK left first) keeps its seat — the roster
+    still justifies it, and the next sync heals the row."""
+    _space, _people, fed, purger = await _joined_stub(stack)
+    await stack.provision_user("hosty")
+    ours = await stack.space_svc.create_space(owner_username="hosty", name="O")
+    await _seat(stack.space_svc._remote_members, ours.id, "peer-x", "u-x")
+    _seat_list(stack, fed, purger, ["peer-x"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    purger.purge.assert_not_awaited()
+
+
+async def test_the_startup_sweep_keeps_a_seat_a_delegated_admins_roster_holds(stack):
+    """ "Host" is ``serves_as_host``: a delegated admin household that seated
+    a joiner whose row a crash cut keeps that joiner's seat too."""
+    _space, _people, fed, purger = await _joined_stub(stack)
+    space = await _make_delegated_admin_space(stack, delegation=True)
+    await _seat(stack.space_svc._remote_members, space.id, "peer-x", "u-x")
+    _seat_list(stack, fed, purger, ["peer-x"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    purger.purge.assert_not_awaited()
+
+
+async def test_the_startup_sweep_keeps_seats_whose_rows_a_restore_lacks(stack):
+    """After a Recovery Kit + backup restore the seats and rosters are back
+    but ``space_instances`` is not (the backup skips it): a space our
+    people still sit in keeps its host's and its households' seats — the
+    seats are judged by membership, never by the rows alone."""
+    space, _people, fed, purger = await _joined_stub(stack)
+    for household in ("host-h", "peer-c"):
+        await stack.space_repo.remove_space_instance(space.id, household)
+    await _seat(stack.space_svc._remote_members, space.id, "peer-c", "u-c")
+    _seat_list(stack, fed, purger, ["host-h", "peer-c"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    purger.purge.assert_not_awaited()
+
+
+async def test_the_startup_sweep_ends_no_seat_before_any_person_is_back(stack):
+    """The boot between a Recovery Kit restore (seats back) and the data
+    backup's import (spaces and people back) judges no seat."""
+    _space, _people, fed, purger = await _joined_stub(stack)
+    stack.space_svc._users = SimpleNamespace(list_active=AsyncMock(return_value=[]))
+    _seat_list(stack, fed, purger, ["gone-e"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    purger.purge.assert_not_awaited()
+
+
+async def test_the_startup_sweep_after_a_recovery_kit_alone_keeps_its_seats(stack):
+    """A Recovery Kit alone brings back the seats and the ``spaces`` rows,
+    never the people, rosters or ``space_instances`` that justify them. The
+    other side keeps its seat (the sweep sends no notice), so ending ours
+    would cut it off: its next redeem of an invite of ours goes over its
+    seat and dies at our pipeline, and a redeem of ours re-seats us with
+    the roles reversed. So nothing judges the seats after a Kit alone."""
+    space, people, fed, purger = await _joined_stub(stack)
+    for person in people:
+        await stack.space_repo.delete_member(space.id, person.user_id)
+    for household in ("host-h", "peer-c"):
+        await stack.space_repo.remove_space_instance(space.id, household)
+    await stack.provision_user("hosty")
+    _seat_list(stack, fed, purger, ["host-h", "peer-c", "peer-x"])
+    assert await stack.space_svc.sweep_unjoined_spaces(judge_seats=False) == 0
+    purger.purge.assert_not_awaited()
+    # Judged, the same seats would all end.
+    await stack.space_svc.sweep_unjoined_spaces()
+    assert sorted(c.args[0] for c in purger.purge.await_args_list) == [
+        "host-h",
+        "peer-c",
+        "peer-x",
+    ]
+
+
+async def test_the_startup_sweep_keeps_a_plainly_archived_space(stack):
+    """A plain (reversible) archive has not ended: our people still sit in
+    it, so its rows and seats stay."""
+    space, _people, fed, purger = await _joined_stub(stack)
+    await stack.space_repo.set_archived(space.id, True)
+    _seat_list(stack, fed, purger, ["host-h", "peer-c"])
+    assert await stack.space_svc.sweep_unjoined_spaces() == 0
+    assert len(await stack.space_repo.list_member_instances(space.id)) == 2
+    purger.purge.assert_not_awaited()
+
+
+async def test_one_failing_seat_does_not_stop_the_sweep(stack):
+    _space, _people, fed, purger = await _joined_stub(stack)
+    _seat_list(stack, fed, purger, ["gone-1", "gone-2"])
+    fed.has_queued_for = AsyncMock(
+        side_effect=lambda iid: (
+            (_ for _ in ()).throw(RuntimeError("db")) if iid == "gone-1" else False
+        )
+    )
+    await stack.space_svc.sweep_unjoined_spaces()
+    assert [c.args[0] for c in purger.purge.await_args_list] == ["gone-2"]
+
+
+async def test_the_startup_sweep_ends_seats_of_spaces_gone_before_0160(stack):
+    """A dissolved space's rows went with migration 0160, but the seats they
+    justified stayed: the sweep ends them too."""
+    _space, _people, fed, purger = await _joined_stub(stack)
+    _seat_list(stack, fed, purger, ["host-h", "peer-c", "gone-e"])
+    await stack.space_svc.sweep_unjoined_spaces()
+    assert [c.args[0] for c in purger.purge.await_args_list] == ["gone-e"]
+    kwargs = stack.space_svc._federation_repo.list_instances.await_args.kwargs
+    assert kwargs == {"status": "confirmed"}
+
+
 async def test_dissolving_our_space_drops_its_household_rows_and_seats(stack):
     """The owner's dissolve purges the space; its ``space_instances`` rows
     (no foreign key) used to stay behind, so a link-joined household's seat
@@ -13754,3 +14013,47 @@ async def test_m7_a_file_posts_file_gets_a_copy_of_its_own(stack):
     assert p.file_meta is not None
     assert p.file_meta.url == "api/media/own-shared.pdf"
     assert set(guard.fields) >= {"file_meta"}
+
+
+async def test_a_comment_delete_frees_its_picture_and_descriptor_row(stack, tmp_dir):
+    """A comment delete frees what the comment showed — its GFS reader
+    copy and that copy's ``space_media_refs`` row — right away, like a
+    post delete, not at the next orphan sweep."""
+    media_dir = tmp_dir / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    svc = SpaceService(
+        stack.space_repo,
+        stack.space_post_repo,
+        SqliteUserRepo(stack.db),
+        EventBus(),
+        own_instance_id=stack.iid,
+        media_dir=media_dir,
+        media_refs=SqliteMediaReferenceRepo(stack.db),
+    )
+    a = await stack.provision_user("anna")
+    space = await svc.create_space(owner_username="anna", name="S")
+    p = await svc.create_post(
+        space.id, author_user_id=a.user_id, type=PostType.TEXT, content="x"
+    )
+    copy = "sg-" + "e5" * 20 + ".webp"
+    (media_dir / copy).write_bytes(b"x")
+    assert await stack.space_post_repo.add_comment(
+        Comment(
+            id="c-pic",
+            post_id=p.id,
+            author=a.user_id,
+            type=CommentType.IMAGE,
+            created_at=datetime.now(UTC),
+            media_url=f"api/media/{copy}",
+        ),
+        space_id=space.id,
+    )
+    await stack.db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+        " 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1', ?, 'o')",
+        (copy, space.id, "a" * 64, "c-pic"),
+    )
+    await svc.delete_comment("c-pic", actor_user_id=a.user_id)
+    assert await stack.db.fetchall("SELECT local_name FROM space_media_refs") == []
+    assert not (media_dir / copy).exists()

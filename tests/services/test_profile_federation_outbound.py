@@ -11,6 +11,7 @@ shape.
 from __future__ import annotations
 
 import base64
+from types import SimpleNamespace
 
 import pytest
 
@@ -139,6 +140,13 @@ class _FakeVisibilityRepo:
 
     async def hidden_user_ids_for_peer(self, peer: str) -> frozenset[str]:
         return frozenset(self._hidden.get(peer, set()))
+
+    async def list_for_peer(self, peer: str) -> list:
+        """The explicit switches: here, every hide is one."""
+        return [
+            SimpleNamespace(user_id=uid, visible=False)
+            for uid in self._hidden.get(peer, set())
+        ]
 
 
 def _event(**over) -> UserProfileUpdated:

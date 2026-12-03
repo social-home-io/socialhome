@@ -229,3 +229,15 @@ async def test_set_active_on_unregistered_session_is_noop():
     # ws never registered.
     await mgr.set_active_conversation("alice", ws, "c-1")
     assert mgr.is_user_active_in_conversation("alice", "c-1") is False
+
+
+async def test_close_user_closes_only_that_users_sockets():
+    mgr = WebSocketManager()
+    a1, a2, b = _FakeWS(), _FakeWS(), _FakeWS()
+    await mgr.register("alice", a1)
+    await mgr.register("alice", a2)
+    await mgr.register("bob", b)
+    assert await mgr.close_user("alice") == 2
+    assert a1.closed and a2.closed and not b.closed
+    assert a1.close_calls[0][0] == 1008  # policy violation: signed out
+    assert await mgr.close_user("nobody") == 0

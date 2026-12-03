@@ -5,8 +5,23 @@ from __future__ import annotations
 import logging
 from unittest.mock import AsyncMock
 
+from socialhome.domain.events import (
+    GalleryAlbumCreated,
+    GalleryItemSynced,
+    GalleryItemUploaded,
+)
+from socialhome.domain.gallery import GalleryAlbum
+from socialhome.federation.pending_parent_buffer import (
+    PARENT_GALLERY_ITEM,
+    PendingParentBuffer,
+)
 from socialhome.federation.sync.space.stream_health import HeldBack
-from tests.federation.sync.space.receiver_fakes import _here, _send
+from tests.federation.sync.space.receiver_fakes import (
+    _SYNC_REFS,
+    _GfsMediaSink,
+    _here,
+    _send,
+)
 
 
 async def test_persist_album_failure_is_logged_not_swallowed(receiver, caplog):
@@ -30,6 +45,7 @@ async def test_persist_album_failure_is_logged_not_swallowed(receiver, caplog):
             "sp-1",
             from_host=True,
             held_back=held_back,
+            provider="peer-a",
         )
 
     assert "gallery album al-1" in caplog.text
@@ -208,3 +224,210 @@ async def test_synced_item_media_references_are_normalised(setup):
     )
     item = c.gallery_items[0]
     assert (item.url, item.thumbnail_url) == ("", _here("t.webp"))
+
+
+async def test_an_album_the_stream_creates_releases_what_waited_for_it(setup, bus):
+    """F7: a gallery item that reached us live before its album waits in
+    the parent-wait buffer; an album this stream creates announces itself
+    (never echoed: it names its provider), so the item replays. An album
+    held here already announces nothing."""
+    r, _c, kp = setup
+    seen: list[GalleryAlbumCreated] = []
+
+    async def _keep(event: GalleryAlbumCreated) -> None:
+        seen.append(event)
+
+    bus.subscribe(GalleryAlbumCreated, _keep)
+    album = {"kind": "album", "id": "a-1", "owner_user_id": "u-1", "name": "Trip"}
+    await _send(r, kp, "gallery", [album])
+    assert [(e.album_id, e.space_id, e.owner_id) for e in seen] == [
+        ("a-1", "sp-1", "u-1")
+    ]
+    assert seen[0].origin_instance_id is not None
+    await _send(r, kp, "gallery", [album])
+    assert len(seen) == 1
+
+
+async def test_an_album_insert_that_lands_nothing_announces_nothing(
+    setup, bus, monkeypatch
+):
+    """Fable F7 m2: ``create_album`` is ``ON CONFLICT DO NOTHING`` — an id
+    held as another space's deleted row inserts nothing, so nothing is
+    announced (no phantom SPA frame, no replay of what waits on it)."""
+    r, _c, kp = setup
+    seen: list[GalleryAlbumCreated] = []
+
+    async def _keep(event: GalleryAlbumCreated) -> None:
+        seen.append(event)
+
+    async def _conflict(album) -> None:
+        return None
+
+    bus.subscribe(GalleryAlbumCreated, _keep)
+    monkeypatch.setattr(r._gallery_repo, "create_album", _conflict)
+    album = {"kind": "album", "id": "a-1", "owner_user_id": "u-1", "name": "Trip"}
+    await _send(r, kp, "gallery", [album])
+    assert seen == []
+
+
+async def test_an_item_the_stream_creates_releases_the_edits_held_for_it(setup, bus):
+    """An edit or a delete of a photo not held here waits for the photo
+    (``gallery_item`` hold); a photo a §25.6 stream inserts announces
+    itself with :class:`GalleryItemSynced`, so the held edit replays. It
+    is never :class:`GalleryItemUploaded`: catch-up history fires no "new
+    photos" notification, no live frame and no fan-out. A redelivered
+    item announces nothing."""
+    r, _c, kp = setup
+    buffer = PendingParentBuffer()
+    buffer.attach_bus(bus)
+    replayed: list[str] = []
+    uploaded: list[GalleryItemUploaded] = []
+    synced: list[GalleryItemSynced] = []
+
+    async def _replay() -> None:
+        replayed.append("edit")
+
+    async def _keep_uploaded(event: GalleryItemUploaded) -> None:
+        uploaded.append(event)
+
+    async def _keep_synced(event: GalleryItemSynced) -> None:
+        synced.append(event)
+
+    bus.subscribe(GalleryItemUploaded, _keep_uploaded)
+    bus.subscribe(GalleryItemSynced, _keep_synced)
+    assert buffer.hold(
+        space_id="sp-1",
+        kind=PARENT_GALLERY_ITEM,
+        parent_id="i-1",
+        token="t-1",
+        sender="peer-b",
+        size=100,
+        replay=_replay,
+        label="SPACE_GALLERY_ITEM_UPDATED",
+    )
+    album = {"kind": "album", "id": "a-1", "owner_user_id": "u-1", "name": "Trip"}
+    item = {
+        "kind": "item",
+        "id": "i-1",
+        "album_id": "a-1",
+        "uploaded_by": "u-1",
+        "thumbnail_url": "api/media/t.webp",
+    }
+    await _send(r, kp, "gallery", [album, item])
+    assert replayed == ["edit"]
+    assert [(e.item_id, e.album_id, e.space_id) for e in synced] == [
+        ("i-1", "a-1", "sp-1")
+    ]
+    assert uploaded == []
+    # Redelivered: the row is held already — nothing announced.
+    await _send(r, kp, "gallery", [album, item])
+    assert len(synced) == 1
+    assert replayed == ["edit"]
+    assert uploaded == []
+
+
+async def test_whether_an_item_is_new_comes_from_the_insert_itself(setup, bus):
+    """A member's stream does not read each item before inserting it: the
+    insert says whether it landed a row. A real insert announces
+    :class:`GalleryItemSynced` once; a redelivery announces nothing."""
+    r, c, _kp = setup
+    c.gallery_albums.append(
+        GalleryAlbum(id="a-1", space_id="sp-1", owner_user_id="u-1", name="Trip")
+    )
+    reads: list[str] = []
+
+    async def _counting_get_item(item_id):
+        reads.append(item_id)
+
+    r._gallery_repo.get_item = _counting_get_item
+    synced: list[GalleryItemSynced] = []
+
+    async def _keep_synced(event: GalleryItemSynced) -> None:
+        synced.append(event)
+
+    bus.subscribe(GalleryItemSynced, _keep_synced)
+    item = {
+        "id": "i-1",
+        "album_id": "a-1",
+        "uploaded_by": "u-1",
+        "thumbnail_url": "api/media/t.webp",
+    }
+    for _ in range(2):  # the second is a redelivery
+        assert await r._persist_gallery_item(
+            dict(item), "sp-1", HeldBack(), from_host=False, provider="peer-b"
+        )
+    assert [(e.item_id, e.space_id) for e in synced] == [("i-1", "sp-1")]
+    assert [i.id for i in c.gallery_items] == ["i-1"]
+    assert reads == []
+
+
+async def test_an_item_naming_another_spaces_album_announces_nothing(setup, bus):
+    """A member's stream whose item names an album held here for ANOTHER
+    space lands nothing (the insert refuses it) — so no
+    :class:`GalleryItemSynced`: nothing held for that id in this space is
+    released by a row that never landed."""
+    r, c, _kp = setup
+    c.gallery_albums.append(
+        GalleryAlbum(id="a-x", space_id="sp-other", owner_user_id="u-1", name="X")
+    )
+    synced: list[GalleryItemSynced] = []
+
+    async def _keep_synced(event: GalleryItemSynced) -> None:
+        synced.append(event)
+
+    bus.subscribe(GalleryItemSynced, _keep_synced)
+    item = {
+        "id": "i-x",
+        "album_id": "a-x",
+        "uploaded_by": "u-1",
+        "thumbnail_url": "api/media/t.webp",
+    }
+    assert not await r._persist_gallery_item(
+        item, "sp-1", HeldBack(), from_host=False, provider="peer-b"
+    )
+    assert synced == []
+    assert c.gallery_items == []
+
+
+async def test_a_held_delete_the_insert_releases_keeps_no_media(setup, bus):
+    """M-3: a delete that reached us live before the photo waits for it; the
+    photo's §25.6 insert releases it (``GalleryItemSynced``), which deletes
+    the photo again. Its described files must then not be kept (no
+    ``space_media_refs`` row, no prefetch of a file nothing shows): the
+    release runs before the media is kept, and a photo gone after it keeps
+    nothing."""
+    r, c, kp = setup
+    sink = _GfsMediaSink()
+    r.attach_gfs_media(sink)
+    buffer = PendingParentBuffer()
+    buffer.attach_bus(bus)
+
+    async def _replay_delete() -> None:
+        c.gallery_items[:] = [i for i in c.gallery_items if i.id != "i-1"]
+
+    assert buffer.hold(
+        space_id="sp-1",
+        kind=PARENT_GALLERY_ITEM,
+        parent_id="i-1",
+        token="t-1",
+        sender="peer-b",
+        size=100,
+        replay=_replay_delete,
+        label="SPACE_GALLERY_ITEM_DELETED",
+    )
+    album = {"kind": "album", "id": "a-1", "owner_user_id": "u-1", "name": "Trip"}
+    item = {
+        "kind": "item",
+        "id": "i-1",
+        "album_id": "a-1",
+        "uploaded_by": "u-1",
+        "url": "api/media/a.webp",
+        "media_refs": _SYNC_REFS,
+    }
+    await _send(r, kp, "gallery", [album, item])
+    assert c.gallery_items == []
+    assert sink.kept == []
+    # Without a held delete the same photo keeps its files.
+    await _send(r, kp, "gallery", [{**item, "id": "i-2"}])
+    assert [i.id for i in c.gallery_items] == ["i-2"]
+    assert sink.kept == [{"a.webp": "sg-a.webp"}]

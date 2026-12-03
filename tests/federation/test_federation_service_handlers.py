@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -56,6 +57,12 @@ def _event(
 def svc():
     """Construct a FederationService without running create_app — enough
     for the inbound handlers, which don't need a real DB."""
+    return _bare_svc()
+
+
+def _bare_svc(own_instance_id: str = "self-iid") -> FederationService:
+    """The :func:`svc` fixture's service; a test playing both households of
+    one exchange builds the second with its own id."""
     s = FederationService.__new__(FederationService)
     # Minimal state for the handlers we test.
     s._bus = MagicMock()
@@ -69,12 +76,15 @@ def svc():
     s._sync_begin_admitted = None
     s._space_sync_service = None
     s._space_sync_receiver = None
+    # F8 — the §25.6 streams this household serves, ended by ``stop``.
+    s._stopping = False
+    s._sync_stream_tasks = set()
     # #648 — the mesh BEGIN path drops the cached route to the requester
     # before streaming, and rejections go out over the mesh fallback.
     s._route_service = None
     s._routed_handler = None
     s._last_mesh_begin_at = {}
-    s._own_instance_id = "self-iid"
+    s._own_instance_id = own_instance_id
     s._own_identity_seed = b"\x00" * 32
     s._ice_servers = []
     # Paired by default: ``is_confirmed_peer`` / ``send_with_mesh_fallback``
@@ -2056,13 +2066,14 @@ async def test_handle_space_sync_offer_refuses_an_unsolicited_sync_id(svc):
     svc._sync_manager = MagicMock()
     svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
     svc._sync_manager.apply_offer = AsyncMock()
-    await svc._handle_space_sync_offer(
-        _event(
-            "SPACE_SYNC_OFFER",
-            {"sync_id": "never-asked", "sdp_offer": "x"},
-            space_id="sp",
-        ),
-    )
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock):
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "never-asked", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
     svc._sync_manager.apply_offer.assert_not_awaited()
 
 
@@ -2084,16 +2095,137 @@ async def test_unsolicited_offer_shortly_after_a_restart_logs_info(
     svc._sync_manager.restarted_recently = MagicMock(return_value=recent)
     svc._sync_manager.apply_offer = AsyncMock()
     caplog.set_level(logging.DEBUG, logger=LOGGER)
-    await svc._handle_space_sync_offer(
-        _event(
-            "SPACE_SYNC_OFFER",
-            {"sync_id": "old-one", "sdp_offer": "x"},
-            space_id="sp",
-        ),
-    )
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock):
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "old-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
     svc._sync_manager.apply_offer.assert_not_awaited()
     [record] = [r for r in caplog.records if "old-one" in r.getMessage()]
     assert record.levelno == level
+
+
+@pytest.mark.parametrize("recent", [False, True])
+async def test_unsolicited_offer_releases_the_providers_session(svc, recent):
+    """An OFFER we will not answer still holds a session on its provider —
+    one of the 3 it allows our household — until its 30-min reaper: a
+    BEGIN we queued before a restart and the outbox redelivered after it
+    got three such answers in the federation demo, and our next BEGIN (a
+    rejoin) was refused ``too_many_sessions`` for minutes. Tell the
+    provider at once, as the ICE watcher does, and never from the outbox
+    (the session lives only in the provider's memory)."""
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
+    svc._sync_manager.restarted_recently = MagicMock(return_value=recent)
+    svc._sync_manager.has_session = MagicMock(return_value=False)
+    svc._sync_manager.apply_offer = AsyncMock()
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "old-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
+    svc._sync_manager.apply_offer.assert_not_awaited()
+    send.assert_awaited_once_with(
+        to_instance_id="peer-1",
+        event_type=FederationEventType.SPACE_SYNC_DIRECT_FAILED,
+        payload={"sync_id": "old-one", "reason": "not_requested"},
+        space_id="sp",
+        queue=False,
+    )
+
+
+async def test_unsolicited_offer_from_an_unpaired_household_is_not_answered(svc):
+    """An OFFER only ever comes from a paired provider; one from a household
+    we hold no CONFIRMED row for gets nothing back."""
+    _unpair(svc)
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
+    svc._sync_manager.restarted_recently = MagicMock(return_value=False)
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "old-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
+    send.assert_not_awaited()
+
+
+async def test_offer_for_a_session_we_still_hold_is_not_released(svc):
+    """A duplicate OFFER arriving after its pending request aged out must
+    not end the stream we still receive under that id."""
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=None)
+    svc._sync_manager.restarted_recently = MagicMock(return_value=False)
+    svc._sync_manager.has_session = MagicMock(return_value=True)
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        await svc._handle_space_sync_offer(
+            _event(
+                "SPACE_SYNC_OFFER",
+                {"sync_id": "live-one", "sdp_offer": "x"},
+                space_id="sp",
+            ),
+        )
+    send.assert_not_awaited()
+
+
+async def test_stale_begins_no_longer_block_a_rejoin_sync():
+    """Regression (federation demo ``space-rejoin``): household c's BEGINs
+    of three spaces, queued while host a was down and redelivered after c
+    restarted, were admitted by a; c dropped the three OFFERs (it never
+    issued them), so a held c's 3 session slots and refused c's rejoin sync
+    ``too_many_sessions`` until the 30-min reaper. c's answer to each
+    OFFER now frees the slot on a, and the rejoin BEGIN is admitted."""
+    host = _bare_svc("host-a")
+    host._sync_manager = SyncSessionManager(MagicMock())
+    for i in range(3):
+        decision = await host._sync_manager.begin_session(
+            sync_id=f"stale-{i}",
+            space_id=f"sp-{i}",
+            requester_instance_id="house-c",
+            provider_instance_id="host-a",
+            sync_mode="incremental",
+        )
+        assert decision.accepted
+    member = _bare_svc("house-c")
+    member._sync_manager = SyncSessionManager(MagicMock())
+    with patch.object(FederationService, "send_event", new_callable=AsyncMock) as send:
+        for i in range(3):
+            await member._handle_space_sync_offer(
+                _event(
+                    "SPACE_SYNC_OFFER",
+                    {"sync_id": f"stale-{i}", "sdp_offer": "x"},
+                    from_instance="host-a",
+                    space_id=f"sp-{i}",
+                ),
+            )
+    assert send.await_count == 3
+    for call in send.await_args_list:
+        assert call.kwargs["to_instance_id"] == "host-a"
+        await host._handle_space_sync_direct_failed(
+            _event(
+                str(call.kwargs["event_type"]),
+                call.kwargs["payload"],
+                from_instance="house-c",
+                space_id=call.kwargs["space_id"],
+            ),
+        )
+    assert host._sync_manager.active_sessions_for_instance("house-c") == 0
+    rejoin = await host._sync_manager.begin_session(
+        sync_id="rejoin",
+        space_id="sp-rejoined",
+        requester_instance_id="house-c",
+        provider_instance_id="host-a",
+        sync_mode="initial",
+    )
+    assert rejoin.accepted
 
 
 async def test_relay_retry_for_a_provider_unpaired_meanwhile_logs_info(svc, caplog):
@@ -3176,9 +3308,50 @@ async def test_a_routed_forward_leg_is_claimed_once_durably(svc):
     (25 h, persisted), not in a per-process dict."""
     svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
     svc._federation_repo.insert_replay_id = AsyncMock()
-    assert await svc.claim_routed("route-1")
-    assert not await svc.claim_routed("route-1")
-    svc._federation_repo.insert_replay_id.assert_awaited_once_with("routed:route-1")
+    assert await svc.claim_routed("origin-a", "route-1")
+    assert not await svc.claim_routed("origin-a", "route-1")
+    svc._federation_repo.insert_replay_id.assert_awaited_once_with(
+        "routed:origin-a:route-1"
+    )
+
+
+async def test_v99_a_route_id_claim_is_per_origin(svc):
+    """A household that learned a route id as a relay and sent its own
+    SPACE_ROUTED under it first does not suppress the real origin's."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert await svc.claim_routed("relay-x", "route-1")
+    assert await svc.claim_routed("origin-a", "route-1")
+
+
+async def test_v99_a_legacy_claim_is_honoured_read_only(svc):
+    """TRIPWIRE (v_99): a route taken before the upgrade restart sits in the
+    replay cache under ``routed:<route_id>``; it is refused, and the legacy
+    key is never written again (or a pre-claim would return). Drop the
+    legacy read 25 h (the replay window) after v_99 ships."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._replay_cache.load([("routed:route-old", datetime.now(UTC).isoformat())])
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert not await svc.claim_routed("origin-a", "route-old")
+    svc._federation_repo.insert_replay_id.assert_not_awaited()
+    assert await svc.claim_routed("origin-a", "route-new")
+    assert not svc._replay_cache.contains("routed:route-new")
+
+
+async def test_v99_a_legacy_claim_also_blocks_a_retransmit_naming_it(svc):
+    """TRIPWIRE (v_99): the original was taken before the upgrade restart
+    (legacy key ``routed:<route_id>``); its retransmit arrives after it under
+    a new route id naming it in ``retry_of``. The target claims the new id,
+    then ``retry_of`` — which the legacy key refuses, so the item is not
+    taken twice over the upgrade. Drop with the legacy read."""
+    svc._replay_cache = ReplayCache(window=fed_mod.REPLAY_CACHE_WINDOW)
+    svc._replay_cache.load([("routed:route-old", datetime.now(UTC).isoformat())])
+    svc._federation_repo.insert_replay_id = AsyncMock()
+    assert await svc.claim_routed("origin-a", "route-retry")
+    assert not await svc.claim_routed("origin-a", "route-old")
+    svc._federation_repo.insert_replay_id.assert_awaited_once_with(
+        "routed:origin-a:route-retry"
+    )
 
 
 def test_the_routed_claim_namespace_is_reserved():
@@ -3230,3 +3403,191 @@ async def test_m1_a_frame_a_rowless_link_does_not_carry_closes_it(svc, monkeypat
     svc._routed_handler.receive_direct.return_value = True
     await svc.handle_inbound_rtc("peer-1", b"{}")
     assert svc._seat_links["peer-1"] > 0.0
+
+
+async def _blocking_stream(started: asyncio.Event, ended: list[str]):
+    """A stream that runs until it is cancelled (reads the DB as it goes)."""
+
+    async def _run(*_a, **_kw) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            ended.append("cancelled")
+            raise
+
+    return _run
+
+
+async def test_stop_ends_the_sync_streams_we_serve_before_returning(svc):
+    """F8: app cleanup closes the database right after the federation stack
+    stops. A §25.6 stream (initial or a REQUEST_MORE slice) was a bare
+    ``create_task`` nobody owned, so a household stopped mid-stream logged
+    ``stream_initial failed … AsyncDatabase has been shut down`` with a
+    traceback. ``stop`` now cancels and awaits them; none starts after."""
+    record = SimpleNamespace(
+        sync_id="s", rtc=None, transport_mode="rtc", requester_instance_id="peer-1"
+    )
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.begin_session = AsyncMock(
+        return_value=SimpleNamespace(accepted=True, next_event=None, next_payload=None)
+    )
+    svc._sync_manager.get_session = MagicMock(return_value=record)
+    svc._sync_manager.clamp_request_more = AsyncMock(
+        return_value={"sync_id": "s", "resource": "posts"}
+    )
+    started, more_started = asyncio.Event(), asyncio.Event()
+    ended: list[str] = []
+    svc._space_sync_service = MagicMock()
+    svc._space_sync_service.stream_initial = await _blocking_stream(started, ended)
+    svc._space_sync_service.stream_request_more = await _blocking_stream(
+        more_started, ended
+    )
+    begin = _event(
+        "SPACE_SYNC_BEGIN",
+        {"sync_id": "s", "space_id": "sp", "sync_mode": "initial"},
+        space_id="sp",
+    )
+    await svc._handle_space_sync_begin(begin)
+    await svc._handle_space_sync_request_more(
+        _event("SPACE_SYNC_REQUEST_MORE", {"sync_id": "s"}, from_instance="peer-1")
+    )
+    async with asyncio.timeout(1):
+        await started.wait()
+        await more_started.wait()
+    # What ``stop`` tears down besides the streams (not under test here).
+    svc._inbound_retry = SimpleNamespace(stop=AsyncMock())
+    svc._deferred_mesh_tasks = {}
+    svc._mesh_claim_answer_tasks = set()
+    svc._deferred_mesh_queues = {}
+    svc._deferred_mesh_wake = {}
+    svc._deferred_mesh_cap_logged = set()
+    # A sync we receive: its chunk drain writes to the database too.
+    drain_ended: list[str] = []
+    drain_started = asyncio.Event()
+    drain = asyncio.create_task((await _blocking_stream(drain_started, drain_ended))())
+    await drain_started.wait()
+
+    def _close_all():
+        drain.cancel()  # as SyncSessionManager.close_session does
+        return [drain]
+
+    svc._sync_manager.close_all = MagicMock(side_effect=_close_all)
+    async with asyncio.timeout(1):
+        await svc.stop()
+    assert ended == ["cancelled", "cancelled"]
+    svc._sync_manager.close_all.assert_called_once_with()
+    assert drain.done() and drain_ended == ["cancelled"]  # awaited by stop()
+    # Stopped: a late BEGIN starts no stream.
+    started.clear()
+    await svc._handle_space_sync_begin(begin)
+    await asyncio.sleep(0.01)
+    assert not started.is_set()
+
+
+@pytest.mark.parametrize(
+    "reason", ["too_many_sessions", "node_capacity", "rate_limited"]
+)
+async def test_a_mesh_requesters_refused_begin_is_deferred_not_re_sent(svc, reason):
+    """Fable review I3: a mesh requester registers its receive session before
+    the BEGIN goes out (``register_requester_https_session``), so a capacity
+    refusal found a session and fell through to ``trigger_relay_sync`` —
+    a new BEGIN at once, refused again, with no back-off, for as long as the
+    host stayed full (up to an hour for ``rate_limited``). A refusal of a
+    BEGIN we sent to that provider is a deferral, session or not."""
+    _unpair(svc)
+    session = SimpleNamespace(
+        sync_id="s1",
+        requester_instance_id="self-iid",
+        provider_instance_id="mesh-provider",
+    )
+    request = SimpleNamespace(
+        provider_instance_id="mesh-provider", space_id="sp", sync_mode="initial"
+    )
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.get_session = MagicMock(return_value=session)
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=request)
+    svc._sync_manager.trigger_relay_sync = AsyncMock()
+    await svc._handle_space_sync_direct_failed(
+        _event(
+            "SPACE_SYNC_DIRECT_FAILED",
+            {"sync_id": "s1", "reason": reason},
+            from_instance="mesh-provider",
+            space_id="sp",
+        ),
+    )
+    svc._sync_manager.trigger_relay_sync.assert_not_awaited()
+    svc._sync_manager.close_session.assert_called_once_with("s1")
+    svc._sync_manager.forget_sync_request.assert_called_once_with("s1")
+    deferred = svc._bus.publish.await_args.args[0]
+    assert isinstance(deferred, SpaceSyncDeferred)
+    assert (deferred.space_id, deferred.provider_instance_id, deferred.reason) == (
+        "sp",
+        "mesh-provider",
+        reason,
+    )
+
+
+async def test_no_sync_session_is_made_once_stopping(svc):
+    """F8 re-review: between stop() (which closed every sync session) and
+    the transport's close, an OFFER, a BEGIN or a DIRECT_FAILED still
+    arriving makes no session — nobody would close it or await its drain."""
+    svc._stopping = True
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.begin_session = AsyncMock()
+    svc._sync_manager.apply_offer = AsyncMock()
+    svc._sync_manager.trigger_relay_sync = AsyncMock()
+    for etype, payload in (
+        ("SPACE_SYNC_BEGIN", {"sync_id": "s", "space_id": "sp"}),
+        ("SPACE_SYNC_OFFER", {"sync_id": "s", "sdp_offer": "x"}),
+        ("SPACE_SYNC_DIRECT_FAILED", {"sync_id": "s", "reason": "ice_timeout"}),
+    ):
+        handler = {
+            "SPACE_SYNC_BEGIN": svc._handle_space_sync_begin,
+            "SPACE_SYNC_OFFER": svc._handle_space_sync_offer,
+            "SPACE_SYNC_DIRECT_FAILED": svc._handle_space_sync_direct_failed,
+        }[etype]
+        await handler(_event(etype, payload, space_id="sp"))
+    svc._sync_manager.begin_session.assert_not_awaited()
+    svc._sync_manager.apply_offer.assert_not_awaited()
+    svc._sync_manager.trigger_relay_sync.assert_not_awaited()
+
+
+async def test_an_offer_handled_across_stop_closes_its_new_session(svc, monkeypatch):
+    """F8 re-review: an OFFER whose handler was already past the stopping
+    check when stop() ran closes the session it made instead of starting
+    a drain nobody owns."""
+    pending = SimpleNamespace(
+        provider_instance_id="peer-1",
+        space_id="sp",
+        sync_mode="initial",
+        have_seq=None,
+        roster_digest=None,
+        page_ref=None,
+        buckets=None,
+        fetch_have=None,
+    )
+    record = SimpleNamespace(rtc=object(), rtc_watcher=None)
+    svc._sync_manager = MagicMock()
+    svc._sync_manager.pending_sync_request = MagicMock(return_value=pending)
+    svc._sync_manager.get_session = MagicMock(return_value=record)
+
+    async def _apply_offer(**_kw):
+        svc._stopping = True  # stop() ran while the offer was applied
+        return "answer"
+
+    svc._sync_manager.apply_offer = _apply_offer
+    monkeypatch.setattr(
+        FederationService, "is_confirmed_peer", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(FederationService, "send_event", AsyncMock())
+    await svc._handle_space_sync_offer(
+        _event(
+            "SPACE_SYNC_OFFER",
+            {"sync_id": "s", "sdp_offer": "x"},
+            from_instance="peer-1",
+            space_id="sp",
+        )
+    )
+    svc._sync_manager.close_session.assert_called_once_with("s")
+    assert record.rtc_watcher is None

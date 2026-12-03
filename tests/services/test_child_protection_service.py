@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,11 +20,15 @@ from socialhome.domain.child_protection import (
     ProtectedCapability,
 )
 from socialhome.domain.conversation import Conversation, ConversationType
+from socialhome.domain.errors import AdminCannotBeProtectedError, HaOwnerError
+from socialhome.domain.events import CpGuardianRemoved, PeerUnpaired
 from socialhome.domain.preferences import HouseholdPreferences
 from socialhome.domain.space import SpacePermissionError
+from socialhome.domain.user import HA_INTEGRATION_TOKEN_LABEL
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.repositories.conversation_repo import SqliteConversationRepo
 from socialhome.repositories.cp_repo import SqliteCpRepo
+from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.security import SENSITIVE_FIELDS
 from socialhome.services.child_protection_service import (
@@ -32,6 +38,7 @@ from socialhome.services.child_protection_service import (
     UserNotFoundError,
     _age_on,
 )
+from socialhome.services.user_service import UserService
 
 
 @pytest.fixture
@@ -298,6 +305,7 @@ async def test_list_protection_status_non_admin_403(env):
 
 async def test_add_and_list_guardian(env):
     svc, _ = env
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -329,6 +337,7 @@ async def test_add_guardian_non_admin_403(env):
 
 async def test_remove_guardian(env):
     svc, _ = env
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -345,6 +354,7 @@ async def test_remove_guardian(env):
 async def test_is_guardian_of(env):
     svc, _ = env
     assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -368,6 +378,7 @@ async def test_block_for_minor_requires_guardian(env):
 
 async def test_block_then_unblock(env):
     svc, _ = env
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -554,6 +565,21 @@ async def test_dm_allowed_local_dm_for_minor(env):
     )
 
 
+async def test_dm_refused_for_minor_to_an_unnamed_household(env):
+    """Final review B1: only ``None`` is our own household — an empty
+    target (a relayed event naming no household) is unknown, so refused."""
+    svc, _ = env
+    await svc.enable_protection(
+        minor_username="lila",
+        declared_age=12,
+        actor_user_id="admin-id",
+    )
+    assert (
+        await svc.is_dm_allowed(sender_user_id="lila-id", target_instance_id="")
+        is False
+    )
+
+
 async def test_dm_blocked_for_minor_to_unknown_remote(env):
     svc, _ = env
     await svc.enable_protection(
@@ -570,30 +596,217 @@ async def test_dm_blocked_for_minor_to_unknown_remote(env):
     )
 
 
-async def test_dm_allowed_for_minor_to_directly_paired_remote(env):
-    svc, db = env
+async def _pair(db, iid: str, *, status: str = "confirmed", via=None) -> None:
+    await db.enqueue(
+        "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+        " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+        " local_inbox_id, status, source, relay_via)"
+        " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, ?, 'manual', ?)",
+        (iid, f"wh-{iid}", status, via),
+    )
+
+
+async def _hide(db, iid: str, user_id: str) -> None:
+    await db.enqueue(
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, ?, 0)",
+        (iid, user_id),
+    )
+
+
+async def _allow(db, iid: str, user_id: str) -> None:
+    """The admin allows *user_id* on the pair — a protected account is
+    hidden from a household until then (owner 2026-12-02)."""
+    await db.enqueue(
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, ?, 1)",
+        (iid, user_id),
+    )
+
+
+async def _protect_lila_only(svc) -> None:
     await svc.enable_protection(
         minor_username="lila",
         declared_age=12,
         actor_user_id="admin-id",
     )
-    await db.enqueue(
-        """
-        INSERT INTO remote_instances(
-            id, display_name, remote_identity_pk,
-            key_self_to_remote, key_remote_to_self,
-            remote_inbox_url, local_inbox_id, status, source
-        ) VALUES('paired-iid', 'P', 'aa', 'k', 'k', 'https://x', 'wh',
-                 'confirmed', 'manual')
-        """,
+
+
+async def _dm_ok(svc, user_id: str, iid: str) -> bool:
+    return await svc.is_dm_allowed(sender_user_id=user_id, target_instance_id=iid)
+
+
+async def test_dm_allowed_for_minor_to_a_paired_household_that_sees_her(env):
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "paired-iid")
+    await _allow(db, "paired-iid", "lila-id")
+    assert await _dm_ok(svc, "lila-id", "paired-iid") is True
+
+
+async def test_dm_refused_for_minor_to_a_pair_nobody_allowed_her_on(env):
+    """Owner 2026-12-02: no switch set — a protected account is hidden from
+    the household, so it is refused until an admin allows her; an adult
+    is visible by default."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "new-iid")
+    assert await _dm_ok(svc, "lila-id", "new-iid") is False
+    assert await _dm_ok(svc, "mom-id", "new-iid") is True
+
+
+async def test_dm_allowed_for_minor_to_a_trust_relay_household_that_sees_her(env):
+    """Owner 2026-12-02: how the pair came about no longer matters — a
+    household the §11 trust relay introduced (``relay_via`` set) that may
+    see the protected account may message it."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "intro-iid", via="introducer-iid")
+    await _allow(db, "intro-iid", "lila-id")
+    assert await _dm_ok(svc, "lila-id", "intro-iid") is True
+
+
+async def test_dm_blocked_for_minor_to_a_household_she_is_hidden_from(env):
+    """§CP.F3: the per-pair visibility is the household's consent. A paired
+    household the protected account is hidden from is refused; adults (and
+    other accounts) are unaffected."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "paired-iid")
+    await _hide(db, "paired-iid", "lila-id")
+    await _hide(db, "paired-iid", "admin-id")
+    assert await _dm_ok(svc, "lila-id", "paired-iid") is False
+    assert await _dm_ok(svc, "admin-id", "paired-iid") is True
+
+
+async def test_dm_blocked_for_minor_to_a_pending_pair(env):
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "pending-iid", status="pending_sent")
+    assert await _dm_ok(svc, "lila-id", "pending-iid") is False
+
+
+async def test_dm_blocked_for_minor_to_an_unpair_tombstone(env):
+    """An unpair that couldn't reach the peer leaves an ``unpairing``
+    tombstone row: not a confirmed pair, so refused."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "gone-iid", status="unpairing")
+    assert await _dm_ok(svc, "lila-id", "gone-iid") is False
+
+
+# ─── A household becomes refused (§CP.F3) ───────────────────────────────
+
+
+async def test_households_refused_runs_the_gate_hook_for_protected_accounts(env):
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+    gate = _Gate()
+    svc.register_gate(gate)
+    await svc.households_refused(["lila-id", "admin-id", "nobody-id"])
+    assert gate.refused == ["lila-id"]
+
+
+async def test_households_refused_reports_a_failed_gate(env):
+    """Fable F1: a gate that could not step the account out is reported
+    (the admin retries; every hook is idempotent)."""
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    with pytest.raises(ProtectionIncompleteError, match="Try again"):
+        await svc.households_refused(["lila-id"])
+
+
+async def test_an_unpair_with_a_failed_gate_logs_a_warning(env, caplog):
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    svc.wire()
+    with caplog.at_level(logging.WARNING):
+        await svc._bus.publish(PeerUnpaired(instance_id="gone-iid"))
+    assert any(
+        "could not step" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
     )
-    assert (
-        await svc.is_dm_allowed(
-            sender_user_id="lila-id",
-            target_instance_id="paired-iid",
-        )
-        is True
+
+
+async def test_an_unpair_runs_the_gate_hook_for_every_protected_account(env):
+    """A household we unpaired is refused for every protected account here:
+    each steps out of what still seats it."""
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+    gate = _Gate()
+    svc.register_gate(gate)
+    svc.wire()
+    await svc._bus.publish(PeerUnpaired(instance_id="gone-iid"))
+    assert gate.refused == ["lila-id"]
+
+
+async def test_the_startup_reconcile_steps_every_protected_account_out(env):
+    """Review A1: an account protected before hidden-until-allowed shipped
+    has no row on its households — refused since the upgrade, yet nothing
+    stepped it out. Each start runs the (idempotent) step-out for every
+    protected account; adults are skipped."""
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+    gate = _Gate()
+    svc.register_gate(gate)
+    await svc.reconcile_on_startup()
+    assert gate.refused == ["lila-id"]
+
+
+async def test_a_failed_startup_reconcile_logs_a_warning(env, caplog):
+    """Nobody to answer at startup: a failed step-out is a WARNING (the next
+    start, hide or unpair retries it), never a failed boot."""
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    with caplog.at_level(logging.WARNING):
+        await svc.reconcile_on_startup()
+    assert any(
+        "could not step" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
     )
+
+
+async def test_protection_runs_the_refusal_hook_on_every_gate(env):
+    """Protection drops every allow, so every household is refused at that
+    moment: enable_protection runs the one refusal path (calls, groups,
+    app tables step out), after the protection hooks."""
+    svc, _ = env
+    gate = _Gate()
+    svc.register_gate(gate)
+    await _protect_lila_only(svc)
+    assert gate.protected == ["lila-id"]
+    assert gate.refused == ["lila-id"]
+
+
+async def test_a_failed_refusal_on_protection_is_reported(env):
+    svc, _ = env
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    with pytest.raises(ProtectionIncompleteError):
+        await _protect_lila_only(svc)
+    assert await svc.is_protected("lila-id")
 
 
 # ─── Guardian audit log ────────────────────────────────────────────────────
@@ -686,6 +899,7 @@ async def test_get_audit_log_allows_guardian(env):
 
 async def test_get_audit_log_allows_admin(env):
     svc, _db = env
+    await _protect(svc)
     await svc.record_action(
         minor_id="lila-id",
         guardian_id="mom-id",
@@ -736,15 +950,18 @@ async def test_block_user_removes_minor_from_shared_spaces(env):
         "INSERT INTO space_members(space_id, user_id, role) VALUES(?, ?, 'member')",
         ("sp-adult", "bad-id"),
     )
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
     await svc.block_user_for_minor(
         minor_user_id="lila-id",
         blocked_user_id="bad-id",
         guardian_user_id="mom-id",
     )
-    row = await db.fetchone(
-        "SELECT 1 FROM space_members WHERE space_id='sp-adult' AND user_id='lila-id'",
+    # Through the one leave path (host and every household told), never a
+    # bare row delete.
+    spaces.leave_for.assert_awaited_once_with(
+        "sp-adult", user_id="lila-id", actor_user_id="mom-id"
     )
-    assert row is None
 
 
 # ─── list_conversations_for_minor + list_dm_contacts_for_minor ──────────
@@ -774,6 +991,7 @@ async def _seed_conv(db, *, conv_id: str, members: list[str]) -> None:
 async def test_list_conversations_for_minor_returns_rows(env):
     svc, db = env
     svc.attach_conversation_repo(SqliteConversationRepo(db))
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -801,6 +1019,7 @@ async def test_list_conversations_for_minor_stranger_denied(env):
 async def test_list_dm_contacts_dedups_and_excludes_minor(env):
     svc, db = env
     svc.attach_conversation_repo(SqliteConversationRepo(db))
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -818,6 +1037,7 @@ async def test_list_dm_contacts_dedups_and_excludes_minor(env):
 
 async def test_list_dm_contacts_admin_allowed(env):
     svc, db = env
+    await _protect(svc)
     svc.attach_conversation_repo(SqliteConversationRepo(db))
     await _seed_conv(db, conv_id="c1", members=["lila", "mom"])
     contacts = await svc.list_dm_contacts_for_minor(
@@ -996,6 +1216,7 @@ async def test_add_guardian_unknown_guardian_raises(env):
 async def test_add_guardian_both_present_still_works(env):
     """Sanity check: the precheck doesn't break the happy path."""
     svc, db = env
+    await _protect(svc)
     await svc.add_guardian(
         minor_user_id="lila-id",
         guardian_user_id="mom-id",
@@ -1083,6 +1304,7 @@ class _Gate:
         self.protected: list[str] = []
         self.blocks: list[tuple[str, str]] = []
         self.lifted: list[tuple[str, frozenset[str]]] = []
+        self.refused: list[str] = []
         self._fail = fail
 
     async def on_account_protected(self, user_id):
@@ -1095,6 +1317,9 @@ class _Gate:
 
     async def on_guardian_block_lifted(self, minor_user_id, instance_ids):
         self.lifted.append((minor_user_id, instance_ids))
+
+    async def on_households_refused(self, user_id):
+        self.refused.append(user_id)
 
 
 class _OtherGate(_Gate):
@@ -1258,13 +1483,146 @@ async def test_unblock_of_a_local_person_lifts_nothing(env):
     assert gate.lifted == []
 
 
-async def test_unblock_while_not_protected_lifts_nothing(env):
+async def test_unblock_after_protection_is_lifted_is_refused(env):
     svc, _ = env
     gate = await _lift_env(env, "u-x")
     await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
     gate.lifted.clear()
-    await _unblock(svc, "u-x")
+    # Lifting protection ended the guardianship: the unblock is refused.
+    with pytest.raises(GuardianRequiredError):
+        await _unblock(svc, "u-x")
     assert gate.lifted == []
+
+
+async def test_an_admin_removes_a_block_kept_across_a_lift(env):
+    """A block survives a protection lift and counts again on re-protection,
+    but the lift ended every guardianship: a household admin removes it
+    before any guardian is assigned again (audited with the admin as actor)."""
+    svc, _ = env
+    gate = await _lift_env(env, "u-x")
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await _protect(svc)
+    assert await svc.list_guardians("lila-id") == []
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+    gate.lifted.clear()
+    await svc.unblock_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+    )
+    assert not await svc.is_guardian_blocked("lila-id", "u-x")
+    assert gate.lifted == [("lila-id", frozenset({"peer-x"}))]
+    log = await svc.list_audit_log("lila-id")
+    assert [e["guardian_id"] for e in log if e["action"] == "unblock_user"] == [
+        "admin-id"
+    ]
+
+
+async def test_a_non_admin_non_guardian_cannot_remove_a_block(env):
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('neighbour', 'nb-id', 'Nb', 0)",
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="nb-id"
+        )
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def _protected_admin(svc, db) -> None:
+    """``boss`` is a household admin under protection — a legacy row: since
+    migration 0167 no row becomes both, so it is inserted that way."""
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES('boss', 'boss-id', 'Boss', 1, 1, 1, 16)",
+    )
+
+
+async def test_a_protected_admin_cannot_remove_their_own_block(env):
+    svc, db = env
+    await _protected_admin(svc, db)
+    await svc.add_guardian(
+        minor_user_id="boss-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.block_user_for_minor(
+        minor_user_id="boss-id", blocked_user_id="u-x", guardian_user_id="mom-id"
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="boss-id", blocked_user_id="u-x", guardian_user_id="boss-id"
+        )
+    assert await svc.is_guardian_blocked("boss-id", "u-x")
+
+
+async def test_a_protected_admin_has_no_admin_reach_over_another_child(env):
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await _protected_admin(svc, db)
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="boss-id"
+        )
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="boss-id"
+        )
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+    # An unprotected admin still can.
+    await svc.unblock_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+    )
+    assert not await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def test_a_deprovisioned_admin_cannot_remove_a_block(env):
+    """Fable: an admin flag on a soft-deleted person gives no admin reach."""
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin, state)"
+        " VALUES('gone', 'gone-id', 'Gone', 1, 'inactive')",
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="gone-id"
+        )
+    with pytest.raises(SpacePermissionError):
+        await svc.disable_protection(minor_username="lila", actor_user_id="gone-id")
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def test_an_admin_cannot_be_protected(env):
+    """A protected account is not an admin: remove the admin rights first
+    (the last admin can't be demoted, so the household keeps one)."""
+    svc, _ = env
+    with pytest.raises(AdminCannotBeProtectedError, match="remove the admin rights"):
+        await svc.enable_protection(
+            minor_username="admin", declared_age=16, actor_user_id="admin-id"
+        )
+    assert not await svc.is_protected("admin-id")
+
+
+async def test_an_admin_still_cannot_add_a_block(env):
+    """Adding a block restricts the child: guardians decide (an admin
+    assigns a guardian first)."""
+    svc, _ = env
+    await _protect(svc)
+    with pytest.raises(GuardianRequiredError):
+        await svc.block_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+        )
+
+
+async def test_an_admin_cannot_remove_a_block_while_unprotected(env):
+    svc, _ = env
+    await _lift_env(env, "u-x")
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+        )
 
 
 async def test_disable_protection_lifts_every_covered_household(env):
@@ -1308,3 +1666,354 @@ async def test_remote_user_placed_ignores_a_block_while_not_protected(env):
     await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
     await svc.on_remote_user_placed("u-x")
     assert gate.blocks == []
+
+
+# ─── A guardian removes their minor from a space ─────────────────────────
+
+
+async def _protected_lila_seated(svc, db):
+    await svc.enable_protection(
+        minor_username="lila", declared_age=12, actor_user_id="admin-id"
+    )
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    svc.attach_space_repo(SqliteSpaceRepo(db))
+    await db.enqueue(
+        "INSERT INTO space_members(space_id, user_id, role)"
+        " VALUES('sp-adult', 'lila-id', 'member')"
+    )
+
+
+async def test_a_guardians_kick_is_the_minors_leave(env):
+    """The seat ends through the space service's one leave path (host told,
+    roster on every household, release) — never a bare local delete."""
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    assert await svc.kick_from_space(
+        minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+    )
+    spaces.leave_for.assert_awaited_once_with(
+        "sp-adult", user_id="lila-id", actor_user_id="mom-id"
+    )
+    log = await svc.list_audit_log("lila-id")
+    assert [e["action"] for e in log].count("kick_from_space") == 1
+
+
+async def test_a_guardian_row_gives_no_kick_once_protection_is_off(env):
+    """A guardian row left after protection was lifted (or set on an adult)
+    never ends an adult's seat."""
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    with pytest.raises(GuardianRequiredError):
+        await svc.kick_from_space(
+            minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+        )
+    spaces.leave_for.assert_not_awaited()
+
+
+async def test_a_kick_is_audited_even_when_the_leave_fails_part_way(env):
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    svc.attach_space_service(
+        SimpleNamespace(leave_for=AsyncMock(side_effect=RuntimeError("rotation")))
+    )
+    with pytest.raises(RuntimeError):
+        await svc.kick_from_space(
+            minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+        )
+    log = await svc.list_audit_log("lila-id")
+    assert "kick_from_space" in [e["action"] for e in log]
+
+
+async def test_only_the_minors_guardian_may_kick(env):
+    """An admin who is not this minor's guardian (or another minor's
+    guardian) gets nothing ended."""
+    svc, _db = env
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    with pytest.raises(GuardianRequiredError):
+        await svc.kick_from_space(
+            minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="admin-id"
+        )
+    spaces.leave_for.assert_not_awaited()
+
+
+async def test_a_kick_of_a_minor_without_a_seat_records_nothing(env):
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    await db.enqueue("DELETE FROM space_members WHERE user_id='lila-id'")
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    assert not await svc.kick_from_space(
+        minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+    )
+    spaces.leave_for.assert_not_awaited()
+    log = await svc.list_audit_log("lila-id")
+    assert "kick_from_space" not in [e["action"] for e in log]
+
+
+async def test_a_former_guardians_block_ends_no_adults_seat(env):
+    """Protection lifted: the guardianship ends with it, so a block by the
+    former guardian is refused and ends none of the (now adult) person's
+    seats."""
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await db.enqueue(
+        "INSERT INTO space_members(space_id, user_id, role)"
+        " VALUES('sp-adult', 'bad-id', 'member')"
+    )
+    spaces = SimpleNamespace(leave_for=AsyncMock(return_value=True))
+    svc.attach_space_service(spaces)
+    with pytest.raises(GuardianRequiredError):
+        await svc.block_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="bad-id", guardian_user_id="mom-id"
+        )
+    spaces.leave_for.assert_not_awaited()
+
+
+async def test_a_refused_kick_is_not_audited(env):
+    """The minor owns the space: nothing ended, nothing audited."""
+    svc, db = env
+    await _protected_lila_seated(svc, db)
+    svc.attach_space_service(
+        SimpleNamespace(leave_for=AsyncMock(side_effect=SpacePermissionError("owner")))
+    )
+    with pytest.raises(SpacePermissionError):
+        await svc.kick_from_space(
+            minor_user_id="lila-id", space_id="sp-adult", guardian_user_id="mom-id"
+        )
+    log = await svc.list_audit_log("lila-id")
+    assert "kick_from_space" not in [e["action"] for e in log]
+
+
+# ─── Guardians only for protected accounts (follow-up to #1462) ─────────
+
+
+async def _protect(svc, username: str = "lila", age: int = 12) -> None:
+    await svc.enable_protection(
+        minor_username=username, declared_age=age, actor_user_id="admin-id"
+    )
+
+
+async def _guardian_rows(db) -> list[tuple[str, str]]:
+    rows = await db.fetchall(
+        "SELECT minor_user_id, guardian_user_id FROM cp_guardians ORDER BY 1, 2"
+    )
+    return [(r["minor_user_id"], r["guardian_user_id"]) for r in rows]
+
+
+async def test_add_guardian_refuses_an_unprotected_account(env):
+    """A guardian is only ever assigned to a protected account: a link to an
+    adult would hand its holder their DM list, spaces and audit log."""
+    svc, db = env
+    with pytest.raises(ValueError, match="protected"):
+        await svc.add_guardian(
+            minor_user_id="lila-id",
+            guardian_user_id="mom-id",
+            actor_user_id="admin-id",
+        )
+    assert await _guardian_rows(db) == []
+
+
+async def test_add_guardian_refuses_a_protected_guardian(env):
+    """A protected account is nobody's guardian."""
+    svc, db = env
+    await _protect(svc, "lila")
+    await _protect(svc, "mom", age=16)
+    with pytest.raises(ValueError, match="protected"):
+        await svc.add_guardian(
+            minor_user_id="lila-id",
+            guardian_user_id="mom-id",
+            actor_user_id="admin-id",
+        )
+    assert await _guardian_rows(db) == []
+
+
+async def test_disable_protection_ends_every_guardianship(env):
+    """Lifting protection ends the guardians' rights over the account, and
+    each of them hears of it (their Parent Control list changes)."""
+    svc, db = env
+    removed: list[tuple[str, str]] = []
+
+    async def _on_removed(event) -> None:
+        removed.append((event.minor_user_id, event.guardian_user_id))
+
+    svc._bus.subscribe(CpGuardianRemoved, _on_removed)
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    assert await _guardian_rows(db) == []
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    assert await svc.list_minors_for_guardian("mom-id") == []
+    assert removed == [("lila-id", "mom-id")]
+
+
+async def test_reenabling_protection_restores_no_guardian(env):
+    """Turning protection back on starts with no guardian: the earlier one
+    regains nothing until an admin assigns them again."""
+    svc, _db = env
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await _protect(svc)
+    assert await svc.list_guardians("lila-id") == []
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="mom-id"
+        )
+    with pytest.raises(GuardianRequiredError):
+        await svc.block_user_for_minor(
+            minor_user_id="lila-id",
+            blocked_user_id="bad-id",
+            guardian_user_id="mom-id",
+        )
+    with pytest.raises(GuardianRequiredError):
+        await svc.get_audit_log("lila-id", "mom-id")
+
+
+async def test_deprovisioning_a_guardian_ends_their_guardianship(env):
+    """A guardian who leaves the household stops being anyone's guardian
+    (migration 0167), and coming back restores nothing until an admin
+    assigns them again."""
+    svc, db = env
+    users = UserService(
+        SqliteUserRepo(db),
+        svc._bus,
+        own_instance_public_key=generate_identity_keypair().public_key,
+    )
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await users.deprovision("mom")
+    assert await _guardian_rows(db) == []
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    await users.provision(username="mom", display_name="Mom")
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    assert await svc.list_minors_for_guardian("mom-id") == []
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="mom-id"
+        )
+
+
+async def test_protecting_a_guardian_ends_their_guardianships(env):
+    """A guardian who becomes protected stops being anyone's guardian, and
+    the account they looked after hears of it."""
+    svc, db = env
+    removed: list[tuple[str, str]] = []
+
+    async def _on_removed(event) -> None:
+        removed.append((event.minor_user_id, event.guardian_user_id))
+
+    svc._bus.subscribe(CpGuardianRemoved, _on_removed)
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await _protect(svc, "mom", age=17)
+    assert await _guardian_rows(db) == []
+    assert removed == [("lila-id", "mom-id")]
+
+
+async def test_an_admin_reads_nothing_of_an_unprotected_account(env):
+    """Fable review: the admin bypass of the guardian reads is for protected
+    accounts only — a former guardian who is an admin (or any admin) reads
+    no adult's DM list, contacts, spaces, blocks or audit trails."""
+    svc, _db = env
+    await _protect(svc)
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    for read in (
+        svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="admin-id"
+        ),
+        svc.list_dm_contacts_for_minor(
+            minor_user_id="lila-id", actor_user_id="admin-id"
+        ),
+        svc.list_spaces_for_minor(minor_user_id="lila-id", actor_user_id="admin-id"),
+        svc.list_blocks_for_minor(minor_user_id="lila-id", actor_user_id="admin-id"),
+        svc.get_audit_log("lila-id", "admin-id"),
+        svc.get_membership_audit("lila-id", "admin-id"),
+    ):
+        with pytest.raises(GuardianRequiredError):
+            await read
+    # A protected account's admin read still works.
+    await _protect(svc)
+    assert (
+        await svc.list_blocks_for_minor(
+            minor_user_id="lila-id", actor_user_id="admin-id"
+        )
+        == []
+    )
+
+
+async def test_add_guardian_refuses_an_inactive_person(env):
+    svc, db = env
+    await _protect(svc)
+    await db.enqueue("UPDATE users SET state='inactive' WHERE user_id='mom-id'")
+    with pytest.raises(ValueError, match="active"):
+        await svc.add_guardian(
+            minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+        )
+
+
+async def test_dm_refused_senders_names_the_refused_households_people(env):
+    """§CP.F3 on the read side: of a conversation's senders, the people of a
+    household the rule refuses a protected reader — never her own
+    household's, never for an adult; a sender homed nowhere known is
+    refused (fail closed)."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "seen-iid")
+    await _allow(db, "seen-iid", "lila-id")
+    await _pair(db, "hidden-iid")
+    await _hide(db, "hidden-iid", "lila-id")
+    for user_id, iid in (("u-seen", "seen-iid"), ("u-hid", "hidden-iid")):
+        await db.enqueue(
+            "INSERT INTO remote_users(user_id, instance_id, remote_username,"
+            " display_name) VALUES(?,?,?,?)",
+            (user_id, iid, user_id, user_id),
+        )
+    senders = {"mom-id", "u-seen", "u-hid", "u-nowhere"}
+    assert await svc.dm_refused_senders("lila-id", senders) == {
+        "u-hid",
+        "u-nowhere",
+    }
+    assert await svc.dm_refused_senders("mom-id", senders) == frozenset()
+
+
+async def test_a_row_still_marked_deleted_is_no_guardian(env):
+    """One definition of active: ``state`` alone said 'active' here."""
+    svc, db = env
+    await _protect(svc)
+    await db.enqueue("UPDATE users SET deleted_at='2026-12-01' WHERE user_id='mom-id'")
+    with pytest.raises(ValueError, match="active"):
+        await svc.add_guardian(
+            minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+        )
+
+
+async def test_the_home_assistant_owner_cannot_be_protected(env):
+    """Protecting revokes personal API tokens; the HA owner's include the
+    HA integration's, which the one-off bootstrap never mints again — so
+    the HA owner (even demoted) is refused, and the token stays live."""
+    svc, db = env
+    users = SqliteUserRepo(db)
+    await users.create_api_token("lila-id", "hash-int", HA_INTEGRATION_TOKEN_LABEL)
+    with pytest.raises(HaOwnerError):
+        await svc.enable_protection(
+            minor_username="lila", declared_age=12, actor_user_id="admin-id"
+        )
+    assert not (await users.get("lila")).child_protection_enabled
+    assert await users.holds_live_token("lila-id", HA_INTEGRATION_TOKEN_LABEL)

@@ -10020,6 +10020,71 @@ def _no_link_since_start(step: str, *labels: str) -> None:
             raise SystemExit(f"{step}: {label} opened a WebRTC link with WebRTC off")
 
 
+def _webrtc_back_on(
+    state: dict,
+    labels: tuple[str, ...],
+    *,
+    plain: bool,
+    http_only: bool = False,
+    failing: bool = False,
+) -> None:
+    """Switch WebRTC back on for every one of *labels* — a step that turned
+    it off calls this on every exit, so the next step never inherits it off.
+    Every config is switched first and every household restarted, even when
+    one restart fails. *failing*: the step already failed — a restore that
+    fails too is printed, never raised, so the step's own error is the one
+    reported (the failed run's log is then the previous ``log.<n>.txt``)."""
+    for label in labels:
+        _set_webrtc(label, True)
+    errors: list[str] = []
+    for label in labels:
+        try:
+            _restart_with_webrtc(state, label, True, plain=plain, http_only=http_only)
+        except (SystemExit, Exception) as exc:
+            errors.append(f"{label}: {exc}")
+            print(f"  {label}: switching WebRTC back on failed: {exc}")
+    if failing:
+        back = [lb for lb in labels if not any(e.startswith(f"{lb}:") for e in errors)]
+        print(
+            f"  WebRTC back on for {', '.join(back) or 'none'}; the failed run's"
+            " log of each is the previous log.<n>.txt"
+        )
+    elif errors:
+        raise SystemExit("WebRTC could not be switched back on: " + "; ".join(errors))
+
+
+def _relay_saw_nothing(
+    step: str,
+    relay: str,
+    *,
+    offset: int,
+    space_id: str,
+    name: str,
+    endpoints: tuple[str, ...],
+) -> None:
+    """The mesh relay *relay* (no member of *space_id*) learnt nothing of the
+    exchange of file *name* between *endpoints* (instance ids) since byte
+    *offset* of its log: no line names an inner media event together with
+    the space (any spelling: the dispatch, a refusal, a store) or together
+    with an endpoint household but none of the relay's own spaces (a failed
+    handler, a malformed drop — lines that carry no space), no line names
+    the file, and the file is not in its media."""
+    inner = ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED")
+    own = [r[0] for r in _rows(relay, "SELECT id FROM spaces", ())]
+    for line in _log_lines_matching(relay, "", offset=offset):
+        if not any(t in line.upper() for t in inner):
+            continue
+        if space_id in line or (
+            any(i in line for i in endpoints) and not any(s in line for s in own)
+        ):
+            raise SystemExit(f"{step}: relay {relay} saw an inner event: {line}")
+    seen = _log_lines_matching(relay, name, offset=offset)
+    if seen:
+        raise SystemExit(f"{step}: relay {relay}'s log names the file: {seen[0]}")
+    if (_instance_dir(relay) / "media" / name).is_file():
+        raise SystemExit(f"{step}: relay {relay} holds the file {name}")
+
+
 @_offline_step
 def cmd_gfs_direct_fallback() -> None:
     """Owner 2026-11-28 (decisions B + D) — the direct exchange's order
@@ -10090,6 +10155,20 @@ def cmd_gfs_direct_fallback() -> None:
     if not relay_peer or relay_peer[0][0]:
         raise SystemExit(f"{step}: b is a relay peer of a ({relay_peer!r})")
     time.sleep(5.0)  # the live fetch settles
+    try:
+        _gfs_direct_fallback_off(state, step, pics, pic_held)
+        _gfs_direct_fallback_pieces(state, step, pieces, name, data)
+    except BaseException:
+        _webrtc_back_on(state, ("a", "b", "e"), plain=False, failing=True)
+        raise
+    _webrtc_back_on(state, ("a", "b", "e"), plain=False)
+    print(f"{step}: ok (WebRTC off → web address, then → the GFS relay)")
+
+
+def _gfs_direct_fallback_off(
+    state: dict, step: str, pics: dict, pic_held: list
+) -> None:
+    """``gfs-direct-fallback`` part 1, with WebRTC off on a, b and e."""
     for label in ("a", "b", "e"):
         _restart_with_webrtc(state, label, False, plain=False)
     a, b, e = (state["instances"][x] for x in ("a", "b", "e"))
@@ -10118,7 +10197,12 @@ def cmd_gfs_direct_fallback() -> None:
         " byte-identical, no on-demand ask, no new GFS blob ✓"
     )
 
-    # 2. A household met through the GFS: the video's pieces over the relay.
+
+def _gfs_direct_fallback_pieces(
+    state: dict, step: str, pieces: list, name: str, data: bytes
+) -> None:
+    """``gfs-direct-fallback`` part 2: the video's pieces over the relay."""
+    a, e = state["instances"]["a"], state["instances"]["e"]
     for blob in pieces:
         _gfs_write("DELETE FROM gfs_space_media WHERE blob_id = ?", (blob,))
         (GFS_DIR / "space_media" / blob).unlink(missing_ok=True)
@@ -10152,9 +10236,6 @@ def cmd_gfs_direct_fallback() -> None:
         " from a over the GFS relay — byte-identical, no on-demand ask, no new"
         " GFS blob ✓"
     )
-    for label in ("a", "b", "e"):
-        _restart_with_webrtc(state, label, True, plain=False)
-    print(f"{step}: ok (WebRTC off → web address, then → the GFS relay)")
 
 
 def _mesh_picture(
@@ -10253,7 +10334,8 @@ def cmd_mesh_direct_fallback() -> None:
        c adds a picture; d lost it and opens it: request and answer travel
        as ``SPACE_ROUTED`` through b, which never sees the inner event.
 
-    WebRTC is switched back on afterwards. Prereqs: ``traffic``,
+    WebRTC is switched back on afterwards, also when the step fails (the
+    next step must not inherit it off). Prereqs: ``traffic``,
     ``remote-invite-routed``."""
     step = "mesh-direct-fallback"
     state = _load()
@@ -10263,41 +10345,54 @@ def cmd_mesh_direct_fallback() -> None:
         raise SystemExit(f"{step}: run 'traffic' and 'remote-invite-routed' first")
     b, c = state["instances"]["b"], state["instances"]["c"]
 
-    # 1. Paired members, WebRTC off → the web address.
+    # 1. Paired members, WebRTC off → the web address. WebRTC comes back on
+    # in ``finally``: a household left with it off after a failure would
+    # make the next step (``mesh-direct``) fail for the wrong reason.
     name, data = _mesh_picture(state, "b", "c", space_id, what=step)
-    for label in ("b", "c"):
-        _restart_with_webrtc(state, label, False, plain=True)
-    (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
-    c_off = _log_size("c")
-    _view_until_held("c", {name: data}, timeout=180.0)
-    if not _log_lines_matching(
-        "c", f"of space {space_id} to {b['instance_id']}: sent", offset=c_off
-    ):
-        raise SystemExit(f"{step}: c never asked b for the file it lost")
-    _no_link_since_start(step, "b", "c")
+    try:
+        for label in ("b", "c"):
+            _restart_with_webrtc(state, label, False, plain=True)
+        (_instance_dir("c") / "media" / name).unlink(missing_ok=True)
+        c_off = _log_size("c")
+        _view_until_held("c", {name: data}, timeout=180.0)
+        if not _log_lines_matching(
+            "c", f"of space {space_id} to {b['instance_id']}: sent", offset=c_off
+        ):
+            raise SystemExit(f"{step}: c never asked b for the file it lost")
+        _no_link_since_start(step, "b", "c")
+    except BaseException:
+        _webrtc_back_on(state, ("b", "c"), plain=True, failing=True)
+        raise
+    _webrtc_back_on(state, ("b", "c"), plain=True)
     print(
         "  1. WebRTC off: c lost b's picture and asked b; b's answer came over"
         " c's web address (binary HTTPS) — byte-identical ✓"
     )
-    for label in ("b", "c"):
-        _restart_with_webrtc(state, label, True, plain=True)
 
     # 2. A mesh-only member, WebRTC off → the mesh route.
-    _restart_with_webrtc(state, "d", False, plain=True, http_only=True)
-    name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
-    (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
-    b_off, d_off = _log_size("b"), _log_size("d")
-    _view_until_held("d", {name: data}, timeout=240.0)
-    if not _log_lines_matching(
-        "d", f"of space {routed_id} to {c['instance_id']}: sent", offset=d_off
-    ):
-        raise SystemExit(f"{step}: d never asked c for the file it lost")
-    b_after = (_instance_dir("b") / "log.txt").read_text(errors="replace")[b_off:]
-    for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
-        if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
-            raise SystemExit(f"{step}: relay b saw the inner {inner}")
-    _no_link_since_start(step, "d")
-    _restart_with_webrtc(state, "d", True, plain=True, http_only=True)
+    try:
+        _restart_with_webrtc(state, "d", False, plain=True, http_only=True)
+        name, data = _mesh_picture(state, "c", "d", routed_id, what=step)
+        (_instance_dir("d") / "media" / name).unlink(missing_ok=True)
+        b_off, d_off = _log_size("b"), _log_size("d")
+        _view_until_held("d", {name: data}, timeout=240.0)
+        if not _log_lines_matching(
+            "d", f"of space {routed_id} to {c['instance_id']}: sent", offset=d_off
+        ):
+            raise SystemExit(f"{step}: d never asked c for the file it lost")
+        _relay_saw_nothing(
+            step,
+            "b",
+            offset=b_off,
+            space_id=routed_id,
+            name=name,
+            endpoints=(c["instance_id"], state["instances"]["d"]["instance_id"]),
+        )
+        _no_link_since_start(step, "d")
+    except BaseException:
+        _webrtc_back_on(state, ("d",), plain=True, http_only=True, failing=True)
+        raise
+    _webrtc_back_on(state, ("d",), plain=True, http_only=True)
     print(
         "  2. d (mesh-only, WebRTC off: no link, no web address) lost c's"
         " picture: request and answer went over the mesh route through b,"
@@ -10684,10 +10779,14 @@ def cmd_mesh_direct() -> None:
         b_off = _log_size("b")
         _view_until_held("c", {name: data}, timeout=240.0)
         _no_link_since_start(step, "c")
-        b_after = (_instance_dir("b") / "log.txt").read_text(errors="replace")[b_off:]
-        for inner in ("SPACE_MEDIA_BLOB", "SPACE_MEDIA_WANTED", "space_media_blob"):
-            if f"dispatch {inner}" in b_after or f"{inner} from" in b_after:
-                raise SystemExit(f"{step}: relay b saw the inner {inner}")
+        _relay_saw_nothing(
+            step,
+            "b",
+            offset=b_off,
+            space_id=space_id,
+            name=name,
+            endpoints=(c["instance_id"], d["instance_id"]),
+        )
         print(
             "  2. WebRTC off on c: no link; the mesh route delivered the picture"
             " through b, sealed end to end ✓"
@@ -13453,6 +13552,25 @@ def cmd_verify() -> None:
         )
     else:
         print("  v_98 direct links without a seat + routed sent_at gate in place ✓")
+    # v_99 — mesh hardening: a routed retransmit carries retry_of only to a
+    # target at >= v_99, always bound into the body's AAD, and route claims
+    # are per origin; the OURS round-trip above proves every pair is at v_99.
+    if int(_Cap.MIN_FOR_ROUTED_RETRY_BOUND) != 99 or _OURS < 99:
+        failures.append(
+            "MIN_FOR_ROUTED_RETRY_BOUND moved off v_99 (or OURS fell below it) "
+            "— a relay could strip a retransmit's retry_of again"
+        )
+    else:
+        print("  v_99 routed retry_of bound into the AAD gate in place ✓")
+    # v_99 — a relay's queued leg of a flagged envelope walks hop_queued back
+    # so the origin keeps its record for the target's late stale nack.
+    if int(_Cap.MIN_FOR_ROUTE_QUEUED_NACK) != 99 or _OURS < 99:
+        failures.append(
+            "MIN_FOR_ROUTE_QUEUED_NACK moved off v_99 (or OURS fell below it) "
+            "— a late nack after a relay's queued leg would be lost again"
+        )
+    else:
+        print("  v_99 hop_queued nack gate in place ✓")
     # v_97 — every space change travels as one space item: between v_97
     # households a mesh space's changes go as SPACE_ITEM, applied by the one
     # receiver, which claims each item id in the durable replay table
@@ -28460,8 +28578,11 @@ def _admin_seed_refuses_to_forget(
     e's rename is then executed on e and signed with the RETIRED key; none
     of ``members`` may take it, and each must have refused e's frame (at
     the mailbox gate — e's member card is gone with its seat — as a
-    household it no longer knows, or at the signature). e's database is put
-    back afterwards."""
+    household it no longer knows, or at the signature). The seat comes back
+    with e's member household rows (``space_instances``, whom e's space
+    events go to): e released those with its last seat (#1449), and without
+    them e's rename would reach nobody. e's database is put back
+    afterwards."""
     e = state["instances"]["e"]
     names = {label: _space_col(label, space_id, "name") for label in ("e", *members)}
     db = _instance_dir("e") / "socialhome.db"
@@ -28482,6 +28603,14 @@ def _admin_seed_refuses_to_forget(
                 f"INSERT OR REPLACE INTO space_members({', '.join(seat)})"
                 f" VALUES({', '.join('?' for _ in seat)})",
                 tuple(seat.values()),
+            ),
+            *(
+                (
+                    f"INSERT OR REPLACE INTO space_instances({', '.join(row)})"
+                    f" VALUES({', '.join('?' for _ in row)})",
+                    tuple(row.values()),
+                )
+                for row in kept["households"]
             ),
             (
                 "UPDATE spaces SET dissolved=0, identity_private_key=? WHERE id=?",
@@ -28565,6 +28694,7 @@ def _admin_seed_refuses_to_forget(
                     "DELETE FROM space_members WHERE space_id=? AND user_id=?",
                     (space_id, e["user_id"]),
                 ),
+                ("DELETE FROM space_instances WHERE space_id=?", (space_id,)),
                 (
                     "UPDATE spaces SET dissolved=1, name=? WHERE id=?",
                     (names["e"], space_id),
@@ -28983,9 +29113,24 @@ def cmd_gfs_admin_seed() -> None:
             "wrapped_seed": conn.execute(
                 "SELECT identity_private_key FROM spaces WHERE id=?", (space_id,)
             ).fetchone()[0],
+            # e's member household rows: whom a space event of e's goes to.
+            # A household none of whose people sits in a space any more
+            # releases them (``SpaceService.release_unjoined_space``), so
+            # the removed admin that refuses to forget keeps them too.
+            "households": [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM space_instances WHERE space_id=?", (space_id,)
+                ).fetchall()
+            ],
         }
     finally:
         conn.close()
+    if d["instance_id"] not in {r["instance_id"] for r in kept["households"]}:
+        raise SystemExit(
+            f"{step}: e holds no member household row of d for the space — "
+            "its rename below could not reach d"
+        )
     s, body = _inst_request(state, "a", "DELETE", e_url)
     _must(f"{step}: a removes e", s, body, ok=(200,))
     k2, epoch2 = _admin_seed_await_rotation(
@@ -29346,14 +29491,14 @@ def cmd_calendar_changes() -> None:
        (``going``, now full) and c (``waitlist``); a and c hold the same.
     3. a declines — b promotes c to ``going``; a and c hold the same.
     4. a clears its RSVP — its row is gone on b and c.
-    5. b renames it; every copy follows. c renames it (the calendar is
+    5. b moves the event a day later: on b, a, c (and d) every answer the
+       household held follows the start, nothing is left under the old one,
+       and b and c are going. a asks again and b approves: still full, so a
+       is waitlisted on every household.
+    6. b renames it; every copy follows. c renames it (the calendar is
        ``open``: any member edits any event) — b, a and d follow and b stays
        its creator; follower d's edit is refused.
-    6. b deletes the event — gone (or tombstoned) on every copy.
-
-    Not asserted (reported 2026-11-30): moving a one-off event leaves its
-    RSVPs under the old start (``occurrence_at``), so the step never moves
-    the event before the RSVP checks.
+    7. b deletes the event — gone (or tombstoned) on every copy.
     """
     state = _load()
     step = "calendar-changes"
@@ -29442,6 +29587,74 @@ def cmd_calendar_changes() -> None:
     _must(f"{step}: a clears its RSVP", st, body)
     _until_all(step, "a's cleared RSVP", ["b", "c"], lambda lb: rsvp(lb, a_uid) is None)
     print("  a's cleared RSVP is gone on b and c ✓")
+
+    # A one-off event's answers are keyed to its start: moving it carries
+    # them (migration 0161), on the host and on every member household.
+    moved = start + timedelta(days=1, hours=1)
+
+    def answers(label: str, at: datetime = moved):
+        """``{user: status}`` under the event's start, or ``None`` while the
+        event's start is not ``at`` or an answer sits under another start."""
+        held = ev_row(label)
+        if held is None or datetime.fromisoformat(held[1]) != at:
+            return None
+        rows = _rows(
+            label,
+            "SELECT user_id, status, occurrence_at FROM space_calendar_rsvps"
+            " WHERE event_id=?",
+            (event_id,),
+        )
+        if any(occ != held[1] for _u, _s, occ in rows):
+            return None
+        return {u: s for u, s, _occ in rows}
+
+    everyone = ["b", *readers]
+    before = {label: answers(label, start) for label in everyone}
+    st, body = _as(
+        state,
+        "b",
+        "PATCH",
+        f"{events}/{event_id}",
+        {"start": moved.isoformat(), "end": (moved + timedelta(hours=2)).isoformat()},
+    )
+    _must(f"{step}: b moves its event", st, body, ok=(200,))
+    # Every household keeps exactly the answers it held, now under the new
+    # start; the members hold the going list b holds.
+    _until_all(
+        step,
+        "the moved event with the answers each household held",
+        everyone,
+        lambda lb: before[lb] is not None and answers(lb) == before[lb],
+    )
+    want = {b_uid: "going", c_uid: "going"}
+    for label in everyone:
+        if answers(label) != want:
+            raise SystemExit(f"{step}: {label} holds {answers(label)!r} after the move")
+    print(
+        "  b moved the event: every answer followed the start; b and c going on "
+        f"{', '.join(everyone)} ✓"
+    )
+    st, body = _as(state, "a", "POST", rsvp_url, {"status": "going"})
+    _must(f"{step}: a asks for a seat after the move", st, body)
+    _until_all(
+        step,
+        "a's request after the move",
+        ["b"],
+        lambda lb: (answers(lb) or {}).get(a_uid) == "requested",
+    )
+    st, body = _as(state, "b", "POST", approve, {"user_id": a_uid, "action": "approve"})
+    _must(f"{step}: b approves a after the move", st, body)
+    want = {b_uid: "going", c_uid: "going", a_uid: "waitlist"}
+    _until_all(
+        step,
+        "a waitlisted on the moved (full) event",
+        everyone,
+        lambda lb: answers(lb) == want,
+    )
+    print(
+        "  a asked again: still full (2 going), a on the waitlist — on "
+        f"{', '.join(everyone)} ✓"
+    )
 
     st, body = _as(
         state, "b", "PATCH", f"{events}/{event_id}", {"summary": "Capped workshop II"}

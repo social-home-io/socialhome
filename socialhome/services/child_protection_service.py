@@ -9,8 +9,9 @@ Coordinates all minor-account features. Security invariants from the spec:
   user's ``declared_age``.
 * **§CP.F2** — Guardian-set user blocks auto-remove the minor from any
   spaces shared with the blocked user.
-* **§CP.F3** — Protected minors may only DM users on directly-paired
-  instances (no DM_RELAY hops).
+* **§CP.F3** — Protected minors may only DM users on confirmed paired
+  households they are not hidden from (the per-pair visibility; owner
+  rule 2026-12-02), never across DM_RELAY hops.
 * **§CP.R** — Protected accounts may not use the surfaces in
   :data:`~socialhome.domain.child_protection.PROTECTED_ACCOUNT_RESTRICTIONS`
   (bazaar, public spaces, public moments / links, API tokens, calendar
@@ -28,6 +29,7 @@ shape and can be enabled when the matching UX lands.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from datetime import date as _date
 from typing import TYPE_CHECKING
@@ -37,7 +39,7 @@ from ..domain.child_protection import (
     AccountProtectedError,
     ProtectedCapability,
 )
-from ..domain.errors import NotFoundError
+from ..domain.errors import AdminCannotBeProtectedError, HaOwnerError, NotFoundError
 from ..domain.events import (
     CpBlockAdded,
     CpBlockRemoved,
@@ -46,9 +48,10 @@ from ..domain.events import (
     CpProtectionDisabled,
     CpProtectionEnabled,
     CpSpaceAgeGateChanged,
-    SpaceMemberLeft,
+    PeerUnpaired,
 )
 from ..domain.space import AgeRestrictedError, SpacePermissionError
+from ..domain.user import HA_INTEGRATION_TOKEN_LABEL
 from ..infrastructure.event_bus import EventBus
 from ..repositories.cp_repo import AbstractCpRepo
 from ..repositories.user_repo import AbstractUserRepo
@@ -58,6 +61,7 @@ from .space_member_guard import NOT_A_SPACE_MEMBER, require_seat
 if TYPE_CHECKING:
     from .preferences_service import PreferencesService
     from .protection_gate import ProtectionGateMixin
+    from .space_service import SpaceService
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +119,7 @@ class ChildProtectionService:
         "_household",
         "_repo",
         "_space_repo",
+        "_space_service",
         "_users",
     )
 
@@ -128,6 +133,7 @@ class ChildProtectionService:
         self._users = user_repo
         self._bus = bus
         self._space_repo = None
+        self._space_service: SpaceService | None = None
         self._conv_repo = None
         #: The services that enforce §CP (one per class — a service rebuilt
         #: at startup replaces its create-time twin). They hear about a new
@@ -142,10 +148,14 @@ class ChildProtectionService:
         self._gates[type(gate)] = gate
 
     def attach_space_repo(self, space_repo) -> None:
-        """Wire :class:`AbstractSpaceRepo` so ``kick_from_space`` can
-        remove a minor directly (bypassing the usual admin-or-self check
-        while still emitting ``SpaceMemberLeft`` via the bus)."""
+        """Wire :class:`AbstractSpaceRepo` for the guardian's space views
+        (``list_spaces_for_minor``) and the age-gate seat check."""
         self._space_repo = space_repo
+
+    def attach_space_service(self, svc: SpaceService) -> None:
+        """Wire :class:`SpaceService` so ``kick_from_space`` ends the
+        minor's seat through the one leave path."""
+        self._space_service = svc
 
     def attach_household_features(self, svc: PreferencesService) -> None:
         """Wire :class:`PreferencesService` so age-from-birthday checks
@@ -190,12 +200,25 @@ class ChildProtectionService:
         household's midnight, not the server's.
         """
         await self._require_admin(actor_user_id)
-        if await self._users.get(minor_username) is None:
+        subject = await self._users.get(minor_username)
+        if subject is None:
             # ``cp_repo.enable_protection`` runs ``UPDATE users SET … WHERE
             # username=?`` — a typo'd username would silently affect 0 rows
             # but still emit ``CpProtectionEnabled``, telling subscribers a
             # phantom user is now a minor. Fail loudly instead.
             raise UserNotFoundError(minor_username)
+        if subject.is_admin:
+            # A protected account is not an admin (migration 0167): it could
+            # lift its own protection. The last admin can't be demoted, so a
+            # household never protects its way out of having one.
+            raise AdminCannotBeProtectedError()
+        if await self._users.holds_live_token(
+            subject.user_id, HA_INTEGRATION_TOKEN_LABEL
+        ):
+            # The HA owner (even demoted): protection revokes personal API
+            # tokens, and the HA integration's would be gone for good — the
+            # one-off bootstrap never mints it again.
+            raise HaOwnerError("The Home Assistant owner can't be protected.")
         if not (0 <= declared_age <= 17):
             raise ValueError("declared_age must be 0–17 for a minor account")
         if date_of_birth:
@@ -212,10 +235,16 @@ class ChildProtectionService:
                     f"date_of_birth (computed {age_from_dob})"
                 )
 
+        # A protected account is nobody's guardian: the flag's trigger
+        # (migration 0165) ends those links, and each child hears of it.
+        looked_after = await self._repo.list_minors_for_guardian(subject.user_id)
         await self._repo.enable_protection(
             minor_username=minor_username,
             declared_age=declared_age,
             date_of_birth=date_of_birth,
+        )
+        await self._publish_guardians_removed(
+            (child, subject.user_id) for child in looked_after
         )
         minor = await self._users.get(minor_username)
         failed: list[str] = []
@@ -225,6 +254,13 @@ class ChildProtectionService:
                 "account_protected",
                 lambda gate: gate.on_account_protected(minor_id),
             )
+            # Existing pairs keep what they see (owner 2026-12-03): the repo
+            # allowed her on every confirmed pair without a switch. Any
+            # household the DM rule refuses her now (a hide an admin set, a
+            # pair that isn't manual) is stepped out of — DM groups, app
+            # tables, live calls — through the one refusal path a hide or an
+            # unpair takes.
+            failed += await self._refuse_for(minor_id)
         await self._bus.publish(
             CpProtectionEnabled(
                 minor_username=minor_username,
@@ -253,11 +289,18 @@ class ChildProtectionService:
         # Every household a block covers now — none of them is once the
         # account is no longer protected.
         covered = await self._covered_households(minor.user_id)
+        # Lifting protection ends every guardian's rights over the account
+        # (the flag's trigger, migration 0165, drops the links): turning it
+        # on again starts with no guardian until an admin picks them.
+        guardians = await self._repo.list_guardians(minor.user_id)
         await self._repo.disable_protection(minor_username)
         await self._bus.publish(
             CpProtectionDisabled(
                 minor_username=minor_username,
             )
+        )
+        await self._publish_guardians_removed(
+            (minor.user_id, guardian) for guardian in guardians
         )
         await self._lift(minor.user_id, covered)
 
@@ -279,8 +322,18 @@ class ChildProtectionService:
         # 500. ``INSERT OR IGNORE`` covers UNIQUE/CHECK/NOT NULL but not FK.
         if await self._users.get_by_user_id(minor_user_id) is None:
             raise UserNotFoundError(minor_user_id)
-        if await self._users.get_by_user_id(guardian_user_id) is None:
+        guardian = await self._users.get_by_user_id(guardian_user_id)
+        if guardian is None:
             raise UserNotFoundError(guardian_user_id)
+        if not guardian.is_active():
+            raise ValueError("Only an active person can be a guardian")
+        # A guardian is an unprotected person of a protected account: a
+        # link to an adult would hand its holder the adult's DM list, spaces
+        # and audit log. Migration 0165 holds the same rule in the database.
+        if not await self.is_protected(minor_user_id):
+            raise ValueError("Only a protected account can have a guardian")
+        if await self.is_protected(guardian_user_id):
+            raise ValueError("A protected account cannot be a guardian")
         await self._repo.add_guardian(
             minor_user_id=minor_user_id,
             guardian_user_id=guardian_user_id,
@@ -312,10 +365,47 @@ class ChildProtectionService:
             )
         )
 
+    async def _publish_guardians_removed(
+        self, links: Iterable[tuple[str, str]]
+    ) -> None:
+        """Tell each guardian whose link to a child ended without
+        :meth:`remove_guardian` (their Parent Control list changes)."""
+        for minor_user_id, guardian_user_id in links:
+            await self._bus.publish(
+                CpGuardianRemoved(
+                    minor_user_id=minor_user_id,
+                    guardian_user_id=guardian_user_id,
+                )
+            )
+
     async def list_guardians(self, minor_user_id: str) -> list[str]:
         return await self._repo.list_guardians(minor_user_id)
 
     async def list_minors_for_guardian(self, guardian_user_id: str) -> list[str]:
+        return await self._repo.list_minors_for_guardian(guardian_user_id)
+
+    async def list_guardians_for(
+        self, minor_user_id: str, *, actor_user_id: str
+    ) -> list[str]:
+        """``GET /api/cp/users/{minor_id}/guardians``: the account itself,
+        one of its guardians, or a household admin (the §CP admin rule)."""
+        if not (
+            actor_user_id == minor_user_id
+            or await self._repo.is_guardian_of(actor_user_id, minor_user_id)
+            or await self._is_household_admin(actor_user_id)
+        ):
+            raise GuardianRequiredError("forbidden")
+        return await self._repo.list_guardians(minor_user_id)
+
+    async def list_minors_for(
+        self, guardian_user_id: str, *, actor_user_id: str
+    ) -> list[str]:
+        """``GET /api/cp/minors``: one's own list, or — for a household
+        admin — another guardian's."""
+        if actor_user_id != guardian_user_id and not await self._is_household_admin(
+            actor_user_id
+        ):
+            raise GuardianRequiredError("admin required")
         return await self._repo.list_minors_for_guardian(guardian_user_id)
 
     async def is_guardian_of(
@@ -356,16 +446,28 @@ class ChildProtectionService:
             "guardian_block",
             lambda gate: gate.on_guardian_block(minor_user_id, blocked_user_id),
         )
-        # §CP.F2: drop the minor from any space that also has the
-        # blocked user as a member. Failure here is logged but never
-        # blocks the block itself.
-        try:
-            await self._repo.remove_minor_from_blocked_user_spaces(
-                minor_user_id=minor_user_id,
-                blocked_user_id=blocked_user_id,
-            )
-        except Exception as exc:  # defensive — schema may vary
-            log.debug("CP.F2 space auto-removal skipped: %s", exc, exc_info=True)
+        # §CP.F2: the minor leaves every space the blocked person also sits
+        # in — each through the one leave path (the host and every member
+        # household learn of it). A failure is logged and never blocks the
+        # block itself, nor the other spaces.
+        # Only of a protected minor. Lifting protection ends the
+        # guardianship (migration 0165), so this is belt and braces.
+        if self._space_service is None or not await self._repo.is_minor(minor_user_id):
+            return
+        for space_id in await self._repo.list_spaces_shared_with(
+            minor_user_id=minor_user_id, blocked_user_id=blocked_user_id
+        ):
+            try:
+                await self._space_service.leave_for(
+                    space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
+                )
+            except SpacePermissionError:
+                # The minor owns that space: ownership is transferred first.
+                log.info("CP.F2: %s owns space %s; not left", minor_user_id, space_id)
+            except Exception:
+                log.exception(
+                    "CP.F2: %s could not leave space %s", minor_user_id, space_id
+                )
 
     async def list_blocks_for_minor(
         self,
@@ -377,12 +479,7 @@ class ChildProtectionService:
 
         Callable by the assigned guardian or a household admin (§CP.A2).
         """
-        if not await self._repo.is_guardian_of(
-            actor_user_id, minor_user_id
-        ) and not await self._repo.is_admin(actor_user_id):
-            raise GuardianRequiredError(
-                "caller must be a guardian of this minor",
-            )
+        await self._require_guardian_or_admin(actor_user_id, minor_user_id)
         return await self._repo.list_blocks_for_minor(minor_user_id)
 
     async def list_spaces_for_minor(
@@ -396,12 +493,7 @@ class ChildProtectionService:
         Guardian-or-admin only. Powers the Parent Dashboard's per-minor
         "Joined spaces" list + the per-space kick action.
         """
-        if not await self._repo.is_guardian_of(
-            actor_user_id, minor_user_id
-        ) and not await self._repo.is_admin(actor_user_id):
-            raise GuardianRequiredError(
-                "caller must be a guardian of this minor",
-            )
+        await self._require_guardian_or_admin(actor_user_id, minor_user_id)
         if self._space_repo is None:
             return []
         spaces = await self._space_repo.list_for_user(minor_user_id)
@@ -481,9 +573,17 @@ class ChildProtectionService:
         actor_user_id: str,
         minor_user_id: str,
     ) -> None:
+        """A guardian of *minor_user_id*, or a household admin — and only
+        while the account is protected: an admin's reach over a person's
+        DMs, spaces, blocks and audit trails ends with the protection, as
+        a guardian's does (Fable review). The admin reach is an
+        unprotected admin's: a protected admin has none over their own
+        account or another child's (a guardian is never protected, 0165)."""
+        if not await self.is_protected(minor_user_id):
+            raise GuardianRequiredError("not a protected account")
         if await self._repo.is_guardian_of(actor_user_id, minor_user_id):
             return
-        if await self._repo.is_admin(actor_user_id):
+        if await self._is_household_admin(actor_user_id):
             return
         raise GuardianRequiredError(
             "caller must be a guardian of this minor",
@@ -496,7 +596,14 @@ class ChildProtectionService:
         blocked_user_id: str,
         guardian_user_id: str,
     ) -> None:
-        await self._require_guardian(guardian_user_id, minor_user_id)
+        """Remove a guardian block. A guardian of the account, or an
+        unprotected household admin while it is protected: a block outlives a lift and
+        counts again on re-protection, but the lift ended every guardianship
+        (migration 0165), so without the admin nobody could remove it until
+        a guardian is assigned again. Adding a block stays guardian-only —
+        it restricts the account. *guardian_user_id* is the actor, audited
+        as such."""
+        await self._require_guardian_or_admin(guardian_user_id, minor_user_id)
         home = await self._users.get_instance_for_user(blocked_user_id)
         covered = (
             frozenset({home})
@@ -540,32 +647,48 @@ class ChildProtectionService:
     ) -> bool:
         """Remove a minor from a specific space as the guardian.
 
-        Returns ``True`` when a row was removed, ``False`` when the
-        minor wasn't a member. Raises :class:`GuardianRequiredError`
-        if the caller isn't a guardian. Emits a :class:`SpaceMemberLeft`
-        event so realtime / notification services fan out the change.
+        Only a guardian of THIS minor may (:class:`GuardianRequiredError`
+        otherwise). The seat ends as the minor's own leave
+        (:meth:`SpaceService.leave_for`): the host and every member
+        household learn of it, and the household leaves the space when the
+        minor was its last person there. Returns ``True`` when a seat
+        ended, ``False`` when the minor held none.
+
+        Only while the person IS a protected minor (lifting protection also
+        ends the guardianship, migration 0165, so this is belt and braces).
+        The guardian's action is audited even when a later step of the
+        leave fails.
         """
         await self._require_guardian(guardian_user_id, minor_user_id)
-        if self._space_repo is None:
-            raise RuntimeError("space_repo not attached")
-        member = await self._space_repo.get_member(space_id, minor_user_id)
-        if member is None:
+        if not await self._repo.is_minor(minor_user_id):
+            raise GuardianRequiredError(
+                f"User {minor_user_id!r} is not a protected minor"
+            )
+        if self._space_service is None or self._space_repo is None:
+            raise RuntimeError("space_service not attached")
+        if await self._space_repo.get_member(space_id, minor_user_id) is None:
             return False
-        await self._space_repo.delete_member(space_id, minor_user_id)
+        try:
+            ended = await self._space_service.leave_for(
+                space_id, user_id=minor_user_id, actor_user_id=guardian_user_id
+            )
+        except SpacePermissionError, NotFoundError:
+            raise  # refused before anything ended (an owner seat, no space)
+        except Exception:
+            await self._audit_kick(minor_user_id, guardian_user_id, space_id)
+            raise
+        await self._audit_kick(minor_user_id, guardian_user_id, space_id)
+        return ended
+
+    async def _audit_kick(
+        self, minor_user_id: str, guardian_user_id: str, space_id: str
+    ) -> None:
         await self.record_action(
             minor_id=minor_user_id,
             guardian_id=guardian_user_id,
             action="kick_from_space",
             detail={"space_id": space_id},
         )
-        await self._bus.publish(
-            SpaceMemberLeft(
-                space_id=space_id,
-                user_id=minor_user_id,
-                role=member.role,
-            )
-        )
-        return True
 
     # ─── Guardian audit log (§CP, §25.8 business logic) ──────────────────
 
@@ -606,18 +729,7 @@ class ChildProtectionService:
         limit: int = 50,
     ) -> list[dict]:
         """Audit-log accessor with ACL — guardians or admins only."""
-        is_guardian = await self.is_guardian_of(
-            requester_user_id,
-            minor_user_id,
-        )
-        if not is_guardian:
-            # Admin bypass — reuse the existing admin check.
-            try:
-                await self._require_admin(requester_user_id)
-            except SpacePermissionError as exc:
-                raise GuardianRequiredError(
-                    "Only a guardian or household admin may view the audit log",
-                ) from exc
+        await self._require_guardian_or_admin(requester_user_id, minor_user_id)
         return await self.list_audit_log(minor_user_id, limit=limit)
 
     # ── Membership audit ──────────────────────────────────────────────
@@ -663,17 +775,7 @@ class ChildProtectionService:
 
         Raises :class:`GuardianRequiredError` for any other caller.
         """
-        is_guardian = await self.is_guardian_of(
-            requester_user_id,
-            minor_user_id,
-        )
-        if not is_guardian:
-            try:
-                await self._require_admin(requester_user_id)
-            except SpacePermissionError as exc:
-                raise GuardianRequiredError(
-                    "Only a guardian or household admin may view the membership audit",
-                ) from exc
+        await self._require_guardian_or_admin(requester_user_id, minor_user_id)
         return await self._repo.list_membership_audit(minor_user_id, limit=limit)
 
     async def is_blocked_for_minor(
@@ -762,7 +864,7 @@ class ChildProtectionService:
         ``Not a space member.`` — for a real id and an unknown one alike, so
         the route is no oracle for which spaces exist or how they are
         gated."""
-        if not await self._repo.is_admin(actor_user_id):
+        if not await self._is_household_admin(actor_user_id):
             if self._space_repo is None:
                 raise SpacePermissionError(NOT_A_SPACE_MEMBER)
             await require_seat(self._space_repo, space_id, actor_user_id)
@@ -881,23 +983,128 @@ class ChildProtectionService:
         sender_user_id: str,
         target_instance_id: str | None,
     ) -> bool:
-        """True iff a protected minor may DM the given target.
+        """True iff a protected account may message people of the target
+        household (and they it).
 
-        Local DMs (``target_instance_id is None``) are always allowed.
-        Cross-instance DMs require the target's instance to be a
-        directly-paired peer — no relay hops permitted.
+        Owner rule 2026-12-02: protected accounts can get DMs from
+        connected households that are allowed to see them. So a
+        cross-household DM needs a confirmed pair (``source='manual'``)
+        that the account is not hidden from — the per-pair visibility
+        (``peer_user_visibility``) the admin sets is the household's
+        consent. How the pair came about (QR or the §11 trust relay) does
+        not matter. Fails closed: an unknown household — an empty
+        ``target_instance_id`` included (a relayed event naming none) — is
+        refused. Only ``None`` means our own household (a local DM): that,
+        and adults, are always allowed.
+
+        The one rule for whether a protected account may send to a
+        household: DMs, app invites and personal-calendar invite answers
+        all ask it (through ``ProtectionGateMixin._may_message_household``).
         """
         protection = await self._repo.get_user_protection(sender_user_id)
         if protection is None or not protection["child_protection_enabled"]:
             return True
-        if not target_instance_id:
+        if target_instance_id is None:
             return True
-        # Direct pair = a remote_instance row that exists and is
-        # confirmed (not via relay introduction).
-        info = await self._repo.get_remote_instance_status(target_instance_id)
+        if not target_instance_id:
+            return False
+        info = await self._repo.get_remote_instance_status(
+            target_instance_id, user_id=sender_user_id
+        )
         if info is None:
             return False
-        return info["status"] == "confirmed" and info["source"] == "manual"
+        return (
+            info["status"] == "confirmed"
+            and info["source"] == "manual"
+            and bool(info["visible"])
+        )
+
+    async def dm_refused_senders(
+        self, reader_user_id: str, sender_user_ids: Iterable[str]
+    ) -> frozenset[str]:
+        """Of *sender_user_ids*, the people of other households the DM rule
+        (:meth:`is_dm_allowed`) refuses the protected *reader_user_id* — what
+        a person-made conversation never shows her (their messages, their
+        reactions, the unread count over them). None for anyone else and
+        for the reader's own household. One rule read per household; a
+        sender homed nowhere we know is refused (fail closed)."""
+        if not await self.is_protected(reader_user_id):
+            return frozenset()
+        allowed: dict[str, bool] = {}
+        refused: set[str] = set()
+        for sender in sender_user_ids:
+            if await self._users.get_by_user_id(sender) is not None:
+                continue  # one of ours
+            home = await self._users.get_instance_for_user(sender)
+            if not home:
+                refused.add(sender)
+                continue
+            if home not in allowed:
+                allowed[home] = await self.is_dm_allowed(
+                    sender_user_id=reader_user_id, target_instance_id=home
+                )
+            if not allowed[home]:
+                refused.add(sender)
+        return frozenset(refused)
+
+    async def households_refused(self, user_ids: Iterable[str]) -> None:
+        """A household may have just become one the DM rule refuses for
+        *user_ids* (the admin hid them from it, or the pairing ended): every
+        gate steps each protected account among them out of what still
+        seats such a household (:meth:`ProtectionGateMixin.on_households_refused`).
+        Adults are skipped.
+
+        Every hook is idempotent, so running this again retries a step-out
+        that failed — and heals a seat that escaped an earlier one (the
+        admin re-sending a hide does exactly that). A failed gate is logged
+        by :meth:`_run_gates` and raised as :class:`ProtectionIncompleteError`
+        once every account was tried, as :meth:`enable_protection` does."""
+        failed: list[str] = []
+        for user_id in user_ids:
+            if await self.is_protected(user_id):
+                failed += await self._refuse_for(user_id)
+        if failed:
+            raise ProtectionIncompleteError(
+                "Hidden, but some groups or calls could not be left yet. Try again."
+            )
+
+    async def _refuse_for(self, user_id: str) -> list[str]:
+        return await self._run_gates(
+            "households_refused",
+            lambda gate: gate.on_households_refused(user_id),
+        )
+
+    def wire(self) -> None:
+        """Subscribe to :class:`PeerUnpaired`: an ended pairing is a
+        household the DM rule now refuses for every protected account."""
+        self._bus.subscribe(PeerUnpaired, self._on_peer_unpaired)
+
+    async def _on_peer_unpaired(self, event: PeerUnpaired) -> None:
+        await self._refuse_for_every_protected(
+            f"the unpaired household {event.instance_id}"
+        )
+
+    async def reconcile_on_startup(self) -> None:
+        """At every start, step each protected account out of what seats a
+        household the DM rule refuses it (review A1) — a hide an admin set
+        before the update, or a pair that isn't manual, refused since the
+        upgrade yet never stepped out of (existing pairs otherwise keep what
+        they see: migration 0167 allowed her there). Idempotent, so it is a standing reconcile rather
+        than a one-time heal — it also retries a step-out that failed."""
+        await self._refuse_for_every_protected("a household it may not exchange with")
+
+    async def _refuse_for_every_protected(self, what: str) -> None:
+        # ``is_minor`` is ``child_protection_enabled`` — already the filter
+        # :meth:`households_refused` would re-read per account.
+        # Nobody to answer here: a failure is a WARNING; the next start,
+        # unpair or hide retries (every hook is idempotent).
+        for row in await self._repo.list_protection_status():
+            if row["is_minor"] and await self._refuse_for(str(row["user_id"])):
+                log.warning(
+                    "§CP.F3: %s could not step out of everything seating %s",
+                    row["user_id"],
+                    what,
+                )
 
     # ─── Internals ────────────────────────────────────────────────────────
 
@@ -944,8 +1151,17 @@ class ChildProtectionService:
                 )
         return failed
 
+    async def _is_household_admin(self, user_id: str) -> bool:
+        """The one admin rule of §CP: an active admin who is not a protected
+        account. A protected admin can't lift their own protection (and with
+        it the blocks their guardians set), pick their guardians or reach
+        another child (Fable review)."""
+        return await self._repo.is_admin(user_id) and not await self.is_protected(
+            user_id
+        )
+
     async def _require_admin(self, user_id: str) -> None:
-        if not await self._repo.is_admin(user_id):
+        if not await self._is_household_admin(user_id):
             raise SpacePermissionError("Only household admins may perform this action")
 
     async def _require_guardian(

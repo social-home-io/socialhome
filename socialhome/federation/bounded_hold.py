@@ -6,13 +6,15 @@ Two inbound buffers park a write that arrived before the state it needs:
   a space write (or DM) waiting for the author's roster seat (or user row);
 * :class:`~socialhome.federation.pending_parent_buffer.PendingParentBuffer`
   — a comment, reaction, edit or delete waiting for the post (or the parent
-  comment) it references.
+  comment) it references, a poll definition, vote or close waiting for its
+  post or poll, and a gallery item waiting for its album.
 
 Both are fed by remote households, so both must be cheap to flood: capped in
 entries, entries per sending household, entries per key and bytes (optionally
-also bytes per sending household and per entry), and every entry expires. The
-per-sender caps are checked before the shared ones, so no single household
-can take every slot or every byte. In memory on purpose — a restart loses
+also bytes per sending household, entries per key from one sending household
+and bytes per entry), and every entry expires. The per-sender caps are checked
+before the shared ones, so no single household can take every slot or every
+byte — nor, with a per-key share, every slot of one key. In memory on purpose — a restart loses
 what was held, the same outcome as before the buffers existed.
 
 :class:`BoundedHold` owns exactly that bookkeeping; what a held entry *is*
@@ -53,6 +55,7 @@ class BoundedHold[T]:
         "_max_entries",
         "_max_entry_bytes",
         "_max_per_key",
+        "_max_per_key_per_sender",
         "_max_per_sender",
         "_on_expire",
         "_ttl",
@@ -68,6 +71,7 @@ class BoundedHold[T]:
         max_bytes: int,
         max_bytes_per_sender: int | None = None,
         max_entry_bytes: int | None = None,
+        max_per_key_per_sender: int | None = None,
         clock: Callable[[], float] = time.monotonic,
         on_expire: Callable[[HoldKey, T], None] | None = None,
     ) -> None:
@@ -80,6 +84,8 @@ class BoundedHold[T]:
         #: ``None`` = only the shared ``max_bytes`` budget applies.
         self._max_bytes_per_sender = max_bytes_per_sender
         self._max_entry_bytes = max_entry_bytes
+        #: ``None`` = one sender may fill a key up to ``max_per_key``.
+        self._max_per_key_per_sender = max_per_key_per_sender
         self._bytes = 0
         self._clock = clock
         self._on_expire = on_expire
@@ -140,6 +146,11 @@ class BoundedHold[T]:
             )
             or len(self) >= self._max_entries
             or len(bucket) >= self._max_per_key
+            or (
+                self._max_per_key_per_sender is not None
+                and sum(h.sender == sender for h in bucket)
+                >= self._max_per_key_per_sender
+            )
             or self._bytes + size > self._max_bytes
         ):
             return False

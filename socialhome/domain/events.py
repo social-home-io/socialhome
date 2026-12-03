@@ -811,6 +811,11 @@ class RemoteSchedulePollFinalized(DomainEvent):
 class CalendarEventCreated(DomainEvent):
     event: CalendarEvent
     occurred_at: datetime = field(default_factory=_now)
+    #: The event was first learned by §25.6 sync (catching up), not created
+    #: or delivered live: it gets this household's feed card and refreshes
+    #: open calendars, but rings no bell and fires no HA event — as a post
+    #: learned by sync (``SpacePostSynced``) notifies nobody.
+    synced: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -844,6 +849,19 @@ class CalendarEventDeleted(DomainEvent):
     notify_user_ids: tuple[str, ...] = ()
     #: Who cancelled it — never told about it themselves.
     actor_user_id: str | None = None
+    occurred_at: datetime = field(default_factory=_now)
+
+
+@dataclass(slots=True, frozen=True)
+class CalendarInviteAnswersChanged(DomainEvent):
+    """An answer to a personal-calendar invite (§23.60) was stored or
+    removed on this household — the organiser's event or an invitee's own
+    copy. Carries ids only (no names, no statuses): the household's open
+    views refetch the answers (``calendar.rsvp_updated``). Published only
+    when something changed."""
+
+    event_id: str
+    calendar_id: str
     occurred_at: datetime = field(default_factory=_now)
 
 
@@ -1058,6 +1076,22 @@ class GalleryItemUploaded(DomainEvent):
     #: id when a federation inbound handler re-publishes a change it
     #: applied — the outbound bridge never federates those back.
     origin_instance_id: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class GalleryItemSynced(DomainEvent):
+    """A space gallery item was inserted by a §25.6 sync stream.
+
+    Not :class:`GalleryItemUploaded`: catch-up history notifies, broadcasts
+    and fans out nothing. Its one consumer is the parent-wait buffer
+    (:class:`~socialhome.federation.pending_parent_buffer.PendingParentBuffer`),
+    which replays the edits and deletes held for this item. Published only
+    when the row was really inserted — never for a redelivered item."""
+
+    item_id: str
+    album_id: str
+    space_id: str
+    occurred_at: datetime = field(default_factory=_now)
 
 
 @dataclass(slots=True, frozen=True)

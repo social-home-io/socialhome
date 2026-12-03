@@ -116,6 +116,14 @@ async def world(aiohttp_client, tmp_path, monkeypatch):
     await cp.enable_protection(
         minor_username="kid", declared_age=12, actor_user_id=admin
     )
+    # The admin allows the child on this pair: a protected account is
+    # hidden from a household until then (owner 2026-12-02), and turning
+    # protection on drops the allows she had as an adult (review A2).
+    await a[db_key].enqueue(
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, ?, 1)",
+        (b_id, kid),
+    )
     await cp.add_guardian(
         minor_user_id=kid, guardian_user_id=admin, actor_user_id=admin
     )

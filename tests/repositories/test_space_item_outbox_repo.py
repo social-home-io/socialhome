@@ -267,3 +267,13 @@ async def test_a_stale_item_counts_as_one(repo):
     await repo.mark_failed(_row("a", attempts=4), "seal_failed", drop_payload=True)
     [item] = await repo.list_failed("sp", "anna")
     assert item.count == 1
+
+
+async def test_expedite_for_one_space_leaves_the_gfs_other_spaces_waiting(repo):
+    """F6: a space's hold on a GFS ended — only ITS rows go now; another
+    space's rows on that GFS keep the Retry-After they were given."""
+    await repo.add([_row("a", gfs_id="g1"), _row("x", gfs_id="g1", space="other")])
+    await repo.reschedule("a", "g1", attempts=1, next_attempt_at=T2)
+    await repo.reschedule("x", "g1", attempts=1, next_attempt_at=T2)
+    await repo.expedite("g1", now=T0, space_id="sp")
+    assert [r.item_id for r in await repo.list_due(T0)] == ["a"]

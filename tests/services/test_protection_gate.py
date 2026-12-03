@@ -117,6 +117,11 @@ async def test_block_lifted_hook_defaults_to_a_no_op():
     assert await svc.on_guardian_block_lifted("kid", frozenset({"peer-x"})) is None
 
 
+async def test_households_refused_hook_defaults_to_a_no_op():
+    svc = _Svc()
+    assert await svc.on_households_refused("kid") is None
+
+
 async def test_guardian_block_reads_delegate_to_the_service():
     svc = _Svc()
     svc.attach_child_protection(_BlockCp({"kid"}))
@@ -161,3 +166,94 @@ async def test_may_message_household_is_the_dm_rule_and_open_unwired():
     assert not await svc._may_message_household("kid", "far")
     assert await svc._may_message_household("kid", "near")
     assert await svc._may_message_household("adult", "far")
+
+
+class _ExchangeCp(_DmCp, _BlockCp):
+    pass
+
+
+async def test_may_exchange_is_the_dm_rule_plus_the_guardian_block():
+    """Personal-calendar invites and answers ask one rule both ways."""
+    svc = _Svc()
+    assert await svc._may_exchange("kid", "bob", "far")
+    svc.attach_child_protection(_ExchangeCp({"kid"}))
+    assert not await svc._may_exchange("kid", "ann", "far")  # DM rule
+    assert not await svc._may_exchange("kid", "bob", "near")  # guardian block
+    assert await svc._may_exchange("kid", "ann", "near")
+
+
+class _UnreadCp:
+    """``kid`` is protected; the DM rule refuses it ``u-anna``."""
+
+    def register_gate(self, gate):
+        pass
+
+    async def is_protected(self, user_id):
+        return user_id == "kid"
+
+    async def dm_refused_senders(self, reader_user_id, senders):
+        return (
+            frozenset(senders) & {"u-anna"} if reader_user_id == "kid" else frozenset()
+        )
+
+
+class _UnreadConvos:
+    def __init__(self, *, system: bool = False):
+        self.system = system
+        self.excluded: list[frozenset[str]] = []
+
+    async def get(self, conversation_id):
+        return type("C", (), {"is_system": self.system})()
+
+    async def list_unread_sender_ids(self, conversation_id, username):
+        return frozenset({"u-anna", "u-ben"})
+
+    async def count_unread(self, conversation_id, username, *, exclude_senders):
+        self.excluded.append(exclude_senders)
+        return 2 - len(exclude_senders)
+
+
+async def test_dm_unread_leaves_out_what_the_dm_rule_hides_from_a_protected_reader():
+    svc = _Svc()
+    svc.attach_child_protection(_UnreadCp())
+    convos = _UnreadConvos()
+    assert await svc._dm_unread(convos, "c1", username="kid", user_id="kid") == 1
+    assert convos.excluded == [frozenset({"u-anna"})]
+
+
+async def test_dm_unread_counts_everything_for_an_adult_and_in_a_system_chat():
+    svc = _Svc()
+    svc.attach_child_protection(_UnreadCp())
+    convos = _UnreadConvos()
+    assert await svc._dm_unread(convos, "c1", username="mum", user_id="mum") == 2
+    system = _UnreadConvos(system=True)
+    assert await svc._dm_unread(system, "c1", username="kid", user_id="kid") == 2
+    assert convos.excluded == system.excluded == [frozenset()]
+
+
+async def test_dm_unread_without_child_protection_wired_counts_everything():
+    convos = _UnreadConvos()
+    assert await _Svc()._dm_unread(convos, "c1", username="kid", user_id="kid") == 2
+
+
+async def test_dm_unread_takes_the_protection_the_caller_already_read():
+    """A listing reads protection once and hands it down: no read per row."""
+
+    class _CountingCp(_UnreadCp):
+        reads = 0
+
+        async def is_protected(self, user_id):
+            type(self).reads += 1
+            return await super().is_protected(user_id)
+
+    cp = _CountingCp()
+    svc = _Svc()
+    svc.attach_child_protection(cp)
+    convos = _UnreadConvos()
+    assert (
+        await svc._dm_unread(
+            convos, "c1", username="mum", user_id="mum", protected=False
+        )
+        == 2
+    )
+    assert _CountingCp.reads == 0

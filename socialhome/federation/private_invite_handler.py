@@ -67,6 +67,7 @@ from ..services.local_community import (
     pending_join_request_id,
     require_local_eligibility,
 )
+from ..services.protection_gate import ProtectionGateMixin
 from ..services.space_authority_pin import (
     AuthorityCertOutcome,
     apply_authority_cert,
@@ -279,12 +280,13 @@ def _location_stamp(raw: object) -> str | None:
     return parsed.astimezone(UTC).isoformat()
 
 
-class PrivateSpaceInviteHandler:
+class PrivateSpaceInviteHandler(ProtectionGateMixin):
     """Inbound dispatcher for the :data:`SPACE_PRIVATE_INVITE*` family."""
 
     __slots__ = (
         "_approval_service",
         "_bus",
+        "_child_protection",
         "_cover_repo",
         "_federation",
         "_icon_repo",
@@ -383,6 +385,8 @@ class PrivateSpaceInviteHandler:
         self._pushes: set[asyncio.Task[None]] = set()
         #: See :meth:`attach_member_household_added`. ``None`` → nothing.
         self._member_household_added: Callable[[str], None] | None = None
+        #: §CP.F3 — :meth:`attach_child_protection`; ``None`` → no rule.
+        self._child_protection = None
 
     def attach_space_service(self, space_service) -> None:
         """Wire :class:`SpaceService` post-construction (#114 phase 2).
@@ -551,6 +555,19 @@ class PrivateSpaceInviteHandler:
                 event.from_instance,
             )
             return
+        inviter_user_id = str(p.get("inviter_user_id") or "")
+        if not await self._may_exchange(
+            invitee_user_id, inviter_user_id, event.from_instance
+        ):
+            # §CP.F3 (review C1): an invitation is personal, like a DM — a
+            # protected invitee gets none from a household she may not
+            # exchange with. Dropped silently, as such a DM is.
+            log.debug(
+                "SPACE_PRIVATE_INVITE from %s for a protected account it may "
+                "not reach — dropped",
+                event.from_instance,
+            )
+            return
         meta = p.get("space_meta")
         snapshot: str | None = None
         if isinstance(meta, dict):
@@ -624,7 +641,6 @@ class PrivateSpaceInviteHandler:
                 issuer,
             )
             return
-        inviter_user_id = str(p.get("inviter_user_id") or "")
         display_hint = p.get("space_display_hint")
         await self._space_repo.save_remote_invitation(
             space_id=space_id,

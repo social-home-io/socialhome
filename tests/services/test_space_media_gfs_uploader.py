@@ -822,6 +822,11 @@ class _Channels:
         self.grant = grant
         #: v_97 — the GFSs the space's channel lives on.
         self.targets = list(targets)
+        #: F6 — (GFS, space) pairs the channel service holds.
+        self.held: set[tuple[str, str]] = set()
+
+    def holds(self, gfs_id, space_id):
+        return (gfs_id, space_id) in self.held
 
     async def current_grant(self, space_id):
         return self.grant
@@ -850,6 +855,26 @@ async def test_a_private_space_with_a_channel_uses_the_channel_scope(tmp_path):
     assert await u.scope_of(SPACE) == ("channel", CHANNEL_ID)
     none = _uploader(tmp_path, gfs=_Gfs([]), spaces=_Spaces(b"\1" * 32, channel=None))
     assert await none.scope_of(SPACE) is None
+
+
+async def test_f6_an_upload_waits_while_the_space_holds_its_gfs(tmp_path):
+    """F6: while the space's epoch notice waits in the channel service's
+    retry queue for that GFS, the file lane waits too — no re-seal, no
+    PUT (the GFS would answer "not yet") — and goes once the hold ends."""
+    _write(tmp_path, "a.webp", 10)
+    g1 = _Conn("g1", "https://g1.example")
+    gfs = _Gfs([g1])
+    u = _channel_uploader(tmp_path, gfs, seed=b"\3" * 32)
+    box = _Outbox()
+    u.attach_outbox(box)
+    plan = await u.plan(SPACE, ["api/media/a.webp"], item_id=ITEM, followers=False)
+    await u.upload(plan, author_user_id="anna")
+    u._channels.held.add(("g1", SPACE))
+    assert (await u.deliver(box.rows[0])).kind == "transient"
+    assert gfs.puts == []
+    u._channels.held.clear()
+    assert (await u.deliver(box.rows[0])).kind == "delivered"
+    assert len(gfs.puts) == 1
 
 
 async def test_a_gfs_without_the_channel_scope_is_left_out(tmp_path):

@@ -594,10 +594,13 @@ what the space's retention keeps (`federation/sync/space/window.py`):
     always did; its series row (delivered live) keeps its rule. Its
     version is part of the session shape, so an upgrade brings one full
     stream;
-  - the **post and comment tombstones** — only the host runs the post
-    sweep, which soft-deletes expired posts without telling anyone; a
-    member household never sweeps, so these tombstones are how a
-    retention expiry (or any old delete) reaches it;
+  - the **post and comment tombstones** — the owner's post sweep
+    soft-deletes expired posts without telling anyone, so these
+    tombstones are how its expiry (or any old delete) reaches a household
+    that has not expired the post itself; every other household's sweep
+    removes its copy — two days past the horizon (`MEMBER_PURGE_GRACE`),
+    so the owner's tombstone normally lands first — and leaves no
+    tombstone, so its expiry never travels;
   - pages, task lists and tasks (and their tombstones) — not governed by
     retention;
   - the sticky, calendar-event, gallery and zone tombstones (migration
@@ -1652,6 +1655,16 @@ spawns a 15-second `wait_ready` watcher (`SyncRtcSession.wait_ready`):
   decided by the originating direction of DIRECT_FAILED (see
   `_handle_space_sync_direct_failed`); the provider only owns the retry when
   it was the one that sent DIRECT_FAILED (e.g. rate-limited).
+- An OFFER the requester holds no request for — a BEGIN its outbox
+  redelivered after a restart, or one it gave up on — is not answered, but
+  the requester sends `SPACE_SYNC_DIRECT_FAILED {reason: "not_requested"}`
+  back at once (not put in the outbox when the provider is unreachable) so
+  the provider closes that session; not while it still holds a session under
+  that id.
+  Otherwise each such session held one of the requester's three slots
+  (`MAX_ACTIVE_SESSIONS_PER_INSTANCE`) until the provider's 30-min reaper,
+  and three of them refused its next BEGINs `too_many_sessions` — a
+  rejoined space's sync among them.
 - A provider that refuses a BEGIN from a household seated from an invite
   link for capacity (`too_many_sessions` / `node_capacity` /
   `rate_limited`) answers it with that `SPACE_SYNC_DIRECT_FAILED` once the
@@ -1701,13 +1714,18 @@ That refusal spends **none** of the requester's 5 / h budget for the space:
 the provider checks capacity before it charges the hourly bucket. No
 session was made, so nothing is relayed. The requester forgets the
 request and publishes `SpaceSyncDeferred` carrying the refused request's
-`sync_mode` and `sync_id`. `SpaceSyncScheduler` then asks again after
+`sync_mode` and `sync_id`. A requester reached only over the mesh holds a
+receive session it opened before its BEGIN went out: that session is
+closed too, and the refusal is never turned into a relay re-BEGIN (which
+the full host would refuse again at once, with no back-off). `SpaceSyncScheduler` then asks again after
 20 s, 40 s, 60 s and so on, up to 6 times, until that (space, provider)
 sync completes — **in the same mode**: a refused periodic sync is asked
 again as `"incremental"`. (It used to come back as `"initial"`: a full
 stream plus every media blob of the space, every 30 minutes for each
-space past the third shared with one host.) A `rate_limited` refusal is
-not retried; the periodic tick covers it.
+space past the third shared with one host.) A host reached only over the
+mesh is asked again the same way, over the mesh catch-up, and a refused
+catch-up BEGIN does not count against its attempt cap. A `rate_limited`
+refusal is not retried; the periodic tick covers it.
 
 **A stream cut before its sentinel.** The provider restarts (or crashes,
 or abandons the stream after `MAX_CONSECUTIVE_CHUNK_FAILURES`) while its

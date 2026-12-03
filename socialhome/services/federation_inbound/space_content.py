@@ -51,6 +51,9 @@ from ...domain.calendar import (
     CalendarEvent,
     CalendarRSVP,
     RSVPStatus,
+    RsvpWrite,
+    answer_stamp,
+    answer_stamp_settling,
     clean_attendees,
     clean_location,
     coerce_capacity,
@@ -89,7 +92,12 @@ from ...domain.events import (
 )
 from ...domain.federation import FederationEventType
 from ...domain.file_hashes import parse_file_hashes
-from ...domain.gallery import GalleryAlbum, GalleryItem, valid_taken_day
+from ...domain.gallery import (
+    GalleryAlbum,
+    GalleryItem,
+    SpaceItemInsert,
+    valid_taken_day,
+)
 from ...domain.item_merge import change_stamp
 from ...domain.media_constraints import CAPTION_MAX, space_media_ref
 from ...domain.page import MAX_PAGE_TITLE_LENGTH, Page
@@ -155,7 +163,12 @@ from ...federation.owner_bound_id import (
     is_owner_bound,
     owner_bound_id_refused,
 )
-from ...federation.pending_parent_buffer import PARENT_POLL, PARENT_POST
+from ...federation.pending_parent_buffer import (
+    PARENT_ALBUM,
+    PARENT_GALLERY_ITEM,
+    PARENT_POLL,
+    PARENT_POST,
+)
 from ...federation.space_authorship import payload_actor
 from ...federation.space_scope import (
     log_cross_space_refusal,
@@ -163,7 +176,7 @@ from ...federation.space_scope import (
     resolve_space_id,
 )
 from ...infrastructure.event_bus import EventBus
-from ...media.cleanup import unlink_unreferenced
+from ...media.cleanup import unlink_space_item_media, unlink_unreferenced
 from ...repositories.bazaar_repo import OfferStateError
 from ...utils.datetime import parse_iso8601_optional
 from ...utils.rrule import clean_rrule
@@ -1692,7 +1705,12 @@ class SpaceContentInboundHandlers:
             return
         ev = CalendarEvent(
             id=event_id,
-            calendar_id=calendar_id,
+            # A space event's calendar IS its space (what the repo stores
+            # and reads back), never the sender's ``calendar_id``: realtime
+            # routes the calendar frame by it and fans an id that is no
+            # space out to the whole household — a writer naming ``"x"``
+            # would push the event to this household's non-members.
+            calendar_id=space_id,
             summary=summary,
             start=start,
             end=end,
@@ -1874,6 +1892,9 @@ class SpaceContentInboundHandlers:
                 actor_user_id=payload_actor(event),
             )
         )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, space_id, "calendar", existing[1]
+        )
 
     # ─── RSVPs (per-occurrence) ──────────────────────────────────────────
 
@@ -1902,10 +1923,16 @@ class SpaceContentInboundHandlers:
         # :meth:`_rsvp_allowed`). Checked before the buffer too, so an early
         # RSVP cannot squat the (event, user, occurrence) buffer key for
         # somebody else's member.
+        # One read of their answer for both the gate and the stamp, so a
+        # newer answer landing in between is never settled over (Fable R2).
+        held = await self._held_answer(event_id, user_id, occurrence_at)
         if not await self._rsvp_allowed(
-            event, space_id, event_id, user_id, occurrence_at, status
+            event, space_id, event_id, user_id, occurrence_at, status, held
         ):
             return
+        updated_at = await self._answer_stamp_from(
+            event, space_id, user_id, updated_at, held
+        )
         # The parent event decides whether this is an out-of-order
         # arrival (buffer it) or a cross-space write (refuse it). The
         # write itself is scoped by the repo regardless of what this
@@ -1927,7 +1954,7 @@ class SpaceContentInboundHandlers:
             except AttributeError:
                 log.debug("calendar_repo lacks buffer_pending_rsvp")
             return
-        if not await self._calendar_repo.upsert_rsvp(
+        written = await self._calendar_repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=event_id,
                 user_id=user_id,
@@ -1936,16 +1963,47 @@ class SpaceContentInboundHandlers:
                 occurrence_at=occurrence_at,
             ),
             space_id=space_id,
-        ):
-            log_cross_space_refusal(
-                event, space_id=space_id, what="RSVP for event", row_id=event_id
+        )
+        if written is RsvpWrite.STALE:
+            # A newer answer of theirs is held (it arrived first): this one
+            # is history — not stored, not buffered.
+            return
+        if not written:
+            if result[0] != space_id:
+                log_cross_space_refusal(
+                    event, space_id=space_id, what="RSVP for event", row_id=event_id
+                )
+                return
+            # Held here, but no date of the series (yet): the rule edit that
+            # adds it may still be on its way, so it waits in the buffer
+            # (bounded per person) and is checked again on the next flush —
+            # every live or synced update of the event flushes — for a day.
+            await self._calendar_repo.buffer_pending_rsvp(
+                event_id=event_id,
+                user_id=user_id,
+                occurrence_at=occurrence_at,
+                status=status,
+                updated_at=updated_at,
+                space_id=space_id,
+            )
+            return
+        if result[1].rrule:
+            # Stored: whatever waited under this key and is older goes.
+            await self._calendar_repo.drop_pending_rsvp(
+                event_id=event_id,
+                user_id=user_id,
+                occurrence_at=occurrence_at,
+                space_id=space_id,
+                updated_at=updated_at,
             )
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
-        """Apply a peer's RSVP removal. Like _on_rsvp_updated, buffers
-        with status='removed' if the event hasn't propagated yet — so a
-        later flush honours the deletion rather than resurrecting the
-        RSVP."""
+        """Apply a peer's RSVP removal. For an event not held here yet it
+        buffers ``removed`` — so the flush when the event lands honours the
+        deletion rather than resurrecting the RSVP. For a held event it
+        removes the answer and clears whatever waited under that key; it
+        buffers nothing (a withdrawal that found nothing has nothing to
+        undo later)."""
         space_id = resolve_space_id(event)
         if not space_id:
             return
@@ -1957,10 +2015,14 @@ class SpaceContentInboundHandlers:
         if not event_id or not user_id or not occurrence_at:
             log.debug("SPACE_RSVP_DELETED missing required field")
             return
+        held = await self._held_answer(event_id, user_id, occurrence_at)
         if not await self._rsvp_allowed(
-            event, space_id, event_id, user_id, occurrence_at, "removed"
+            event, space_id, event_id, user_id, occurrence_at, "removed", held
         ):
             return
+        updated_at = await self._answer_stamp_from(
+            event, space_id, user_id, updated_at, held
+        )
         result = await self._calendar_repo.get_event(event_id)
         if result is None:
             try:
@@ -1975,15 +2037,31 @@ class SpaceContentInboundHandlers:
             except AttributeError:
                 log.debug("calendar_repo lacks buffer_pending_rsvp")
             return
-        if not await self._calendar_repo.remove_rsvp(
+        # Only an answer the withdrawal is not older than goes
+        # (``answer_supersedes``): a delayed withdrawal leaves a newer one.
+        removed = await self._calendar_repo.remove_rsvp(
             event_id,
             user_id,
             occurrence_at=occurrence_at,
             space_id=space_id,
-        ):
+            updated_at=updated_at,
+        )
+        if not removed and result[0] != space_id:
             log_cross_space_refusal(
                 event, space_id=space_id, what="RSVP for event", row_id=event_id
             )
+            return
+        # An answer for this key may be waiting in the buffer for the rule
+        # edit that adds its date: one older than the withdrawal never
+        # lands. (Nothing is buffered for a withdrawal itself here — one
+        # that found no answer has nothing to undo later.)
+        await self._calendar_repo.drop_pending_rsvp(
+            event_id=event_id,
+            user_id=user_id,
+            occurrence_at=occurrence_at,
+            space_id=space_id,
+            updated_at=updated_at,
+        )
 
     # ─── Polls ──────────────────────────────────────────────────────────
 
@@ -1992,28 +2070,30 @@ class SpaceContentInboundHandlers:
         event: FederationEvent,
         space_id: str,
         kind: str,
-        post_id: str,
+        parent_id: str,
         *,
         what: str,
     ) -> bool:
-        """Hold ``event`` until ``kind`` ``post_id`` (the post, or its poll)
-        lands in ``space_id``, then replay it through the §24.11
-        post-decrypt gates and its handler again. ``False`` when it cannot
-        be held — the caller refuses as before."""
+        """Hold ``event`` until ``kind`` ``parent_id`` (a post, its poll, a
+        gallery album) lands in ``space_id``, then replay it through the
+        §24.11 post-decrypt gates and its handler again. ``False`` when it
+        cannot be held — the caller refuses as before."""
         buffer, federation = self._pending_parents, self._federation
         if buffer is None or federation is None:
             return False
         return buffer.hold(
             space_id=space_id,
             kind=kind,
-            parent_id=post_id,
-            token=f"{event.event_type}:{post_id}:{event.from_instance}:{event.msg_id}",
+            parent_id=parent_id,
+            token=(
+                f"{event.event_type}:{parent_id}:{event.from_instance}:{event.msg_id}"
+            ),
             sender=event.from_instance,
             size=len(orjson.dumps(event.payload or {})),
             replay=functools.partial(
-                federation.replay_held, event, reason=f"{kind} {post_id} landed"
+                federation.replay_held, event, reason=f"{kind} {parent_id} landed"
             ),
-            label=f"{event.event_type} from {event.from_instance} ({what} {post_id})",
+            label=f"{event.event_type} from {event.from_instance} ({what} {parent_id})",
         )
 
     async def _poll_missing(
@@ -2462,10 +2542,7 @@ class SpaceContentInboundHandlers:
                 album_id,
             )
             return
-        if await self._gallery_repo.is_album_deleted(album_id, space_id=space_id) or (
-            self._legacy_album_deletes is not None
-            and self._legacy_album_deletes.is_deleted(space_id, album_id)
-        ):
+        if await self._album_deleted_here(space_id, album_id):
             log_not_applied(
                 event,
                 what="gallery album",
@@ -2527,6 +2604,38 @@ class SpaceContentInboundHandlers:
                 owner_id=owner,
                 origin_instance_id=event.from_instance,
             )
+        )
+
+    async def _waits_for_item(
+        self, event: FederationEvent, space_id: str, item_id: str
+    ) -> bool:
+        """Hold an edit or a delete of a gallery item not held here — and not
+        deleted here — until that item lands (its create most likely waits
+        for its album; the replayed create publishes ``GalleryItemUploaded``
+        and the edit / delete replays right after it). Keyed on the item,
+        not the album the payload names: a move names only its new album,
+        and the album's share of the buffer may be full. Without this a
+        photo deleted while its create waited came back. Not when the album
+        it names was deleted here: its create can never land."""
+        assert self._gallery_repo is not None
+        album_id = str(event.payload.get("album_id") or "")
+        if album_id and await self._album_deleted_here(space_id, album_id):
+            return False
+        return not await self._gallery_repo.is_item_deleted(
+            item_id, space_id=space_id
+        ) and self._hold_for(
+            event, space_id, PARENT_GALLERY_ITEM, item_id, what="gallery item"
+        )
+
+    async def _album_deleted_here(self, space_id: str, album_id: str) -> bool:
+        """The album was deleted here: a tombstone row, or a remembered
+        delete of a legacy (unbound) id that overtook its create."""
+        assert self._gallery_repo is not None
+        return await self._gallery_repo.is_album_deleted(
+            album_id, space_id=space_id
+        ) or (
+            self._legacy_album_deletes is not None
+            and self._legacy_album_deletes.is_deleted(space_id, album_id)
         )
 
     async def _gallery_album_mutable(
@@ -2708,11 +2817,13 @@ class SpaceContentInboundHandlers:
         files this row names. Only the canonical local ``api/media/<name>``
         shape is stored (``local_media_ref``); anything else stores nothing.
         The item's ``album_id`` must reference a local album row of the
-        gated space already (the initial sync, or a
-        ``SPACE_GALLERY_ALBUM_CREATED`` ahead of the item, seeds those);
-        if it doesn't — unknown album, another space's album, or a
-        household album — the write is refused rather than
-        auto-creating a stub.
+        gated space (the initial sync, or a ``SPACE_GALLERY_ALBUM_CREATED``,
+        seeds those). An album not held here at all — its create still in
+        the sender's outbox while the item overtook it — is waited for
+        (``PendingParentBuffer``, bounded and expiring; nothing is stored
+        or fetched until it lands). Another space's album, a household
+        album or one deleted here is refused rather than auto-creating a
+        stub.
         """
         if self._gallery_repo is None:
             return
@@ -2765,7 +2876,28 @@ class SpaceContentInboundHandlers:
                 reason="deleted here already",
             )
             return
-        is_new = await self._gallery_repo.get_item(item_id) is None
+        album = await self._gallery_repo.get_album(album_id)
+        if album is None:
+            # Absent here. Only an album never seen is waited for; one
+            # deleted here is gone.
+            if not await self._album_deleted_here(
+                space_id, album_id
+            ) and self._hold_for(
+                event, space_id, PARENT_ALBUM, album_id, what="gallery item"
+            ):
+                return
+            log_cross_space_refusal(
+                event, space_id=space_id, what="gallery album", row_id=album_id
+            )
+            return
+        if album.space_id != space_id or album.is_system:
+            # Another space's album, a household album, or our own system
+            # ("Posts") album, which never federates: refused before any of
+            # the item's files are looked at (the insert would refuse it too).
+            log_cross_space_refusal(
+                event, space_id=space_id, what="gallery album", row_id=album_id
+            )
+            return
         media = await self._localize_media(
             event,
             space_id,
@@ -2774,9 +2906,10 @@ class SpaceContentInboundHandlers:
         )
         item = media.item("gallery", item)
         try:
-            if not await self._gallery_repo.create_item_in_space(
+            landed = await self._gallery_repo.create_item_in_space(
                 item, space_id=space_id
-            ):
+            )
+            if landed is SpaceItemInsert.REFUSED:
                 log_cross_space_refusal(
                     event, space_id=space_id, what="gallery album", row_id=album_id
                 )
@@ -2793,7 +2926,8 @@ class SpaceContentInboundHandlers:
             )
             return
         await self._keep_media(media)
-        if is_new:
+        if landed is SpaceItemInsert.INSERTED:
+            # A redelivered id lands nothing and announces nothing.
             await self._bus.publish(
                 GalleryItemUploaded(
                     item_id=item_id,
@@ -2829,9 +2963,13 @@ class SpaceContentInboundHandlers:
             return
         item = await self._gallery_repo.get_item(item_id)
         if item is None:
-            log_not_applied(
-                event, what="gallery item", row_id=item_id, reason="no such item here"
-            )
+            if not await self._waits_for_item(event, space_id, item_id):
+                log_not_applied(
+                    event,
+                    what="gallery item",
+                    row_id=item_id,
+                    reason="no such item here",
+                )
             return
         album = await self._gallery_repo.get_album(item.album_id)
         if album is None or album.space_id != space_id or album.is_system:
@@ -2863,6 +3001,18 @@ class SpaceContentInboundHandlers:
             )
             return
         to_album = str(p.get("album_id") or "") or None
+        if (
+            to_album
+            and to_album != item.album_id
+            and await self._gallery_repo.get_album(to_album) is None
+            and not await self._album_deleted_here(space_id, to_album)
+            and self._hold_for(
+                event, space_id, PARENT_ALBUM, to_album, what="gallery item"
+            )
+        ):
+            # A move into an album not held here yet: wait for it (the
+            # photo itself may have just landed with its own album).
+            return
         from_album = await self._gallery_repo.edit_item_in_space(
             item_id, space_id=space_id, patch=patch, to_album_id=to_album
         )
@@ -2918,9 +3068,13 @@ class SpaceContentInboundHandlers:
             return
         item = await self._gallery_repo.get_item(item_id)
         if item is None:
-            log_not_applied(
-                event, what="gallery item", row_id=item_id, reason="no such item here"
-            )
+            if not await self._waits_for_item(event, space_id, item_id):
+                log_not_applied(
+                    event,
+                    what="gallery item",
+                    row_id=item_id,
+                    reason="no such item here",
+                )
             return
         album = await self._gallery_repo.get_album(item.album_id)
         if album is None or album.space_id != space_id:
@@ -4164,6 +4318,49 @@ class SpaceContentInboundHandlers:
         )
         return False
 
+    async def _held_answer(
+        self, event_id: str, user_id: str, occurrence_at: str
+    ) -> CalendarRSVP | None:
+        """The answer held here for ``user_id`` on one occurrence."""
+        return next(
+            (
+                r
+                for r in await self._calendar_repo.list_rsvps(
+                    event_id, occurrence_at=occurrence_at
+                )
+                if r.user_id == user_id
+            ),
+            None,
+        )
+
+    async def _answer_stamp_from(
+        self,
+        event: FederationEvent,
+        space_id: str,
+        user_id: str,
+        sent: str,
+        held: CalendarRSVP | None,
+    ) -> str:
+        """The stamp a peer's write on ``user_id``'s answer is applied with
+        (``answer_supersedes``). From the person's own household: as sent
+        (within the ±300 s clock-skew allowance). Any other write — an
+        organiser settling a request, a household promoting a waitlist
+        (:meth:`_rsvp_allowed`) — is authorised by the transition, not by
+        its stamp: it is applied one microsecond after the answer held here
+        (``answer_stamp_settling``, what its sender stamped too), never
+        above what was sent. Every household stores the same stamp, so a
+        third party can't pin a member's answer (Fable L1), a delayed settle
+        stays older than a newer answer (F2), and a later promotion stamped
+        by another clock never splits households (N1)."""
+        if await self._authorship.acts_for(event, space_id, user_id):
+            return sent
+        now = datetime.now(UTC)
+        stamp = datetime.fromisoformat(answer_stamp(sent, now=now))
+        settling = datetime.fromisoformat(
+            answer_stamp_settling(held.updated_at if held else None, now=now)
+        )
+        return min(stamp, settling).isoformat()
+
     async def _rsvp_allowed(
         self,
         event: FederationEvent,
@@ -4172,8 +4369,11 @@ class SpaceContentInboundHandlers:
         user_id: str,
         occurrence_at: str,
         new_status: str,
+        held: CalendarRSVP | None,
     ) -> bool:
-        """May the sender set ``user_id``'s RSVP to ``new_status``?
+        """May the sender set ``user_id``'s RSVP to ``new_status``? ``held``
+        is the answer held here for them, read once by the caller (the same
+        read the settle's stamp is taken from).
 
         The user's own household always may. Two transitions of somebody
         ELSE's RSVP are legitimate too, because the calendar service makes
@@ -4196,16 +4396,7 @@ class SpaceContentInboundHandlers:
         got = await self._calendar_repo.get_event(event_id)
         if got is not None and got[0] == space_id:
             cal = got[1]
-            current = next(
-                (
-                    r.status
-                    for r in await self._calendar_repo.list_rsvps(
-                        event_id, occurrence_at=occurrence_at
-                    )
-                    if r.user_id == user_id
-                ),
-                None,
-            )
+            current = held.status if held is not None else None
             if (
                 current == RSVPStatus.REQUESTED
                 and new_status

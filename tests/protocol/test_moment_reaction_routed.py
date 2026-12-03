@@ -781,7 +781,7 @@ async def test_reactor_hidden_from_a_paired_origin_sends_nothing(env):
     app, db, sent, _own, anna, _router, _client = env
     await _seed_peer(db, ORIGIN, ORIGIN_KEY.public_key, V67)
     await db.enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
         " VALUES(?, ?, 0)",
         (ORIGIN, anna),
     )

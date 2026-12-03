@@ -8,6 +8,7 @@ import orjson
 import pytest
 
 from socialhome.app_keys import instance_config_repo_key
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -112,6 +113,7 @@ async def test_storage_settings_take_whole_numbers_only(client, body):
 
 async def test_only_an_admin_changes_the_storage_settings(client):
     """Fable M7: a non-admin gets 403 and nothing changes."""
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         "UPDATE users SET is_admin=0 WHERE user_id=?", (client._uid,)
     )

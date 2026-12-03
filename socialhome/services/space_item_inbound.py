@@ -75,6 +75,7 @@ one. It never creates a seat or a user.
 from __future__ import annotations
 
 import logging
+import pathlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -119,6 +120,7 @@ from ..federation.pending_parent_buffer import (
     AwaitingParent,
 )
 from ..infrastructure.event_bus import EventBus
+from ..media.cleanup import unlink_space_item_media
 from ..media.profile_picture import public_profile_picture
 from ..utils.datetime import parse_iso8601_lenient
 from .space_media_names import comment_media_ref
@@ -128,6 +130,7 @@ if TYPE_CHECKING:
     from ..domain.file_hashes import FileHash
     from ..domain.space import Space
     from ..federation.space_authorship import SpaceAuthorship
+    from ..repositories.media_reference_repo import AbstractMediaReferenceRepo
     from ..repositories.space_author_profile_repo import (
         AbstractSpaceAuthorProfileRepo,
     )
@@ -179,7 +182,14 @@ class _Item:
 class SpaceItemInbound:
     """Persist member-published generic items (see the module docstring)."""
 
-    __slots__ = ("_bus", "_mentions", "_posts", "_profiles")
+    __slots__ = (
+        "_bus",
+        "_media_dir",
+        "_media_refs",
+        "_mentions",
+        "_posts",
+        "_profiles",
+    )
 
     def __init__(
         self,
@@ -187,10 +197,16 @@ class SpaceItemInbound:
         bus: EventBus,
         space_post_repo: AbstractSpacePostRepo,
         mention_resolver: SpaceMentionResolver | None = None,
+        media_dir: pathlib.Path | None = None,
+        media_refs: AbstractMediaReferenceRepo | None = None,
     ) -> None:
         self._bus = bus
         self._posts = space_post_repo
         self._mentions = mention_resolver
+        #: A deleted item's files go unless another row names them
+        #: (``unlink_space_item_media``). ``None``: the orphan sweep's.
+        self._media_dir = media_dir
+        self._media_refs = media_refs
         #: v_60 — where verified author profiles are kept. ``None`` drops.
         self._profiles: AbstractSpaceAuthorProfileRepo | None = None
 
@@ -562,6 +578,9 @@ class SpaceItemInbound:
                 origin_instance_id=item.origin,
             )
         )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, item.space.id, "comments", comment
+        )
         return True
 
     async def _comment_tombstone(self, item: _Item) -> bool:
@@ -665,6 +684,9 @@ class SpaceItemInbound:
                 author_user_id=item.author,
             )
         )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, item.space.id, "posts", got[1]
+        )
         return True
 
     # ── Authority removals (host relay) ─────────────────────────────────
@@ -721,6 +743,9 @@ class SpaceItemInbound:
                 author_user_id=row.author,
             )
         )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, space.id, "posts", row
+        )
         return True
 
     async def _remove_comment(self, space: Space, removal: AuthorityRemoval) -> bool:
@@ -768,6 +793,9 @@ class SpaceItemInbound:
                 origin_instance_id=space.owner_instance_id,
                 author_user_id=comment.author,
             )
+        )
+        await unlink_space_item_media(
+            self._media_dir, self._media_refs, space.id, "comments", comment
         )
         return True
 

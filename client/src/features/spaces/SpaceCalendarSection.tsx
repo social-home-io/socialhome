@@ -35,7 +35,7 @@ import { CalendarEventDialog, openSpaceEventDialog } from '@/components/Calendar
 import { CalendarUpcoming } from '@/components/CalendarUpcoming'
 import { CalendarGrid } from '@/components/CalendarGrid'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { advanceDate, formatEventBounds, formatRangeHeading } from '@/utils/calendar'
+import { advanceDate, formatEventBounds, formatRangeHeading, storedEventId } from '@/utils/calendar'
 import {
   CALENDAR_WIDE_QUERY, UPCOMING_WEEKS, gridRange, gridWeeks, upcomingRange, viewOnScreen,
   type CalendarView,
@@ -45,6 +45,7 @@ import { announceQueued, isQueuedWrite } from '@/utils/contentWrite'
 import { pendingDeletes, undoableDelete } from '@/utils/undoableDelete'
 import { AccessNote } from './AccessNote'
 import { LinkifiedText } from '@/components/LinkifiedText'
+import { ReminderPicker } from '@/components/ReminderPicker'
 
 /** Week needs room for seven readable columns. */
 export const WIDE_QUERY = CALENDAR_WIDE_QUERY
@@ -126,7 +127,7 @@ export function deleteSpaceEvent(spaceId: string, ev: CalendarEvent) {
       ? t('event.deleted_series', { title: ev.summary })
       : t('event.deleted_named', { title: ev.summary }),
     commit: async ({ keepalive }) => {
-      const path = `/api/spaces/${spaceId}/calendar/events/${id}`
+      const path = `/api/spaces/${spaceId}/calendar/events/${encodeURIComponent(id)}`
       try {
         const res = await (keepalive
           ? api.delete<unknown>(path, { keepalive: true })
@@ -197,6 +198,10 @@ export function SpaceCalendarSection({ spaceId, canWrite, adminOnly, archived }:
     const bounds = formatEventBounds(e)
     const canDelete = e.can_edit === true && !archived
     const canReport = e.created_by !== me
+    // Personal reminders: any member who sees the event (the route asks
+    // read access only), until the occurrence starts. A series row
+    // names its occurrence; the route keys reminders per occurrence.
+    const upcoming = Date.parse(e.start) > Date.now()
     return (
       <>
         {e.description && <p class="sh-cal-row__desc"><LinkifiedText text={e.description} /></p>}
@@ -204,6 +209,13 @@ export function SpaceCalendarSection({ spaceId, canWrite, adminOnly, archived }:
           <span>{t('event.starts')} {bounds.starts}</span>
           <span>{t('event.ends')} {bounds.ends}</span>
         </div>
+        {upcoming && (
+          <ReminderPicker
+            eventId={storedEventId(e)}
+            occurrenceAt={e.rrule ? e.start : null}
+            startsAt={e.start}
+          />
+        )}
         {(canDelete || canReport) && (
           <div class="sh-event-admin sh-row">
             {canDelete && (

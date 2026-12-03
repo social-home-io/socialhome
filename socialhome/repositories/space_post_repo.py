@@ -16,6 +16,8 @@ Scope:
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
@@ -74,6 +76,7 @@ from .post_repo import (  # reuse the household post helpers verbatim
 @runtime_checkable
 class AbstractSpacePostRepo(Protocol):
     async def save(self, space_id: str, post: Post) -> Post | None: ...
+    async def insert_event_card(self, space_id: str, post: Post) -> bool: ...
     async def get(self, post_id: str) -> tuple[str, Post] | None: ...
     async def list_highlight_share_spaces(
         self, highlight_id: str, author: str
@@ -146,6 +149,48 @@ class AbstractSpacePostRepo(Protocol):
         space_id: str,
         moderated_by: str | None = None,
     ) -> bool: ...
+    async def expire_posts(
+        self, space_id: str, *, cutoff: str, exempt_types: Iterable[str] = ()
+    ) -> list[Post]:
+        """Soft-delete the live posts of ``space_id`` created before
+        ``cutoff`` (naive UTC) whose type is not in ``exempt_types`` — the
+        owner's retention prune — as :meth:`soft_delete` does. Returns them
+        as held before, so the caller can free the files they showed."""
+        ...
+
+    async def list_expired_posts(
+        self,
+        space_id: str,
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+        purgeable: bool = False,
+    ) -> list[Post]:
+        """The live posts of ``space_id`` past ``cutoff`` and not exempt —
+        what :meth:`expire_posts` picks. ``purgeable``: only those a
+        household which is NOT the space's owner may remove (see
+        :meth:`purge_posts`) — less any post that anchors a bazaar listing
+        (the listing's buyer conversations hang on it)."""
+        ...
+
+    async def purge_posts(
+        self,
+        space_id: str,
+        post_ids: Iterable[str],
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+    ) -> list[Post]:
+        """The retention prune of a household that is NOT the space's
+        owner: of ``post_ids``, those :meth:`list_expired_posts` with
+        ``purgeable`` would still pick are REMOVED, with every child row (comments, poll,
+        schedule — ``ON DELETE CASCADE``), re-checked and removed in one
+        transaction per call (callers batch the ids). No tombstone
+        is written, so the expiry has nothing to export and cannot delete a
+        post on any other household. Returns the removed posts as held
+        before, so the caller can free the files they showed."""
+        ...
+
     async def edit(
         self,
         post_id: str,
@@ -297,6 +342,11 @@ class AbstractSpacePostRepo(Protocol):
     ) -> bool: ...
 
 
+#: Ids per ``UPDATE … IN (…)`` of :meth:`SqliteSpacePostRepo.expire_posts`
+#: (well under SQLite's bound-parameter limit).
+_EXPIRE_BATCH: int = 500
+
+
 class SqliteSpacePostRepo:
     """SQLite-backed :class:`AbstractSpacePostRepo`."""
 
@@ -315,14 +365,9 @@ class SqliteSpacePostRepo:
         conflict resolution and the caller sees ``None``.
         """
         changed = await self._db.enqueue_rowcount(
-            """
-            INSERT INTO space_posts(
-                id, space_id, author, bot_id, linked_event_id, type, content,
-                media_url, reactions, comment_count, pinned, deleted, edited_at,
-                no_link_preview, moderated, file_meta_json, location_json,
-                image_urls_json, linked_highlight_id, hidden_from_feed,
-                link_preview_json, created_at
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, COALESCE(?, datetime('now')))
+            f"""
+            INSERT INTO space_posts({_POST_INSERT_COLS})
+            VALUES({_POST_INSERT_VALUES})
             ON CONFLICT(id) DO UPDATE SET
                 content=excluded.content,
                 media_url=excluded.media_url,
@@ -342,35 +387,31 @@ class SqliteSpacePostRepo:
                 link_preview_json=excluded.link_preview_json
              WHERE space_posts.space_id = excluded.space_id
             """,
-            (
-                post.id,
-                space_id,
-                post.author,
-                post.bot_id,
-                post.linked_event_id,
-                post.type.value,
-                post.content,
-                post.media_url,
-                _encode_reactions(post.reactions),
-                int(post.comment_count),
-                int(post.pinned),
-                int(post.deleted),
-                # The one stored shape (``stamp_to_db``): ``edit`` compares
-                # it as a string. An ISO ``…T…`` stamp here once sorted
-                # after every same-day edit and dropped them.
-                stamp_to_db(post.edited_at) if post.edited_at is not None else None,
-                int(post.no_link_preview),
-                int(post.moderated),
-                _encode_file_meta(post.file_meta),
-                _encode_location(post.location),
-                _encode_image_urls(post.image_urls),
-                post.linked_highlight_id,
-                int(post.hidden_from_feed),
-                _encode_link_preview(post.link_preview),
-                _iso_or_none(post.created_at),
-            ),
+            _post_insert_params(space_id, post),
         )
         return post if changed else None
+
+    async def insert_event_card(self, space_id: str, post: Post) -> bool:
+        """Insert *post* as the feed card of ``post.linked_event_id`` unless
+        a post already links that event. ``True`` = this call inserted it.
+
+        One statement through the single writer, so two racing mirrors of
+        the same event (a live ``CalendarEventCreated`` and a synced one)
+        can never both insert — ``idx_space_posts_linked_event`` is not
+        unique, so the check has to live in the insert itself.
+        """
+        changed = await self._db.enqueue_rowcount(
+            f"""
+            INSERT INTO space_posts({_POST_INSERT_COLS})
+            SELECT {_POST_INSERT_VALUES}
+             WHERE NOT EXISTS (
+                SELECT 1 FROM space_posts WHERE linked_event_id = ?
+             )
+            ON CONFLICT(id) DO NOTHING
+            """,
+            (*_post_insert_params(space_id, post), post.linked_event_id),
+        )
+        return bool(changed)
 
     async def list_highlight_share_spaces(
         self, highlight_id: str, author: str
@@ -567,6 +608,93 @@ class SqliteSpacePostRepo:
             )
             > 0
         )
+
+    async def expire_posts(
+        self, space_id: str, *, cutoff: str, exempt_types: Iterable[str] = ()
+    ) -> list[Post]:
+        """The retention prune: what :meth:`soft_delete` does, for every
+        live post of ``space_id`` past ``cutoff`` and not exempt.
+
+        ``created_at`` mixes the ISO ``T`` form and the naive form, so both
+        sides go through ``datetime()``."""
+        rows = rows_to_dicts(
+            await self._db.fetchall(
+                self._EXPIRED_SQL,
+                (space_id, cutoff, orjson.dumps(sorted(set(exempt_types))).decode()),
+            )
+        )
+        posts = [_row_to_space_post(d) for d in rows]
+        ids = [p.id for p in posts]
+        for start in range(0, len(ids), _EXPIRE_BATCH):
+            chunk = ids[start : start + _EXPIRE_BATCH]
+            marks = ", ".join("?" for _ in chunk)
+            await self._db.enqueue(
+                "UPDATE space_posts SET deleted=1, content=NULL, media_url=NULL,"
+                " link_preview_json=NULL"
+                f" WHERE space_id=? AND deleted=0 AND id IN ({marks})",
+                (space_id, *chunk),
+            )
+        return posts
+
+    _EXPIRED_SQL = (
+        "SELECT * FROM space_posts p WHERE p.space_id=? AND p.deleted=0"
+        " AND datetime(p.created_at) < datetime(?)"
+        " AND p.type NOT IN (SELECT value FROM json_each(?))"
+    )
+    _PURGEABLE_SQL = (
+        _EXPIRED_SQL
+        + " AND NOT EXISTS (SELECT 1 FROM bazaar_listings b WHERE b.post_id = p.id)"
+    )
+
+    async def list_expired_posts(
+        self,
+        space_id: str,
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+        purgeable: bool = False,
+    ) -> list[Post]:
+        exempt = orjson.dumps(sorted(set(exempt_types))).decode()
+        sql = self._PURGEABLE_SQL if purgeable else self._EXPIRED_SQL
+        rows = rows_to_dicts(await self._db.fetchall(sql, (space_id, cutoff, exempt)))
+        return [_row_to_space_post(d) for d in rows]
+
+    async def purge_posts(
+        self,
+        space_id: str,
+        post_ids: Iterable[str],
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+    ) -> list[Post]:
+        wanted = list(dict.fromkeys(post_ids))
+        exempt = orjson.dumps(sorted(set(exempt_types))).decode()
+
+        def _run(conn: sqlite3.Connection) -> list[dict]:
+            removed: list[dict] = []
+            for start in range(0, len(wanted), _EXPIRE_BATCH):
+                chunk = wanted[start : start + _EXPIRE_BATCH]
+                marks = ", ".join("?" for _ in chunk)
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        self._PURGEABLE_SQL + f" AND p.id IN ({marks})",
+                        (space_id, cutoff, exempt, *chunk),
+                    ).fetchall()
+                ]
+                ids = [r["id"] for r in rows]
+                if ids:
+                    conn.execute(
+                        "DELETE FROM space_posts WHERE space_id=? AND id IN"
+                        f" ({', '.join('?' for _ in ids)})",
+                        (space_id, *ids),
+                    )
+                removed.extend(rows)
+            return removed
+
+        # One transaction per call, whatever its size: a caller that gets
+        # an exception knows nothing was removed. Callers batch.
+        return [_row_to_space_post(d) for d in await self._db.transact(_run)]
 
     async def edit(
         self,
@@ -1176,6 +1304,49 @@ class SqliteSpacePostRepo:
 
 
 # ─── Row → domain ─────────────────────────────────────────────────────────
+
+
+_POST_INSERT_COLS = (
+    "id, space_id, author, bot_id, linked_event_id, type, content,"
+    " media_url, reactions, comment_count, pinned, deleted, edited_at,"
+    " no_link_preview, moderated, file_meta_json, location_json,"
+    " image_urls_json, linked_highlight_id, hidden_from_feed,"
+    " link_preview_json, created_at"
+)
+_POST_INSERT_VALUES = (
+    "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, COALESCE(?, datetime('now'))"
+)
+
+
+def _post_insert_params(space_id: str, post: Post) -> tuple:
+    """The bound values for :data:`_POST_INSERT_COLS`, in order."""
+    return (
+        post.id,
+        space_id,
+        post.author,
+        post.bot_id,
+        post.linked_event_id,
+        post.type.value,
+        post.content,
+        post.media_url,
+        _encode_reactions(post.reactions),
+        int(post.comment_count),
+        int(post.pinned),
+        int(post.deleted),
+        # The one stored shape (``stamp_to_db``): ``edit`` compares
+        # it as a string. An ISO ``…T…`` stamp here once sorted
+        # after every same-day edit and dropped them.
+        stamp_to_db(post.edited_at) if post.edited_at is not None else None,
+        int(post.no_link_preview),
+        int(post.moderated),
+        _encode_file_meta(post.file_meta),
+        _encode_location(post.location),
+        _encode_image_urls(post.image_urls),
+        post.linked_highlight_id,
+        int(post.hidden_from_feed),
+        _encode_link_preview(post.link_preview),
+        _iso_or_none(post.created_at),
+    )
 
 
 def _sync_page_source(since: int | None, cursor: int | None) -> str:

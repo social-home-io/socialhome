@@ -110,7 +110,8 @@ all content. A household no longer puts the v1 shapes (`post`, `post_edit`,
 `comment`, … — `POST_SHAPED_ITEM_TYPES`, `GENERIC_ITEM_TYPES`) on a GFS
 space's channel from memory; a v_96 seat gets the legacy event instead (the
 same rule as every item: households below v_97 and the 14-day window). The
-v1 receive path stays for items from v_96 authors; v_98 removes it. A
+v1 receive path stays for items from v_96 authors until a minimum-version
+floor exists (none today). A
 follower's `reader` cert is checked before sealing (the space's follower
 switches, `reader_cert_permits`): what receivers would refuse is shown to
 its author, never sent. The v_60 author profile still rides the v1 path.
@@ -381,6 +382,24 @@ planned for accepted it (`space_item_outbox`, household migration 0158;
   rows until then (they would get the same answer). A reconnect to that GFS
   makes everything due at once. GFSs never wait on each other; one GFS's
   rows go in order.
+- **Right after a rotation** (F6). A new epoch's channel writer key is
+  pinned on a GFS by the seed holder's epoch notice, which the GFS takes at
+  most one epoch a minute (`429`, retried from the channel service's
+  in-memory retry queue). The notice is verified even when it is 429'd,
+  so the GFS pins the NEXT epoch's writer key at once (the epoch every
+  cert, pass and publish is already admitted at): an item a member seals at
+  the new epoch right after its rekey is taken, not refused for good. The
+  seed holder's own rows (items and file uploads) don't try while its space
+  has something waiting in that retry queue for the GFS — the hold every
+  channel publish of the space respects — and that space's rows on that GFS
+  go the moment it drains. Anything else the GFS refuses stays final.
+  Trade-off: an item still sealed at the epoch BEFORE the current one (two
+  rotations within ten minutes) loses its pin when the next one is pinned
+  early, up to a minute sooner than before. Two corners stay a refusal
+  (fail closed, the author keeps Retry): a member's item at an epoch two
+  ahead (two rotations within a minute — pinned once the first notice
+  lands), and an item that beats the seed holder's very first notice
+  attempt to the GFS (its link blinked while the rekey still went out).
 - **Permanent errors reach the author.** A GFS refusing for good (a 4xx:
   not seated, unknown channel), a too-large item, a full queue, or a
   sealing failure (a bug, logged at WARNING — no legacy fallback either) is
@@ -525,8 +544,8 @@ last pin, so nothing repeats there.
   `replans` / `delivered` columns were added in place before any release).
   One additive GFS migration (0034). The GFS's space media cache needs no
   migration for pieces (`pieces` in its signed `space_media` block).
-- v_98 (a later release, after one window) deletes the legacy fan-out and
-  the v1 receive path.
+- The legacy fan-out and the v1 receive path stay until a minimum-version
+  floor exists (none today); no version number removes them.
 
 ## Cost
 

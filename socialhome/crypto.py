@@ -1069,6 +1069,12 @@ class ReplayCache:
         self._seen[msg_id] = current
         return False
 
+    def contains(self, msg_id: str, *, now: datetime | None = None) -> bool:
+        """Whether *msg_id* was seen within the window — read-only: unlike
+        :meth:`seen` it never records the id."""
+        self._prune(now if now is not None else datetime.now(UTC))
+        return msg_id in self._seen
+
     def forget(self, msg_id: str) -> None:
         """Drop one id recorded by :meth:`seen` — for an envelope that then
         hit an internal error before its id was persisted, so the sender's

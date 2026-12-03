@@ -18,15 +18,16 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from ...domain.calendar import CalendarEvent, CalendarRSVP
+from ...domain.calendar import CalendarEvent, CalendarRSVP, answer_stamp
+from ...domain.events import CalendarEventDeleted, CalendarInviteAnswersChanged
 from ...domain.federation import FederationEventType
 from ...infrastructure.event_bus import EventBus
 from ...utils.datetime import parse_iso8601_optional
 from ...utils.timezones import coerce_tz
 from ..inbound_media_store import verbatim_local_media_ref
+from ..protection_gate import ProtectionGateMixin
 
 if TYPE_CHECKING:
     from ...domain.federation import FederationEvent
@@ -37,10 +38,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class PersonalCalendarInboundHandlers:
+class PersonalCalendarInboundHandlers(ProtectionGateMixin):
     """Register PERSONAL_CALENDAR_* inbound handlers on the federation registry."""
 
-    __slots__ = ("_bus", "_calendar_repo", "_user_repo")
+    __slots__ = ("_bus", "_calendar_repo", "_child_protection", "_user_repo")
 
     def __init__(
         self,
@@ -52,6 +53,7 @@ class PersonalCalendarInboundHandlers:
         self._bus = bus
         self._calendar_repo = calendar_repo
         self._user_repo = user_repo
+        self._child_protection = None
 
     def attach_to(self, federation_service: FederationService) -> None:
         registry = federation_service._event_registry
@@ -217,6 +219,32 @@ class PersonalCalendarInboundHandlers:
                         f"row={row_id} recipient={recipient_user_id}",
                     )
                     continue
+            # Owner 2026-12-01: an invite lands only where the recipient
+            # could answer it — the DM rule for a protected account, and no
+            # guardian block (``ProtectionGateMixin._may_exchange``, the
+            # helper the answer and the organiser's own send ask too). A
+            # copy held from before (the account was protected later)
+            # stays until its organiser changes it: a change the rule
+            # refuses removes it, so no new content from that household
+            # ever lands. Nothing is sent back — another household never
+            # learns who is protected.
+            if not await self._may_exchange(
+                recipient_user_id, organizer_user_id, event.from_instance
+            ):
+                if existing is not None:
+                    await self._calendar_repo.delete_event(existing.id)
+                    await self._bus.publish(
+                        CalendarEventDeleted(
+                            event_id=existing.id, summary=existing.summary
+                        )
+                    )
+                self._refuse(
+                    event,
+                    "the recipient may not exchange with the organiser",
+                    remote_event_id,
+                    f"recipient={recipient_user_id}",
+                )
+                continue
             cal_id = (
                 existing.calendar_id
                 if existing is not None
@@ -277,20 +305,27 @@ class PersonalCalendarInboundHandlers:
                     tz=event_tz,
                     client_event_uuid=client_event_uuid,
                 )
+            # No answer is stored on receipt: the invitee gives one
+            # (``CalendarService.set_rsvp``, which tells the organiser).
             await self._calendar_repo.save_event(mirrored)
-            # On first receipt, default the recipient's RSVP to
-            # ``tentative`` so the organiser's view shows the invite
-            # was delivered (the user can change it to accepted /
-            # declined later — that fires PERSONAL_CALENDAR_RSVP_UPDATED).
-            if existing is None and p.get("rsvp_enabled", False):
-                await self._calendar_repo.upsert_rsvp(
-                    CalendarRSVP(
-                        event_id=mirrored.id,
-                        user_id=recipient_user_id,
-                        status="tentative",
-                        updated_at=datetime.now(UTC).isoformat(),
-                        occurrence_at=start.isoformat(),
-                    )
+            # A guardian block set while the invite was in flight: its drop
+            # of the organiser's invites may have run between the check
+            # above and this save. Asked again after the save, whichever
+            # runs last, no copy the rule refuses stays.
+            if not await self._may_exchange(
+                recipient_user_id, organizer_user_id, event.from_instance
+            ):
+                log.warning(
+                    "%s from %s: a guardian block landed meanwhile — invite"
+                    " copy taken back (event=%s recipient=%s)",
+                    event.event_type,
+                    event.from_instance,
+                    remote_event_id,
+                    recipient_user_id,
+                )
+                await self._calendar_repo.delete_event(mirrored.id)
+                await self._bus.publish(
+                    CalendarEventDeleted(event_id=mirrored.id, summary=mirrored.summary)
                 )
 
     async def _on_event_deleted(self, event: FederationEvent) -> None:
@@ -348,6 +383,8 @@ class PersonalCalendarInboundHandlers:
 
         * the event exists here and is organised here (not an inbound
           ``remote_invite`` mirror — replies flow organiser-ward only);
+        * it asks for answers (``rsvp_enabled``) — the invitee's copy is
+          theirs to edit, so the organiser's own event decides;
         * ``user_id`` is on the event's ``attendees`` — the same list the
           outbound fan-out (``CalendarService._publish_federation_event``)
           routed the invite from;
@@ -366,6 +403,8 @@ class PersonalCalendarInboundHandlers:
         reason: str | None = None
         if existing.origin == "remote_invite":
             reason = "event is not organised here"
+        elif not existing.rsvp_enabled:
+            reason = "event asks for no answers"
         elif user_id not in existing.attendees:
             reason = "user was not invited"
         elif await self._user_repo.get_instance_for_user(user_id) != (
@@ -390,7 +429,11 @@ class PersonalCalendarInboundHandlers:
         user_id = str(p.get("user_id") or "")
         status = str(p.get("status") or "")
         occurrence_at = str(p.get("occurrence_at") or "")
-        updated_at = str(p.get("updated_at") or datetime.now(UTC).isoformat())
+        # One UTC instant, never the sender's spelling: bounded in size, and
+        # a re-spelt instant is no change (no second frame). A stamp naming
+        # no instant is the arrival (``answer_stamp``). The repo applies it
+        # only over an older answer.
+        updated_at = answer_stamp(p.get("updated_at"))
         if not local_event_id or not user_id or not status:
             return
         if status not in ("accepted", "declined", "tentative"):
@@ -401,9 +444,25 @@ class PersonalCalendarInboundHandlers:
         existing = await self._authorised_rsvp_event(event, local_event_id, user_id)
         if existing is None:
             return
+        # The organiser's side asks the same rule: no answer is stored from
+        # a household a protected organiser may not message, or from
+        # someone a guardian blocked for them. A withdrawal only removes,
+        # so it still clears (``_on_rsvp_deleted``).
+        if not await self._may_exchange(
+            existing.created_by, user_id, event.from_instance
+        ):
+            log.warning(
+                "%s from %s: the organiser may not exchange with the answerer"
+                " (event=%s user=%s) — refusing",
+                event.event_type,
+                event.from_instance,
+                local_event_id,
+                user_id,
+            )
+            return
         if not occurrence_at:
             occurrence_at = existing.start.isoformat()
-        await self._calendar_repo.upsert_rsvp(
+        if await self._calendar_repo.upsert_rsvp(
             CalendarRSVP(
                 event_id=local_event_id,
                 user_id=user_id,
@@ -411,7 +470,24 @@ class PersonalCalendarInboundHandlers:
                 updated_at=updated_at,
                 occurrence_at=occurrence_at,
             )
-        )
+        ):
+            # A guardian block set while this answer was in flight: its drop
+            # of the answerer's answers may have run between the check above
+            # and this write. Asked again after the write, whichever runs
+            # last, no answer the rule refuses stays.
+            if not await self._may_exchange(
+                existing.created_by, user_id, event.from_instance
+            ):
+                log.warning(
+                    "%s from %s: a guardian block landed meanwhile — answer"
+                    " taken back (event=%s user=%s)",
+                    event.event_type,
+                    event.from_instance,
+                    local_event_id,
+                    user_id,
+                )
+                await self._calendar_repo.remove_rsvp(local_event_id, user_id)
+            await self._answers_changed(existing)
 
     async def _on_rsvp_deleted(self, event: FederationEvent) -> None:
         p = event.payload
@@ -423,10 +499,23 @@ class PersonalCalendarInboundHandlers:
         existing = await self._authorised_rsvp_event(event, local_event_id, user_id)
         if existing is None:
             return
-        await self._calendar_repo.remove_rsvp(
+        # Only an answer the withdrawal is not older than goes
+        # (``answer_supersedes``): a delayed withdrawal leaves a newer one.
+        if await self._calendar_repo.remove_rsvp(
             local_event_id,
             user_id,
             occurrence_at=str(occurrence_at) if occurrence_at else None,
+            updated_at=str(p.get("updated_at") or ""),
+        ):
+            await self._answers_changed(existing)
+
+    async def _answers_changed(self, event: CalendarEvent) -> None:
+        """The organiser's open view refetches its answers (ids only; the
+        frame goes to this household alone, never to another one)."""
+        await self._bus.publish(
+            CalendarInviteAnswersChanged(
+                event_id=event.id, calendar_id=event.calendar_id
+            )
         )
 
 

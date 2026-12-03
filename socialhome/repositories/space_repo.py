@@ -203,6 +203,11 @@ class AbstractSpaceRepo(Protocol):
     ) -> list[dict]: ...
     async def list_subscriptions_for_user(self, user_id: str) -> list[dict]: ...
     async def list_all(self) -> list[Space]: ...
+    async def list_with_retention(self) -> list[Space]:
+        """Every space held here (hosted or mirrored) with ``retention_days``
+        set — what the retention sweep prunes."""
+        ...
+
     async def mark_dissolved(self, space_id: str) -> None: ...
     async def set_archived(
         self, space_id: str, archived: bool, reason: str | None = None
@@ -259,6 +264,7 @@ class AbstractSpaceRepo(Protocol):
         self, space_id: str, instance_id: str
     ) -> str | None: ...
     async def list_member_instances(self, space_id: str) -> list[str]: ...
+    async def list_spaces_with_instances(self) -> list[str]: ...
 
     # ── Bans ───────────────────────────────────────────────────────────
     async def ban_member(
@@ -1616,6 +1622,12 @@ class SqliteSpaceRepo:
             for r in rows
         ]
 
+    async def list_with_retention(self) -> list[Space]:
+        rows = await self._db.fetchall(
+            "SELECT * FROM spaces WHERE retention_days IS NOT NULL"
+        )
+        return [s for s in (_row_to_space(d) for d in rows_to_dicts(rows)) if s]
+
     async def list_all(self) -> list[Space]:
         """Return every active space hosted on this instance (admin).
 
@@ -2016,6 +2028,13 @@ class SqliteSpaceRepo:
             (space_id,),
         )
         return [r["instance_id"] for r in rows]
+
+    async def list_spaces_with_instances(self) -> list[str]:
+        """Every space that has at least one ``space_instances`` row."""
+        rows = await self._db.fetchall(
+            "SELECT DISTINCT space_id FROM space_instances ORDER BY space_id"
+        )
+        return [r["space_id"] for r in rows]
 
     async def instance_in_any_space(self, instance_id: str) -> bool:
         """Whether *instance_id* still shares any space with us at all.
@@ -3625,7 +3644,7 @@ def _row_to_space(row: dict | None) -> Space | None:
     if row is None:
         return None
     features = SpaceFeatures.from_row(row)
-    # Lenient: legacy rows may hold non-post-type values (pre-#733 UI).
+    # Lenient: a malformed stored value is dropped; an unknown name stays.
     exempt = normalize_retention_exempt_types(
         load_json(row.get("retention_exempt_json"), [])
     )

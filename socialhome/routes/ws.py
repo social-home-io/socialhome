@@ -30,7 +30,7 @@ import logging
 from urllib.parse import urlparse
 
 import orjson
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from .. import app_keys as K
 from .base import BaseView
@@ -108,6 +108,14 @@ class WebSocketView(BaseView):
         await ws.prepare(self.request)
         manager = self.svc(K.ws_manager_key)
         await manager.register(ctx.user_id, ws)
+        # A deprovision that landed between the handshake's auth and the
+        # registration missed this socket (``close_user`` runs on
+        # ``UserDeprovisioned``): look again now that it is registered.
+        person = await self.svc(K.user_repo_key).get_by_user_id(ctx.user_id)
+        if person is None or not person.is_active():
+            await manager.unregister(ctx.user_id, ws)
+            await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b"signed out")
+            return ws
         ws_id = id(ws)
         # Online-status side-channel: tells the OnlineStatusService a
         # session is open so it can fire UserCameOnline / publish the

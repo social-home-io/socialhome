@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -16,12 +17,20 @@ from socialhome.domain.calendar import (
     CalendarRSVP,
     RsvpPastError,
     RSVPStatus,
+    RsvpWrite,
 )
-from socialhome.domain.errors import InvalidMediaRefError
+from socialhome.domain.errors import (
+    InvalidMediaRefError,
+    InviteAnswerNeedsGuardianError,
+    InviteAnswerRefusedError,
+    InviteNeedsGuardianError,
+    NotFoundError,
+)
 from socialhome.domain.events import (
     CalendarEventCreated,
     CalendarEventDeleted,
     CalendarEventUpdated,
+    CalendarInviteAnswersChanged,
 )
 from socialhome.domain.federation import FederationEventType
 from socialhome.domain.space import (
@@ -36,6 +45,7 @@ from socialhome.federation.owner_bound_id import (
     OwnerBinding,
     check_owner_bound_id,
 )
+from socialhome.infrastructure.event_bus import EventBus
 from socialhome.repositories.calendar_repo import (
     SqliteCalendarRepo,
     SqliteSpaceCalendarRepo,
@@ -88,6 +98,46 @@ async def env(tmp_dir):
     e.cal_svc = CalendarService(e.cal_repo)
     yield e
     await db.shutdown()
+
+
+async def test_get_event_or_series_resolves_an_occurrence_id_to_its_series(env):
+    """The id a range read gives a later occurrence of a series names the
+    series; a one-off event's ``@`` id, a malformed suffix and an unknown
+    id are not found."""
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("anna", "uid-anna", "Anna"),
+    )
+    cal = await env.cal_svc.create_calendar(name="Home", owner_username="anna")
+    start = datetime(2027, 3, 1, 18, tzinfo=UTC)
+    series = await env.cal_svc.create_event(
+        calendar_id=cal.id,
+        summary="Training",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-anna",
+        rrule="FREQ=WEEKLY",
+    )
+    one_off = await env.cal_svc.create_event(
+        calendar_id=cal.id,
+        summary="Once",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-anna",
+    )
+    later = (start + timedelta(weeks=1)).isoformat()
+    assert (await env.cal_svc.get_event_or_series(one_off.id)).id == one_off.id
+    assert (await env.cal_svc.get_event_or_series(f"{series.id}@{later}")).id == (
+        series.id
+    )
+    for missing in (
+        f"{one_off.id}@{later}",
+        f"{series.id}@not-a-date",
+        f"{series.id}@2027-03-08T18:00:00",  # no offset: no instant
+        "nope",
+    ):
+        with pytest.raises(NotFoundError):
+            await env.cal_svc.get_event_or_series(missing)
 
 
 async def test_personal_calendar_crud(env):
@@ -446,6 +496,7 @@ async def test_import_event_update_keeps_app_only_fields(federated_cal_env):
         attendees=["u-bob"],
         rsvp_enabled=True,
         cover_url="/api/media/cover.webp",
+        actor_user_id=imported.created_by,
     )
     e.sent.clear()
 
@@ -544,12 +595,71 @@ async def _seed_remote_invite(env, *, organiser_instance: str = "i_org"):
         start=now,
         end=now + timedelta(hours=2),
         created_by="u-bob-remote",
+        attendees=("uid-anna",),
+        rsvp_enabled=True,
         origin="remote_invite",
         remote_event_id="org-evt-1",
         remote_instance_id=organiser_instance,
     )
     await env.cal_repo.save_event(invite)
     return invite
+
+
+async def _seed_lina(env) -> None:
+    """A second household member: not Anna, so not the invitee."""
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("lina", "uid-lina", "Lina"),
+    )
+
+
+async def test_only_the_invitee_answers_an_invite(federated_cal_env):
+    """Household trust lets Lina read Anna's calendar, never answer Anna's
+    invite: the answer goes to the organiser in the answerer's name, so
+    only the person the invite is for (on their own calendar) may give it
+    — refused with 403, nothing stored, nothing sent."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await _seed_lina(e)
+    e.sent.clear()
+    with pytest.raises(InviteAnswerRefusedError) as exc:
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-lina", status="accepted"
+        )
+    assert exc.value.status == 403
+    with pytest.raises(InviteAnswerRefusedError):
+        await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-lina")
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+    assert e.sent == []
+
+
+async def test_an_invitee_answers_only_on_their_own_copy(federated_cal_env):
+    """Lina is invited too, but this row is Anna's copy (on Anna's
+    calendar): Lina answers on her own copy, never on Anna's."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await _seed_lina(e)
+    await e.cal_repo.save_event(replace(invite, attendees=("uid-anna", "uid-lina")))
+    with pytest.raises(InviteAnswerRefusedError):
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-lina", status="declined"
+        )
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+
+
+async def test_an_invite_that_asks_no_answers_takes_none(federated_cal_env):
+    """The organiser turned answers off (``rsvp_enabled`` false): nothing
+    to answer, nothing stored or sent."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await e.cal_repo.save_event(replace(invite, rsvp_enabled=False))
+    e.sent.clear()
+    with pytest.raises(InviteAnswerRefusedError):
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-anna", status="accepted"
+        )
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+    assert e.sent == []
 
 
 async def test_set_rsvp_writes_row_and_publishes_back(federated_cal_env):
@@ -575,6 +685,31 @@ async def test_set_rsvp_writes_row_and_publishes_back(federated_cal_env):
         and row[2]["status"] == "accepted"
         for row in e.sent
     )
+
+
+async def test_an_answer_or_withdrawal_tells_open_views_only_on_a_change(
+    federated_cal_env,
+):
+    """Storing or withdrawing an answer publishes one
+    :class:`CalendarInviteAnswersChanged` (event + calendar id, no names,
+    no statuses) so an open view refetches; withdrawing nothing doesn't."""
+    e = federated_cal_env
+    e.cal_svc._bus = EventBus()
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    e.cal_svc._bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    invite = await _seed_remote_invite(e)
+    await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
+    assert seen == []
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="accepted")
+    await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
+    assert [(x.event_id, x.calendar_id) for x in seen] == [
+        (invite.id, invite.calendar_id),
+        (invite.id, invite.calendar_id),
+    ]
 
 
 async def test_set_rsvp_rejects_invalid_status(federated_cal_env):
@@ -638,6 +773,34 @@ async def test_clear_rsvp_removes_row_and_publishes_delete(federated_cal_env):
     )
 
 
+async def test_an_invite_answer_follows_the_organisers_move(federated_cal_env):
+    """0162: the organiser moved the one-off event (the mirror took the
+    update): the answer moves with it, an answer after the move replaces
+    it, and withdrawing after the move clears it — one answer, never two."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="accepted")
+    moved = invite.start + timedelta(days=1)
+    await e.cal_repo.save_event(
+        replace(invite, start=moved, end=moved + timedelta(hours=2))
+    )
+    rsvps = await e.cal_repo.list_rsvps(invite.id)
+    assert [(r.occurrence_at, r.status) for r in rsvps] == [
+        (moved.isoformat(), "accepted")
+    ]
+
+    e.sent.clear()
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="declined")
+    rsvps = await e.cal_repo.list_rsvps(invite.id)
+    assert [(r.occurrence_at, r.status) for r in rsvps] == [
+        (moved.isoformat(), "declined")
+    ]
+    assert [row[2]["occurrence_at"] for row in e.sent] == [moved.isoformat()]
+
+    await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+
+
 async def test_clear_rsvp_unknown_event_is_noop(federated_cal_env):
     """Clearing on a vanished event is a no-op — keeps the SPA's
     "delete what's there" flow simple even if the user double-fires."""
@@ -683,6 +846,7 @@ async def test_update_event_with_attendees_revalidates(federated_cal_env):
         await e.cal_svc.update_event(
             ev.id,
             attendees=["uid-lina-local"],
+            actor_user_id=ev.created_by,
         )
 
 
@@ -709,7 +873,9 @@ async def test_update_event_without_attendees_keeps_existing(federated_cal_env):
         attendees=["u-bob"],
     )
     e.sent.clear()
-    await e.cal_svc.update_event(ev.id, summary="Picnic — moved to 4pm")
+    await e.cal_svc.update_event(
+        ev.id, summary="Picnic — moved to 4pm", actor_user_id=ev.created_by
+    )
     # Update envelope went to the same paired instance.
     assert any(
         row[0] == "i_smith" and "PERSONAL_CALENDAR_EVENT_UPDATED" in str(row[1]).upper()
@@ -732,7 +898,9 @@ async def test_update_event_promotes_legacy_to_group(federated_cal_env):
     )
     assert ev.client_event_uuid is None
     grp = uuid.uuid4().hex
-    await e.cal_svc.update_event(ev.id, client_event_uuid=grp)
+    await e.cal_svc.update_event(
+        ev.id, client_event_uuid=grp, actor_user_id=ev.created_by
+    )
     saved = await e.cal_svc.get_event(ev.id)
     assert saved.client_event_uuid == grp
 
@@ -754,12 +922,16 @@ async def test_update_event_does_not_clear_existing_group(federated_cal_env):
     )
     assert ev.client_event_uuid == grp
     # Update an unrelated field without passing client_event_uuid.
-    await e.cal_svc.update_event(ev.id, summary="Picnic — renamed")
+    await e.cal_svc.update_event(
+        ev.id, summary="Picnic — renamed", actor_user_id=ev.created_by
+    )
     saved = await e.cal_svc.get_event(ev.id)
     assert saved.summary == "Picnic — renamed"
     assert saved.client_event_uuid == grp
     # A malformed uuid (cleans to None) is also a no-op — never a clear.
-    await e.cal_svc.update_event(ev.id, client_event_uuid="not a uuid!!")
+    await e.cal_svc.update_event(
+        ev.id, client_event_uuid="not a uuid!!", actor_user_id=ev.created_by
+    )
     saved2 = await e.cal_svc.get_event(ev.id)
     assert saved2.client_event_uuid == grp
 
@@ -854,7 +1026,9 @@ async def test_remote_invite_event_does_not_re_federate(federated_cal_env):
     # (The model is: organiser owns the event; recipient can RSVP, not
     # edit. But the service doesn't enforce edit-blocking — the route
     # would, in production. Here we just verify no envelope is sent.)
-    await e.cal_svc.update_event(invite.id, summary="Renamed locally")
+    await e.cal_svc.update_event(
+        invite.id, summary="Renamed locally", actor_user_id=invite.created_by
+    )
     assert not any(
         "PERSONAL_CALENDAR_EVENT_UPDATED" in str(row[1]).upper() for row in e.sent
     )
@@ -898,6 +1072,8 @@ async def test_publish_rsvp_skips_when_remote_pointers_missing(federated_cal_env
         start=now,
         end=now + timedelta(hours=1),
         created_by="u-stranger",
+        attendees=("uid-anna",),
+        rsvp_enabled=True,
         origin="remote_invite",
     )
     await e.cal_repo.save_event(bad)
@@ -1242,6 +1418,169 @@ async def test_approve_promotes_requested_to_going(space_cal_env):
     assert bob.status == RSVPStatus.GOING
 
 
+async def test_an_approval_wins_over_a_request_stamped_by_a_clock_ahead(
+    space_cal_env,
+):
+    """A request from a household whose clock runs ahead of ours (within the
+    ±300 s skew the pipeline admits) is stamped after our "now". The
+    approval is stamped no earlier than the request it settles — so it is
+    stored here and every household holding the request takes it — and the
+    same stamp rides to the federation."""
+    env = space_cal_env
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("bob", "uid-bob", "Bob"),
+    )
+    now = _SEED
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Capped event",
+        start=now.isoformat(),
+        end=now.isoformat(),
+        created_by="uid-alice",
+        capacity=5,
+    )
+    ahead = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
+    assert await env.space_cal_repo.upsert_rsvp(
+        CalendarRSVP(
+            event_id=event.id,
+            user_id="uid-bob",
+            status=RSVPStatus.REQUESTED,
+            updated_at=ahead,
+            occurrence_at=now.isoformat(),
+        ),
+        space_id="sp-cal",
+    )
+    sent: list[dict] = []
+
+    class _FakeFed:
+        async def broadcast_to_space_members(self, space_id, event_type, payload):
+            sent.append(payload)
+
+    env.space_cal_svc.attach_federation(_FakeFed())
+    assert (
+        await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id="uid-bob")
+        == RSVPStatus.GOING
+    )
+    (bob,) = [
+        r
+        for r in await env.space_cal_svc.list_rsvps(event.id)
+        if r.user_id == "uid-bob"
+    ]
+    assert bob.status == RSVPStatus.GOING
+    assert datetime.fromisoformat(bob.updated_at) > datetime.fromisoformat(ahead)
+    assert [m["updated_at"] for m in sent] == [bob.updated_at]
+    # The request re-delivered late (as a third household may get it after
+    # the approval) never takes the approval back: strictly older.
+    assert (
+        await env.space_cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id=event.id,
+                user_id="uid-bob",
+                status=RSVPStatus.REQUESTED,
+                updated_at=ahead,
+                occurrence_at=now.isoformat(),
+            ),
+            space_id="sp-cal",
+        )
+        is RsvpWrite.STALE
+    )
+
+
+async def test_an_rsvp_whose_event_goes_mid_request_is_not_found(space_cal_env):
+    """The event went between the read and the write (REFUSED): the answer
+    is 404, not a silent success, and nothing is sent or announced."""
+    env = space_cal_env
+    start = datetime.now(UTC) + timedelta(days=1)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Gone soon",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-alice",
+    )
+    sent: list[dict] = []
+
+    class _FakeFed:
+        async def broadcast_to_space_members(self, space_id, event_type, payload):
+            sent.append(payload)
+
+    env.space_cal_svc.attach_federation(_FakeFed())
+
+    async def refused(rsvp, *, space_id):
+        return RsvpWrite.REFUSED
+
+    env.space_cal_repo.upsert_rsvp = refused
+    with pytest.raises(NotFoundError):
+        await env.space_cal_svc.rsvp(
+            event_id=event.id, user_id="uid-alice", status=RSVPStatus.MAYBE
+        )
+    assert sent == []
+
+
+async def _bobs_request(env):
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+        ("bob", "uid-bob", "Bob"),
+    )
+    start = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Capped",
+        start=start.isoformat(),
+        end=start.isoformat(),
+        created_by="uid-alice",
+        capacity=5,
+    )
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-bob", status=RSVPStatus.GOING
+    )
+    return event, start.isoformat()
+
+
+@pytest.mark.parametrize("settle", ["approve", "deny"])
+async def test_a_settle_never_overwrites_an_answer_landing_after_its_check(
+    space_cal_env, monkeypatch, settle
+):
+    """Fable R1: the organiser's approve / deny read Bob's request once to
+    check it and again to stamp the write. Bob's own newer answer landing
+    between the two was overwritten (approve) or deleted (deny). One read
+    now: the write is stamped just after the request it checked, so Bob's
+    newer answer stays and the settle is refused (404)."""
+    env = space_cal_env
+    event, occ = await _bobs_request(env)
+    newer = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+    read = env.space_cal_repo.list_rsvps
+    landed = False
+
+    async def answer_lands_after_the_read(event_id, *, occurrence_at=None):
+        nonlocal landed
+        rows = await read(event_id, occurrence_at=occurrence_at)
+        if not landed:
+            landed = True
+            await env.space_cal_repo.upsert_rsvp(
+                CalendarRSVP(
+                    event_id=event.id,
+                    user_id="uid-bob",
+                    status=RSVPStatus.MAYBE,
+                    updated_at=newer,
+                    occurrence_at=occ,
+                ),
+                space_id="sp-cal",
+            )
+        return rows
+
+    env.space_cal_repo.list_rsvps = answer_lands_after_the_read
+    with pytest.raises(NotFoundError):
+        if settle == "approve":
+            await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id="uid-bob")
+        else:
+            await env.space_cal_svc.deny_rsvp(event_id=event.id, user_id="uid-bob")
+    env.space_cal_repo.list_rsvps = read
+    (bob,) = [r for r in await read(event.id) if r.user_id == "uid-bob"]
+    assert bob.status == RSVPStatus.MAYBE
+
+
 async def test_approve_lands_on_waitlist_when_full(space_cal_env):
     env = space_cal_env
     for u in ("bob", "carol"):
@@ -1391,6 +1730,81 @@ async def test_capacity_raise_promotes_waitlist(space_cal_env):
     rsvps2 = await env.space_cal_svc.list_rsvps(event.id)
     bob = next(r for r in rsvps2 if r.user_id == "uid-bob")
     assert bob.status == RSVPStatus.GOING
+
+
+async def test_moving_a_capped_event_keeps_its_going_list_and_waitlist(
+    space_cal_env,
+):
+    """Moving a one-off event used to leave every answer under the old
+    start: the going list emptied, the next "going" got a seat already
+    taken and a freed seat promoted nobody (federation demo
+    ``calendar-changes``). The answers, the count and the reminders now
+    follow the start (migration 0161)."""
+    env = space_cal_env
+    for u in ("bob", "carol", "dave"):
+        await env.db.enqueue(
+            "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",
+            (u, f"uid-{u}", u.title()),
+        )
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Workshop",
+        start=_SEED.isoformat(),
+        end=(_SEED + timedelta(hours=2)).isoformat(),
+        created_by="uid-alice",
+        capacity=2,
+    )
+    for uid in ("uid-bob", "uid-carol"):
+        await env.space_cal_svc.rsvp(
+            event_id=event.id, user_id=uid, status=RSVPStatus.GOING
+        )
+        await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id=uid)
+    await env.space_cal_svc.add_reminder(
+        event_id=event.id, user_id="uid-bob", minutes_before=30
+    )
+
+    moved = await env.space_cal_svc.update_event(
+        event.id,
+        actor_user_id="uid-alice",
+        space_id="sp-cal",
+        start=(_SEED + timedelta(days=1)).isoformat(),
+        end=(_SEED + timedelta(days=1, hours=2)).isoformat(),
+    )
+
+    async def answers() -> dict[str, str]:
+        rows = await env.space_cal_svc.list_rsvps(event.id, occurrence_at=moved.start)
+        return {r.user_id: r.status for r in rows}
+
+    assert await answers() == {
+        "uid-alice": RSVPStatus.GOING,
+        "uid-bob": RSVPStatus.GOING,
+        "uid-carol": RSVPStatus.WAITLIST,
+    }
+    # Still full: a new request is waitlisted on approval …
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-dave", status=RSVPStatus.GOING
+    )
+    assert (
+        await env.space_cal_svc.approve_rsvp(event_id=event.id, user_id="uid-dave")
+        == RSVPStatus.WAITLIST
+    )
+    # … and a freed seat promotes the first in line.
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-bob", status=RSVPStatus.DECLINED
+    )
+    assert await answers() == {
+        "uid-alice": RSVPStatus.GOING,
+        "uid-bob": RSVPStatus.DECLINED,
+        "uid-carol": RSVPStatus.GOING,
+        "uid-dave": RSVPStatus.WAITLIST,
+    }
+    (reminder,) = await env.space_cal_svc.list_reminders(
+        event_id=event.id, user_id="uid-bob"
+    )
+    assert reminder.occurrence_at == moved.start.isoformat()
+    assert datetime.fromisoformat(reminder.fire_at) == moved.start - timedelta(
+        minutes=30
+    )
 
 
 async def test_uncapped_event_keeps_old_behaviour(space_cal_env):
@@ -2576,7 +2990,9 @@ async def test_update_event_rejects_uuid_already_used_on_calendar(env):
         created_by="uid-clash",
     )
     with pytest.raises(ValueError):
-        await env.cal_svc.update_event(legacy.id, client_event_uuid=grp)
+        await env.cal_svc.update_event(
+            legacy.id, client_event_uuid=grp, actor_user_id=legacy.created_by
+        )
     # Neither row moved.
     assert (await env.cal_svc.get_event(legacy.id)).client_event_uuid is None
     assert (await env.cal_svc.get_event(taken.id)).client_event_uuid == grp
@@ -2598,7 +3014,10 @@ async def test_update_event_keeps_own_uuid_without_clashing(env):
         client_event_uuid=grp,
     )
     updated = await env.cal_svc.update_event(
-        ev.id, summary="Mine, edited", client_event_uuid=grp
+        ev.id,
+        summary="Mine, edited",
+        client_event_uuid=grp,
+        actor_user_id=ev.created_by,
     )
     assert updated.client_event_uuid == grp
     assert updated.summary == "Mine, edited"
@@ -2632,7 +3051,9 @@ async def test_update_event_reraises_unrelated_integrity_error(env):
     env.cal_repo.save_event = _other_violation  # type: ignore[method-assign]
 
     with pytest.raises(sqlite3.IntegrityError):
-        await env.cal_svc.update_event(ev.id, summary="Edited")
+        await env.cal_svc.update_event(
+            ev.id, summary="Edited", actor_user_id=ev.created_by
+        )
 
 
 # ─── ADMIN_ONLY space calendar (§4.3 feature access levels) ─────────────
@@ -3268,9 +3689,13 @@ async def test_event_cover_must_be_local_media(env):
     )
     assert ev.cover_url == "/api/media/c.webp"
     with pytest.raises(InvalidMediaRefError):
-        await env.cal_svc.update_event(ev.id, cover_url="//evil.example/c.jpg")
+        await env.cal_svc.update_event(
+            ev.id, cover_url="//evil.example/c.jpg", actor_user_id=ev.created_by
+        )
     # Clearing stays allowed.
-    cleared = await env.cal_svc.update_event(ev.id, cover_url=None)
+    cleared = await env.cal_svc.update_event(
+        ev.id, cover_url=None, actor_user_id=ev.created_by
+    )
     assert cleared.cover_url is None
 
 
@@ -3314,11 +3739,15 @@ async def test_event_with_legacy_external_cover_stays_editable(
     client) or clearing it all succeed — only a *new* non-local cover is
     refused."""
     ev = await _personal_event_with_legacy_cover(env)
-    up = await env.cal_svc.update_event(ev.id, summary="Brunch", **cover_kw)
+    up = await env.cal_svc.update_event(
+        ev.id, summary="Brunch", **cover_kw, actor_user_id=ev.created_by
+    )
     assert up.summary == "Brunch"
     assert up.cover_url == want_cover
     with pytest.raises(InvalidMediaRefError):
-        await env.cal_svc.update_event(ev.id, cover_url="https://other.example/x.jpg")
+        await env.cal_svc.update_event(
+            ev.id, cover_url="https://other.example/x.jpg", actor_user_id=ev.created_by
+        )
 
 
 @pytest.mark.parametrize(
@@ -3448,7 +3877,10 @@ async def test_all_day_without_tz_is_anchored_to_the_resolved_zone(federated_cal
     assert ev.end == datetime(2026, 10, 29, 23, 0, tzinfo=UTC)
     # A PATCH without a tz follows the same rule in the event's own zone.
     moved = await env.cal_svc.update_event(
-        ev.id, start="2026-10-30T00:00:00+00:00", end="2026-10-30T23:59:00+00:00"
+        ev.id,
+        start="2026-10-30T00:00:00+00:00",
+        end="2026-10-30T23:59:00+00:00",
+        actor_user_id=ev.created_by,
     )
     assert moved.start == datetime(2026, 10, 29, 23, 0, tzinfo=UTC)
     assert moved.end == datetime(2026, 10, 30, 23, 0, tzinfo=UTC)
@@ -3770,3 +4202,652 @@ async def test_an_edited_cover_named_elsewhere_gets_a_copy_of_its_own(env):
     )
     assert updated.cover_url == "api/media/own-shared.webp"
     assert guard.asked[-1] == ("cal-ao", ["api/media/shared.webp"])
+
+
+async def test_an_ended_invite_takes_no_answer_change(federated_cal_env):
+    """As on a space event (``RSVP_PAST``): once a one-off invite has
+    ended, its answer is history — neither given nor withdrawn, and
+    nothing goes to the organiser."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="accepted")
+    past = datetime.now(UTC) - timedelta(days=2)
+    await e.cal_repo.save_event(
+        replace(invite, start=past, end=past + timedelta(hours=2))
+    )
+    e.sent.clear()
+    with pytest.raises(RsvpPastError):
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-anna", status="declined"
+        )
+    with pytest.raises(RsvpPastError):
+        await e.cal_svc.clear_rsvp(event_id=invite.id, user_id="uid-anna")
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["accepted"]
+    assert e.sent == []
+
+
+async def test_a_guardian_block_keeps_an_invitee_from_answering(federated_cal_env):
+    """§CP.F2: a guardian block separates Anna from the organiser, so her
+    answer — a message to him — is refused like a DM would be; nothing is
+    stored or sent."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+
+    class _Guardian:
+        def register_gate(self, _gate) -> None:
+            pass
+
+        async def is_guardian_blocked(self, a: str, b: str) -> bool:
+            return {a, b} == {"uid-anna", "u-bob-remote"}
+
+    e.cal_svc.attach_child_protection(_Guardian())
+    e.sent.clear()
+    with pytest.raises(InviteAnswerRefusedError):
+        await e.cal_svc.set_rsvp(
+            event_id=invite.id, user_id="uid-anna", status="accepted"
+        )
+    assert await e.cal_repo.list_rsvps(invite.id) == []
+    assert e.sent == []
+
+
+class _Protection:
+    """A child-protection stand-in: ``protected`` users, the households
+    each may message (the DM rule, §CP.F3), and guardian blocks."""
+
+    def __init__(
+        self,
+        *,
+        protected: set[str],
+        may_message: set[tuple[str, str]] = frozenset(),  # type: ignore[assignment]
+        blocks: set[frozenset[str]] = frozenset(),  # type: ignore[assignment]
+    ) -> None:
+        self.protected = protected
+        self.may_message = may_message
+        self.blocks = blocks
+        self.asked: list[tuple[str, str | None]] = []
+
+    def register_gate(self, _gate) -> None:
+        pass
+
+    async def is_protected(self, user_id: str) -> bool:
+        return user_id in self.protected
+
+    async def is_dm_allowed(self, *, sender_user_id, target_instance_id) -> bool:
+        self.asked.append((sender_user_id, target_instance_id))
+        return (
+            sender_user_id not in self.protected
+            or not target_instance_id
+            or (sender_user_id, target_instance_id) in self.may_message
+        )
+
+    async def is_guardian_blocked(self, a: str, b: str) -> bool:
+        return frozenset({a, b}) in self.blocks
+
+    async def is_restricted(self, _user_id, _capability) -> bool:
+        return False
+
+    async def require_unrestricted(self, _user_id, _capability) -> None:
+        return None
+
+    async def guardian_blocks_household(self, _user_id, _instance_id) -> bool:
+        return False
+
+    async def guardian_block_counterparts(self, _user_id) -> frozenset[str]:
+        return frozenset()
+
+
+async def test_a_protected_invitee_answers_only_a_household_it_may_message(
+    federated_cal_env,
+):
+    """Owner 2026-12-01: one rule decides whether a protected account may
+    send to a household — the DM rule (§CP.F3). An invite answer is a
+    message to the organiser's household, so it asks the same helper: a
+    household it may not message refuses the answer AND its withdrawal
+    (403 ``INVITE_ANSWER_NEEDS_GUARDIAN``); nothing is stored or sent."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e, organiser_instance="i_relay")
+    await e.cal_svc.set_rsvp(event_id=invite.id, user_id="uid-anna", status="accepted")
+    cp = _Protection(protected={"uid-anna"})
+    e.cal_svc.attach_child_protection(cp)
+    e.sent.clear()
+    with pytest.raises(InviteAnswerNeedsGuardianError) as exc:
+        await e.cal_svc.answer_invite(
+            event_id=invite.id, user_id="uid-anna", answer="declined"
+        )
+    assert exc.value.status == 403
+    assert exc.value.code == "INVITE_ANSWER_NEEDS_GUARDIAN"
+    with pytest.raises(InviteAnswerNeedsGuardianError):
+        await e.cal_svc.withdraw_invite_answer(event_id=invite.id, user_id="uid-anna")
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["accepted"]
+    assert e.sent == []
+    # The household the answer goes to is the one asked about.
+    assert ("uid-anna", "i_relay") in cp.asked
+
+    # Once the household is one she may message, she answers as before.
+    cp.may_message = {("uid-anna", "i_relay")}
+    await e.cal_svc.answer_invite(
+        event_id=invite.id, user_id="uid-anna", answer="declined"
+    )
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["declined"]
+    assert [s[0] for s in e.sent] == ["i_relay"]
+
+
+async def test_an_adult_answers_any_household_the_dm_rule_is_for_protected_only(
+    federated_cal_env,
+):
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e, organiser_instance="i_relay")
+    e.cal_svc.attach_child_protection(_Protection(protected=set()))
+    await e.cal_svc.answer_invite(
+        event_id=invite.id, user_id="uid-anna", answer="going"
+    )
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["accepted"]
+
+
+async def test_invite_answer_refusal_names_why_the_buttons_are_off(federated_cal_env):
+    """The SPA reads whether the viewer may answer (``can_answer``) from
+    the same check the answer runs — never its own copy of the rule."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e, organiser_instance="i_relay")
+    await _seed_lina(e)
+    cp = _Protection(protected={"uid-anna"})
+    e.cal_svc.attach_child_protection(cp)
+    assert (
+        await e.cal_svc.invite_answer_refusal(invite.id, "uid-anna")
+        == "INVITE_ANSWER_NEEDS_GUARDIAN"
+    )
+    # Someone who isn't the invitee: refused as before, the protection of
+    # another member never shows.
+    assert (
+        await e.cal_svc.invite_answer_refusal(invite.id, "uid-lina")
+        == "INVITE_ANSWER_REFUSED"
+    )
+    cp.may_message = {("uid-anna", "i_relay")}
+    assert await e.cal_svc.invite_answer_refusal(invite.id, "uid-anna") is None
+
+
+async def test_a_guardian_block_removes_the_blocked_organisers_invites(
+    federated_cal_env,
+):
+    """§CP.F2: a block set after an invite landed takes the invite off the
+    protected account's calendar (the existing guardian-block hook).
+    Other organisers' invites, and another member's copy, stay; an
+    unprotected account keeps everything."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)  # organised by u-bob-remote
+    other = replace(
+        invite, id="ri_other", created_by="u-cat-remote", remote_event_id="org-2"
+    )
+    await e.cal_repo.save_event(other)
+    await _seed_lina(e)
+    lina_cal = await e.cal_svc.create_calendar(name="Lina", owner_username="lina")
+    lina_copy = replace(
+        invite, id="ri_lina", calendar_id=lina_cal.id, attendees=("uid-lina",)
+    )
+    await e.cal_repo.save_event(lina_copy)
+
+    e.cal_svc.attach_child_protection(_Protection(protected=set()))
+    await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+    assert await e.cal_repo.get_event(invite.id) is not None
+
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+    assert await e.cal_repo.get_event(invite.id) is None
+    assert await e.cal_repo.get_event(other.id) is not None
+    assert await e.cal_repo.get_event(lina_copy.id) is not None
+    # Nothing goes to the blocked organiser's household.
+    assert e.sent == []
+
+
+async def _invite_bob(e, *, attendees=("u-bob-remote",)):
+    cal = await e.cal_svc.create_calendar(name="Anna", owner_username="anna")
+    start = datetime.now(UTC) + timedelta(days=2)
+    return await e.cal_svc.create_event(
+        calendar_id=cal.id,
+        summary="Sleepover",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=9)).isoformat(),
+        created_by="uid-anna",
+        attendees=list(attendees),
+        rsvp_enabled=True,
+    )
+
+
+async def test_a_protected_organiser_invites_only_whom_the_rule_allows(
+    federated_cal_env,
+):
+    """Fable review H1: the invite itself is a send — a protected organiser
+    invites nobody of a household it may not message, nor someone a
+    guardian blocked (403 ``INVITE_NEEDS_GUARDIAN``); nothing is sent."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    cp = _Protection(protected={"uid-anna"})
+    e.cal_svc.attach_child_protection(cp)
+    e.sent.clear()
+    with pytest.raises(InviteNeedsGuardianError) as exc:
+        await _invite_bob(e)
+    assert exc.value.status == 403
+    assert e.sent == []
+
+    cp.may_message = {("uid-anna", "i_org")}
+    cp.blocks = {frozenset({"uid-anna", "u-bob-remote"})}
+    with pytest.raises(InviteNeedsGuardianError):
+        await _invite_bob(e)
+    assert e.sent == []
+
+    cp.blocks = set()
+    await _invite_bob(e)
+    assert [s[0] for s in e.sent] == ["i_org"]
+
+
+async def test_a_stored_event_reaches_only_whom_the_rule_still_allows(
+    federated_cal_env,
+):
+    """An event stored before its organiser was protected: an edit goes
+    (by another, unprotected member) to nobody the rule now refuses; its
+    deletion still goes out."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    event = await _invite_bob(e)
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    e.sent.clear()
+    await _seed_lina(e)
+    await e.cal_svc.update_event(event.id, summary="Changed", actor_user_id="uid-lina")
+    assert e.sent == []
+    await e.cal_svc.delete_event(event.id)
+    assert [s[1] for s in e.sent] == [
+        FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+    ]
+
+
+async def test_an_adult_invites_nobody_from_a_protected_accounts_calendar(
+    federated_cal_env,
+):
+    """Review C2: an event on Anna's calendar carries her name and her
+    calendar's — so an invite from it goes only where the rule lets *her*
+    reach, whoever wrote it. Lina (an adult) adding Bob to an event on
+    protected Anna's calendar is refused (403); on Lina's own calendar she
+    invites him as before."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    await _seed_lina(e)
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    anna_cal = await e.cal_svc.create_calendar(name="Anna", owner_username="anna")
+    start = datetime.now(UTC) + timedelta(days=2)
+    when = {
+        "start": start.isoformat(),
+        "end": (start + timedelta(hours=2)).isoformat(),
+    }
+    e.sent.clear()
+    with pytest.raises(InviteNeedsGuardianError):
+        await e.cal_svc.create_event(
+            calendar_id=anna_cal.id,
+            summary="Swim",
+            created_by="uid-lina",
+            attendees=["u-bob-remote"],
+            **when,
+        )
+    assert e.sent == []
+    lina_cal = await e.cal_svc.create_calendar(name="Lina", owner_username="lina")
+    await e.cal_svc.create_event(
+        calendar_id=lina_cal.id,
+        summary="Swim",
+        created_by="uid-lina",
+        attendees=["u-bob-remote"],
+        **when,
+    )
+    assert [s[0] for s in e.sent] == ["i_org"]
+
+
+async def test_a_stored_event_on_a_protected_calendar_reaches_nobody_refused(
+    federated_cal_env,
+):
+    """Review C2: Lina's event on Anna's calendar from before Anna was
+    protected — an edit no longer goes to a household Anna may not reach
+    (it would name her and her calendar); its deletion still goes."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    await _seed_lina(e)
+    anna_cal = await e.cal_svc.create_calendar(name="Anna", owner_username="anna")
+    start = datetime.now(UTC) + timedelta(days=2)
+    event = await e.cal_svc.create_event(
+        calendar_id=anna_cal.id,
+        summary="Swim",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=2)).isoformat(),
+        created_by="uid-lina",
+        attendees=["u-bob-remote"],
+    )
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.update_event(event.id, summary="Moved", actor_user_id="uid-lina")
+    assert e.sent == []
+    await e.cal_svc.delete_event(event.id)
+    assert [s[1] for s in e.sent] == [
+        FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+    ]
+
+
+async def test_a_protected_member_cannot_send_through_anothers_event(
+    federated_cal_env,
+):
+    """Fable review N1: household trust lets Lina edit Anna's event, but
+    the edit goes to its attendees in Anna's name — Lina is sending too.
+    A protected editor is refused (403) before anything is stored or sent;
+    Anna herself still edits."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    await _seed_lina(e)
+    event = await _invite_bob(e)
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-lina"}))
+    e.sent.clear()
+    with pytest.raises(InviteNeedsGuardianError):
+        await e.cal_svc.update_event(
+            event.id, summary="call me 555", actor_user_id="uid-lina"
+        )
+    assert e.sent == []
+    assert (await e.cal_repo.get_event(event.id)).summary == "Sleepover"
+    await e.cal_svc.update_event(event.id, summary="Moved", actor_user_id="uid-anna")
+    assert [s[0] for s in e.sent] == ["i_org"]
+
+
+async def test_a_deletion_carries_no_content(federated_cal_env):
+    """Fable review N2: a deletion goes to every attendee, so it carries
+    the id only — never the event's text."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    event = await _invite_bob(e)
+    e.sent.clear()
+    await e.cal_svc.delete_event(event.id)
+    ((_to, event_type, payload),) = e.sent
+    assert event_type is FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
+    assert payload == {"event_id": event.id, "attendee_user_ids": ["u-bob-remote"]}
+
+
+async def test_turning_protection_on_removes_invites_of_people_already_blocked(
+    federated_cal_env,
+):
+    """Fable review M1: a block set while the account was unprotected
+    starts counting when protection comes on — that organiser's invites
+    leave the calendar then."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)  # organised by u-bob-remote
+
+    class _Blocked(_Protection):
+        async def guardian_block_counterparts(self, user_id) -> frozenset[str]:
+            return frozenset({"u-bob-remote"}) if user_id == "uid-anna" else frozenset()
+
+    e.cal_svc.attach_child_protection(_Blocked(protected={"uid-anna"}))
+    await e.cal_svc.on_account_protected("uid-anna")
+    assert await e.cal_repo.get_event(invite.id) is None
+
+
+async def _anna_organises_for_bob(e) -> CalendarEvent:
+    """Anna's own event inviting u-bob-remote, who answered it, and
+    u-cat-remote, who answered too — as the inbound handler stores them."""
+    cal = await e.cal_svc.create_calendar(name="Anna", owner_username="anna")
+    now = datetime.now(UTC) + timedelta(days=2)
+    event = CalendarEvent(
+        id="anna-party",
+        calendar_id=cal.id,
+        summary="Birthday",
+        start=now,
+        end=now + timedelta(hours=2),
+        created_by="uid-anna",
+        attendees=("u-bob-remote", "u-cat-remote"),
+        rsvp_enabled=True,
+    )
+    await e.cal_repo.save_event(event)
+    for uid in ("u-bob-remote", "u-cat-remote"):
+        await e.cal_repo.upsert_rsvp(
+            CalendarRSVP(
+                event_id=event.id,
+                user_id=uid,
+                status="accepted",
+                updated_at=now.isoformat(),
+                occurrence_at=now.isoformat(),
+            )
+        )
+    return event
+
+
+async def test_a_guardian_block_removes_the_blocked_persons_answers(
+    federated_cal_env,
+):
+    """§CP.F2, the organiser side (Fable L3 in #1465): when the protected
+    account organised the event, the answers the now-blocked person stored
+    on it leave too. Other people's answers stay, nothing is sent, an open
+    view is told (ids only); an unprotected account keeps everything."""
+    e = federated_cal_env
+    e.cal_svc._bus = EventBus()
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    e.cal_svc._bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    event = await _anna_organises_for_bob(e)
+
+    e.cal_svc.attach_child_protection(_Protection(protected=set()))
+    await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+    assert len(await e.cal_repo.list_rsvps(event.id)) == 2
+    assert seen == []
+
+    e.cal_svc.attach_child_protection(_Protection(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+    assert [r.user_id for r in await e.cal_repo.list_rsvps(event.id)] == [
+        "u-cat-remote"
+    ]
+    assert [(x.event_id, x.calendar_id) for x in seen] == [
+        (event.id, event.calendar_id)
+    ]
+    # The blocked household is never told.
+    assert e.sent == []
+    # The event itself stays.
+    assert await e.cal_repo.get_event(event.id) is not None
+
+
+async def test_turning_protection_on_removes_answers_of_people_already_blocked(
+    federated_cal_env,
+):
+    """A block set while the account was unprotected counts from when
+    protection comes on — the blocked person's answers on her events
+    leave then too."""
+    e = federated_cal_env
+    event = await _anna_organises_for_bob(e)
+
+    class _Blocked(_Protection):
+        async def guardian_block_counterparts(self, user_id) -> frozenset[str]:
+            return frozenset({"u-bob-remote"}) if user_id == "uid-anna" else frozenset()
+
+    e.cal_svc.attach_child_protection(_Blocked(protected={"uid-anna"}))
+    e.sent.clear()
+    await e.cal_svc.on_account_protected("uid-anna")
+    assert [r.user_id for r in await e.cal_repo.list_rsvps(event.id)] == [
+        "u-cat-remote"
+    ]
+    assert e.sent == []
+
+
+@pytest.mark.parametrize("hook", ["guardian_block", "account_protected"])
+async def test_a_failing_invite_drop_still_drops_the_answers(
+    federated_cal_env, monkeypatch, hook
+):
+    """The two §CP.F2 drops are independent: when taking the blocked
+    person's invites off fails, their answers still leave — and the hook
+    still raises, so the protection gate runner logs it and the admin is
+    told to retry (each drop is idempotent)."""
+    e = federated_cal_env
+    event = await _anna_organises_for_bob(e)
+
+    class _Blocked(_Protection):
+        async def guardian_block_counterparts(self, user_id) -> frozenset[str]:
+            return frozenset({"u-bob-remote"}) if user_id == "uid-anna" else frozenset()
+
+    e.cal_svc.attach_child_protection(_Blocked(protected={"uid-anna"}))
+
+    async def _boom(**_kw):
+        raise RuntimeError("invites unreadable")
+
+    monkeypatch.setattr(e.cal_repo, "list_invites_from", _boom)
+    with pytest.raises(RuntimeError, match="invites unreadable"):
+        if hook == "guardian_block":
+            await e.cal_svc.on_guardian_block("uid-anna", "u-bob-remote")
+        else:
+            await e.cal_svc.on_account_protected("uid-anna")
+    assert [r.user_id for r in await e.cal_repo.list_rsvps(event.id)] == [
+        "u-cat-remote"
+    ]
+
+
+async def test_space_event_answers_are_not_under_the_dm_rule(space_cal_env):
+    """Owner 2026-12-01: a protected account sits in a space only through
+    a path its guardian controls, so a space event's RSVP is not asked
+    the DM rule — it answers even where it may message no household."""
+    env = space_cal_env
+    cp = _Protection(protected={"uid-alice"})
+    env.space_cal_svc.attach_child_protection(cp)
+    start = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0)
+    event = await env.space_cal_svc.create_event(
+        space_id="sp-cal",
+        summary="Picnic",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=2)).isoformat(),
+        created_by="uid-alice",
+    )
+    await env.space_cal_svc.rsvp(
+        event_id=event.id, user_id="uid-alice", status=RSVPStatus.GOING
+    )
+    assert [r.status for r in await env.space_cal_repo.list_rsvps(event.id)] == [
+        RSVPStatus.GOING
+    ]
+    assert cp.asked == []
+
+
+async def test_invite_answers_speak_the_apps_words(federated_cal_env):
+    """The app answers going / maybe / declined; the invite stores and
+    sends accepted / tentative / declined; reads come back in the app's
+    words. Any other word is refused before anything is stored."""
+    e = federated_cal_env
+    invite = await _seed_remote_invite(e)
+    with pytest.raises(ValueError, match="going, maybe or declined"):
+        await e.cal_svc.answer_invite(
+            event_id=invite.id, user_id="uid-anna", answer="accepted"
+        )
+    await e.cal_svc.answer_invite(
+        event_id=invite.id, user_id="uid-anna", answer="maybe"
+    )
+    assert [r.status for r in await e.cal_repo.list_rsvps(invite.id)] == ["tentative"]
+    assert [r.status for r in await e.cal_svc.invite_answers(invite.id)] == ["maybe"]
+    await e.cal_svc.withdraw_invite_answer(event_id=invite.id, user_id="uid-anna")
+    assert await e.cal_svc.invite_answers(invite.id) == []
+    with pytest.raises(KeyError):
+        await e.cal_svc.withdraw_invite_answer(event_id="ghost", user_id="uid-anna")
+    with pytest.raises(KeyError):
+        await e.cal_svc.invite_answers("ghost")
+
+
+async def test_an_edit_always_names_its_editor(federated_cal_env):
+    """#1465 follow-up: the edit of a personal event goes to its attendees'
+    households, so the protected-editor check must always run — the editor
+    is required, and no caller can skip the check by leaving it out."""
+    e = federated_cal_env
+    await _seed_paired(e.db, instance_id="i_org")
+    await _seed_remote(
+        e.db,
+        instance_id="i_org",
+        user_id="u-bob-remote",
+        username="bob",
+        display_name="Bob",
+    )
+    event = await _invite_bob(e)
+    with pytest.raises(TypeError, match="actor_user_id"):
+        await e.cal_svc.update_event(event.id, summary="Changed")  # type: ignore[call-arg]
+    assert (await e.cal_repo.get_event(event.id)).summary == "Sleepover"
+
+
+async def test_a_space_event_delete_frees_its_cover_and_descriptor_row(
+    space_cal_env, tmp_dir
+):
+    """A space event delete frees the cover the event showed — its GFS
+    reader copy and that copy's ``space_media_refs`` row — right away, not
+    at the next orphan sweep."""
+    from socialhome.services.calendar_service import SpaceCalendarService
+
+    env = space_cal_env
+    media_dir = tmp_dir / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    svc = SpaceCalendarService(
+        env.space_cal_repo,
+        env.bus,
+        media_dir=media_dir,
+        media_refs=SqliteMediaReferenceRepo(env.db),
+    )
+    svc.attach_space_repo(SqliteSpaceRepo(env.db))
+    start = datetime.now(UTC) + timedelta(days=1)
+    event = await svc.create_event(
+        space_id="sp-cal",
+        summary="Party",
+        start=start.isoformat(),
+        end=(start + timedelta(hours=1)).isoformat(),
+        created_by="uid-alice",
+    )
+    copy = "sg-" + "f6" * 20 + ".webp"
+    (media_dir / copy).write_bytes(b"x")
+    await env.db.enqueue(
+        "UPDATE space_calendar_events SET cover_url=? WHERE id=?",
+        (f"api/media/{copy}", event.id),
+    )
+    await env.db.enqueue(
+        "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id,"
+        " suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?,"
+        " 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1', ?, 'o')",
+        (copy, "sp-cal", "b" * 64, event.id),
+    )
+    await svc.delete_event(event.id, actor_user_id="uid-alice", space_id="sp-cal")
+    assert await env.db.fetchall("SELECT local_name FROM space_media_refs") == []
+    assert not (media_dir / copy).exists()

@@ -818,14 +818,24 @@ restarts every few seconds costs one snapshot, not one per restart.
 ## Per-pair user visibility
 
 The admin Connection-Detail modal toggles which **local** users
-surface to a paired peer. Default-visible: a household member shows
-up unless an admin has explicitly hidden them via
-`PATCH /api/pairing/connections/{instance_id}/visible-users`. State
-lives in `peer_user_visibility`; the sender-side gates read it
-through the `VisibilityMixin` on each outbound service.
+surface to a paired peer. Default-visible for adults: a household
+member shows up unless an admin has explicitly hidden them via
+`PATCH /api/pairing/connections/{instance_id}/visible-users`. A
+**protected account is hidden by default** (owner decision 2026-12-02):
+it surfaces to a household only once an admin allows it there (an
+explicit `visible=1` row) — on a household paired after the 2026-12-03
+update; **existing pairs keep what they see** (owner 2026-12-03, below).
+State lives in `peer_user_visibility`; the
+one reader is `SqlitePeerUserVisibilityRepo` (`hidden_user_ids_for_peer`,
+which joins `users.child_protection_enabled`), and every sender-side gate
+reads it through the `VisibilityMixin` on each outbound service, as do
+the roster snapshot (`USERS_SYNC`), the admin's toggle and the DM rule
+(`SqliteCpRepo.get_remote_instance_status`, its SQL twin).
 
 **Semantic: hide = remove.** A hide flips three things in one
-admin click:
+admin click (every hide sends `USER_REMOVED` again — it is idempotent, so
+re-sending a hide retries it, and an explicit hide of a protected account
+hidden by default tells the household too):
 
 1. The peer is told to forget the user — `USER_REMOVED` fires and
    the peer's inbound handler marks the row
@@ -837,6 +847,40 @@ admin click:
 3. Future user-scoped envelopes from that user are dropped two
    different ways (sender + receiver, defence-in-depth — see
    below).
+
+**Protected accounts (§CP.F3).** The switch is also the household's
+consent for a protected account: the DM rule lets it message a confirmed
+pair only while it is visible there (owner rule 2026-12-02). Hiding a
+protected account steps it out of every group, game table and live call
+still seating that household (a step-out that fails answers `422`;
+re-sending the hide retries it), through the same hook an unpair runs
+(`ProtectionGateMixin.on_households_refused`). Hidden is her default: a
+newly paired household, or one re-paired after an unpair (which deletes
+the pair's rows), gets neither her profile nor her messages until an
+admin allows her there; allowing writes the explicit row and sends her
+profile (`USER_UPDATED`). **Existing pairs keep what they see** (owner
+2026-12-03): migration 0167 writes the explicit allow (`visible=1`) for
+every protected account on every pair confirmed at the update (a space
+seat is no pair and gets none) where no row decided — no row meant visible before — so nothing is hidden or
+stepped out at the first start. Turning protection on later does the
+same for that account on every pair confirmed at that moment (insert
+only: a hide or an allow an admin set stays as it was), so only a
+household paired after she was protected starts without her. Re-saving
+an account that is already protected changes no row.
+Turning protection off sends those households her profile again. Existing
+pairs need no migration: where no row exists the new default applies, the
+next roster snapshot (`complete: true`) drops her on the receiver, and
+every start re-runs the (idempotent) step-out for each protected account
+(`ChildProtectionService.reconcile_on_startup`) — in the background after
+the port opens, as the last of the startup steps (`StartupAnnouncer`), since
+leaving a group or a call is a live send per household.
+
+**Shared spaces are their own consent.** The per-pair switch governs what
+goes to a household as such — her profile, presence, DMs, calls, moments,
+highlights, personal-calendar and space invites. A space roster and the
+posts in a space she shares with that household are not governed by it:
+joining a space is its own decision (with its own child-protection rules,
+§CP.R), and its members see her there as any member.
 
 Un-hide fires `USER_UPDATED`, which un-sets `deprovisioned_at` on
 the peer's `remote_users` row. The user re-appears, but the
@@ -851,8 +895,7 @@ blocked peer's process:
 
 - `USER_UPDATED`, `USERS_SYNC` (profile catch-up)
 - `USER_ONLINE`, `USER_IDLE`, `USER_OFFLINE` (session presence)
-- `DM_MESSAGE`, `DM_MESSAGE_DELETED`, `DM_MESSAGE_REACTION`,
-  `DM_MEDIA_BLOB`, `DM_USER_TYPING`
+- `DM_MESSAGE`, `DM_MESSAGE_REACTION`, `DM_MEDIA_BLOB`, `DM_USER_TYPING`
 - `DM_RELAY` (at the originating node only — forwarding hops
   handle opaque ciphertext and cannot gate)
 - `DM_HISTORY_CHUNK` (filtered at the conversation level:
@@ -861,13 +904,19 @@ blocked peer's process:
   `DM_HISTORY_COMPLETE` envelope still fires so the requester's
   state machine terminates cleanly)
 - `HIGHLIGHT_CREATED`, `HIGHLIGHT_FRAME_APPENDED`,
-  `HIGHLIGHT_DELETED`, `HIGHLIGHT_FRAME_DELETED`,
   `HIGHLIGHT_FRAME_VIEWED`, `HIGHLIGHT_FRAME_REACTED`,
   `HIGHLIGHT_FRAME_REACTION_REMOVED`
-- `MOMENT_CREATED`, `MOMENT_DELETED`, `MOMENT_REACTED`,
+- `MOMENT_CREATED`, `MOMENT_REACTED`,
   `MOMENT_REACTION_REMOVED`, `MOMENT_REACTIONS_COUNTED` (v_69 — the
   author's totals, sent and relayed under the same per-pair gate as the
   moment)
+
+Deletes are **not** gated: `DM_MESSAGE_DELETED`, `HIGHLIGHT_DELETED`,
+`HIGHLIGHT_FRAME_DELETED` and `MOMENT_DELETED` carry ids only and follow
+the row wherever it may have gone — content sent before a hide (or before
+the account was protected and so hidden by default) must not linger
+there or in a moment's hop-2/3 copies. A guardian block (§CP.F2) holds
+back no delete either.
 
 `MOMENT_REACTION_ROUTED` (v_67) is not on the list: it is only ever sent
 toward an origin household this one is **not** paired with (so there is no

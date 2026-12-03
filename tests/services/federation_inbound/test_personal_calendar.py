@@ -7,11 +7,12 @@ RSVP responses propagate back to the organiser's local row.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from socialhome.domain.calendar import Calendar, CalendarEvent, CalendarRSVP
+from socialhome.domain.events import CalendarInviteAnswersChanged
 from socialhome.domain.federation import FederationEvent, FederationEventType
 from socialhome.domain.user import User
 from socialhome.infrastructure.event_bus import EventBus
@@ -65,14 +66,19 @@ class _FakeCalendarRepo:
         self.events.pop(event_id, None)
 
     async def upsert_rsvp(self, rsvp):
-        self.rsvps[(rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)] = rsvp
+        key = (rsvp.event_id, rsvp.user_id, rsvp.occurrence_at)
+        if rsvp.event_id not in self.events or self.rsvps.get(key) == rsvp:
+            return False
+        self.rsvps[key] = rsvp
+        return True
 
-    async def remove_rsvp(self, event_id, user_id, *, occurrence_at=None):
-        if occurrence_at is None:
-            for k in [k for k in self.rsvps if k[0] == event_id and k[1] == user_id]:
-                del self.rsvps[k]
-        else:
-            self.rsvps.pop((event_id, user_id, occurrence_at), None)
+    async def remove_rsvp(
+        self, event_id, user_id, *, occurrence_at=None, updated_at=None
+    ):
+        keys = [k for k in self.rsvps if k[0] == event_id and k[1] == user_id]
+        for k in keys:
+            del self.rsvps[k]
+        return bool(keys)
 
 
 class _FakeUserRepo:
@@ -110,6 +116,7 @@ def env():
         user_repo=user_repo,
     )
     fed = _FedSvc()
+    fed.bus = bus
     handlers.attach_to(fed)
 
     # Recipient on this instance — has a personal calendar already.
@@ -158,8 +165,9 @@ async def test_inbound_invite_mirrors_into_recipient_calendar(env):
     assert ev.remote_instance_id == "i_remote"
     assert ev.calendar_id == "cal-anna"
     assert ev.summary == "BBQ at the Smiths'"
-    # First-receipt + rsvp_enabled → tentative auto-RSVP.
-    assert any(r.status == "tentative" for r in cal_repo.rsvps.values())
+    # No answer until the invitee gives one: a stored default would show
+    # them an answer they never gave, and the organiser never hears it.
+    assert cal_repo.rsvps == {}
 
 
 async def test_inbound_invite_idempotent_under_redelivery(env):
@@ -268,6 +276,7 @@ async def test_inbound_rsvp_writes_to_local_event(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -324,6 +333,7 @@ async def test_inbound_rsvp_rejects_bad_status(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -356,6 +366,7 @@ async def test_inbound_rsvp_deleted_clears_row(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp_upd(
         _envelope(
@@ -380,6 +391,107 @@ async def test_inbound_rsvp_deleted_clears_row(env):
         )
     )
     assert cal_repo.rsvps == {}
+
+
+async def test_an_answer_arriving_tells_the_organisers_open_view(env):
+    """An answer stored or withdrawn on the organiser's household publishes
+    one :class:`CalendarInviteAnswersChanged` (ids only) so an open view
+    refetches. A re-delivered answer and a withdrawal of nothing change
+    nothing, so they publish nothing."""
+    fed, cal_repo, _ = env
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    fed.bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    rsvp_upd = fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED
+    ]
+    rsvp_del = fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_RSVP_DELETED
+    ]
+    now = datetime.now(UTC)
+    cal_repo.events["local-evt"] = CalendarEvent(
+        id="local-evt",
+        calendar_id="cal-anna",
+        summary="Picnic",
+        start=now,
+        end=now + timedelta(hours=1),
+        created_by="u-anna",
+        attendees=("u-bob",),
+        rsvp_enabled=True,
+    )
+    answer = _envelope(
+        FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+        {
+            "event_id": "local-evt",
+            "user_id": "u-bob",
+            "status": "accepted",
+            "occurrence_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+        },
+    )
+    withdrawal = _envelope(
+        FederationEventType.PERSONAL_CALENDAR_RSVP_DELETED,
+        {"event_id": "local-evt", "user_id": "u-bob"},
+    )
+    await rsvp_upd(answer)
+    await rsvp_upd(answer)
+    await rsvp_del(withdrawal)
+    await rsvp_del(withdrawal)
+    assert [(x.event_id, x.calendar_id) for x in seen] == [
+        ("local-evt", "cal-anna"),
+        ("local-evt", "cal-anna"),
+    ]
+
+
+async def test_an_answers_stamp_is_stored_as_one_utc_instant(env):
+    """The answerer's ``updated_at`` is stored as one UTC instant, never as
+    sent: a re-spelt instant (another offset) is the same answer — no
+    second change, no second frame — and a stamp naming no instant (an
+    oversized string, one past year 1 in UTC) is stored as the time it
+    arrived, as a missing one is."""
+    fed, cal_repo, _ = env
+    seen: list[CalendarInviteAnswersChanged] = []
+
+    async def _seen(ev: CalendarInviteAnswersChanged) -> None:
+        seen.append(ev)
+
+    fed.bus.subscribe(CalendarInviteAnswersChanged, _seen)
+    rsvp_upd = fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED
+    ]
+    now = _organiser_event(cal_repo)
+    stamp = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    for spelt in (
+        stamp.isoformat(),
+        stamp.astimezone(timezone(timedelta(hours=2))).isoformat(),
+    ):
+        await rsvp_upd(
+            _envelope(
+                FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+                {**_rsvp_payload("u-bob", now), "updated_at": spelt},
+            )
+        )
+    assert len(seen) == 1
+    (stored,) = cal_repo.rsvps.values()
+    assert stored.updated_at == stamp.isoformat()
+    for junk in ("9" * 5000, "0001-01-01T00:00:00+01:00"):
+        before = datetime.now(UTC)
+        await rsvp_upd(
+            _envelope(
+                FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+                {
+                    **_rsvp_payload("u-bob", now, status="declined"),
+                    "updated_at": junk,
+                },
+            )
+        )
+        (stored,) = cal_repo.rsvps.values()
+        assert len(stored.updated_at) < 40
+        assert datetime.fromisoformat(stored.updated_at) >= before
+        cal_repo.rsvps.clear()
 
 
 async def test_inbound_rsvp_deleted_for_unknown_event_noop(env):
@@ -563,6 +675,7 @@ async def test_inbound_rsvp_updated_defaults_occurrence_to_event_start(env):
         end=now + timedelta(hours=1),
         created_by="u-anna",
         attendees=("u-bob", "u-bob-remote"),
+        rsvp_enabled=True,
     )
     await rsvp(
         _envelope(
@@ -729,6 +842,7 @@ def _organiser_event(cal_repo, *, attendees=("u-bob",), origin="local"):
         created_by="u-anna",
         attendees=attendees,
         origin=origin,
+        rsvp_enabled=True,
     )
     return now
 
@@ -1008,7 +1122,7 @@ async def test_inbound_delete_refused_on_foreign_row(env, caplog, overrides):
 
 
 async def test_inbound_invite_for_remote_attendee_creates_nothing(env):
-    """Only local users get a mirror (and the default tentative RSVP)."""
+    """Only local users get a mirror."""
     fed, cal_repo, _ = env
     handler = fed._event_registry.handlers[
         FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED
@@ -1063,3 +1177,263 @@ async def test_inbound_invite_keeps_only_a_local_cover(env, cover, expected):
         )
     )
     assert next(iter(cal_repo.events.values())).cover_url == expected
+
+
+# ── A protected account: the DM rule and guardian blocks (§CP.F2/F3) ──
+
+
+class _Protection:
+    """Child protection stand-in: ``protected`` users, the households each
+    may message (the DM rule), and guardian-blocked pairs."""
+
+    def __init__(self, *, protected=(), may_message=(), blocks=()) -> None:
+        self.protected = set(protected)
+        self.may_message = set(may_message)
+        self.blocks = {frozenset(b) for b in blocks}
+
+    def register_gate(self, _gate) -> None:
+        pass
+
+    async def is_dm_allowed(self, *, sender_user_id, target_instance_id) -> bool:
+        return (
+            sender_user_id not in self.protected
+            or not target_instance_id
+            or (sender_user_id, target_instance_id) in self.may_message
+        )
+
+    async def is_guardian_blocked(self, a, b) -> bool:
+        return frozenset({a, b}) in self.blocks
+
+
+def _gated(env, cp: _Protection):
+    """The handlers of ``env``'s repos, wired to ``cp`` as in ``app.py``."""
+    _, cal_repo, user_repo = env
+    handlers = PersonalCalendarInboundHandlers(
+        bus=EventBus(), calendar_repo=cal_repo, user_repo=user_repo
+    )
+    handlers.attach_child_protection(cp)
+    fed = _FedSvc()
+    handlers.attach_to(fed)
+    return fed._event_registry.handlers
+
+
+def _with_lina(env) -> None:
+    _, cal_repo, user_repo = env
+    user_repo.by_uid["u-lina"] = User(
+        username="lina", user_id="u-lina", display_name="Lina"
+    )
+    user_repo.home["u-lina"] = "self"
+    cal_repo.calendars["cal-lina"] = Calendar(
+        id="cal-lina", name="Lina", color="#abcdef", owner_username="lina"
+    )
+
+
+async def test_an_invite_a_protected_account_may_not_answer_never_lands(env, caplog):
+    """Owner 2026-12-01: an invite from a household the protected account
+    may not message (the DM rule) does not land on its calendar; an adult
+    invited in the same envelope still gets theirs. Nothing is sent back
+    — the organiser never learns who is protected."""
+    _, cal_repo, _ = env
+    _with_lina(env)
+    handlers = _gated(env, _Protection(protected={"u-anna"}))
+    payload = {**_invite_payload(), "attendee_user_ids": ["u-anna", "u-lina"]}
+    with caplog.at_level("WARNING"):
+        await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED](
+            _envelope(FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED, payload)
+        )
+    assert [e.calendar_id for e in cal_repo.events.values()] == ["cal-lina"]
+    assert "refusing" in caplog.text
+
+
+async def test_an_invite_from_a_household_she_may_message_lands(env):
+    _, cal_repo, _ = env
+    handlers = _gated(
+        env, _Protection(protected={"u-anna"}, may_message={("u-anna", "i_remote")})
+    )
+    await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED](
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED, _invite_payload()
+        )
+    )
+    assert [e.calendar_id for e in cal_repo.events.values()] == ["cal-anna"]
+
+
+async def test_an_invite_from_a_guardian_blocked_organiser_never_lands(env):
+    """§CP.F2: even from a household she may message."""
+    _, cal_repo, _ = env
+    handlers = _gated(
+        env,
+        _Protection(
+            protected={"u-anna"},
+            may_message={("u-anna", "i_remote")},
+            blocks={("u-anna", "u-bob")},
+        ),
+    )
+    for event_type in (
+        FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED,
+        FederationEventType.PERSONAL_CALENDAR_EVENT_UPDATED,
+    ):
+        await handlers[event_type](_envelope(event_type, _invite_payload()))
+    assert cal_repo.events == {}
+
+
+@pytest.mark.parametrize(
+    "cp",
+    [
+        # The household is one she may not message (protected later).
+        _Protection(protected={"u-anna"}),
+        # A guardian block the block hook didn't get to.
+        _Protection(
+            protected={"u-anna"},
+            may_message={("u-anna", "i_remote")},
+            blocks={("u-anna", "u-bob")},
+        ),
+    ],
+)
+async def test_a_change_the_rule_refuses_removes_the_held_copy(env, caplog, cp):
+    """Fable review M1/M2: a copy held from before is not a standing
+    channel — new content from a household the rule refuses never lands.
+    The organiser's next change removes the copy instead of rewriting it."""
+    fed, cal_repo, _ = env
+    create = fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED
+    ]
+    await create(
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED, _invite_payload()
+        )
+    )
+    assert len(cal_repo.events) == 1
+    handlers = _gated(env, cp)
+    moved = {**_invite_payload(), "summary": "Meet me alone"}
+    with caplog.at_level("WARNING"):
+        await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_UPDATED](
+            _envelope(FederationEventType.PERSONAL_CALENDAR_EVENT_UPDATED, moved)
+        )
+    assert cal_repo.events == {}
+    assert "refusing" in caplog.text
+
+
+async def test_a_held_copy_still_goes_with_its_deleted_event(env):
+    fed, cal_repo, _ = env
+    await fed._event_registry.handlers[
+        FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED
+    ](_envelope(FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED, _invite_payload()))
+    handlers = _gated(env, _Protection(protected={"u-anna"}))
+    await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED](
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED,
+            {"event_id": "remote-evt-1", "attendee_user_ids": ["u-anna"]},
+        )
+    )
+    assert cal_repo.events == {}
+
+
+@pytest.mark.parametrize(
+    "cp",
+    [
+        # Anna (the organiser) is protected and may not message i_remote.
+        _Protection(protected={"u-anna"}),
+        # A guardian block separates Anna and the answering Bob.
+        _Protection(
+            protected={"u-anna"},
+            may_message={("u-anna", "i_remote")},
+            blocks={("u-anna", "u-bob")},
+        ),
+    ],
+)
+async def test_a_protected_organiser_stores_no_answer_the_rule_refuses(env, caplog, cp):
+    """The organiser's side asks the same rule: an answer from a household
+    a protected organiser may not message, or from someone a guardian
+    blocked for her, is not stored. A withdrawal still clears."""
+    _, cal_repo, _ = env
+    handlers = _gated(env, cp)
+    now = _organiser_event(cal_repo)
+    with caplog.at_level("WARNING"):
+        await handlers[FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED](
+            _envelope(
+                FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+                _rsvp_payload("u-bob", now),
+            )
+        )
+    assert cal_repo.rsvps == {}
+    assert "refusing" in caplog.text
+
+    cal_repo.rsvps[("org-evt", "u-bob", now.isoformat())] = CalendarRSVP(
+        event_id="org-evt",
+        user_id="u-bob",
+        status="accepted",
+        updated_at=now.isoformat(),
+        occurrence_at=now.isoformat(),
+    )
+    await handlers[FederationEventType.PERSONAL_CALENDAR_RSVP_DELETED](
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_RSVP_DELETED,
+            {"event_id": "org-evt", "user_id": "u-bob"},
+        )
+    )
+    assert cal_repo.rsvps == {}
+
+
+async def test_a_protected_organiser_stores_an_allowed_answer(env):
+    _, cal_repo, _ = env
+    handlers = _gated(
+        env, _Protection(protected={"u-anna"}, may_message={("u-anna", "i_remote")})
+    )
+    now = _organiser_event(cal_repo)
+    await handlers[FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED](
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+            _rsvp_payload("u-bob", now),
+        )
+    )
+    assert [r.status for r in cal_repo.rsvps.values()] == ["accepted"]
+
+
+# ── A guardian block that lands while an answer or invite is in flight ──
+
+
+async def test_an_answer_written_as_a_guardian_block_lands_is_taken_back(env):
+    """#1469 race: the block's drop of Bob's answers ran between this
+    answer's rule check and its write, so the write landed after the drop
+    and stayed. The handler asks the rule again after the write and takes
+    the answer back — whichever of the two runs last, no answer stays."""
+    _, cal_repo, _ = env
+    cp = _Protection(protected={"u-anna"}, may_message={("u-anna", "i_remote")})
+    handlers = _gated(env, cp)
+    now = _organiser_event(cal_repo)
+    write = cal_repo.upsert_rsvp
+
+    async def block_lands_then_write(rsvp):
+        cp.blocks.add(frozenset({"u-anna", "u-bob"}))  # block + its drop
+        return await write(rsvp)
+
+    cal_repo.upsert_rsvp = block_lands_then_write
+    await handlers[FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED](
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_RSVP_UPDATED,
+            _rsvp_payload("u-bob", now),
+        )
+    )
+    assert cal_repo.rsvps == {}
+
+
+async def test_an_invite_saved_as_a_guardian_block_lands_is_taken_back(env):
+    """The invite half of the same race: a copy saved after the block's
+    drop of the organiser's invites ran is removed again."""
+    _, cal_repo, _ = env
+    cp = _Protection(protected={"u-anna"}, may_message={("u-anna", "i_remote")})
+    handlers = _gated(env, cp)
+    save = cal_repo.save_event
+
+    async def block_lands_then_save(event):
+        cp.blocks.add(frozenset({"u-anna", "u-bob"}))
+        return await save(event)
+
+    cal_repo.save_event = block_lands_then_save
+    await handlers[FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED](
+        _envelope(
+            FederationEventType.PERSONAL_CALENDAR_EVENT_CREATED, _invite_payload()
+        )
+    )
+    assert cal_repo.events == {}

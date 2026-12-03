@@ -166,7 +166,8 @@ access). Every fired event is classified in `HA_EVENT_SCOPES` (a test
 fails on an unclassified one, and the bridge refuses to fire it). Every
 event that concerns or names a person or carries user content is
 **personal**: `notification_new` (the recipient), `dm_received` (each
-local recipient), `post_created` / `space_post_created` (the author),
+local recipient), `post_created` / `space_post_created` (the author;
+not for a calendar event's feed card, which has `calendar_event_created`),
 `space_post_moderated` (the author whose post was removed),
 `task_assigned` (the assignee), `task_completed` (who completed it),
 `task_deadline_due` (each assignee), `calendar_event_created` (the
@@ -827,6 +828,42 @@ retried briefly for the pair-window race (`PAIR_WINDOW_404_ATTEMPTS`).
 Treating 429 as permanent once turned a single echo storm into the silent
 loss of unrelated envelopes (an `UNPAIR`, a replayed highlight).
 
+**A relay answers before it passes a leg on.** A household relaying a
+`SPACE_ROUTED` leg (or a `SPACE_ROUTE_STALE` nack walking back) returns from
+its handler as soon as the leg is validated and queued; the forward runs as
+its own task, in order per next hop while held in memory
+(`SpaceRoutedHandler._relay_onward`; a leg sent through the outbox may be
+overtaken — routed legs are independent per `route_id`, and parallel inline
+forwards were never ordered either). An
+HTTPS-inbox POST answers only once its handler returns, so a relay that
+awaited its forward held the sender's POST open on the next household's
+handler — two relays forwarding toward each other waited on each other until
+the senders' 10 s timeouts (F5). What is held in memory is bounded per next
+hop (64 legs, 4 MiB) and overall (16 MiB); a leg past a bound goes to the
+relay's durable outbox instead (`FederationService.queue_relayed`, a
+payload-ref row sealed when it goes, so a large leg to a GFS-seated hop still
+leaves as a binary frame), so the
+handler never waits and a dead hop holds only its share. A failed forward
+lands in the outbox as before. Either way a leg that is pure transit
+carries its own outbox row key (`routed-relay:<leg id>`, `relayed_route_key`,
+one per leg so no two legs collapse — `send_event(row_key=…)` /
+`queue_relayed`, a row label only: no latest-only state is claimed for the
+live send), which the per-peer cap evicts before any row of the relay's own.
+Pure transit (`SpaceRoutedHandler._pure_transit`) means a `SPACE_ROUTE_STALE`
+nack (route repair, no content) or a `SPACE_ROUTED` leg naming a `space_id`
+this household holds no row for (`FederationService.holds_space`). A leg of a
+space we hold a seat in — the host passing on a member's host-hop leg, a
+member relaying on the mesh — keeps the ordinary row, so members stay equal
+on every path; a mesh leg names no `space_id` (the relay cannot tell whose
+space it is), so it keeps the ordinary row too. `stop()` gives queued forwards 2 s and hands
+the rest to the outbox — each was answered to its sender already. Only a
+crash between answering and sending loses the legs held in memory (before,
+the sender's unanswered POST was retried and met the replay cache, which
+counted it as held — lost all the same). Any inbox request whose validation + handlers take longer
+than `INBOX_SLOW_WARN_S` (5 s) is logged at WARNING with its event type (a
+routed envelope's inner type too), sender and the time each half took —
+never content or the inbox id.
+
 **The mesh path has no outbox.** A space broadcast to a mesh-only member
 (`broadcast_to_space_members` → `send_with_mesh_fallback` →
 `SPACE_ROUTED`) that the mesh cannot reach right now is **deferred, not
@@ -1017,6 +1054,37 @@ by the `recovery.recovered_at` marker and guarded by a `recovery.reconnected_at`
 marker so it fires exactly once) so peers re-point at the possibly-new inbox
 URL; the §4.4 sync below then re-pulls content over the re-established
 transport.
+
+**What the data backup and the data export hold.** Every table of the
+schema is in exactly one of three lists of `services/backup_service.py`:
+`EXPORTABLE_TABLES` (backed up, in restore order — parents first),
+`NEVER_EXPORT` (secrets: keys, token hashes, password hashes, bearer invite
+and feed tokens) or `SKIPPED_TABLES` (transport / sync state, caches of other
+households, in-flight work, logs, the full-text index and the instance's own
+bookkeeping). A schema test holds the three to the migrated schema, so a
+renamed or new table can't silently drop out of the backup (until 2026-11
+`feed_comments` and `calendar_rsvps` named no table, so no backup held a feed
+comment or an RSVP). Restore inserts with foreign keys on: a parent of the
+Recovery Kit's trust layer (`remote_instances`) is there when the Kit was
+restored first, and a `SET NULL` reference to a table no restore brings back
+(a space post's bot) is cleared instead of losing the row. BLOB cells (profile
+pictures, space covers) travel as `{"$b64": …}`. The archive holds every
+member's household data (DMs, private albums, child-protection records) and
+is as confidential as the data directory; it carries no unwrapped key, token
+hash or bearer token (KEK-wrapped seeds are useless without the data
+directory's KEK). A restore checks every table
+before the first insert, takes only the table's own column names, writes
+media only inside the media dir, rounds coordinates to 4 dp, marks reminders
+whose time passed as sent, and inserts a reply that came before its comment
+on a second pass. App installs are skipped: their bundles are not in the
+archive. The per-person export
+(`services/data_export_service.py`) works the same way: `EXPORTABLE_QUERIES`
+picks the subject's own rows only, and every table with a person column is in
+it or in `NOT_IN_USER_EXPORT` with its reason; a query the schema can't run
+fails the export instead of leaving a table out. Only a person of this
+household has an export; an admin's export of a member leaves out their
+drafts, live location, nicknames, reading marks and highlights, and no
+export carries a KEK-wrapped key or a push endpoint.
 
 ### Replay cache
 

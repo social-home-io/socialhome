@@ -5,9 +5,19 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from ....domain.events import GalleryAlbumDeleted, GalleryItemDeleted
+from ....domain.events import (
+    GalleryAlbumCreated,
+    GalleryAlbumDeleted,
+    GalleryItemDeleted,
+    GalleryItemSynced,
+)
 from ....domain.federation import FederationEvent
-from ....domain.gallery import GalleryAlbum, GalleryItem, valid_taken_day
+from ....domain.gallery import (
+    GalleryAlbum,
+    GalleryItem,
+    SpaceItemInsert,
+    valid_taken_day,
+)
 from ....domain.media_constraints import CAPTION_MAX, space_media_ref
 from ....domain.space_media_fields import item_media_urls
 from ....domain.space_media_sync import SyncHint, SyncSource
@@ -47,7 +57,11 @@ class GalleryMixin(ReceiverBase):
             kind = r.get("kind")
             if kind == "album":
                 if await self._persist_album(
-                    r, space_id, from_host=from_host, held_back=held_back
+                    r,
+                    space_id,
+                    from_host=from_host,
+                    held_back=held_back,
+                    provider=provider,
                 ):
                     recount.add(str(r["id"]))
             elif kind == "item" and await self._persist_gallery_item(
@@ -301,13 +315,19 @@ class GalleryMixin(ReceiverBase):
         *,
         from_host: bool,
         held_back: HeldBack,
+        provider: str,
     ) -> bool:
         """Create a streamed album — or, held here already in this space for
         the same owner, take the **host's** edits of it (name, description,
         cover; the host's copy is the one the space converges on, as for
         every host record). ``True`` when the album is held here in this
         space afterwards, so its item count is recounted. A member
-        household's record only ever adds an album (:meth:`_admit`)."""
+        household's record only ever adds an album (:meth:`_admit`).
+
+        An album the stream creates here is announced
+        (:class:`GalleryAlbumCreated`, naming its provider, so it is never
+        federated back): the open SPA shows it, and a gallery item that
+        reached us live before its album (``PendingParentBuffer``) replays."""
         if self._legacy_album_deleted(
             space_id, str(record["id"])
         ) or await self._gallery_repo.is_album_deleted(
@@ -391,6 +411,19 @@ class GalleryMixin(ReceiverBase):
             )
             held_back.fail()  # a failed persist: the stream is not clean
             return False
+        stored = await self._gallery_repo.get_album(album.id)
+        if stored is None or stored.space_id != space_id:
+            # ``ON CONFLICT DO NOTHING`` inserted nothing (the id is another
+            # space's deleted row): nothing to announce.
+            return False
+        await self._bus.publish(
+            GalleryAlbumCreated(
+                album_id=album.id,
+                space_id=space_id,
+                owner_id=album.owner_user_id or "",
+                origin_instance_id=provider,
+            )
+        )
         return True
 
     async def _take_host_item_edit(
@@ -494,10 +527,28 @@ class GalleryMixin(ReceiverBase):
         try:
             # ``bump_count=False``: the caller recounts the album once the
             # chunk is in. The album must belong to this sync's space.
-            if await self._gallery_repo.create_item_in_space(
+            landed = await self._gallery_repo.create_item_in_space(
                 item, space_id=space_id, bump_count=False
-            ):
-                if held_elsewhere is None:
+            )
+            if landed is not SpaceItemInsert.REFUSED:
+                kept = held_elsewhere is None and self._gfs_media is not None
+                if landed is SpaceItemInsert.INSERTED:
+                    # An edit or a delete that reached us live before the
+                    # item waits for it (``PendingParentBuffer``) — released
+                    # by this, never by ``GalleryItemUploaded``: catch-up
+                    # history tells nobody about "new photos". Released
+                    # BEFORE its files are kept: a held delete takes the
+                    # item again, and a gone item keeps no files (no
+                    # ``space_media_refs`` row, no prefetch).
+                    await self._bus.publish(
+                        GalleryItemSynced(
+                            item_id=item.id, album_id=album_id, space_id=space_id
+                        )
+                    )
+                    kept = (
+                        kept and await self._gallery_repo.get_item(item.id) is not None
+                    )
+                if kept:
                     # A gallery stays complete, catch-up included.
                     await self._keep_media(media, SyncHint(SyncSource.GALLERY))
                 return True

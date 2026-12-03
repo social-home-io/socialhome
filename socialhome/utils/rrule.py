@@ -115,7 +115,9 @@ def parse_rrule(rrule: str) -> dict:
             days = []
             for d in v.split(","):
                 d = d.strip().upper()
-                if d in _WEEKDAYS:
+                # Each weekday once: a repeated day adds nothing but work
+                # (a 512-character rule could list one day ~100 times).
+                if d in _WEEKDAYS and d not in days:
                     days.append(d)
             out["BYDAY"] = days
         elif k == "COUNT":

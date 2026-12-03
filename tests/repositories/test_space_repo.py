@@ -107,18 +107,38 @@ async def test_save_and_get_space(env):
     assert fetched.name == "TestSpace"
 
 
-async def test_get_drops_legacy_non_post_type_exemptions(env):
-    """Rows written by the pre-#733 UI carry values like ``pages`` that are
-    not post types (they never matched ``space_posts.type``). Reads keep
-    only real post types so a re-save can't fail on stale values."""
+async def test_get_keeps_unknown_exemptions_and_drops_malformed_ones(env):
+    """When in doubt, delete less: a stored name this build does not know
+    (a newer household's post type, the pre-#733 UI's ``pages``) stays an
+    exemption — it never matches a row here; a malformed one is dropped."""
     await env.repo.save(_space("sp-1"))
     await env.db.enqueue(
         "UPDATE spaces SET retention_exempt_json=? WHERE id=?",
-        ('["pages", "poll", "gallery"]', "sp-1"),
+        ('["pages", "poll", "Not A Type!", 7]', "sp-1"),
     )
     fetched = await env.repo.get("sp-1")
     assert fetched is not None
-    assert fetched.retention_exempt_types == ("poll",)
+    assert fetched.retention_exempt_types == ("pages", "poll")
+
+
+async def test_list_with_retention_returns_every_held_space_with_a_limit(env):
+    """The retention sweep's read: every space this household holds with a
+    retention limit — hosted here or mirrored from another household."""
+    await env.repo.save(replace(_space("sp-hosted"), retention_days=7))
+    await env.repo.save(
+        replace(
+            _space("sp-mirror"),
+            owner_instance_id="inst-other",
+            retention_days=30,
+            retention_exempt_types=("poll",),
+        )
+    )
+    await env.repo.save(_space("sp-forever"))
+    spaces = {s.id: s for s in await env.repo.list_with_retention()}
+    assert set(spaces) == {"sp-hosted", "sp-mirror"}
+    assert spaces["sp-hosted"].retention_days == 7
+    assert spaces["sp-mirror"].retention_days == 30
+    assert spaces["sp-mirror"].retention_exempt_types == ("poll",)
 
 
 async def test_save_round_trips_allow_subscribers(env):
@@ -655,6 +675,16 @@ async def test_add_and_list_space_instances(env):
     await env.repo.add_space_instance("sp-inst", "inst-remote-2")
     instances = await env.repo.list_member_instances("sp-inst")
     assert set(instances) == {"inst-remote-1", "inst-remote-2"}
+
+
+async def test_list_spaces_with_instances_names_each_space_once(env):
+    await env.repo.save(_space("sp-b"))
+    await env.repo.save(_space("sp-a"))
+    await env.repo.save(_space("sp-none"))
+    await env.repo.add_space_instance("sp-b", "inst-1")
+    await env.repo.add_space_instance("sp-b", "inst-2")
+    await env.repo.add_space_instance("sp-a", "inst-1")
+    assert await env.repo.list_spaces_with_instances() == ["sp-a", "sp-b"]
 
 
 # ── Bans ───────────────────────────────────────────────────────────────────

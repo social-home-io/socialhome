@@ -345,9 +345,10 @@ class SpaceItemOutbox:
 
     # ── Sending ──────────────────────────────────────────────────────────
 
-    async def expedite(self, gfs_id: str) -> None:
-        """*gfs_id* (re)connected: what waits for it goes now."""
-        await self._repo.expedite(gfs_id, now=self._now())
+    async def expedite(self, gfs_id: str, *, space_id: str | None = None) -> None:
+        """*gfs_id* (re)connected: what waits for it goes now. *space_id*:
+        only that space's rows — its hold on the GFS ended (F6)."""
+        await self._repo.expedite(gfs_id, now=self._now(), space_id=space_id)
         self._wake.set()
         self._media_wake.set()
 
