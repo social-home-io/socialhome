@@ -324,7 +324,8 @@ def test_a_protected_account_stays_visible_on_every_existing_pair(tmp_path):
     """Hidden-until-allowed is for households paired after the update: on a
     pair confirmed before it, a protected account stays as visible as it
     was — an explicit allow is written where no row decided; a hide stays,
-    adults get no row, and a pair still pending starts hidden."""
+    adults get no row, and a pair still pending starts hidden. A space seat
+    isn't a pair: it gets none, so its upgrade to a pair starts hidden."""
     c = _fresh(tmp_path)
     apply_through(c, _VERSION - 1)
     _household(c)
@@ -339,8 +340,6 @@ def test_a_protected_account_stays_visible_on_every_existing_pair(tmp_path):
     assert _vis(c) == {
         ("grandma", "kid", 1),
         ("grandma", "teen", 0),
-        ("seat", "kid", 1),
-        ("seat", "teen", 1),
     }
 
 

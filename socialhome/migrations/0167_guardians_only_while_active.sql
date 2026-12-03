@@ -199,10 +199,12 @@ END;
 -- each protected account gets the explicit allow that says the same thing.
 -- Insert only: a row an admin set (a hide included) is never changed, adults
 -- get none (no row = visible for them), a pair still pending starts hidden
--- when it confirms. Runs after the protected-admin repair, so a lifted
--- account gets no row. Re-run safe (INSERT OR IGNORE on the primary key).
+-- when it confirms. A space seat (``source = 'space_session'``) isn't a
+-- pair and gets none: it carries no switch, so when it is upgraded to a
+-- pair (in place) she starts hidden there. Runs after the protected-admin
+-- repair, so a lifted account gets no row. Re-run safe (INSERT OR IGNORE on the primary key).
 INSERT OR IGNORE INTO peer_user_visibility(instance_id, user_id, visible)
 SELECT ri.id, u.user_id, 1
   FROM remote_instances ri
   JOIN users u ON u.child_protection_enabled = 1
- WHERE ri.status = 'confirmed';
+ WHERE ri.status = 'confirmed' AND ri.source = 'manual';

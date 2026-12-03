@@ -860,8 +860,8 @@ the pair's rows), gets neither her profile nor her messages until an
 admin allows her there; allowing writes the explicit row and sends her
 profile (`USER_UPDATED`). **Existing pairs keep what they see** (owner
 2026-12-03): migration 0167 writes the explicit allow (`visible=1`) for
-every protected account on every pair confirmed at the update where no
-row decided — no row meant visible before — so nothing is hidden or
+every protected account on every pair confirmed at the update (a space
+seat is no pair and gets none) where no row decided — no row meant visible before — so nothing is hidden or
 stepped out at the first start. Turning protection on later does the
 same for that account on every pair confirmed at that moment (insert
 only: a hide or an allow an admin set stays as it was), so only a

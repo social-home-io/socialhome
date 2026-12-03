@@ -93,13 +93,15 @@ async def test_counterparts_sql_takes_an_outer_column(repo, db):
     assert [r["username"] for r in rows] == ["kid"]
 
 
-async def _pair(db, iid: str, *, status: str = "confirmed", via=None) -> None:
+async def _pair(
+    db, iid: str, *, status: str = "confirmed", via=None, source: str = "manual"
+) -> None:
     await db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
         " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
         " local_inbox_id, status, source, relay_via)"
-        " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, ?, 'manual', ?)",
-        (iid, f"wh-{iid}", status, via),
+        " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, ?, ?, ?)",
+        (iid, f"wh-{iid}", status, source, via),
     )
 
 
@@ -164,6 +166,19 @@ async def test_turning_protection_on_keeps_what_existing_pairs_see(repo, db):
     assert await _allows(db, "u-amy") == {("p1", 1)}
     await db.enqueue("UPDATE remote_instances SET status='confirmed' WHERE id='later'")
     status = await repo.get_remote_instance_status("later", user_id="u-bob")
+    assert status is not None and status["visible"] is False
+
+
+async def test_a_space_seat_gets_no_allow_so_its_upgrade_starts_hidden(repo, db):
+    """A space seat isn't a pair: protecting her writes no switch there, so
+    when the seat becomes a pair (upgraded in place) she starts hidden."""
+    await _pair(db, "seat", source="space_session")
+    await repo.enable_protection(
+        minor_username="bob", declared_age=9, date_of_birth=None
+    )
+    assert await _allows(db, "u-bob") == set()
+    await db.enqueue("UPDATE remote_instances SET source='manual' WHERE id='seat'")
+    status = await repo.get_remote_instance_status("seat", user_id="u-bob")
     assert status is not None and status["visible"] is False
 
 

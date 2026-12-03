@@ -229,8 +229,9 @@ class SqliteCpRepo:
         confirmed now gets the explicit allow that "no row" meant for an
         adult, in the same transaction — insert only, so a hide or an allow
         an admin set stays. Only a household paired later starts hidden (no
-        row = hidden for a protected account). Re-saving a protected
-        account changes no row."""
+        row = hidden for a protected account), as does a space seat — not
+        a pair, it gets no switch. Re-saving a protected account changes no
+        row."""
 
         def _txn(conn) -> None:
             conn.execute(
@@ -238,7 +239,7 @@ class SqliteCpRepo:
                 "(instance_id, user_id, visible)"
                 " SELECT ri.id, u.user_id, 1 FROM remote_instances ri"
                 " JOIN users u ON u.username=? AND u.child_protection_enabled=0"
-                " WHERE ri.status='confirmed'",
+                " WHERE ri.status='confirmed' AND ri.source='manual'",
                 (minor_username,),
             )
             conn.execute(
