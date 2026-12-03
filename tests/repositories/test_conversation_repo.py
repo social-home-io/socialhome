@@ -314,6 +314,37 @@ async def test_count_unread(env):
     assert count == 2
 
 
+async def test_count_unread_leaves_out_the_excluded_senders(env):
+    """``exclude_senders`` — the senders the caller's read path hides (the
+    DM rule, §CP.F3) — are not counted; ``list_unread_sender_ids`` names
+    everyone with a live message newer than the member's read mark."""
+    await env.repo.create(_conv("conv-ex"))
+    await env.repo.add_member(_member("conv-ex", "bob"))
+    await env.repo.save_message(_message("ex-1", "conv-ex", sender="uid-alice"))
+    await env.repo.save_message(_message("ex-2", "conv-ex", sender="uid-anna"))
+    await env.repo.save_message(_message("ex-3", "conv-ex", sender="uid-anna"))
+    assert await env.repo.list_unread_sender_ids("conv-ex", "bob") == {
+        "uid-alice",
+        "uid-anna",
+    }
+    assert await env.repo.count_unread("conv-ex", "bob") == 3
+    assert (
+        await env.repo.count_unread(
+            "conv-ex", "bob", exclude_senders=frozenset({"uid-anna"})
+        )
+        == 1
+    )
+    assert (
+        await env.repo.count_unread(
+            "conv-ex", "bob", exclude_senders=frozenset({"uid-anna", "uid-alice"})
+        )
+        == 0
+    )
+    # Read up to now: nobody is unread any more.
+    await env.repo.set_last_read("conv-ex", "bob", at="9999-01-01T00:00:00+00:00")
+    assert await env.repo.list_unread_sender_ids("conv-ex", "bob") == frozenset()
+
+
 async def test_list_unread_contents_matches_count_unread_by_type(env):
     """The texts an @-mention count parses: the unread messages
     ``count_unread`` counts, of the asked types only, newest first."""

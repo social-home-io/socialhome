@@ -10,6 +10,7 @@ from ..app_keys import (
     bazaar_service_key,
     bazaar_thread_service_key,
     conversation_repo_key,
+    dm_service_key,
     media_signer_key,
     space_repo_key,
 )
@@ -666,12 +667,14 @@ class BazaarThreadCollectionView(BaseView):
     async def get(self) -> web.Response:
         svc = self.svc(bazaar_thread_service_key)
         convos = self.svc(conversation_repo_key)
+        dms = self.svc(dm_service_key)
         try:
             threads = await svc.list_threads(
                 self.match("id"), username=self.user.username
             )
         except ListingNotFoundError:
             return error_response(404, "NOT_FOUND", "Listing not found.")
+        protected = await dms.reader_protected(self.user.user_id)
         rows: list[dict] = []
         for conv, info in threads:
             seats = await convos.list_remote_members(conv.id)
@@ -684,7 +687,12 @@ class BazaarThreadCollectionView(BaseView):
                     "conversation_id": conv.id,
                     "other_user_id": info.other_user_id,
                     "other_display_name": name,
-                    "unread": await convos.count_unread(conv.id, self.user.username),
+                    "unread": await dms.unread_of_seat(
+                        conv.id,
+                        username=self.user.username,
+                        user_id=self.user.user_id,
+                        protected=protected,
+                    ),
                     "last_message_at": (
                         conv.last_message_at.isoformat()
                         if conv.last_message_at

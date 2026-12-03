@@ -397,8 +397,11 @@ async def test_moment_created_skips_peer_that_hid_author():
     assert sent == {"peer-ok"}
 
 
-async def test_moment_deleted_skips_peer_that_hid_author():
-    """A peer that hid the local author must not receive MOMENT_DELETED."""
+async def test_moment_deleted_reaches_a_peer_the_author_is_hidden_from():
+    """A delete follows the row, not today's visibility: ids only, it goes
+    wherever the moment may have gone — a moment posted before the author
+    was hidden (or before she became protected, default-hidden) must not
+    linger there, nor its hop-2/3 copies (review B1)."""
     federation = _federation()
     fed_repo = MagicMock()
     user_repo = MagicMock()
@@ -427,7 +430,7 @@ async def test_moment_deleted_skips_peer_that_hid_author():
     )
 
     sent = {c.kwargs["to_instance_id"] for c in federation.send_event.call_args_list}
-    assert sent == {"peer-ok"}
+    assert sent == {"peer-ok", "peer-hider"}
 
 
 async def test_moment_reaction_suppressed_when_reactor_hidden_from_author_peer():
@@ -496,6 +499,27 @@ async def test_protected_authors_content_skips_a_blocked_persons_household(stack
     fed.send_event.reset_mock()
     # Anyone else's content still reaches both.
     await _FIRE(out, "uid-author")
+    assert {c.kwargs["to_instance_id"] for c in fed.send_event.call_args_list} == {
+        "peer-ok",
+        "peer-blocked",
+    }
+
+
+async def test_a_protected_authors_delete_reaches_a_guardian_blocked_household(
+    stack,
+):
+    """A block stops new content, not the removal of what went before it."""
+    out, fed, fed_repo, user_repo = stack
+    out.attach_child_protection(_HouseholdBlockCp())
+    user_repo.get_instance_for_user = AsyncMock(return_value="self")
+    fed_repo.list_social_instances = AsyncMock(
+        return_value=[_peer("peer-ok"), _peer("peer-blocked")],
+    )
+    await out._on_deleted(
+        MomentDeleted(
+            moment_id="m-1", author_user_id="uid-kid", origin_instance_id="self"
+        )
+    )
     assert {c.kwargs["to_instance_id"] for c in fed.send_event.call_args_list} == {
         "peer-ok",
         "peer-blocked",

@@ -716,12 +716,19 @@ async def test_user_typing_no_repo_fans_to_every_peer():
 
 
 class _BlockCp:
-    """``kid`` is protected and a guardian blocked ``bob`` and ``remote-eve``."""
+    """``kid`` is protected and a guardian blocked ``bob`` and ``remote-eve``;
+    the DM rule (§CP.F3) refuses ``kid`` the households in ``refused``."""
 
     _PAIRS = frozenset({frozenset({"kid", "bob"}), frozenset({"kid", "remote-eve"})})
 
+    def __init__(self, refused: frozenset[str] = frozenset()) -> None:
+        self.refused = refused
+
     def register_gate(self, gate):
         pass
+
+    async def is_dm_allowed(self, *, sender_user_id, target_instance_id):
+        return sender_user_id != "kid" or target_instance_id not in self.refused
 
     async def is_protected(self, user_id):
         return user_id == "kid"
@@ -738,7 +745,7 @@ class _BlockCp:
         )
 
 
-def _svc(repo, ws, fed=None):
+def _svc(repo, ws, fed=None, *, refused: frozenset[str] = frozenset()):
     svc = TypingService(
         conversation_repo=repo,
         user_repo=_FakeUserRepo(),
@@ -746,7 +753,7 @@ def _svc(repo, ws, fed=None):
         federation_service=fed,
         own_instance_id="self",
     )
-    svc.attach_child_protection(_BlockCp())
+    svc.attach_child_protection(_BlockCp(refused))
     return svc
 
 
@@ -801,6 +808,27 @@ async def test_inbound_typing_from_a_blocked_person_skips_the_protected_account(
         )
     )
     assert ws.calls, "carol still sees eve typing"
+    targets, _ = ws.calls[0]
+    assert set(targets) == {"carol"}
+
+
+async def test_inbound_typing_from_a_refused_household_skips_the_protected_account():
+    """§CP.F3: nothing from a household the protected account may not
+    message reaches it — "is typing" included; the adult still sees it."""
+    remote = _FakeRemoteMember("remote-1", "ann")
+    remote.user_id = "remote-ann"
+    repo = _FakeConvoRepo(
+        members=[_FakeMember("kid"), _FakeMember("carol")], remote=[remote]
+    )
+    ws = _FakeWS()
+    svc = _svc(repo, ws, refused=frozenset({"remote-1"}))
+    await svc.handle_remote_typing(
+        _Event(
+            FederationEventType.DM_USER_TYPING,
+            "remote-1",
+            {"conversation_id": "g1", "sender_user_id": "remote-ann"},
+        )
+    )
     targets, _ = ws.calls[0]
     assert set(targets) == {"carol"}
 

@@ -301,6 +301,39 @@ describe('HighlightViewerPage private reply (owner decision 11)', () => {
     expect(routeSpy).not.toHaveBeenCalledWith(expect.stringContaining('highlight_frame_id'))
   })
 
+  it("a protected viewer gets the server's reason, not a reply field, when she may not message the author", async () => {
+    currentUser.value = { user_id: 'uid-me', username: 'me', display_name: 'Me', protected: true } as User
+    detailBody = { highlight: highlight('ru-amaka', { author: { display_name: 'Amaka Okafor', picture_url: null } }), frames }
+    route(path => (path === '/api/friends/ru-amaka'
+      ? { user_id: 'ru-amaka', can_message: false, message_refused: 'DM_NEEDS_GUARDIAN' }
+      : undefined))
+    const { findByText, queryByRole } = render(<HighlightViewerPage />)
+    const note = await findByText("This household can't see you. A grown-up decides who can.")
+    expect(note.getAttribute('role')).toBe('note')
+    expect(queryByRole('textbox')).toBeNull()
+    // Reactions stay: only the private reply is a message.
+    expect(queryByRole('group', { name: 'React to this frame' })).not.toBeNull()
+  })
+
+  it('a protected viewer the server lets message the author keeps the reply field', async () => {
+    currentUser.value = { user_id: 'uid-me', username: 'me', display_name: 'Me', protected: true } as User
+    detailBody = { highlight: highlight('ru-amaka', { author: { display_name: 'Amaka Okafor', picture_url: null } }), frames }
+    route(path => (path === '/api/friends/ru-amaka'
+      ? { user_id: 'ru-amaka', can_message: true, message_refused: null }
+      : undefined))
+    const { findByRole } = render(<HighlightViewerPage />)
+    await findByRole('textbox', { name: 'Reply to Amaka privately…' })
+    expect(api.get).toHaveBeenCalledWith('/api/friends/ru-amaka')
+  })
+
+  it('anyone not protected is never asked about it', async () => {
+    detailBody = { highlight: highlight('ru-amaka', { author: { display_name: 'Amaka Okafor', picture_url: null } }), frames }
+    route()
+    const { findByRole } = render(<HighlightViewerPage />)
+    await findByRole('textbox', { name: 'Reply to Amaka privately…' })
+    expect(api.get).not.toHaveBeenCalledWith('/api/friends/ru-amaka')
+  })
+
   it('is not offered on your own highlight', async () => {
     detailBody = { highlight: highlight('uid-me'), frames, views: { f1: [] }, reactions: { f1: [] } }
     route()

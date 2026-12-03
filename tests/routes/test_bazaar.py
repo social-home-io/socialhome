@@ -1,6 +1,7 @@
 """Tests for socialhome.routes.bazaar."""
 
 from socialhome.auth import sha256_token_hash
+from tests.household_admins import add_spare_admin
 
 from .conftest import _auth
 
@@ -286,8 +287,10 @@ async def test_a_protected_seller_cannot_write_the_faq(client):
     seller = _auth(client._tok)
     sid = await _make_space(client)
     pid = (await _make_listing(client, sid))["post_id"]
+    await add_spare_admin(client._db)
     await client._db.enqueue(
-        "UPDATE users SET child_protection_enabled=1 WHERE user_id=?",
+        # A protected account is not an admin (migration 0167).
+        "UPDATE users SET child_protection_enabled=1, is_admin=0 WHERE user_id=?",
         (client._uid,),
     )
     r = await client.post(

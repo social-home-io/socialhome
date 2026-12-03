@@ -20,6 +20,11 @@
  *     chats (``supports_group_dm: false`` on ``/api/friends``) can only
  *     be messaged 1:1 — its rows grey out once a group is forming, and
  *     the row says why.
+ *   • A person the viewer may not message at all (the server's
+ *     ``can_message: false`` on ``/api/friends`` — a protected account and
+ *     a household not allowed to see her) is greyed out from the start,
+ *     with the server's reason (``message_refused``) on the row. The rule
+ *     itself is never re-derived here.
  *
  * On successful create the dialog navigates straight into the new
  * thread — "create" and "open" feel like one action, not two.
@@ -33,6 +38,7 @@ import { Modal } from './Modal'
 import { Button } from './Button'
 import { showToast } from './Toast'
 import { t } from '@/i18n/i18n'
+import { refusalCode, refusalText } from '@/apiErrors'
 
 /** A row in the DM picker — local or remote household member. ``username``
  *  is only meaningful for local rows; remote rows carry their
@@ -55,6 +61,10 @@ export interface Pickable {
   /** Whether this person can be put in a group chat — always for local
    *  rows; for remote rows the household must be v_37+. */
   supports_group: boolean
+  /** Why the viewer may not message this person at all — the server's
+   *  refusal code (``message_refused``, e.g. ``DM_NEEDS_GUARDIAN``), or
+   *  ``null`` when they may. */
+  message_refused: string | null
 }
 
 const open       = signal(false)
@@ -120,6 +130,10 @@ interface FriendsResponseMember {
   remote_username?: string  // remote users
   display_name: string
   picture_url: string | null
+  /** May the viewer message them? Absent on older servers (read: yes). */
+  can_message?: boolean
+  /** The code a send would get when ``can_message`` is false. */
+  message_refused?: string | null
 }
 
 interface FriendsResponseHousehold {
@@ -135,6 +149,11 @@ export interface FriendsResponse {
   households: FriendsResponseHousehold[]
 }
 
+/** The refusal code of a member row, or ``null`` when it may be messaged. */
+function refusalOf(m: FriendsResponseMember): string | null {
+  return refusalCode(m.can_message, m.message_refused)
+}
+
 export function flattenFriends(payload: FriendsResponse): Pickable[] {
   const out: Pickable[] = []
   for (const m of payload.instance.members) {
@@ -146,6 +165,7 @@ export function flattenFriends(payload: FriendsResponse): Pickable[] {
       instance_id: null,
       household_name: null,
       supports_group: true,
+      message_refused: refusalOf(m),
     })
   }
   for (const h of payload.households) {
@@ -158,6 +178,7 @@ export function flattenFriends(payload: FriendsResponse): Pickable[] {
         instance_id: h.instance_id,
         household_name: h.display_name,
         supports_group: h.supports_group_dm === true,
+        message_refused: refusalOf(m),
       })
     }
   }
@@ -167,6 +188,7 @@ export function flattenFriends(payload: FriendsResponse): Pickable[] {
 /** Why a greyed-out row can't be picked — shown on the row itself (touch
  *  devices have no hover tooltip). */
 function disabledReason(row: Pickable): string {
+  if (row.message_refused !== null) return refusalText(row.message_refused)
   if (!row.supports_group) {
     return t('dms.new_dialog.needs_update', { household: row.household_name ?? t('dms.new_dialog.their_household') })
   }
@@ -232,13 +254,15 @@ export function NewDmDialog({ onCreated }: { onCreated?: (convId: string) => voi
     }
   }
 
-  /** A row is disabled when picking it would form a group with somebody
+  /** A row is disabled when the server says the viewer may not message
+   *  the person, or when picking it would form a group with somebody
    *  whose household can't take part in group chats yet: the row is such
    *  a person and someone is already picked, or such a person is already
    *  picked. Already-picked rows are always enabled (so the user can
    *  un-pick). */
   function isRowDisabled(row: Pickable): boolean {
     if (picked.value.has(row.user_id)) return false
+    if (row.message_refused !== null) return true
     const picks = pickedUsers.value
     if (picks.length === 0) return false
     return !row.supports_group || hasGroupBlockerPicked.value

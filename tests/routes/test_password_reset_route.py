@@ -13,6 +13,7 @@ from socialhome.login_throttle import (
     RESET_IP_MAX_FAILURES,
 )
 from socialhome.platform.standalone import StandaloneAdapter
+from tests.household_admins import add_spare_admin
 
 
 def _auth(token: str) -> dict:
@@ -59,6 +60,7 @@ async def test_issue_unknown_user_404(client):
 
 
 async def test_issue_non_admin_403(client):
+    await add_spare_admin(client._db)
     await client._db.enqueue(
         "UPDATE users SET is_admin=0 WHERE username='admin'",
         (),

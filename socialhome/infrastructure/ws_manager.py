@@ -178,26 +178,22 @@ class WebSocketManager:
         if not sockets:
             return
         log.info("ws.close_all: closing %d sockets", len(sockets))
+        await _close_sockets(
+            sockets, WSCloseCode.GOING_AWAY, b"server shutting down", timeout
+        )
 
-        async def _close(ws: web.WebSocketResponse) -> None:
-            try:
-                await ws.close(
-                    code=WSCloseCode.GOING_AWAY,
-                    message=b"server shutting down",
-                )
-            except Exception as exc:  # defensive — closing should not raise
-                log.debug("ws.close_all: close failed: %s", exc, exc_info=True)
-
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*(_close(ws) for ws in sockets), return_exceptions=True),
-                timeout=timeout,
+    async def close_user(self, user_id: str, *, timeout: float = 5.0) -> int:
+        """Close every live session of *user_id* — a deprovisioned person's
+        open tab must not keep receiving frames after their token stopped
+        signing in. The handlers' ``finally`` unregisters them. Returns how
+        many sockets were closed."""
+        async with self._lock:
+            sockets = list(self._by_user.get(user_id, set()))
+        if sockets:
+            await _close_sockets(
+                sockets, WSCloseCode.POLICY_VIOLATION, b"signed out", timeout
             )
-        except TimeoutError:
-            log.warning(
-                "ws.close_all: %.1fs timeout — some sockets did not close cleanly",
-                timeout,
-            )
+        return len(sockets)
 
     # ─── Internal ─────────────────────────────────────────────────────────
 
@@ -234,3 +230,26 @@ class WebSocketManager:
                 if not live:
                     self._by_user.pop(user_id, None)
         return delivered
+
+
+async def _close_sockets(
+    sockets: list[web.WebSocketResponse],
+    code: WSCloseCode,
+    message: bytes,
+    timeout: float,
+) -> None:
+    """Close *sockets* with *code*, bounded by *timeout*; never raises."""
+
+    async def _close(ws: web.WebSocketResponse) -> None:
+        try:
+            await ws.close(code=code, message=message)
+        except Exception as exc:  # defensive — closing should not raise
+            log.debug("ws close failed: %s", exc, exc_info=True)
+
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*(_close(ws) for ws in sockets), return_exceptions=True),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        log.warning("ws: %.1fs timeout — some sockets did not close cleanly", timeout)

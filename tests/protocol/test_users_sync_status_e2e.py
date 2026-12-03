@@ -180,7 +180,7 @@ async def test_a_member_hidden_from_the_peer_never_ships_a_status(houses, monkey
     a, b, a_id, a_pk, b_id = houses
     secret = await _add_member(a, a_pk, "sam", text="Secret plans")
     await a[db_key].enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible) VALUES(?,?,0)",
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible) VALUES(?,?,0)",
         (b_id, secret),
     )
     await _add_member(a, a_pk, "alice", text="Here")

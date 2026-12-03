@@ -130,8 +130,10 @@ record, and inbound events move it through the same states as local ones:
   (`remote_users`), a callee this household hosts, both in the named
   conversation, no guardian block (§CP.F2) between caller and callee, a
   callee the DM rule (§CP.F3) lets take messages from the caller's
-  household (a protected account is rung only from one its household
-  paired with directly; locally it rings, answers or joins no other —
+  household (a protected account is rung only from a confirmed paired
+  household allowed to see her — a protected account: only after an
+  admin allows it; locally it rings, answers or joins no
+  other —
   `403 DM_NEEDS_GUARDIAN`), no
   personal block of the caller by the callee in a 1:1 (the block never
   leaves the callee's household, so it is checked here), and at most

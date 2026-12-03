@@ -211,7 +211,7 @@ class HouseholdChatService:
         active local user.
         """
         user = await self._users.get(username)
-        if user is None or user.state != "active" or user.deleted_at is not None:
+        if user is None or not user.is_active():
             raise PermissionError("not a member of the household chat")
         if not await self._access.enabled():
             return SystemChatSummary(enabled=False, can_post=False)

@@ -7,11 +7,15 @@ confirmed peer, guarded by an instance_config marker so it runs exactly once.
 
 from __future__ import annotations
 
+import io
+import tarfile
+
 import pytest
 
 from socialhome.db.database import AsyncDatabase
 from socialhome.repositories.instance_config_repo import SqliteInstanceConfigRepo
-from socialhome.services.backup_service import BACKUP_RESTORED_AT_KEY
+from socialhome.services import backup_service
+from socialhome.services.backup_service import BACKUP_RESTORED_AT_KEY, BackupService
 from socialhome.services.recovery_kit_service import RECOVERED_AT_KEY
 from socialhome.services.recovery_reconnect_service import (
     RECONNECTED_AT_KEY,
@@ -259,5 +263,52 @@ async def test_restored_from_kit_alone(tmp_path, recovered, backup, expect):
         if backup:
             await _set(db, BACKUP_RESTORED_AT_KEY, backup)
         assert await restored_from_kit_alone(SqliteInstanceConfigRepo(db)) is expect
+    finally:
+        await db.shutdown()
+
+
+async def _archive_of_one_person() -> bytes:
+    blob = io.BytesIO()
+    members = {
+        "manifest.json": b'{"schema_version": 1, "instance_id": "x"}',
+        "tables/users.json": b'[{"username": "a", "user_id": "a", "display_name": "A"}]',
+        "tables/feed_posts.json": (
+            b'[{"id": "p", "author": "a", "type": "text", "content": "x"}]'
+        ),
+    }
+    with tarfile.open(fileobj=blob, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return blob.getvalue()
+
+
+async def test_a_failed_backup_import_after_a_kit_still_reads_kit_alone(
+    tmp_path, monkeypatch
+):
+    """A data backup that stops part-way imports nothing and records no
+    restore: the startup sweep keeps the seats (no half roster to judge
+    them on), and a retry that succeeds then counts as the backup."""
+    db = await _make_db(tmp_path)
+    try:
+        await _set(db, RECOVERED_AT_KEY, "2026-12-01T00:00:00+00:00")
+        svc = BackupService(db, tmp_path / "media")
+        archive = await _archive_of_one_person()
+        real = backup_service._restored_row
+
+        def boom(table, *args):
+            if table == "feed_posts":
+                raise RuntimeError("disk gone")
+            return real(table, *args)
+
+        monkeypatch.setattr(backup_service, "_restored_row", boom)
+        with pytest.raises(RuntimeError):
+            await svc.restore_from_bytes(archive)
+        config = SqliteInstanceConfigRepo(db)
+        assert await restored_from_kit_alone(config) is True
+        monkeypatch.undo()
+        await svc.restore_from_bytes(archive)
+        assert await restored_from_kit_alone(config) is False
     finally:
         await db.shutdown()

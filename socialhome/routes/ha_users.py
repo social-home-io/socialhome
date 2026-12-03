@@ -59,9 +59,7 @@ class HaUsersCollectionView(BaseView):
         out: list[dict] = []
         for ext in users:
             local = await user_repo.get(ext.username)
-            synced = (
-                local is not None and local.state == "active" and local.source == "ha"
-            )
+            synced = local is not None and local.is_active() and local.source == "ha"
             out.append(
                 {
                     "username": ext.username,

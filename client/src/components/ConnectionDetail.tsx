@@ -23,6 +23,7 @@ import { normaliseTimestamp, relativeDocsTime } from '@/utils/relativeTime'
 import { featureLabels } from '@/utils/capabilityLabels'
 import { Modal } from './Modal'
 import { Avatar } from './Avatar'
+import { Button } from './Button'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Spinner } from './Spinner'
 import { showToast } from './Toast'
@@ -163,6 +164,10 @@ export function ConnectionDetail({ conn, compat, ours = 0, relayGfs = false, onC
   const [aliasBusy, setAliasBusy] = useState(false)
   const [visUsers, setVisUsers] = useState<VisibleUser[] | null>(null)
   const [visBusy, setVisBusy] = useState<Set<string>>(new Set())
+  /** Who is a protected account (``/api/cp/protection``, admin-only like
+   *  the list itself): hidden from a household until an admin allows
+   *  her, so her row offers "Allow" rather than a bare switch. */
+  const [protectedIds, setProtectedIds] = useState<Set<string>>(new Set())
   const [relay, setRelay] = useState<RelayDetail | null>(null)
   /** Peer inbox address — only returned (admin-only) for a confirmed,
    *  directly paired household that isn't relay-only. */
@@ -186,14 +191,20 @@ export function ConnectionDetail({ conn, compat, ours = 0, relayGfs = false, onC
 
   useEffect(() => {
     let cancelled = false
+    // Both together: the list shows once it knows who is protected, so a
+    // child's row never flicks from a checkbox to "Allow".
     void (async () => {
-      try {
-        const body = await api.get(`/api/pairing/connections/${id}/visible-users`) as { users: VisibleUser[] }
-        if (!cancelled) setVisUsers(body.users)
-      } catch {
-        // 403 / 404 — hide the section rather than error the whole sheet.
-        if (!cancelled) setVisUsers([])
+      const [vis, prot] = await Promise.allSettled([
+        api.get(`/api/pairing/connections/${id}/visible-users`) as Promise<{ users: VisibleUser[] }>,
+        api.get('/api/cp/protection') as Promise<{ users?: Array<{ user_id: string, is_minor: boolean }> }>,
+      ])
+      if (cancelled) return
+      // Not readable: every row keeps the plain switch.
+      if (prot.status === 'fulfilled') {
+        setProtectedIds(new Set((prot.value?.users ?? []).filter(u => u.is_minor).map(u => u.user_id)))
       }
+      // 403 / 404 — hide the section rather than error the whole sheet.
+      setVisUsers(vis.status === 'fulfilled' ? vis.value.users : [])
     })()
     return () => { cancelled = true }
   }, [id])
@@ -508,9 +519,35 @@ export function ConnectionDetail({ conn, compat, ours = 0, relayGfs = false, onC
         <div class="sh-conn-group">
           <h3>{t('connections.detail.visible_title', { name })}</h3>
           <p class="sh-conn-hint">{t('connections.detail.visible_hint')}</p>
+          {visUsers.some(u => protectedIds.has(u.user_id)) && (
+            <p class="sh-conn-hint">{t('connections.detail.protected_hint')}</p>
+          )}
           <ul class="sh-conn-people">
             {visUsers.map(u => {
               const who = u.display_name || u.username
+              if (protectedIds.has(u.user_id) && !u.visible) {
+                // A protected account starts hidden here: one obvious
+                // action, named for what it does.
+                return (
+                  <li key={u.user_id}>
+                    <div class="sh-conn-person">
+                      <Avatar name={who} size={32} />
+                      <span class="grow">
+                        {who}
+                        <span class="sh-conn-person__sub">{t('connections.detail.protected_hidden')}</span>
+                      </span>
+                      <Button
+                        variant="secondary"
+                        loading={visBusy.has(u.user_id)}
+                        aria-label={t('connections.detail.allow_label', { user: who, name })}
+                        onClick={() => void toggleVisibility(u)}
+                      >
+                        {t('connections.detail.allow')}
+                      </Button>
+                    </div>
+                  </li>
+                )
+              }
               return (
                 <li key={u.user_id}>
                   <label class="sh-conn-person">
@@ -518,6 +555,9 @@ export function ConnectionDetail({ conn, compat, ours = 0, relayGfs = false, onC
                     <span class="grow">
                       {who}
                       {u.is_admin && <span class="sh-conn-person__role"> · {t('connections.detail.admin')}</span>}
+                      {protectedIds.has(u.user_id) && (
+                        <span class="sh-conn-person__sub">{t('connections.detail.protected_allowed')}</span>
+                      )}
                     </span>
                     <input
                       type="checkbox"

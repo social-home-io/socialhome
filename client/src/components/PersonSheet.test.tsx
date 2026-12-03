@@ -327,6 +327,48 @@ describe('PersonSheet', () => {
     expect(q(document, 'person-sheet')).toBeNull()
   })
 
+  it("Message is off with the server's reason when she may not message them", async () => {
+    render(<PersonSheet />)
+    await act(async () => {
+      openPerson('ru-chidi', {
+        person: chidi({ can_message: false, message_refused: 'DM_NEEDS_GUARDIAN' }),
+      })
+    })
+    const btn = q(document, 'person-message') as HTMLButtonElement
+    expect(btn).not.toBeNull()
+    expect(btn.disabled).toBe(true)
+    const note = q(document, 'person-message-refused')!
+    expect(note.textContent).toBe("This household can't see you. A grown-up decides who can.")
+    expect(btn.getAttribute('aria-describedby')).toBe(note.id)
+    fireEvent.click(btn)
+    expect(apiMock.post).not.toHaveBeenCalled()
+  })
+
+  it('a protected viewer asks the server whether she may message, even with a full hint', async () => {
+    const me = auth.currentUser.value as unknown as Record<string, unknown>
+    me.protected = true
+    try {
+      apiDefaults(path => (path === '/api/friends/ru-chidi'
+        ? { user_id: 'ru-chidi', ...chidi(), can_message: false, message_refused: 'DM_NEEDS_GUARDIAN' }
+        : undefined))
+      render(<PersonSheet />)
+      await act(async () => { openPerson('ru-chidi', { person: chidi() }) })
+      await waitFor(() => {
+        expect((q(document, 'person-message') as HTMLButtonElement | null)?.disabled).toBe(true)
+      })
+      expect(apiMock.get).toHaveBeenCalledWith('/api/friends/ru-chidi')
+    } finally {
+      delete me.protected
+    }
+  })
+
+  it('anyone else with a full hint is not asked again', async () => {
+    render(<PersonSheet />)
+    await act(async () => { openPerson('ru-chidi', { person: chidi() }) })
+    expect(apiMock.get).not.toHaveBeenCalledWith('/api/friends/ru-chidi')
+    expect((q(document, 'person-message') as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('Message on a household member POSTs {username}', async () => {
     apiMock.post.mockResolvedValueOnce({ id: 'cdm-local' })
     render(<PersonSheet />)

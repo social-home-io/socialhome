@@ -2004,6 +2004,7 @@ def _wire_federation_stack(
         local_area_budget=local_area_budget,
     )
     space_invite_handlers.attach_to(federation_service)
+    space_invite_handlers.attach_child_protection(app[K.child_protection_service_key])
     app[K.space_invite_handlers_key] = space_invite_handlers
     PeerDirectoryHandler(peer_space_directory_repo).attach_to(federation_service)
     private_invite_handler = PrivateSpaceInviteHandler(
@@ -2018,6 +2019,7 @@ def _wire_federation_stack(
         local_area_budget=local_area_budget,
     )
     private_invite_handler.attach_to(federation_service)
+    private_invite_handler.attach_child_protection(app[K.child_protection_service_key])
     app[K.private_invite_handler_key] = private_invite_handler
     # Overtaking album deletes no tombstone row can prove (legacy ids,
     # owner-less v_33 deletes) — restart-scoped; see legacy_album_deletes.
@@ -4091,6 +4093,9 @@ def create_app(config: Config | None = None) -> web.Application:
     # ends a seat through the space service (attached at startup).
     child_protection_service.attach_space_repo(space_repo)
     child_protection_service.attach_conversation_repo(conversation_repo)
+    # An ended pairing is a household the DM rule (§CP.F3) now refuses:
+    # protected accounts step out of what still seats it.
+    child_protection_service.wire()
 
     # ── Personal user aliases (§4.1.6) ──────────────────────────────────
     # Viewer-private renames of other users (local or remote). Used by
@@ -6874,6 +6879,12 @@ def create_app(config: Config | None = None) -> web.Application:
         #    c. After an upgrade (OURS increased since last boot), ask peers
         #       to re-advertise theirs — capabilities only, no content
         #       replay; one-shot per upgrade (persisted last-OURS).
+        #    d. §CP.F3: every protected account steps out of what seats a
+        #       household it may not exchange with — every gate is attached
+        #       above. Leaving a group or hanging up a call is a live send
+        #       per household, so it runs here too, last. Idempotent; a
+        #       failure is logged and retried at the next start, hide or
+        #       unpair. The message gates refuse on their own meanwhile.
         # The outbound this startup wired, taken now — not looked up when the
         # background step gets to it, so the announcement always goes to the
         # same object whatever replaces the app key later.
@@ -6896,6 +6907,10 @@ def create_app(config: Config | None = None) -> web.Application:
                 ("post-restore reconnect", recovery_reconnect_service.maybe_reconnect),
                 ("capabilities announcement", _announce_capabilities),
                 ("capability re-sync", _resync_capabilities),
+                (
+                    "child protection step-out reconcile",
+                    child_protection_service.reconcile_on_startup,
+                ),
             ]
         )
         await startup_announcer.start()

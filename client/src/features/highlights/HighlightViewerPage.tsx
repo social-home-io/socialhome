@@ -49,7 +49,8 @@ import { audienceChip, type TodayPerson } from './today'
 import { CHIP_ICON, VIEWER_ICON } from './icons'
 import { neighbours } from './viewerQueue'
 import { viewerOpenedFrom } from './viewerReturn'
-import { replyPrivately } from './privateReply'
+import { privateReplyRefusal, replyPrivately } from './privateReply'
+import { refusalText } from '@/apiErrors'
 import {
   SeenBySheet, SheetRow, ShareSheet, ViewerSheet, type SeenReaction, type SeenView,
 } from './viewerSheets'
@@ -185,6 +186,16 @@ export default function HighlightViewerPage() {
   const stopped = held.value || userPaused.value || typing.value || openDialogCount.value > 0
   const curFrameId = detail.value?.frames[currentIndex.value]?.id
   const authorId = detail.value?.highlight.author_user_id ?? null
+  // A protected viewer may not message every household (§CP.F3): the
+  // server's verdict replaces the reply field with its reason.
+  const [replyRefused, setReplyRefused] = useState<string | null>(null)
+  useEffect(() => {
+    setReplyRefused(null)
+    if (!authorId || authorId === myId) return
+    let cancelled = false
+    void privateReplyRefusal(authorId).then((code) => { if (!cancelled) setReplyRefused(code) })
+    return () => { cancelled = true }
+  }, [authorId, myId])
   const around = authorId ? neighbours(today.value, myId, authorId, watched) : null
 
   /** Back to where the viewer was opened from (C8); a deep link closes
@@ -577,6 +588,9 @@ export default function HighlightViewerPage() {
                 </button>
               ))}
             </div>
+            {replyRefused !== null ? (
+              <p class="sh-hlv__refused" role="note">{refusalText(replyRefused)}</p>
+            ) : (
             <form class="sh-hlv__reply" onSubmit={(e) => void sendReply(e)}>
               <input
                 type="text"
@@ -602,6 +616,7 @@ export default function HighlightViewerPage() {
                 </button>
               )}
             </form>
+            )}
           </div>
         )}
 

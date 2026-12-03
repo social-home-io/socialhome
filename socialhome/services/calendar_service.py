@@ -408,13 +408,15 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
         attendees: list[str] | tuple[str, ...] | None,
         *,
         organiser: str,
+        calendar: Calendar,
     ) -> tuple[tuple[str, ...], dict[str, str]]:
         """Reject local user_ids; return (cleaned, instance_for_user).
 
-        An invite is a message from ``organiser`` to each attendee, so a
-        protected organiser invites only people the one sending rule lets
-        it reach (:meth:`_may_exchange`: the DM rule, no guardian block) —
-        refused here with 403 ``INVITE_NEEDS_GUARDIAN``; nothing is sent.
+        An invite is a message from ``organiser`` to each attendee, and it
+        names the *calendar*'s owner and the calendar (review C2), so it
+        goes only to people the one sending rule lets both reach
+        (:meth:`_may_reach_from`: the DM rule, no guardian block) — refused
+        here with 403 ``INVITE_NEEDS_GUARDIAN``; nothing is sent.
 
         Personal-calendar invites are reserved for confirmed paired-
         instance users. Coordinating with a household member is done by
@@ -461,7 +463,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
                 raise ValueError(
                     f"attendee {uid!r} is not on a confirmed paired instance",
                 )
-            if not await self._may_exchange(organiser, uid, home):
+            if not await self._may_reach_from(organiser, calendar, uid, home):
                 raise InviteNeedsGuardianError()
             instance_for_user[uid] = home
         return items, instance_for_user
@@ -738,7 +740,7 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             raise ValueError("event end must not be before start")
 
         attendee_tuple, instance_for_user = await self._validate_attendees(
-            attendees, organiser=created_by
+            attendees, organiser=created_by, calendar=cal
         )
 
         group_uuid = _clean_client_event_uuid(client_event_uuid)
@@ -1056,8 +1058,11 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             assert location is None or isinstance(location, str)
             new_location = clean_location(location)
         if attendees is not None:
+            cal = await self._repo.get_calendar(existing.calendar_id)
+            if cal is None:
+                raise NotFoundError(f"calendar {existing.calendar_id!r} not found")
             attendee_tuple, instance_for_user = await self._validate_attendees(
-                attendees, organiser=existing.created_by
+                attendees, organiser=existing.created_by, calendar=cal
             )
         else:
             attendee_tuple = existing.attendees
@@ -1292,11 +1297,10 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             raise InviteAnswerRefusedError()
         # A copy that names no household (the inbound handler never
         # stores one) fails closed for a protected account: the DM rule
-        # reads an empty target as a local message.
-        household = invite.remote_instance_id
-        if (
-            not household and await self._is_protected(user_id)
-        ) or not await self._may_message_household(user_id, household or ""):
+        # refuses an empty (unknown) household.
+        if not await self._may_message_household(
+            user_id, invite.remote_instance_id or ""
+        ):
             raise InviteAnswerNeedsGuardianError()
 
     async def on_guardian_block(self, minor_user_id: str, blocked_user_id: str) -> None:
@@ -1396,6 +1400,25 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             if not await self._may_exchange(actor_user_id, uid, home):
                 raise InviteNeedsGuardianError()
 
+    async def _may_reach_from(
+        self, organiser: str, calendar: Calendar, uid: str, home: str
+    ) -> bool:
+        """Whether an event by *organiser* on *calendar* may reach attendee
+        *uid* of *home*: the one sending rule (:meth:`_may_exchange`) for
+        the organiser and — the payload names her and her calendar — for
+        the calendar's owner too (review C2: an adult's event on a
+        protected account's calendar reaches no household she may not)."""
+        if not await self._may_exchange(organiser, uid, home):
+            return False
+        owner = (
+            await self._user_repo.get(calendar.owner_username)
+            if self._user_repo is not None
+            else None
+        )
+        if owner is None or owner.user_id == organiser:
+            return True
+        return await self._may_exchange(owner.user_id, uid, home)
+
     async def _resolve_attendee_instances(
         self,
         attendees: tuple[str, ...] | list[str],
@@ -1446,7 +1469,9 @@ class CalendarService(_CoverGuard, BusPublisherMixin, ProtectionGateMixin):
             # removes, so it goes to everyone.
             if (
                 event_type is not FederationEventType.PERSONAL_CALENDAR_EVENT_DELETED
-                and not await self._may_exchange(event.created_by, uid, inst_id)
+                and not await self._may_reach_from(
+                    event.created_by, calendar, uid, inst_id
+                )
             ):
                 continue
             targets.setdefault(inst_id, []).append(uid)

@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests.household_admins import add_spare_admin
+
 from .conftest import _auth
 
 
@@ -1815,16 +1817,28 @@ async def test_a_household_member_cannot_answer_anothers_invite(client):
 
 
 async def _protect(client, user_id: str) -> None:
+    await add_spare_admin(client._db)
     await client._db.enqueue(
-        "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=10"
+        # A protected account is not an admin (migration 0167).
+        "UPDATE users SET child_protection_enabled=1, is_minor=1, declared_age=10,"
+        " is_admin=0"
         " WHERE user_id=?",
         (user_id,),
     )
 
 
-async def _pair(client, instance_id: str, *, relay_via: str | None) -> None:
+async def _pair(
+    client,
+    instance_id: str,
+    *,
+    relay_via: str | None,
+    hide: str | None = None,
+    allow: str | None = None,
+) -> None:
     """A confirmed pair: by QR (``relay_via`` None) or introduced by the
-    §11 trust relay (``relay_via`` the introducer)."""
+    §11 trust relay (``relay_via`` the introducer); ``hide`` / ``allow``: a
+    local user the admin hid from it or allowed on it (the per-pair
+    visibility — a protected account is hidden until allowed)."""
     await client._db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
         " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
@@ -1833,6 +1847,18 @@ async def _pair(client, instance_id: str, *, relay_via: str | None) -> None:
         " 'confirmed', 'manual', ?)",
         (instance_id, "00" * 32, relay_via),
     )
+    if hide is not None:
+        await client._db.enqueue(
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
+            " VALUES(?, ?, 0)",
+            (instance_id, hide),
+        )
+    if allow is not None:
+        await client._db.enqueue(
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
+            " VALUES(?, ?, 1)",
+            (instance_id, allow),
+        )
 
 
 async def _answer_flags(client, eid: str) -> tuple[bool, str | None]:
@@ -1847,16 +1873,16 @@ async def _answer_flags(client, eid: str) -> tuple[bool, str | None]:
 async def test_a_protected_invitee_cannot_answer_a_household_she_may_not_message(
     client,
 ):
-    """Owner 2026-12-01: the DM rule decides — a household introduced by
-    the trust relay is not one a protected account may message, so its
-    invite can't be answered or withdrawn (403
+    """Owner 2026-12-01: the DM rule decides — a household the protected
+    account is hidden from (owner 2026-12-02) is not one it may message, so
+    its invite can't be answered or withdrawn (403
     ``INVITE_ANSWER_NEEDS_GUARDIAN``) and the read says so for the SPA's
     disabled buttons (``can_answer: false`` with the reason)."""
     cal = await _seed_member_calendar(client, username="admin", cal_id="cal-adm")
     eid = await _seed_invite_copy(
         client, cal_id=cal, attendees=[client._uid], row_id="ri-adm"
     )
-    await _pair(client, "peer-x", relay_via="peer-introducer")
+    await _pair(client, "peer-x", relay_via=None, hide=client._uid)
     assert await _answer_flags(client, eid) == (True, None)
     await _protect(client, client._uid)
 
@@ -1878,12 +1904,14 @@ async def test_a_protected_invitee_cannot_answer_a_household_she_may_not_message
     )
 
 
-async def test_a_protected_invitee_answers_a_directly_paired_household(client):
+async def test_a_protected_invitee_answers_a_household_that_may_see_her(client):
+    """A trust-relay pair an admin allowed her on is allowed (owner
+    2026-12-02: a protected account is hidden until allowed)."""
     cal = await _seed_member_calendar(client, username="admin", cal_id="cal-adm")
     eid = await _seed_invite_copy(
         client, cal_id=cal, attendees=[client._uid], row_id="ri-adm"
     )
-    await _pair(client, "peer-x", relay_via=None)
+    await _pair(client, "peer-x", relay_via="peer-introducer", allow=client._uid)
     await _protect(client, client._uid)
     assert await _answer_flags(client, eid) == (True, None)
     r = await client.post(

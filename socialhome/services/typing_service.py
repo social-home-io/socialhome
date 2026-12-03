@@ -381,8 +381,13 @@ class TypingService(VisibilityMixin, SingleTargetSender, ProtectionGateMixin):
         local_targets: list[str] = []
         for m in members:
             uid = await self._resolve_user_id(m)
-            if uid and uid != sender_uid and uid not in blocked:
-                local_targets.append(uid)
+            if not uid or uid == sender_uid or uid in blocked:
+                continue
+            # §CP.F3: one rule on the way in — nothing from a household a
+            # protected account may not message reaches it, not even this.
+            if not await self._may_message_household(uid, seat.instance_id):
+                continue
+            local_targets.append(uid)
         return await self._ws.broadcast_to_users(
             local_targets,
             {

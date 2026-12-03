@@ -124,6 +124,9 @@ const MESSAGES: Record<string, (body: ApiErrorBody, params: Params) => string | 
   DM_YOU_BLOCKED: () => t('error.dm_you_blocked'),
   DM_NOT_ALLOWED: () => t('error.dm_not_allowed'),
   DM_NEEDS_GUARDIAN: () => t('error.dm_needs_guardian'),
+  LAST_ADMIN: () => t('error.last_admin'),
+  HA_OWNER: () => t('error.ha_owner'),
+  ADMIN_PROTECTED: () => t('error.admin_protected'),
   DM_GROUP_NOT_ALLOWED: () => t('error.dm_group_not_allowed'),
   GROUP_MEMBER_UNSUPPORTED: (_b, p) => {
     switch (p.reason) {
@@ -352,4 +355,20 @@ export function apiErrorMessage(
     if (fallback) return fallback
   }
   return detail ?? `API ${status}: ${path}`
+}
+
+/** The server's "may she?" verdict (``can_message`` / ``can_send`` /
+ *  ``can_answer`` plus its refusal code) as a refusal code, or ``null``
+ *  when she may. An absent verdict (an older server) allows; a refusal
+ *  without a code is the generic one. */
+export function refusalCode(allowed: boolean | undefined, code: string | null | undefined): string | null {
+  if (allowed !== false) return null
+  return code || 'DM_NOT_ALLOWED'
+}
+
+/** The words for a refusal code — the same line the refused send shows
+ *  (one code → text map, ``MESSAGES``); an unknown code reads as the
+ *  generic "You can't message this person." */
+export function refusalText(code: string): string {
+  return apiErrorMessage(403, '', { code, detail: t('error.dm_not_allowed') })
 }

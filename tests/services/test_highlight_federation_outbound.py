@@ -882,17 +882,42 @@ async def test_a_deleted_highlight_reaches_a_guardian_blocked_household(stack):
     )
 
 
-async def test_a_removal_skips_a_household_the_author_is_hidden_from(
+async def test_a_deleted_highlight_reaches_a_household_the_author_is_hidden_from(
+    stack,
+):
+    out, fed, fed_repo, user_repo = stack
+    user_repo.get_instance_for_user = AsyncMock(return_value="self")
+    fed_repo.list_social_instances = AsyncMock(return_value=[_peer("peer-dora")])
+    out._visibility_repo = _FakeVisibilityRepo({"peer-dora": frozenset({"uid-kid"})})
+    await out._on_highlight_removed(
+        HighlightRemoved(
+            highlight_id="s-1",
+            author_user_id="uid-kid",
+            audience_kind="all_paired",
+            audience=(),
+        )
+    )
+    assert fed.send_event.call_args.kwargs["to_instance_id"] == "peer-dora"
+    assert (
+        fed.send_event.call_args.kwargs["event_type"]
+        is FederationEventType.HIGHLIGHT_DELETED
+    )
+
+
+async def test_a_removal_reaches_a_household_the_author_is_hidden_from(
     audience_stack,
 ):
-    """Hiding sent USER_REMOVED there (every highlight of theirs is gone);
-    a removal would only name someone that household no longer knows."""
+    """A removal follows the highlight, not today's visibility (review B1):
+    ids only, and a highlight sent before she was hidden — or before she
+    became protected, default-hidden — must not stay there."""
     out, fed = audience_stack
     out._visibility_repo = _FakeVisibilityRepo({"peer-dora": frozenset({"uid-author"})})
     await out._on_audience_changed(
         _audience_event("all_paired", (), "households", ("peer-bob",))
     )
-    assert "peer-dora" not in {to for to, _, _ in _sent(fed)}
+    assert ("peer-dora", FederationEventType.HIGHLIGHT_DELETED) in {
+        (to, ev) for to, ev, _ in _sent(fed)
+    }
 
 
 @pytest.mark.parametrize(

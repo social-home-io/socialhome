@@ -7,6 +7,7 @@ import os
 import aiofiles
 import pytest
 
+from socialhome.auth import HaIngressStrategy, sha256_token_hash
 from socialhome.crypto import (
     derive_instance_id,
     derive_user_id,
@@ -566,3 +567,107 @@ async def test_run_invalid_ha_name_keeps_old_username(env):
         == 0
     )
     assert seen == []
+
+
+class _IngressReq:
+    def __init__(self, name: str) -> None:
+        self.headers = {"X-Hass-Source": "core.ingress", "X-Remote-User-Name": name}
+        self.query: dict = {}
+
+
+async def test_a_deprovisioned_owner_is_whole_again_after_a_reboot(env):
+    """Fable 3: the reboot set ``state='active'`` but left ``deleted_at``, so
+    the owner was neither deleted nor active and ingress refused them."""
+    users = _FakeUsers(owner_username="ha_admin")
+    await _make_bootstrap(env, users=users).run()
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('other', 'other-id', 'Other', 1)"
+    )
+    # An owner deprovisioned on an older build (the service now refuses to
+    # opt out the HA owner): the reboot makes the row whole again.
+    await SqliteUserRepo(env.db).soft_delete("ha_admin")
+    await _make_bootstrap(env, users=users).run()  # reboot
+    row = await env.db.fetchone(
+        "SELECT state, deleted_at, grace_until, is_admin FROM users"
+        " WHERE username='ha_admin'"
+    )
+    assert dict(row) == {
+        "state": "active",
+        "deleted_at": None,
+        "grace_until": None,
+        "is_admin": 1,
+    }
+    strategy = HaIngressStrategy(SqliteUserRepo(env.db))
+    assert await strategy.authenticate(_IngressReq("ha_admin")) is not None
+
+
+async def test_another_persons_token_under_the_label_is_not_the_integrations(env):
+    """Only the owner's live token counts as "already minted": a token
+    another person holds under the label (an older build let anyone pick
+    it) never stands in for the HA integration's."""
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name) VALUES('anna', 'anna-id', 'Anna')"
+    )
+    await SqliteUserRepo(env.db).create_api_token(
+        "anna-id", "hash-anna", INTEGRATION_TOKEN_LABEL
+    )
+    await _make_bootstrap(env).run()
+    owner = await SqliteUserRepo(env.db).get("ha_owner")
+    assert await SqliteUserRepo(env.db).holds_live_token(
+        owner.user_id, INTEGRATION_TOKEN_LABEL
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "external_id"),
+    [("ha_admin", "ha-id-stable"), ("ha_admin", None), ("admin", "ha-id-stable")],
+)
+async def test_an_owner_brought_back_by_a_reboot_starts_with_fresh_tokens(
+    env, name, external_id
+):
+    """Bringing the owner back is a fresh sign-in, like
+    ``SqliteUserRepo.reactivate``: no token from before comes alive with
+    them — and the HA integration gets a new token of its own. An HA name
+    Social Home wouldn't let anyone pick (``admin``) still comes back: the
+    row exists, nobody is choosing the name."""
+    users = _FakeUsers(owner_username=name, owner_external_id=external_id)
+    await _make_bootstrap(env, users=users).run()
+    repo = SqliteUserRepo(env.db)
+    owner = await repo.get(name)
+    await repo.create_api_token(owner.user_id, "hash-old", "laptop")
+    async with aiofiles.open(
+        os.path.join(env.data_dir, INTEGRATION_TOKEN_FILENAME)
+    ) as f:
+        old_integration = (await f.read()).strip()
+    await env.db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('other', 'other-id', 'Other', 1)"
+    )
+    await repo.soft_delete(name)
+
+    await _make_bootstrap(env, users=users).run()  # reboot
+
+    assert (await repo.get(name)).is_active()
+    assert await repo.get_user_by_token_hash("hash-old") is None
+    assert await repo.get_user_by_token_hash(sha256_token_hash(old_integration)) is None
+    async with aiofiles.open(
+        os.path.join(env.data_dir, INTEGRATION_TOKEN_FILENAME)
+    ) as f:
+        new_integration = (await f.read()).strip()
+    assert new_integration != old_integration
+    assert (
+        await repo.get_user_by_token_hash(sha256_token_hash(new_integration))
+    ).username == name
+
+
+async def test_a_reboot_of_an_active_owner_keeps_their_tokens(env):
+    """Only a deprovisioned owner starts over: a plain reboot keeps every
+    token (sign-ins, the integration's)."""
+    await _make_bootstrap(env).run()
+    repo = SqliteUserRepo(env.db)
+    owner = await repo.get("ha_owner")
+    await repo.create_api_token(owner.user_id, "hash-keep", "laptop")
+    await _make_bootstrap(env).run()  # reboot
+    assert await repo.get_user_by_token_hash("hash-keep") is not None
+    assert await repo.holds_live_token(owner.user_id, INTEGRATION_TOKEN_LABEL)

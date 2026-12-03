@@ -422,7 +422,7 @@ async def test_a_reply_from_outside_the_audience_changes_nothing(
 async def test_a_reply_when_the_author_is_hidden_from_that_household(env):
     app, db, published = env
     await db.enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
         " VALUES(?, 'u-anna', 0)",
         (PEER,),
     )

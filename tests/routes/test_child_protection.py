@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from socialhome import app_keys as K
 from socialhome.auth import sha256_token_hash
+from socialhome.services.child_protection_service import GuardianRequiredError
 
 from .conftest import _auth
 from .test_space_read_gate import _add_user, _seat
@@ -122,6 +125,115 @@ async def test_disable_protection_204(client):
     assert r.status == 204
 
 
+async def _admin_named(
+    client, username: str, uid: str, *, state="active", protected=False
+):
+    """An admin with a token. ``protected`` builds a row that is both — only
+    a legacy row (from before migration 0167) can be: it is inserted so."""
+    await client._db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin, state,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES(?,?,?,1,?,?,?,?)",
+        (
+            username,
+            uid,
+            username,
+            state,
+            int(protected),
+            int(protected),
+            15 if protected else None,
+        ),
+    )
+    await client._db.enqueue(
+        "INSERT INTO api_tokens(token_id, user_id, label, token_hash) VALUES(?,?,?,?)",
+        (f"t-{uid}", uid, "t", sha256_token_hash(f"{uid}-tok")),
+    )
+    return f"{uid}-tok"
+
+
+async def test_protecting_an_admin_says_to_remove_the_admin_rights_422(client):
+    await _seed_minor(client)
+    await client._db.enqueue("UPDATE users SET is_admin=1 WHERE user_id='lila-id'")
+    r = await client.post(
+        "/api/cp/users/lila/protection",
+        json={"enabled": True, "declared_age": 12},
+        headers=_auth(client._tok),
+    )
+    assert r.status == 422
+    assert "remove the admin rights" in (await r.json())["error"]["detail"]
+
+
+async def test_a_protected_admin_cannot_lift_protection_403(client):
+    """Fable: a protected admin turned their own protection off (and so
+    their guardians' blocks) — or another child's."""
+    await _seed_minor(client)
+    await _protect_lila(client)
+    boss = await _admin_named(client, "boss", "boss-id", protected=True)
+    for username in ("boss", "lila"):
+        r = await client.post(
+            f"/api/cp/users/{username}/protection",
+            json={"enabled": False},
+            headers=_auth(boss),
+        )
+        assert r.status == 403
+    rows = await client._db.fetchall(
+        "SELECT child_protection_enabled FROM users WHERE username IN ('boss','lila')"
+    )
+    assert [r["child_protection_enabled"] for r in rows] == [1, 1]
+
+
+async def test_a_protected_admin_cannot_add_or_remove_a_guardian_403(client):
+    await _seed_minor(client)
+    await _seed_minor(client, username="mom", uid="mom-id")
+    await _seed_minor(client, username="dad", uid="dad-id")
+    await _protect_lila(client)
+    await client._db.enqueue(
+        "INSERT INTO cp_guardians(minor_user_id, guardian_user_id, granted_by)"
+        " VALUES('lila-id', 'mom-id', 'x')"
+    )
+    boss = await _admin_named(client, "boss", "boss-id", protected=True)
+    r = await client.delete(
+        "/api/cp/users/lila-id/guardians/mom-id", headers=_auth(boss)
+    )
+    assert r.status == 403
+    r = await client.post("/api/cp/users/lila-id/guardians/dad-id", headers=_auth(boss))
+    assert r.status == 403
+    rows = await client._db.fetchall("SELECT guardian_user_id FROM cp_guardians")
+    assert [r["guardian_user_id"] for r in rows] == ["mom-id"]
+
+
+async def test_guardian_and_minor_lists_take_an_unprotected_active_admin(client):
+    """Fable: the two CP lists gated on the session's admin flag; they take
+    the CP admin rule (an active admin who is not protected) like the rest,
+    and the subject and guardian keep their own reads."""
+    await _seed_minor(client)
+    await _seed_minor(client, username="mom", uid="mom-id")
+    await _protect_lila(client)
+    await client._db.enqueue(
+        "INSERT INTO cp_guardians(minor_user_id, guardian_user_id, granted_by)"
+        " VALUES('lila-id', 'mom-id', 'x')"
+    )
+    legacy = await _admin_named(client, "boss", "boss-id", protected=True)
+    gone = await _admin_named(client, "ex", "ex-id", state="inactive")
+    paths = ("/api/cp/users/lila-id/guardians", "/api/cp/minors?guardian_id=mom-id")
+    for path in paths:
+        r = await client.get(path, headers=_auth(legacy))
+        assert r.status == 403, path
+        r = await client.get(path, headers=_auth(gone))
+        assert r.status in (401, 403), path
+        r = await client.get(path, headers=_auth(client._tok))
+        assert r.status == 200, path
+    # The service alone decides, whatever the session's admin flag says:
+    # the subject and the guardian keep their own reads.
+    svc = client.server.app[K.child_protection_service_key]
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_guardians_for("lila-id", actor_user_id="ex-id")
+    assert await svc.list_guardians_for("lila-id", actor_user_id="lila-id") == [
+        "mom-id"
+    ]
+    assert await svc.list_minors_for("mom-id", actor_user_id="mom-id") == ["lila-id"]
+
+
 # ─── Guardians ───────────────────────────────────────────────────────────
 
 
@@ -228,6 +340,26 @@ async def test_block_for_minor_succeeds_when_guardian(client):
         headers=_auth(raw),
     )
     assert r.status == 204
+
+
+async def test_admin_unblock_for_minor_204(client):
+    """A household admin removes a guardian block of a protected account —
+    after a lift + re-protection no guardian is left to do it."""
+    await _seed_minor(client)
+    await _protect_lila(client)
+    await client._db.enqueue(
+        "INSERT INTO cp_minor_blocks(minor_user_id, blocked_user_id, blocked_by)"
+        " VALUES('lila-id', 'bad-id', 'gone-guardian')"
+    )
+    r = await client.delete(
+        "/api/cp/minors/lila-id/blocks/bad-id",
+        headers=_auth(client._tok),
+    )
+    assert r.status == 204
+    row = await client._db.fetchone(
+        "SELECT 1 FROM cp_minor_blocks WHERE minor_user_id='lila-id'"
+    )
+    assert row is None
 
 
 # ─── Space age gate ──────────────────────────────────────────────────────

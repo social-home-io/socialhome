@@ -59,11 +59,24 @@ class _Fed:
 
 
 class _CP:
-    def __init__(self, counterparts):
+    """Guardian-block ``counterparts``; ``protected`` viewers, whom the DM
+    rule (§CP.F3) refuses the households in ``refused``."""
+
+    def __init__(self, counterparts, *, protected=(), refused=()):
         self.counterparts = counterparts
+        self.protected = set(protected)
+        self.refused = set(refused)
+        self.rule_reads: list[str] = []
 
     async def guardian_block_counterparts(self, user_id):
         return frozenset(self.counterparts.get(user_id, ()))
+
+    async def is_protected(self, user_id):
+        return user_id in self.protected
+
+    async def is_dm_allowed(self, *, sender_user_id, target_instance_id):
+        self.rule_reads.append(target_instance_id)
+        return target_instance_id not in self.refused
 
 
 class _Online:
@@ -241,6 +254,49 @@ async def test_instance_dict_never_leaks_keys():
 
 
 # ─── person() — one row for the person sheet ─────────────────────────────
+
+
+async def test_a_protected_viewer_sees_whom_she_may_message():
+    """§CP.F3: each member row says whether the viewer may message them —
+    the DM rule, asked once per household (not per person) and only for a
+    protected viewer; her own household always open."""
+    users = _Users(
+        [_u("kid"), _u("mum")],
+        [_ru("a1", "peer-a"), _ru("a2", "peer-a"), _ru("b1", "peer-b")],
+    )
+    cp = _CP({}, protected={"kid"}, refused={"peer-a"})
+    svc = FriendsService(
+        users, _Fed([_inst("peer-a"), _inst("peer-b")]), child_protection=cp
+    )
+    rows = _members(await svc.overview("kid"))
+    verdicts = {
+        uid: (r["can_message"], r["message_refused"]) for uid, r in rows.items()
+    }
+    assert verdicts == {
+        "kid": (True, None),
+        "mum": (True, None),
+        "a1": (False, "DM_NEEDS_GUARDIAN"),
+        "a2": (False, "DM_NEEDS_GUARDIAN"),
+        "b1": (True, None),
+    }
+    assert sorted(cp.rule_reads) == ["peer-a", "peer-b"]
+    person = await svc.person("kid", "a1")
+    assert (person["can_message"], person["message_refused"]) == (
+        False,
+        "DM_NEEDS_GUARDIAN",
+    )
+
+
+async def test_anyone_not_protected_may_message_everyone_without_a_rule_read():
+    users = _Users([_u("mum")], [_ru("a1", "peer-a")])
+    cp = _CP({}, protected={"kid"}, refused={"peer-a"})
+    svc = FriendsService(users, _Fed([_inst("peer-a")]), child_protection=cp)
+    rows = _members(await svc.overview("mum"))
+    assert {(r["can_message"], r["message_refused"]) for r in rows.values()} == {
+        (True, None)
+    }
+    assert (await svc.person("mum", "a1"))["can_message"] is True
+    assert cp.rule_reads == []
 
 
 def _svc(users, instances=(), *, local=None, cp=None, online=None, aliases=None):

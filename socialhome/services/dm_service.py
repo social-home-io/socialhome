@@ -1277,7 +1277,10 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
                 "conversation_id": msg.conversation_id,
                 "message_id": msg.id,
             },
-            sender_user_id=msg.sender_user_id,
+            # No ``sender_user_id``: a delete follows the message, not
+            # today's visibility (review B1) — ids only, it reaches a
+            # household the sender was hidden from since (or a protected
+            # sender is hidden from until allowed).
         )
 
     async def list_messages(
@@ -1358,19 +1361,11 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         """The *senders* of other households a protected reader may not
         message (§CP.F3); none in a system chat or for anyone else."""
         reader = await self._users.get(reader_username)
-        if reader is None or not await self._is_protected(reader.user_id):
+        if reader is None:
             return frozenset()
-        conv = await self._convos.get(conversation_id)
-        if conv is None or conv.is_system:
-            return frozenset()
-        refused: set[str] = set()
-        for sender in senders:
-            if await self._users.get_by_user_id(sender) is not None:
-                continue  # one of ours
-            home = await self._users.get_instance_for_user(sender)
-            if not home or not await self._may_message_household(reader.user_id, home):
-                refused.add(sender)
-        return frozenset(refused)
+        return await self._dm_hidden_senders(
+            self._convos, conversation_id, reader.user_id, senders
+        )
 
     async def _reader_block_counterparts(self, reader_username: str) -> frozenset[str]:
         """Everyone a guardian block separates from the reader (either way)."""
@@ -1473,7 +1468,36 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         username: str,
     ) -> int:
         await self._require_membership(conversation_id, username)
-        return await self._convos.count_unread(conversation_id, username)
+        user = await self._require_user(username)
+        return await self.unread_of_seat(
+            conversation_id, username=username, user_id=user.user_id
+        )
+
+    async def unread_of_seat(
+        self,
+        conversation_id: str,
+        *,
+        username: str,
+        user_id: str,
+        protected: bool | None = None,
+    ) -> int:
+        """:meth:`count_unread` for a caller that already holds the seat
+        (a listing of the reader's own conversations): no membership
+        re-check, the same count (§CP.F3 hidden senders left out).
+        ``protected``: :meth:`reader_protected`, read once per listing."""
+        return await self._dm_unread(
+            self._convos,
+            conversation_id,
+            username=username,
+            user_id=user_id,
+            protected=protected,
+        )
+
+    async def reader_protected(self, user_id: str) -> bool:
+        """Whether *user_id* is a protected account — read once by a
+        listing and handed to :meth:`unread_of_seat` / :meth:`send_refusal`
+        so an adult's rows cost no extra read each."""
+        return await self._is_protected(user_id)
 
     # ── Mute ───────────────────────────────────────────────────────────
 
@@ -1891,6 +1915,28 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
             return
         await self._require_may_message(user_id, await self._households_in(conv))
 
+    async def send_refusal(
+        self, conv: Conversation, user_id: str, *, protected: bool | None = None
+    ) -> str | None:
+        """The error code a send by the protected *user_id* into *conv*
+        would get — a guardian block seated there (§CP.F2,
+        ``DM_NOT_ALLOWED``) or the DM rule (§CP.F3, ``DM_NEEDS_GUARDIAN``)
+        — or ``None`` when it may send. The same checks :meth:`send_message`
+        runs, in its order, so a thread can say so before the first try.
+        Always ``None`` for anyone not protected: an adult's refusal would
+        be a personal or guardian block, which the row must not reveal.
+        ``protected``: :meth:`reader_protected`, when already read."""
+        if protected is None:
+            protected = await self._is_protected(user_id)
+        if not protected or conv.is_system:
+            return None
+        try:
+            await self._guard_guardian_blocks(conv, user_id)
+            await self._require_may_message_into(conv, user_id)
+        except (RecipientBlockedError, DmNeedsGuardianError) as exc:
+            return exc.code
+        return None
+
     async def _households_in(self, conv: Conversation) -> set[str]:
         """Every other household a person-made conversation reaches: its
         remote seats, and a group's authority (which may seat nobody)."""
@@ -1905,8 +1951,9 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
 
     async def _require_may_message(self, user_id: str, households: set[str]) -> None:
         """Refuse a protected account's send to a household the DM rule
-        (§CP.F3) doesn't let it message — 403 ``DM_NEEDS_GUARDIAN``, with
-        the one thing that helps: a grown-up pairing the households."""
+        (§CP.F3) doesn't let it message — 403 ``DM_NEEDS_GUARDIAN``: the
+        household can't see the account (not paired, or hidden from it),
+        and a grown-up decides who can."""
         if not await self._may_message_all(user_id, households):
             raise DmNeedsGuardianError()
 
@@ -1918,10 +1965,11 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
         super().attach_child_protection(child_protection_service)
         self._groups.attach_child_protection(child_protection_service)
 
-    async def on_account_protected(self, user_id: str) -> None:
-        """§CP.F3: a newly protected account steps out of every group that
-        seats a household the DM rule keeps it from (as a guardian block
-        steps it out, :meth:`on_guardian_block`). A 1:1 stays — nothing new
+    async def on_households_refused(self, user_id: str) -> None:
+        """§CP.F3: the protected account steps out of every group that seats
+        a household the DM rule keeps it from (as a guardian block steps it
+        out, :meth:`on_guardian_block`) — on protection, on an unpair, and
+        when the admin hides it from a household. A 1:1 stays — nothing new
         passes either way."""
         user = await self._users.get_by_user_id(user_id)
         if user is None or not await self._is_protected(user_id):

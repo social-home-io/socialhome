@@ -20,9 +20,11 @@ from socialhome.domain.child_protection import (
     ProtectedCapability,
 )
 from socialhome.domain.conversation import Conversation, ConversationType
-from socialhome.domain.events import CpGuardianRemoved
+from socialhome.domain.errors import AdminCannotBeProtectedError, HaOwnerError
+from socialhome.domain.events import CpGuardianRemoved, PeerUnpaired
 from socialhome.domain.preferences import HouseholdPreferences
 from socialhome.domain.space import SpacePermissionError
+from socialhome.domain.user import HA_INTEGRATION_TOKEN_LABEL
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.repositories.conversation_repo import SqliteConversationRepo
 from socialhome.repositories.cp_repo import SqliteCpRepo
@@ -36,6 +38,7 @@ from socialhome.services.child_protection_service import (
     UserNotFoundError,
     _age_on,
 )
+from socialhome.services.user_service import UserService
 
 
 @pytest.fixture
@@ -562,6 +565,21 @@ async def test_dm_allowed_local_dm_for_minor(env):
     )
 
 
+async def test_dm_refused_for_minor_to_an_unnamed_household(env):
+    """Final review B1: only ``None`` is our own household — an empty
+    target (a relayed event naming no household) is unknown, so refused."""
+    svc, _ = env
+    await svc.enable_protection(
+        minor_username="lila",
+        declared_age=12,
+        actor_user_id="admin-id",
+    )
+    assert (
+        await svc.is_dm_allowed(sender_user_id="lila-id", target_instance_id="")
+        is False
+    )
+
+
 async def test_dm_blocked_for_minor_to_unknown_remote(env):
     svc, _ = env
     await svc.enable_protection(
@@ -578,65 +596,217 @@ async def test_dm_blocked_for_minor_to_unknown_remote(env):
     )
 
 
-async def test_dm_allowed_for_minor_to_directly_paired_remote(env):
-    svc, db = env
+async def _pair(db, iid: str, *, status: str = "confirmed", via=None) -> None:
+    await db.enqueue(
+        "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+        " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+        " local_inbox_id, status, source, relay_via)"
+        " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, ?, 'manual', ?)",
+        (iid, f"wh-{iid}", status, via),
+    )
+
+
+async def _hide(db, iid: str, user_id: str) -> None:
+    await db.enqueue(
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, ?, 0)",
+        (iid, user_id),
+    )
+
+
+async def _allow(db, iid: str, user_id: str) -> None:
+    """The admin allows *user_id* on the pair — a protected account is
+    hidden from a household until then (owner 2026-12-02)."""
+    await db.enqueue(
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES(?, ?, 1)",
+        (iid, user_id),
+    )
+
+
+async def _protect_lila_only(svc) -> None:
     await svc.enable_protection(
         minor_username="lila",
         declared_age=12,
         actor_user_id="admin-id",
     )
-    await db.enqueue(
-        """
-        INSERT INTO remote_instances(
-            id, display_name, remote_identity_pk,
-            key_self_to_remote, key_remote_to_self,
-            remote_inbox_url, local_inbox_id, status, source
-        ) VALUES('paired-iid', 'P', 'aa', 'k', 'k', 'https://x', 'wh',
-                 'confirmed', 'manual')
-        """,
-    )
-    assert (
-        await svc.is_dm_allowed(
-            sender_user_id="lila-id",
-            target_instance_id="paired-iid",
-        )
-        is True
-    )
 
 
-async def test_dm_blocked_for_minor_to_a_trust_relay_pair(env):
-    """§CP.F3: a household another household introduced (the §11 trust
-    relay — ``source='manual'`` with ``relay_via`` naming the introducer)
-    is not one the minor's own household paired with directly, however
-    confirmed the pair is. Adults are unaffected."""
+async def _dm_ok(svc, user_id: str, iid: str) -> bool:
+    return await svc.is_dm_allowed(sender_user_id=user_id, target_instance_id=iid)
+
+
+async def test_dm_allowed_for_minor_to_a_paired_household_that_sees_her(env):
     svc, db = env
-    await svc.enable_protection(
-        minor_username="lila",
-        declared_age=12,
-        actor_user_id="admin-id",
+    await _protect_lila_only(svc)
+    await _pair(db, "paired-iid")
+    await _allow(db, "paired-iid", "lila-id")
+    assert await _dm_ok(svc, "lila-id", "paired-iid") is True
+
+
+async def test_dm_refused_for_minor_to_a_pair_nobody_allowed_her_on(env):
+    """Owner 2026-12-02: no switch set — a protected account is hidden from
+    the household, so it is refused until an admin allows her; an adult
+    is visible by default."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "new-iid")
+    assert await _dm_ok(svc, "lila-id", "new-iid") is False
+    assert await _dm_ok(svc, "mom-id", "new-iid") is True
+
+
+async def test_dm_allowed_for_minor_to_a_trust_relay_household_that_sees_her(env):
+    """Owner 2026-12-02: how the pair came about no longer matters — a
+    household the §11 trust relay introduced (``relay_via`` set) that may
+    see the protected account may message it."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "intro-iid", via="introducer-iid")
+    await _allow(db, "intro-iid", "lila-id")
+    assert await _dm_ok(svc, "lila-id", "intro-iid") is True
+
+
+async def test_dm_blocked_for_minor_to_a_household_she_is_hidden_from(env):
+    """§CP.F3: the per-pair visibility is the household's consent. A paired
+    household the protected account is hidden from is refused; adults (and
+    other accounts) are unaffected."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "paired-iid")
+    await _hide(db, "paired-iid", "lila-id")
+    await _hide(db, "paired-iid", "admin-id")
+    assert await _dm_ok(svc, "lila-id", "paired-iid") is False
+    assert await _dm_ok(svc, "admin-id", "paired-iid") is True
+
+
+async def test_dm_blocked_for_minor_to_a_pending_pair(env):
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "pending-iid", status="pending_sent")
+    assert await _dm_ok(svc, "lila-id", "pending-iid") is False
+
+
+async def test_dm_blocked_for_minor_to_an_unpair_tombstone(env):
+    """An unpair that couldn't reach the peer leaves an ``unpairing``
+    tombstone row: not a confirmed pair, so refused."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "gone-iid", status="unpairing")
+    assert await _dm_ok(svc, "lila-id", "gone-iid") is False
+
+
+# ─── A household becomes refused (§CP.F3) ───────────────────────────────
+
+
+async def test_households_refused_runs_the_gate_hook_for_protected_accounts(env):
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+    gate = _Gate()
+    svc.register_gate(gate)
+    await svc.households_refused(["lila-id", "admin-id", "nobody-id"])
+    assert gate.refused == ["lila-id"]
+
+
+async def test_households_refused_reports_a_failed_gate(env):
+    """Fable F1: a gate that could not step the account out is reported
+    (the admin retries; every hook is idempotent)."""
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    with pytest.raises(ProtectionIncompleteError, match="Try again"):
+        await svc.households_refused(["lila-id"])
+
+
+async def test_an_unpair_with_a_failed_gate_logs_a_warning(env, caplog):
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    svc.wire()
+    with caplog.at_level(logging.WARNING):
+        await svc._bus.publish(PeerUnpaired(instance_id="gone-iid"))
+    assert any(
+        "could not step" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
     )
-    await db.enqueue(
-        """
-        INSERT INTO remote_instances(
-            id, display_name, remote_identity_pk,
-            key_self_to_remote, key_remote_to_self,
-            remote_inbox_url, local_inbox_id, status, source, relay_via
-        ) VALUES('intro-iid', 'I', 'aa', 'k', 'k', 'https://x', 'wh',
-                 'confirmed', 'manual', 'introducer-iid')
-        """,
+
+
+async def test_an_unpair_runs_the_gate_hook_for_every_protected_account(env):
+    """A household we unpaired is refused for every protected account here:
+    each steps out of what still seats it."""
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+    gate = _Gate()
+    svc.register_gate(gate)
+    svc.wire()
+    await svc._bus.publish(PeerUnpaired(instance_id="gone-iid"))
+    assert gate.refused == ["lila-id"]
+
+
+async def test_the_startup_reconcile_steps_every_protected_account_out(env):
+    """Review A1: an account protected before hidden-until-allowed shipped
+    has no row on its households — refused since the upgrade, yet nothing
+    stepped it out. Each start runs the (idempotent) step-out for every
+    protected account; adults are skipped."""
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+    gate = _Gate()
+    svc.register_gate(gate)
+    await svc.reconcile_on_startup()
+    assert gate.refused == ["lila-id"]
+
+
+async def test_a_failed_startup_reconcile_logs_a_warning(env, caplog):
+    """Nobody to answer at startup: a failed step-out is a WARNING (the next
+    start, hide or unpair retries it), never a failed boot."""
+    svc, _ = env
+    await _protect_lila_only(svc)  # before the gate: it hears only what follows
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    with caplog.at_level(logging.WARNING):
+        await svc.reconcile_on_startup()
+    assert any(
+        "could not step" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
     )
-    assert (
-        await svc.is_dm_allowed(
-            sender_user_id="lila-id", target_instance_id="intro-iid"
-        )
-        is False
-    )
-    assert (
-        await svc.is_dm_allowed(
-            sender_user_id="admin-id", target_instance_id="intro-iid"
-        )
-        is True
-    )
+
+
+async def test_protection_runs_the_refusal_hook_on_every_gate(env):
+    """Protection drops every allow, so every household is refused at that
+    moment: enable_protection runs the one refusal path (calls, groups,
+    app tables step out), after the protection hooks."""
+    svc, _ = env
+    gate = _Gate()
+    svc.register_gate(gate)
+    await _protect_lila_only(svc)
+    assert gate.protected == ["lila-id"]
+    assert gate.refused == ["lila-id"]
+
+
+async def test_a_failed_refusal_on_protection_is_reported(env):
+    svc, _ = env
+
+    class _Failing(_Gate):
+        async def on_households_refused(self, user_id):
+            raise RuntimeError("boom")
+
+    svc.register_gate(_Failing())
+    with pytest.raises(ProtectionIncompleteError):
+        await _protect_lila_only(svc)
+    assert await svc.is_protected("lila-id")
 
 
 # ─── Guardian audit log ────────────────────────────────────────────────────
@@ -1134,6 +1304,7 @@ class _Gate:
         self.protected: list[str] = []
         self.blocks: list[tuple[str, str]] = []
         self.lifted: list[tuple[str, frozenset[str]]] = []
+        self.refused: list[str] = []
         self._fail = fail
 
     async def on_account_protected(self, user_id):
@@ -1146,6 +1317,9 @@ class _Gate:
 
     async def on_guardian_block_lifted(self, minor_user_id, instance_ids):
         self.lifted.append((minor_user_id, instance_ids))
+
+    async def on_households_refused(self, user_id):
+        self.refused.append(user_id)
 
 
 class _OtherGate(_Gate):
@@ -1318,6 +1492,137 @@ async def test_unblock_after_protection_is_lifted_is_refused(env):
     with pytest.raises(GuardianRequiredError):
         await _unblock(svc, "u-x")
     assert gate.lifted == []
+
+
+async def test_an_admin_removes_a_block_kept_across_a_lift(env):
+    """A block survives a protection lift and counts again on re-protection,
+    but the lift ended every guardianship: a household admin removes it
+    before any guardian is assigned again (audited with the admin as actor)."""
+    svc, _ = env
+    gate = await _lift_env(env, "u-x")
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    await _protect(svc)
+    assert await svc.list_guardians("lila-id") == []
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+    gate.lifted.clear()
+    await svc.unblock_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+    )
+    assert not await svc.is_guardian_blocked("lila-id", "u-x")
+    assert gate.lifted == [("lila-id", frozenset({"peer-x"}))]
+    log = await svc.list_audit_log("lila-id")
+    assert [e["guardian_id"] for e in log if e["action"] == "unblock_user"] == [
+        "admin-id"
+    ]
+
+
+async def test_a_non_admin_non_guardian_cannot_remove_a_block(env):
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin)"
+        " VALUES('neighbour', 'nb-id', 'Nb', 0)",
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="nb-id"
+        )
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def _protected_admin(svc, db) -> None:
+    """``boss`` is a household admin under protection — a legacy row: since
+    migration 0167 no row becomes both, so it is inserted that way."""
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES('boss', 'boss-id', 'Boss', 1, 1, 1, 16)",
+    )
+
+
+async def test_a_protected_admin_cannot_remove_their_own_block(env):
+    svc, db = env
+    await _protected_admin(svc, db)
+    await svc.add_guardian(
+        minor_user_id="boss-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await svc.block_user_for_minor(
+        minor_user_id="boss-id", blocked_user_id="u-x", guardian_user_id="mom-id"
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="boss-id", blocked_user_id="u-x", guardian_user_id="boss-id"
+        )
+    assert await svc.is_guardian_blocked("boss-id", "u-x")
+
+
+async def test_a_protected_admin_has_no_admin_reach_over_another_child(env):
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await _protected_admin(svc, db)
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="boss-id"
+        )
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="boss-id"
+        )
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+    # An unprotected admin still can.
+    await svc.unblock_user_for_minor(
+        minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+    )
+    assert not await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def test_a_deprovisioned_admin_cannot_remove_a_block(env):
+    """Fable: an admin flag on a soft-deleted person gives no admin reach."""
+    svc, db = env
+    await _lift_env(env, "u-x")
+    await db.enqueue(
+        "INSERT INTO users(username, user_id, display_name, is_admin, state)"
+        " VALUES('gone', 'gone-id', 'Gone', 1, 'inactive')",
+    )
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="gone-id"
+        )
+    with pytest.raises(SpacePermissionError):
+        await svc.disable_protection(minor_username="lila", actor_user_id="gone-id")
+    assert await svc.is_guardian_blocked("lila-id", "u-x")
+
+
+async def test_an_admin_cannot_be_protected(env):
+    """A protected account is not an admin: remove the admin rights first
+    (the last admin can't be demoted, so the household keeps one)."""
+    svc, _ = env
+    with pytest.raises(AdminCannotBeProtectedError, match="remove the admin rights"):
+        await svc.enable_protection(
+            minor_username="admin", declared_age=16, actor_user_id="admin-id"
+        )
+    assert not await svc.is_protected("admin-id")
+
+
+async def test_an_admin_still_cannot_add_a_block(env):
+    """Adding a block restricts the child: guardians decide (an admin
+    assigns a guardian first)."""
+    svc, _ = env
+    await _protect(svc)
+    with pytest.raises(GuardianRequiredError):
+        await svc.block_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+        )
+
+
+async def test_an_admin_cannot_remove_a_block_while_unprotected(env):
+    svc, _ = env
+    await _lift_env(env, "u-x")
+    await svc.disable_protection(minor_username="lila", actor_user_id="admin-id")
+    with pytest.raises(GuardianRequiredError):
+        await svc.unblock_user_for_minor(
+            minor_user_id="lila-id", blocked_user_id="u-x", guardian_user_id="admin-id"
+        )
 
 
 async def test_disable_protection_lifts_every_covered_household(env):
@@ -1577,6 +1882,32 @@ async def test_reenabling_protection_restores_no_guardian(env):
         await svc.get_audit_log("lila-id", "mom-id")
 
 
+async def test_deprovisioning_a_guardian_ends_their_guardianship(env):
+    """A guardian who leaves the household stops being anyone's guardian
+    (migration 0167), and coming back restores nothing until an admin
+    assigns them again."""
+    svc, db = env
+    users = UserService(
+        SqliteUserRepo(db),
+        svc._bus,
+        own_instance_public_key=generate_identity_keypair().public_key,
+    )
+    await _protect(svc)
+    await svc.add_guardian(
+        minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+    )
+    await users.deprovision("mom")
+    assert await _guardian_rows(db) == []
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    await users.provision(username="mom", display_name="Mom")
+    assert await svc.is_guardian_of("mom-id", "lila-id") is False
+    assert await svc.list_minors_for_guardian("mom-id") == []
+    with pytest.raises(GuardianRequiredError):
+        await svc.list_conversations_for_minor(
+            minor_user_id="lila-id", actor_user_id="mom-id"
+        )
+
+
 async def test_protecting_a_guardian_ends_their_guardianships(env):
     """A guardian who becomes protected stops being anyone's guardian, and
     the account they looked after hears of it."""
@@ -1635,3 +1966,54 @@ async def test_add_guardian_refuses_an_inactive_person(env):
         await svc.add_guardian(
             minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
         )
+
+
+async def test_dm_refused_senders_names_the_refused_households_people(env):
+    """§CP.F3 on the read side: of a conversation's senders, the people of a
+    household the rule refuses a protected reader — never her own
+    household's, never for an adult; a sender homed nowhere known is
+    refused (fail closed)."""
+    svc, db = env
+    await _protect_lila_only(svc)
+    await _pair(db, "seen-iid")
+    await _allow(db, "seen-iid", "lila-id")
+    await _pair(db, "hidden-iid")
+    await _hide(db, "hidden-iid", "lila-id")
+    for user_id, iid in (("u-seen", "seen-iid"), ("u-hid", "hidden-iid")):
+        await db.enqueue(
+            "INSERT INTO remote_users(user_id, instance_id, remote_username,"
+            " display_name) VALUES(?,?,?,?)",
+            (user_id, iid, user_id, user_id),
+        )
+    senders = {"mom-id", "u-seen", "u-hid", "u-nowhere"}
+    assert await svc.dm_refused_senders("lila-id", senders) == {
+        "u-hid",
+        "u-nowhere",
+    }
+    assert await svc.dm_refused_senders("mom-id", senders) == frozenset()
+
+
+async def test_a_row_still_marked_deleted_is_no_guardian(env):
+    """One definition of active: ``state`` alone said 'active' here."""
+    svc, db = env
+    await _protect(svc)
+    await db.enqueue("UPDATE users SET deleted_at='2026-12-01' WHERE user_id='mom-id'")
+    with pytest.raises(ValueError, match="active"):
+        await svc.add_guardian(
+            minor_user_id="lila-id", guardian_user_id="mom-id", actor_user_id="admin-id"
+        )
+
+
+async def test_the_home_assistant_owner_cannot_be_protected(env):
+    """Protecting revokes personal API tokens; the HA owner's include the
+    HA integration's, which the one-off bootstrap never mints again — so
+    the HA owner (even demoted) is refused, and the token stays live."""
+    svc, db = env
+    users = SqliteUserRepo(db)
+    await users.create_api_token("lila-id", "hash-int", HA_INTEGRATION_TOKEN_LABEL)
+    with pytest.raises(HaOwnerError):
+        await svc.enable_protection(
+            minor_username="lila", declared_age=12, actor_user_id="admin-id"
+        )
+    assert not (await users.get("lila")).child_protection_enabled
+    assert await users.holds_live_token("lila-id", HA_INTEGRATION_TOKEN_LABEL)

@@ -950,3 +950,95 @@ describe('ConnectionDetail in German', () => {
     expect(screen.getByRole('button', { name: 'z7k63zfi entkoppeln' })).toBeTruthy()
   })
 })
+
+describe('ConnectionDetail — a protected account is hidden until an admin allows her', () => {
+  const VIS = (kikiVisible: boolean) => ({
+    users: [
+      { user_id: 'u-dad', username: 'dad', display_name: 'Dad', is_admin: true, visible: true },
+      { user_id: 'u-kiki', username: 'kiki', display_name: 'Kiki', is_admin: false, visible: kikiVisible },
+    ],
+  })
+
+  function wire(kikiVisible: boolean, protection: unknown = {
+    users: [
+      { user_id: 'u-dad', username: 'dad', is_minor: false, declared_age: 0 },
+      { user_id: 'u-kiki', username: 'kiki', is_minor: true, declared_age: 9 },
+    ],
+  }) {
+    apiGet.mockImplementation((url: string) => {
+      if (url.endsWith('/visible-users')) return Promise.resolve(VIS(kikiVisible))
+      if (url === '/api/cp/protection') {
+        return protection instanceof Error ? Promise.reject(protection) : Promise.resolve(protection)
+      }
+      return Promise.resolve({})
+    })
+  }
+
+  async function mount() {
+    const { ConnectionDetail } = await import('./ConnectionDetail')
+    return render(
+      <ConnectionDetail conn={_conn({ display_name: 'The Okafors' }) as any} onClose={() => {}} onRevoke={() => {}} />,
+    )
+  }
+
+  it('explains the default and offers an obvious Allow for a hidden child', async () => {
+    wire(false)
+    const view = await mount()
+    expect(await view.findByText('Children are hidden from a newly paired household until you allow it.')).toBeTruthy()
+    const allow = await view.findByRole('button', { name: 'Allow The Okafors to see Kiki' })
+    expect(allow.textContent).toBe('Allow')
+    const kikiRow = allow.closest('li')!
+    expect(kikiRow.textContent).toContain('Protected · hidden until you allow it')
+    // No bare checkbox for her: the Allow button is the control.
+    expect(kikiRow.querySelector('input[type=checkbox]')).toBeNull()
+    apiPatch.mockResolvedValue(VIS(true))
+    fireEvent.click(allow)
+    await waitFor(() => expect(apiPatch).toHaveBeenCalledWith(
+      '/api/pairing/connections/z7k63zfi/visible-users',
+      { updates: [{ user_id: 'u-kiki', visible: true }] },
+    ))
+    // Allowed: she reads as allowed, with a switch to hide her again.
+    await waitFor(() => expect(view.container.textContent).toContain('Protected · allowed'))
+    const box = view.getByRole('checkbox', { name: 'Kiki is visible to The Okafors' }) as HTMLInputElement
+    expect(box.checked).toBe(true)
+  })
+
+  it('an adult keeps the plain switch', async () => {
+    wire(false)
+    const view = await mount()
+    const box = await view.findByRole('checkbox', { name: 'Dad is visible to The Okafors' }) as HTMLInputElement
+    expect(box.checked).toBe(true)
+  })
+
+  it('without protection data (not readable) the list still works, without the children hint', async () => {
+    wire(false, new Error('forbidden'))
+    const view = await mount()
+    const box = await view.findByRole('checkbox', { name: 'Kiki is visible to The Okafors' }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    expect(view.queryByText('Children are hidden from a newly paired household until you allow it.')).toBeNull()
+  })
+
+  it('a household with no protected accounts gets no children hint', async () => {
+    wire(true, { users: [
+      { user_id: 'u-dad', username: 'dad', is_minor: false, declared_age: 0 },
+      { user_id: 'u-kiki', username: 'kiki', is_minor: false, declared_age: 0 },
+    ] })
+    const view = await mount()
+    await view.findByRole('checkbox', { name: 'Kiki is visible to The Okafors' })
+    expect(view.queryByText('Children are hidden from a newly paired household until you allow it.')).toBeNull()
+  })
+
+  it('holds the list until it knows who is protected: no checkbox flicks to Allow', async () => {
+    let release: (v: unknown) => void = () => {}
+    apiGet.mockImplementation((url: string) => {
+      if (url.endsWith('/visible-users')) return Promise.resolve(VIS(false))
+      if (url === '/api/cp/protection') return new Promise((r) => { release = r })
+      return Promise.resolve({})
+    })
+    const view = await mount()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(view.queryByRole('checkbox', { name: 'Kiki is visible to The Okafors' })).toBeNull()
+    release({ users: [{ user_id: 'u-kiki', username: 'kiki', is_minor: true, declared_age: 9 }] })
+    expect(await view.findByRole('button', { name: 'Allow The Okafors to see Kiki' })).toBeTruthy()
+  })
+})

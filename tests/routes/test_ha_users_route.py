@@ -287,3 +287,21 @@ async def test_deprovision_unknown_user_is_a_404_that_echoes_nothing(make_client
         "code": "NOT_FOUND",
         "detail": "Resource not found.",
     }
+
+
+async def test_the_last_usable_admin_cannot_be_deprovisioned_409(make_client):
+    """Fable 3: deprovisioning (effective at once) the household's last
+    usable admin locked everyone out of the admin pages."""
+    client = await make_client([])
+    db = client.server.app[_db_key]
+    await db.enqueue(
+        "UPDATE users SET is_admin=0 WHERE is_admin=1 AND username <> 'pascal'"
+    )
+    resp = await client.delete(
+        "/api/admin/ha-users/pascal/provision",
+        headers=_auth(client._admin_token),
+    )
+    assert resp.status == 409
+    assert (await resp.json())["error"]["code"] == "LAST_ADMIN"
+    row = await db.fetchone("SELECT state FROM users WHERE username='pascal'")
+    assert row["state"] == "active"

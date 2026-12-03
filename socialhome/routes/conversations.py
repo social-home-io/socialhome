@@ -44,9 +44,10 @@ async def _conversation_row(
     repo: AbstractConversationRepo,
     user_repo: AbstractUserRepo,
     now: datetime,
+    viewer_user_id: str,
+    viewer_protected: bool,
     withheld: frozenset[str] = frozenset(),
     threads: BazaarThreadService | None = None,
-    viewer_user_id: str | None = None,
 ) -> dict | None:
     """One ``GET /api/conversations`` row for *username*.
 
@@ -131,12 +132,18 @@ async def _conversation_row(
         # landed mid-listing. Drop that one row; re-checking membership
         # per row would 403 the caller's whole inbox instead.
         return None
-    # Membership is established by the snapshot above, so read the
-    # count straight from the repo (``svc.count_unread`` re-checks it).
-    unread = await repo.count_unread(c.id, username)
+    # Membership is established by the snapshot above, so skip the
+    # re-check ``svc.count_unread`` does — the count is the same.
+    unread = await svc.unread_of_seat(
+        c.id, username=username, user_id=viewer_user_id, protected=viewer_protected
+    )
+    # §CP.F3: whether the caller's send would be refused — a protected
+    # account in a thread from before (or with a household it is hidden
+    # from now) sees why before the first try.
+    send_refused = await svc.send_refusal(c, viewer_user_id, protected=viewer_protected)
     # An "Ask the seller" thread (v_74) carries its listing card and state.
     listing: dict | None = None
-    if c.is_listing_thread and threads is not None and viewer_user_id is not None:
+    if c.is_listing_thread and threads is not None:
         info = await threads.info(c, viewer_user_id)
         listing = listing_thread_dict(info) if info is not None else None
     return {
@@ -158,6 +165,10 @@ async def _conversation_row(
         # add / remove / rename only then; anyone can leave.
         "managed_here": svc.groups.is_authority_here(c.id),
         "unread": unread,
+        # Whether the caller may send here, and else the code a send
+        # gets (``"DM_NEEDS_GUARDIAN"``, §CP.F3); ``null`` when it may.
+        "can_send": send_refused is None,
+        "send_refused": send_refused,
         # ISO 8601 timestamp the caller last marked-as-read on
         # this conversation. ``null`` for brand-new threads.
         # The SPA uses this to find the first-unread message
@@ -189,6 +200,7 @@ class ConversationCollectionView(BaseView):
         convos = await svc.list_conversations(ctx.username)
         now = datetime.now(UTC)
         withheld = await self.guardian_block_counterparts()
+        protected = await svc.reader_protected(ctx.user_id)
         rows: list[dict] = []
         for c in convos:
             row = await _conversation_row(
@@ -201,6 +213,7 @@ class ConversationCollectionView(BaseView):
                 withheld=withheld,
                 threads=self.request.app.get(bazaar_thread_service_key),
                 viewer_user_id=ctx.user_id,
+                viewer_protected=protected,
             )
             if row is not None:
                 rows.append(row)
@@ -312,6 +325,7 @@ class ConversationItemView(BaseView):
             withheld=await self.guardian_block_counterparts(),
             threads=self.request.app.get(bazaar_thread_service_key),
             viewer_user_id=ctx.user_id,
+            viewer_protected=await svc.reader_protected(ctx.user_id),
         )
         if row is None:
             raise PermissionError("not a member of this conversation")

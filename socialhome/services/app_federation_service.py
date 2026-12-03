@@ -451,7 +451,7 @@ class AppFederationService(ProtectionGateMixin):
         * people of other households only when the app has ``federation``
           ("sends to other households");
         * a protected account (§CP.F3, D5) sees only people it can already
-          message: households its own household paired with directly;
+          message: paired households it is not hidden from (the DM rule);
         * a member here below the app's age rating is left out (their
           invite would never reach them).
 
