@@ -620,9 +620,7 @@ class SqliteSpacePostRepo:
         sides go through ``datetime()``."""
         rows = rows_to_dicts(
             await self._db.fetchall(
-                "SELECT * FROM space_posts WHERE space_id=? AND deleted=0"
-                " AND datetime(created_at) < datetime(?)"
-                " AND type NOT IN (SELECT value FROM json_each(?))",
+                self._EXPIRED_SQL,
                 (space_id, cutoff, orjson.dumps(sorted(set(exempt_types))).decode()),
             )
         )

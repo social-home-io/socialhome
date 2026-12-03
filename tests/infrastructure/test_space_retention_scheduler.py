@@ -12,6 +12,7 @@ from socialhome.db.database import AsyncDatabase
 from socialhome.domain.events import SpacePostCreated
 from socialhome.domain.post import Post, PostType
 from socialhome.federation.owner_bound_id import SPACE_POST_KIND, mint_owner_bound_id
+from socialhome.infrastructure import space_retention_scheduler as retention_mod
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.space_retention_scheduler import (
     MEMBER_PURGE_GRACE,
@@ -479,7 +480,8 @@ async def test_a_failing_album_or_search_cleanup_does_not_stop_the_prune(env):
 
     sched = _sched(db, unmirror_post=_unmirror, on_posts_pruned=_search)
     assert await sched._prune_once() == 2
-    assert sorted(unmirrored) == ["old-1", "old-2"]
+    # Before the tombstone and again after it (idempotent).
+    assert sorted(unmirrored) == ["old-1", "old-1", "old-2", "old-2"]
     rows = await db.fetchall("SELECT deleted FROM space_posts")
     assert [r["deleted"] for r in rows] == [1, 1]
 
@@ -597,8 +599,8 @@ async def test_a_member_cleans_album_and_search_before_it_removes_the_row(env):
 
 
 async def test_the_owner_cleans_album_and_search_before_it_tombstones(env):
-    """On the owner too, album copy and search entry go while the post is
-    still live — a later pass skips tombstones, so cleanup after the
+    """On the owner too, album copy and search entry go first while the post
+    is still live — a later pass skips tombstones, so cleanup after the
     tombstone would be lost to a crash in between."""
     db = env
     await _seed_post(db, "p-old", days_old=10)
@@ -617,5 +619,74 @@ async def test_the_owner_cleans_album_and_search_before_it_tombstones(env):
 
     sched = _sched(db, unmirror_post=_unmirror, on_posts_pruned=_search)
     assert await sched._prune_once() == 1
-    assert seen == [("album", 0), ("search", 0)]
+    # First while the post is live; the idempotent repeat after the
+    # tombstone catches one re-mirrored in between.
+    assert seen == [("album", 0), ("search", 0), ("album", 1), ("search", 1)]
     assert await _deleted() == 1
+
+
+async def test_a_failing_purge_batch_still_frees_the_files_of_earlier_ones(
+    env, monkeypatch
+):
+    """A member purges one batch per transaction and frees that batch's
+    files right after it commits — a later batch that fails cannot leave
+    an earlier batch's files behind with no row to find them by."""
+    db = env
+    await db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username, "
+        "identity_public_key, retention_days, retention_exempt_json) "
+        "VALUES('sp-mirror', 't', 'other-iid', 'u', ?, 7, '[]')",
+        ("bb" * 32,),
+    )
+    created = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%d %H:%M:%S")
+    ids = [_bound("sp-mirror") for _ in range(2)]
+    assert len(set(ids)) == 2
+    for pid in ids:
+        await db.enqueue(
+            "INSERT INTO space_posts(id, space_id, author, type, content, created_at)"
+            " VALUES(?, 'sp-mirror', 'u-author', 'text', 'hi', ?)",
+            (pid, created),
+        )
+    monkeypatch.setattr(retention_mod, "PURGE_BATCH", 1)
+    freed: list[str] = []
+
+    async def _unlink(media_dir, refs, space_id, kind, post) -> None:
+        freed.append(post.id)
+
+    monkeypatch.setattr(retention_mod, "unlink_space_item_media", _unlink)
+    sched = _sched(db)
+    real = sched._posts.purge_posts
+    calls = 0
+
+    async def _purge(*a, **kw):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("disk full")
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(sched._posts, "purge_posts", _purge)
+    await sched._prune_once()  # the failing space is logged, not raised
+    left = {r["id"] for r in await db.fetchall("SELECT id FROM space_posts")}
+    assert len(left) == 1
+    assert freed == [p for p in ids if p not in left]
+
+
+async def test_the_owner_cleans_a_post_that_expires_after_its_list(env, monkeypatch):
+    """A post tombstoned by the owner's expire but missed by its list (or
+    re-mirrored in between) still loses its album copy and search entry."""
+    db = env
+    mirrored: list[str] = []
+
+    async def _unmirror(post_id: str) -> None:
+        mirrored.append(post_id)
+
+    sched = _sched(db, unmirror_post=_unmirror)
+
+    async def _list_none(*a, **kw):
+        return []
+
+    monkeypatch.setattr(sched._posts, "list_expired_posts", _list_none)
+    await _seed_post(db, "p-late", days_old=10)
+    assert await sched._prune_once() == 1
+    assert mirrored == ["p-late"]

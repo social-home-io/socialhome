@@ -74,6 +74,9 @@ log = logging.getLogger(__name__)
 #: fallback for an owner that stays away.
 MEMBER_PURGE_GRACE: timedelta = timedelta(days=2)
 
+#: Posts a non-owner removes per ``purge_posts`` call (one transaction).
+PURGE_BATCH: int = 500
+
 
 class SpaceRetentionScheduler:
     """Background loop that prunes expired space content per space."""
@@ -202,8 +205,9 @@ class SpaceRetentionScheduler:
         expired = await self._posts.expire_posts(
             space.id, cutoff=cutoff, exempt_types=exempt
         )
-        seen = {p.id for p in listed}
-        await self._forget([p.id for p in expired if p.id not in seen])
+        # Again over every tombstoned post: one re-mirrored or re-indexed
+        # (or newly expired) since the list would otherwise keep its copy.
+        await self._forget([p.id for p in expired])
         for post in expired:
             # After the row: a file is freed once nothing names it.
             await unlink_space_item_media(
@@ -230,16 +234,24 @@ class SpaceRetentionScheduler:
         ]
         if not candidates:
             return 0
-        await self._forget([p.id for p in candidates])
-        removed = await self._posts.purge_posts(
-            space.id, [p.id for p in candidates], cutoff=cutoff, exempt_types=exempt
-        )
-        for post in removed:
-            # After the row: a file is freed once nothing names it.
-            await unlink_space_item_media(
-                self._media_dir, self._media_refs, space.id, "posts", post
-            )
-        return len(removed)
+        ids = [p.id for p in candidates]
+        await self._forget(ids)
+        removed = 0
+        # One batch at a time, its files freed right after it commits: a
+        # later batch that fails cannot strand an earlier batch's files.
+        for start in range(0, len(ids), PURGE_BATCH):
+            for post in await self._posts.purge_posts(
+                space.id,
+                ids[start : start + PURGE_BATCH],
+                cutoff=cutoff,
+                exempt_types=exempt,
+            ):
+                # After the row: a file is freed once nothing names it.
+                await unlink_space_item_media(
+                    self._media_dir, self._media_refs, space.id, "posts", post
+                )
+                removed += 1
+        return removed
 
     async def _forget(self, post_ids: list[str]) -> None:
         """Drop posts' album copies and search entries (idempotent)."""

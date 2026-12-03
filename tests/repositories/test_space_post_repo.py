@@ -1755,7 +1755,7 @@ async def test_purge_posts_removes_the_posts_with_every_child(env):
     cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
 
     picked = await env.repo.list_expired_posts(
-        env.space_id, cutoff=cutoff, exempt_types={"poll"}
+        env.space_id, cutoff=cutoff, exempt_types={"poll"}, purgeable=True
     )
     assert [p.id for p in picked] == ["old"]
     # Only the ids asked for, and only while they still qualify.
@@ -1782,7 +1782,7 @@ async def test_purge_posts_removes_the_posts_with_every_child(env):
     )
     assert (
         await env.repo.list_expired_posts(
-            env.space_id, cutoff=cutoff, exempt_types={"poll"}
+            env.space_id, cutoff=cutoff, exempt_types={"poll"}, purgeable=True
         )
         == []
     )
