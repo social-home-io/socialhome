@@ -224,17 +224,21 @@ class SqliteCpRepo:
         declared_age: int,
         date_of_birth: str | None,
     ) -> None:
-        """Protect the account. When protection turns *on* (it was off),
-        its per-pair allows go too, in the same transaction: an allow given
-        while it was an adult isn't a decision about a child (review A2),
-        so it is hidden from every household until an admin allows it
-        again. A hide stays; re-saving a protected account keeps both."""
+        """Protect the account. Existing pairs keep what they see (owner
+        2026-12-03): when protection turns *on* (it was off), every pair
+        confirmed now gets the explicit allow that "no row" meant for an
+        adult, in the same transaction — insert only, so a hide or an allow
+        an admin set stays. Only a household paired later starts hidden (no
+        row = hidden for a protected account). Re-saving a protected
+        account changes no row."""
 
         def _txn(conn) -> None:
             conn.execute(
-                "DELETE FROM peer_user_visibility WHERE visible=1 AND user_id IN"
-                " (SELECT user_id FROM users"
-                "  WHERE username=? AND child_protection_enabled=0)",
+                "INSERT OR IGNORE INTO peer_user_visibility"
+                "(instance_id, user_id, visible)"
+                " SELECT ri.id, u.user_id, 1 FROM remote_instances ri"
+                " JOIN users u ON u.username=? AND u.child_protection_enabled=0"
+                " WHERE ri.status='confirmed'",
                 (minor_username,),
             )
             conn.execute(

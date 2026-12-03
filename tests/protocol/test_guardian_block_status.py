@@ -146,7 +146,7 @@ async def env(aiohttp_client, tmp_dir, monkeypatch):
     # protection on drops the allows she had as an adult (review A2).
     for peer in (REX_HOME, ANN_HOME):
         await db.enqueue(
-            "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
             " VALUES(?, ?, 1)",
             (peer, ids["kid"]),
         )

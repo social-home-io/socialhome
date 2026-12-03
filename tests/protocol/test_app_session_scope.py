@@ -283,7 +283,7 @@ async def _guardian_block_bob_from_alice(db) -> None:
     # A protected account is hidden until an admin allows it (owner
     # 2026-12-02): Bob is allowed on every paired household.
     await db.enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
         " SELECT id, 'u-bob', 1 FROM remote_instances"
     )
     await db.enqueue(

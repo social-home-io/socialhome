@@ -984,7 +984,7 @@ describe('ConnectionDetail — a protected account is hidden until an admin allo
   it('explains the default and offers an obvious Allow for a hidden child', async () => {
     wire(false)
     const view = await mount()
-    expect(await view.findByText('Children are hidden from a household until you allow it.')).toBeTruthy()
+    expect(await view.findByText('Children are hidden from a newly paired household until you allow it.')).toBeTruthy()
     const allow = await view.findByRole('button', { name: 'Allow The Okafors to see Kiki' })
     expect(allow.textContent).toBe('Allow')
     const kikiRow = allow.closest('li')!
@@ -1015,7 +1015,7 @@ describe('ConnectionDetail — a protected account is hidden until an admin allo
     const view = await mount()
     const box = await view.findByRole('checkbox', { name: 'Kiki is visible to The Okafors' }) as HTMLInputElement
     expect(box.checked).toBe(false)
-    expect(view.queryByText('Children are hidden from a household until you allow it.')).toBeNull()
+    expect(view.queryByText('Children are hidden from a newly paired household until you allow it.')).toBeNull()
   })
 
   it('a household with no protected accounts gets no children hint', async () => {
@@ -1025,7 +1025,7 @@ describe('ConnectionDetail — a protected account is hidden until an admin allo
     ] })
     const view = await mount()
     await view.findByRole('checkbox', { name: 'Kiki is visible to The Okafors' })
-    expect(view.queryByText('Children are hidden from a household until you allow it.')).toBeNull()
+    expect(view.queryByText('Children are hidden from a newly paired household until you allow it.')).toBeNull()
   })
 
   it('holds the list until it knows who is protected: no checkbox flicks to Allow', async () => {

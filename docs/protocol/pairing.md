@@ -823,7 +823,9 @@ member shows up unless an admin has explicitly hidden them via
 `PATCH /api/pairing/connections/{instance_id}/visible-users`. A
 **protected account is hidden by default** (owner decision 2026-12-02):
 it surfaces to a household only once an admin allows it there (an
-explicit `visible=1` row). State lives in `peer_user_visibility`; the
+explicit `visible=1` row) — on a household paired after the 2026-12-03
+update; **existing pairs keep what they see** (owner 2026-12-03, below).
+State lives in `peer_user_visibility`; the
 one reader is `SqlitePeerUserVisibilityRepo` (`hidden_user_ids_for_peer`,
 which joins `users.child_protection_enabled`), and every sender-side gate
 reads it through the `VisibilityMixin` on each outbound service, as do
@@ -856,13 +858,15 @@ re-sending the hide retries it), through the same hook an unpair runs
 newly paired household, or one re-paired after an unpair (which deletes
 the pair's rows), gets neither her profile nor her messages until an
 admin allows her there; allowing writes the explicit row and sends her
-profile (`USER_UPDATED`). Turning protection on first drops every allow
-she had as an adult (her `visible=1` rows — an allow given to an adult
-isn't a decision about a child), so she is removed from every household
-an admin has not allowed her on since: each gets `USER_REMOVED` and
-runs the hide cascade below (her moments, highlights and DMs there are
-purged), and she steps out of every group, game table and call seating
-it. Re-saving an account that is already protected keeps its allows.
+profile (`USER_UPDATED`). **Existing pairs keep what they see** (owner
+2026-12-03): migration 0167 writes the explicit allow (`visible=1`) for
+every protected account on every pair confirmed at the update where no
+row decided — no row meant visible before — so nothing is hidden or
+stepped out at the first start. Turning protection on later does the
+same for that account on every pair confirmed at that moment (insert
+only: a hide or an allow an admin set stays as it was), so only a
+household paired after she was protected starts without her. Re-saving
+an account that is already protected changes no row.
 Turning protection off sends those households her profile again. Existing
 pairs need no migration: where no row exists the new default applies, the
 next roster snapshot (`complete: true`) drops her on the receiver, and

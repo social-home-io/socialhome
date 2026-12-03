@@ -54,6 +54,7 @@ from socialhome.app_keys import (
 )
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
+from socialhome.db import AsyncDatabase
 from socialhome.domain.errors import DmNeedsGuardianError
 from socialhome.domain.events import RemoteSpaceInviteReceived
 from socialhome.domain.federation import FederationEvent, FederationEventType
@@ -62,7 +63,16 @@ from socialhome.federation.owner_bound_id import (
     GROUP_CONVERSATION_KIND,
     mint_owner_bound_id,
 )
+from socialhome.infrastructure.event_bus import EventBus
+from socialhome.repositories.cp_repo import SqliteCpRepo
+from socialhome.repositories.peer_user_visibility_repo import (
+    SqlitePeerUserVisibilityRepo,
+)
+from socialhome.repositories.user_repo import SqliteUserRepo
+from socialhome.services.child_protection_service import ChildProtectionService
 from socialhome.services.dm_service import RecipientBlockedError
+from tests.db.connections import connect
+from tests.migration_chain import apply_through
 
 pytestmark = pytest.mark.security
 
@@ -109,9 +119,11 @@ class Household:
     sent: list
     client: Any
     payloads: list
-    #: The admin allowed Kiki on Anna's household — given again after
-    #: protection turns on (that drops an adult's allows, review A2).
+    #: The admin allowed Kiki on Anna's household.
     kiki_allowed: bool = False
+    #: Nobody set Kiki's switch: the pair stands for one made after she
+    #: was protected (existing pairs keep what they see, owner 2026-12-03).
+    kiki_unset: bool = False
 
     @property
     def dm(self):
@@ -187,7 +199,7 @@ async def _household(
         # row (``None``): the default — hidden while she is protected
         # (owner 2026-12-02), visible for an adult.
         await db.enqueue(
-            "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
             " VALUES(?, 'u-kiki', ?)",
             (ORG, 0 if kiki_hidden else 1),
         )
@@ -206,6 +218,7 @@ async def _household(
         client=client,
         payloads=outbound.payloads,
         kiki_allowed=kiki_hidden is False,
+        kiki_unset=kiki_hidden is None,
     )
 
 
@@ -214,12 +227,11 @@ async def _protect_kiki(h: Household) -> None:
     await cp.enable_protection(
         minor_username="kiki", declared_age=10, actor_user_id="u-mum"
     )
-    if h.kiki_allowed:
-        # Turning protection on dropped the allow given to her as an adult
-        # (review A2); the admin allows the child again.
+    if h.kiki_unset:
+        # Protecting her allowed her on every pair confirmed then (existing
+        # pairs keep what they see); a pair made after that has no switch.
         await h.db.enqueue(
-            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id,"
-            " visible) VALUES(?, 'u-kiki', 1)",
+            "DELETE FROM peer_user_visibility WHERE instance_id=? AND user_id='u-kiki'",
             (ORG,),
         )
 
@@ -841,11 +853,13 @@ async def test_hiding_the_child_ends_her_call_with_that_household(allowed):
     assert calls.get_call(started["call_id"]) is None
 
 
-async def test_protecting_the_child_ends_her_call_with_another_household(allowed):
-    """Turning protection on drops every allow, so every other household
-    is refused at that moment: a live call with one ends, as a hide ends
-    it — the one refusal path runs for every gate (calls included)."""
-    h = allowed
+async def test_protecting_the_child_ends_her_call_with_a_household_that_hid_her(
+    refused,
+):
+    """An admin hid Kiki from Anna's household while she was an adult; once
+    she is protected that household is refused, so her live call with it
+    ends, as a hide ends it — the one refusal path runs for every gate."""
+    h = refused
     conv = await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
     calls = h.app[call_signaling_service_key]
     started = await calls.initiate_call(
@@ -1273,37 +1287,50 @@ async def test_allowing_the_child_lets_her_message_and_sends_her_profile(fresh):
     await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
 
 
-async def test_turning_protection_on_removes_her_where_nobody_allowed_her(fresh):
-    """Anna's household had Kiki's profile (an adult's default); protection
-    hides her there, so it is told to forget her. Off again: her profile
-    goes back."""
+async def test_turning_protection_on_keeps_her_where_the_household_saw_her(fresh):
+    """Existing pairs keep what they see (owner 2026-12-03): Anna's
+    household saw Kiki as an adult (no switch); protecting her writes the
+    allow there, so nothing is removed and she may still message it. Off
+    again: her profile goes there as before."""
     h = fresh
     h.payloads.clear()
-    await _protect_kiki(h)
-    assert "u-kiki" in _profile_users(h, FederationEventType.USER_REMOVED)
+    await h.app[child_protection_service_key].enable_protection(
+        minor_username="kiki", declared_age=10, actor_user_id="u-mum"
+    )
+    assert "u-kiki" not in _profile_users(h, FederationEventType.USER_REMOVED)
+    row = await h.db.fetchone(
+        "SELECT visible FROM peer_user_visibility WHERE user_id='u-kiki'", ()
+    )
+    assert row["visible"] == 1
+    await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
     h.payloads.clear()
     await h.app[child_protection_service_key].disable_protection(
         minor_username="kiki", actor_user_id="u-mum"
     )
-    assert "u-kiki" in _profile_users(h, FederationEventType.USER_UPDATED)
+    assert "u-kiki" not in _profile_users(h, FederationEventType.USER_REMOVED)
 
 
-async def test_an_adults_allow_does_not_survive_protection(allowed):
-    """An allow given while Kiki was an adult isn't a decision about a child
-    (review A2): turning protection on drops it, so Anna's household is told
-    to forget her (``USER_REMOVED``) until an admin allows her again."""
+async def test_an_adults_allow_survives_protection(allowed):
+    """An allow an admin gave Kiki as an adult stays when she is protected:
+    nothing is removed and she may message Anna's household."""
     h = allowed
     h.payloads.clear()
     await h.app[child_protection_service_key].enable_protection(
         minor_username="kiki", declared_age=10, actor_user_id="u-mum"
     )
-    assert "u-kiki" in _profile_users(h, FederationEventType.USER_REMOVED)
-    assert (
-        await h.db.fetchone(
-            "SELECT 1 FROM peer_user_visibility WHERE user_id='u-kiki'", ()
-        )
-        is None
+    assert "u-kiki" not in _profile_users(h, FederationEventType.USER_REMOVED)
+    await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
+
+
+async def test_a_hide_set_while_she_was_an_adult_survives_protection(refused):
+    h = refused
+    await h.app[child_protection_service_key].enable_protection(
+        minor_username="kiki", declared_age=10, actor_user_id="u-mum"
     )
+    row = await h.db.fetchone(
+        "SELECT visible FROM peer_user_visibility WHERE user_id='u-kiki'", ()
+    )
+    assert row["visible"] == 0
     with pytest.raises(DmNeedsGuardianError):
         await h.dm.create_dm(creator_username="kiki", other_user_id="u-anna")
 
@@ -1422,3 +1449,64 @@ async def test_unpairing_ends_the_childs_call_with_that_household(allowed):
     assert calls.get_call(started["call_id"]) is not None
     await h.app[peer_unpair_service_key].forget(ORG)
     assert calls.get_call(started["call_id"]) is None
+
+
+# ── Existing pairs keep what they see (owner 2026-12-03) ────────────────
+
+
+def _peer_row(c, iid: str) -> None:
+    c.execute(
+        "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+        " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+        " local_inbox_id, status, source)"
+        " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, 'confirmed', 'manual')",
+        (iid, f"wh-{iid}"),
+    )
+
+
+async def test_an_existing_pair_keeps_seeing_and_messaging_the_child_across_the_update(
+    tmp_path,
+):
+    """Hidden-until-allowed is for households paired after the update. A
+    child protected before it, on a pair confirmed before it, stays visible
+    there and may still message it; a household paired after the update
+    starts without her until an admin allows her."""
+    path = tmp_path / "upgrade.db"
+    c = connect(path, isolation_level=None)
+    c.execute("PRAGMA foreign_keys=ON")
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS schema_version ("
+        " version INTEGER PRIMARY KEY, description TEXT,"
+        " applied_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    )
+    apply_through(c, 166)
+    c.execute(
+        "INSERT INTO users(username, user_id, display_name,"
+        " child_protection_enabled, is_minor, declared_age)"
+        " VALUES('kiki', 'u-kiki', 'Kiki', 1, 1, 10)"
+    )
+    _peer_row(c, "grandma")
+    c.close()
+
+    db = AsyncDatabase(path, batch_timeout_ms=10)
+    await db.startup()  # the update: migration 0167 runs here
+    try:
+        cp = ChildProtectionService(SqliteCpRepo(db), SqliteUserRepo(db), EventBus())
+        visibility = SqlitePeerUserVisibilityRepo(db)
+        assert "u-kiki" not in await visibility.hidden_user_ids_for_peer("grandma")
+        assert await cp.is_dm_allowed(
+            sender_user_id="u-kiki", target_instance_id="grandma"
+        )
+        await db.enqueue(
+            "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+            " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+            " local_inbox_id, status, source)"
+            " VALUES('newpeer', 'P', 'aa', 'k', 'k', 'https://x', 'wh-new',"
+            " 'confirmed', 'manual')"
+        )
+        assert "u-kiki" in await visibility.hidden_user_ids_for_peer("newpeer")
+        assert not await cp.is_dm_allowed(
+            sender_user_id="u-kiki", target_instance_id="newpeer"
+        )
+    finally:
+        await db.shutdown()

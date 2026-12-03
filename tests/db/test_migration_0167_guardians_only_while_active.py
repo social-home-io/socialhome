@@ -296,3 +296,63 @@ def test_running_the_script_again_does_not_fail(tmp_path):
     _link(c, "kid", "mom")
     _deprovision(c, "mom")
     assert _links(c) == []
+
+
+# ── Existing pairs keep what they see (owner 2026-12-03) ────────────────
+
+
+def _peer(c, iid: str, *, status: str = "confirmed", source: str = "manual") -> None:
+    c.execute(
+        "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
+        " key_self_to_remote, key_remote_to_self, remote_inbox_url,"
+        " local_inbox_id, status, source)"
+        " VALUES(?, 'P', 'aa', 'k', 'k', 'https://x', ?, ?, ?)",
+        (iid, f"wh-{iid}", status, source),
+    )
+
+
+def _vis(c) -> set[tuple[str, str, int]]:
+    return {
+        (r[0], r[1], int(r[2]))
+        for r in c.execute(
+            "SELECT instance_id, user_id, visible FROM peer_user_visibility"
+        )
+    }
+
+
+def test_a_protected_account_stays_visible_on_every_existing_pair(tmp_path):
+    """Hidden-until-allowed is for households paired after the update: on a
+    pair confirmed before it, a protected account stays as visible as it
+    was — an explicit allow is written where no row decided; a hide stays,
+    adults get no row, and a pair still pending starts hidden."""
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _household(c)
+    _peer(c, "grandma")
+    _peer(c, "seat", source="space_session")
+    _peer(c, "pending", status="pending_sent")
+    c.execute(
+        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        " VALUES('grandma', 'teen', 0)"
+    )
+    apply_through(c, _VERSION)
+    assert _vis(c) == {
+        ("grandma", "kid", 1),
+        ("grandma", "teen", 0),
+        ("seat", "kid", 1),
+        ("seat", "teen", 1),
+    }
+
+
+def test_the_existing_pairs_repair_runs_again_without_changing_a_row(tmp_path):
+    c = _fresh(tmp_path)
+    apply_through(c, _VERSION - 1)
+    _household(c)
+    _peer(c, "grandma")
+    apply_through(c, _VERSION)
+    c.execute(
+        "UPDATE peer_user_visibility SET visible=0"
+        " WHERE instance_id='grandma' AND user_id='kid'"
+    )
+    next(m for m in discover_migrations() if m.version == _VERSION).apply(c)
+    assert ("grandma", "kid", 0) in _vis(c)

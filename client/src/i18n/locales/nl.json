@@ -2192,7 +2192,7 @@
   "connections.detail.recheck_failed": "De versie kon niet worden gecontroleerd. Probeer het opnieuw.",
   "connections.detail.visible_title": "Wie kan {name} zien?",
   "connections.detail.visible_hint": "Haal het vinkje weg om iemand voor dit huishouden te verbergen. Hun chats, highlights en momenten daar worden verwijderd en nieuwe komen niet meer aan. Berichten in gedeelde spaces blijven. Vink opnieuw aan om ze voor nieuwe inhoud te tonen.",
-  "connections.detail.protected_hint": "Kinderen zijn verborgen voor een huishouden tot je het toestaat.",
+  "connections.detail.protected_hint": "Kinderen zijn verborgen voor een nieuw gekoppeld huishouden tot je het toestaat.",
   "connections.detail.protected_hidden": "Beschermd · verborgen tot je het toestaat",
   "connections.detail.protected_allowed": "Beschermd · toegestaan",
   "connections.detail.allow": "Toestaan",

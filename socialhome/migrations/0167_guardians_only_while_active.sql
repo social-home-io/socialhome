@@ -190,3 +190,19 @@ WHEN OLD.is_admin = 1 AND OLD.child_protection_enabled = 0
 BEGIN
     SELECT RAISE(ABORT, 'users: the last usable admin stays');
 END;
+
+-- Existing pairs keep what they see (owner 2026-12-03). A protected account
+-- is hidden from a household until an admin allows it — no
+-- ``peer_user_visibility`` row means hidden for her — but only households
+-- paired (or re-paired: an unpair drops the rows) after this update start
+-- that way. Before it, no row meant visible, so on every pair confirmed now
+-- each protected account gets the explicit allow that says the same thing.
+-- Insert only: a row an admin set (a hide included) is never changed, adults
+-- get none (no row = visible for them), a pair still pending starts hidden
+-- when it confirms. Runs after the protected-admin repair, so a lifted
+-- account gets no row. Re-run safe (INSERT OR IGNORE on the primary key).
+INSERT OR IGNORE INTO peer_user_visibility(instance_id, user_id, visible)
+SELECT ri.id, u.user_id, 1
+  FROM remote_instances ri
+  JOIN users u ON u.child_protection_enabled = 1
+ WHERE ri.status = 'confirmed';

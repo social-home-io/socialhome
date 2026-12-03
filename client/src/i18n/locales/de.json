@@ -2197,7 +2197,7 @@
   "connections.detail.recheck_failed": "Die Version konnte nicht geprüft werden. Versuch es noch einmal.",
   "connections.detail.visible_title": "Wen kann {name} sehen?",
   "connections.detail.visible_hint": "Entferne den Haken, um jemanden vor diesem Haushalt zu verbergen. Chats, Highlights und Momente dieser Person werden dort gelöscht, neue kommen nicht mehr an. Beiträge in gemeinsamen Spaces bleiben. Setz den Haken wieder, um die Person für neue Inhalte zu zeigen.",
-  "connections.detail.protected_hint": "Kinder sind für einen Haushalt verborgen, bis du es erlaubst.",
+  "connections.detail.protected_hint": "Kinder sind für einen neu gekoppelten Haushalt verborgen, bis du es erlaubst.",
   "connections.detail.protected_hidden": "Geschützt · verborgen, bis du es erlaubst",
   "connections.detail.protected_allowed": "Geschützt · erlaubt",
   "connections.detail.allow": "Erlauben",

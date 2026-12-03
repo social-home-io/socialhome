@@ -1372,13 +1372,11 @@ is **hidden** from a household until a household admin allows it there
 paired household, and one re-paired after an unpair (which deletes the
 pair's switches), neither sees nor can message her until the admin turns
 her on (`visible: true` writes the allow and sends her profile). Existing
-pairs get no migration: wherever no admin set her switch she is hidden
-at once (nothing of hers goes there); a household that still holds her
-old profile drops it with our next roster snapshot (`complete: true`).
-Turning protection on drops the allows she had as an adult and tells every
-household without a new allow to forget her (`USER_REMOVED`, as a hide
-does — the hide cascade runs there); turning it off sends those households
-her profile again. Every `visible: false` sends `USER_REMOVED` again
+pairs keep what they see (owner 2026-12-03): migration 0167 writes the
+allow for every protected account on every pair confirmed at the update
+where no switch was set, and turning protection on later writes it on
+every pair confirmed at that moment (insert only — a hide stays), so only
+households paired after that start without her. Every `visible: false` sends `USER_REMOVED` again
 (idempotent). `GET …/visible-users` reports the effective
 value. Both answer `404` for a household that is not a pair (a space
 seat, `source='space_session'`, or one still pending): no switch is set

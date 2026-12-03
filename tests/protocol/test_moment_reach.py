@@ -249,7 +249,7 @@ async def test_a_protected_accounts_create_and_delete_are_no_relay(env):
     # A protected account is hidden until an admin allows it (owner
     # 2026-12-02): allow her on every household so the create goes out.
     await db.enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
         " SELECT id, 'u-anna', 1 FROM remote_instances"
     )
     m = await _post(app, db, reach=5)

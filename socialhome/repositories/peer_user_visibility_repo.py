@@ -5,7 +5,9 @@ Default behaviour (no row) = visible for an adult, **hidden for a
 protected account** (``users.child_protection_enabled``; owner decision
 2026-12-02): a newly paired or re-paired household sees a protected
 account only once a household admin allows it (an explicit ``visible=1``
-row). A row with ``visible=0`` hides anyone. This module is the one place
+row). Existing pairs keep what they see (owner 2026-12-03): migration 0167
+and ``SqliteCpRepo.enable_protection`` write that allow on every pair
+confirmed at the time, insert only. A row with ``visible=0`` hides anyone. This module is the one place
 the default is decided — every outbound gate (``VisibilityMixin``), the
 roster snapshot, the admin's toggle and the DM rule
 (``SqliteCpRepo.get_remote_instance_status``, the SQL twin) read it.

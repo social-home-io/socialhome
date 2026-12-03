@@ -120,7 +120,7 @@ async def world(aiohttp_client, tmp_path, monkeypatch):
     # hidden from a household until then (owner 2026-12-02), and turning
     # protection on drops the allows she had as an adult (review A2).
     await a[db_key].enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
         " VALUES(?, ?, 1)",
         (b_id, kid),
     )

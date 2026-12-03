@@ -114,9 +114,10 @@ async def test_a_child_created_after_pairing_reaches_the_paired_household(
     houses,  # noqa: F811
     monkeypatch,
 ):
-    """A protected account is hidden from a household until an admin allows
-    it there (owner 2026-12-02): the child reaches the paired household on
-    that allow, not before."""
+    """Existing pairs keep what they see (owner 2026-12-03): a child created
+    after the pairing and then protected stays visible to the household
+    already paired — protecting her writes the allow there, so her profile
+    reaches it."""
     a, b, a_id, a_pk, b_id = houses
     admin = await _admin(a, a_pk)
     _Wire(monkeypatch, a, b, a_id, b_id)
@@ -127,15 +128,9 @@ async def test_a_child_created_after_pairing_reaches_the_paired_household(
     await a[child_protection_service_key].enable_protection(
         minor_username="kid", declared_age=9, actor_user_id=admin
     )
-    row = await _on_b(b, kid.user_id)
-    assert row is None or row["deprovisioned_at"] is not None, (
-        "a protected account reached a household nobody allowed it on"
-    )
+    hidden = await a[peer_user_visibility_repo_key].hidden_user_ids_for_peer(b_id)
+    assert kid.user_id not in hidden
 
-    # The admin allows her on B (the visible-users switch's two steps).
-    await a[peer_user_visibility_repo_key].set_visibility(
-        instance_id=b_id, user_id=kid.user_id, visible=True, set_by=admin
-    )
     user = await a[user_service_key].get_by_user_id(kid.user_id)
     await a[profile_federation_outbound_key].send_profile(b_id, user, with_picture=True)
 
@@ -204,7 +199,7 @@ async def test_a_member_hidden_from_the_household_never_reaches_it(
     await _add_member(a, a_pk, "anna")
     secret = await _add_member(a, a_pk, "sam")
     await a[db_key].enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible) VALUES(?,?,0)",
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible) VALUES(?,?,0)",
         (b_id, secret),
     )
 

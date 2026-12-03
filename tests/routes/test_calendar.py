@@ -1849,13 +1849,13 @@ async def _pair(
     )
     if hide is not None:
         await client._db.enqueue(
-            "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
             " VALUES(?, ?, 0)",
             (instance_id, hide),
         )
     if allow is not None:
         await client._db.enqueue(
-            "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+            "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
             " VALUES(?, ?, 1)",
             (instance_id, allow),
         )

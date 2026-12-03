@@ -144,12 +144,15 @@ async def _allows(db, user_id: str) -> set[tuple[str, int]]:
     return {(r["instance_id"], int(r["visible"])) for r in rows}
 
 
-async def test_turning_protection_on_drops_the_accounts_allows(repo, db):
-    """An allow given while she was an adult isn't a decision about a child
-    (review A2): turning protection on drops her visible=1 rows, so she is
-    hidden there until an admin allows her again. A hide stays."""
+async def test_turning_protection_on_keeps_what_existing_pairs_see(repo, db):
+    """Owner 2026-12-03: existing pairs keep what they see. Protecting an
+    adult writes the allow that "no row" meant on every pair confirmed now;
+    an allow and a hide stay as they were. A pair still pending, or made
+    later, starts hidden."""
     await _pair(db, "p1")
     await _pair(db, "p2")
+    await _pair(db, "p3")
+    await _pair(db, "later", status="pending_sent")
     await db.enqueue(
         "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
         " VALUES('p1', 'u-bob', 1), ('p2', 'u-bob', 0), ('p1', 'u-amy', 1)"
@@ -157,16 +160,19 @@ async def test_turning_protection_on_drops_the_accounts_allows(repo, db):
     await repo.enable_protection(
         minor_username="bob", declared_age=9, date_of_birth=None
     )
-    assert await _allows(db, "u-bob") == {("p2", 0)}
+    assert await _allows(db, "u-bob") == {("p1", 1), ("p2", 0), ("p3", 1)}
     assert await _allows(db, "u-amy") == {("p1", 1)}
-    status = await repo.get_remote_instance_status("p1", user_id="u-bob")
+    await db.enqueue("UPDATE remote_instances SET status='confirmed' WHERE id='later'")
+    status = await repo.get_remote_instance_status("later", user_id="u-bob")
     assert status is not None and status["visible"] is False
 
 
 async def test_re_saving_a_protected_account_keeps_its_allows(repo, db):
     """Updating an already protected account (its age) is not protection
-    turning on: an allow an admin gave the child stays."""
+    turning on: an allow an admin gave the child stays, and a household
+    paired while she was protected (no row) stays hidden."""
     await _pair(db, "p1")
+    await _pair(db, "new")
     await db.enqueue(
         "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
         " VALUES('p1', 'u-kid', 1)"

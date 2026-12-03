@@ -254,10 +254,12 @@ class ChildProtectionService:
                 "account_protected",
                 lambda gate: gate.on_account_protected(minor_id),
             )
-            # Protection drops every allow (review A2), so every household
-            # is one the DM rule refuses right now: each gate steps out of
-            # what still seats one — DM groups, app tables, live calls —
-            # through the one refusal path a hide or an unpair takes.
+            # Existing pairs keep what they see (owner 2026-12-03): the repo
+            # allowed her on every confirmed pair without a switch. Any
+            # household the DM rule refuses her now (a hide an admin set, a
+            # pair that isn't manual) is stepped out of — DM groups, app
+            # tables, live calls — through the one refusal path a hide or an
+            # unpair takes.
             failed += await self._refuse_for(minor_id)
         await self._bus.publish(
             CpProtectionEnabled(
@@ -1084,10 +1086,10 @@ class ChildProtectionService:
 
     async def reconcile_on_startup(self) -> None:
         """At every start, step each protected account out of what seats a
-        household the DM rule refuses it (review A1). An account protected
-        before "hidden until an admin allows it" has no row on its
-        households: refused since the upgrade, yet no hide or unpair ever
-        ran the step-out. Idempotent, so it is a standing reconcile rather
+        household the DM rule refuses it (review A1) — a hide an admin set
+        before the update, or a pair that isn't manual, refused since the
+        upgrade yet never stepped out of (existing pairs otherwise keep what
+        they see: migration 0167 allowed her there). Idempotent, so it is a standing reconcile rather
         than a one-time heal — it also retries a step-out that failed."""
         await self._refuse_for_every_protected("a household it may not exchange with")
 

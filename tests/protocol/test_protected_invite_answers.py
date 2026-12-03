@@ -219,7 +219,7 @@ async def _protect_kiki(kiki: Household, *, allow: bool) -> None:
 async def _hide_kiki(kiki: Household) -> None:
     """Kiki's admin hides her from Anna's household (the per-pair switch)."""
     await kiki.db.enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
         " VALUES(?, 'u-kiki', 0)"
         " ON CONFLICT(instance_id, user_id) DO UPDATE SET visible=0",
         (ORG,),

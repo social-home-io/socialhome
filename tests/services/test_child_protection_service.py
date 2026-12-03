@@ -608,7 +608,7 @@ async def _pair(db, iid: str, *, status: str = "confirmed", via=None) -> None:
 
 async def _hide(db, iid: str, user_id: str) -> None:
     await db.enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
         " VALUES(?, ?, 0)",
         (iid, user_id),
     )
@@ -618,7 +618,7 @@ async def _allow(db, iid: str, user_id: str) -> None:
     """The admin allows *user_id* on the pair — a protected account is
     hidden from a household until then (owner 2026-12-02)."""
     await db.enqueue(
-        "INSERT INTO peer_user_visibility(instance_id, user_id, visible)"
+        "INSERT OR REPLACE INTO peer_user_visibility(instance_id, user_id, visible)"
         " VALUES(?, ?, 1)",
         (iid, user_id),
     )

@@ -2192,7 +2192,7 @@
   "connections.detail.recheck_failed": "Impossible de vérifier la version. Veuillez réessayer.",
   "connections.detail.visible_title": "Qui {name} peut-il voir ?",
   "connections.detail.visible_hint": "Décochez une personne pour la masquer à ce foyer. Ses messages, highlights et moments y sont supprimés, et les nouveaux n'arrivent plus. Les publications dans les espaces partagés restent. Cochez de nouveau pour l'afficher pour les nouveaux contenus.",
-  "connections.detail.protected_hint": "Les enfants sont masqués pour un foyer tant que vous ne l'autorisez pas.",
+  "connections.detail.protected_hint": "Les enfants sont masqués pour un foyer nouvellement jumelé tant que vous ne l’autorisez pas.",
   "connections.detail.protected_hidden": "Compte protégé · masqué tant que vous ne l'autorisez pas",
   "connections.detail.protected_allowed": "Compte protégé · autorisé",
   "connections.detail.allow": "Autoriser",

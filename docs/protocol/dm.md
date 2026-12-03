@@ -190,8 +190,9 @@ that becomes refused later steps the account out the same way: when the
 pairing ends (`PeerUnpaired`) every protected account here leaves each
 group still seating that household, and when the admin hides a protected
 account from a household it leaves each group seating that one, and hangs
-up a live call with it; turning protection on (which drops every allow)
-runs the same step-out for every household
+up a live call with it; turning protection on runs the same step-out for
+every household it refuses (a hide an admin set, or a pair that isn't
+manual — existing pairs keep what they see, owner 2026-12-03)
 (`ProtectionGateMixin.on_households_refused`; a
 failed step-out answers the hide with `422`, and re-sending the hide
 retries it). A roster's dropped entries still count their household, so
