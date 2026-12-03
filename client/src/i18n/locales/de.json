@@ -1652,7 +1652,7 @@
   "space.retention.label": "Beiträge löschen, die älter sind als",
   "space.retention.placeholder": "Nie",
   "space.retention.days_hint": "Tage (leer lassen oder 0, um Beiträge für immer zu behalten)",
-  "space.retention.applies": "Das gilt für Beiträge und Kommentare im Feed. Kalendereinträge und Seiten werden nie gelöscht.",
+  "space.retention.applies": "Das gilt für Beiträge im Feed. Kalendereinträge und Seiten werden nie gelöscht.",
   "space.post_types.legend": "Beitragsarten",
   "space.post_types.hint": "Wähle, welche Beitragsarten Mitglieder in diesem Feed erstellen können. Ausgeschaltete Arten verschwinden aus dem Editor. Bestehende Beiträge bleiben sichtbar.",
   "space.post_types.none_on": "Schalte mindestens eine Beitragsart ein.",

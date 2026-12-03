@@ -594,10 +594,13 @@ what the space's retention keeps (`federation/sync/space/window.py`):
     always did; its series row (delivered live) keeps its rule. Its
     version is part of the session shape, so an upgrade brings one full
     stream;
-  - the **post and comment tombstones** — only the host runs the post
-    sweep, which soft-deletes expired posts without telling anyone; a
-    member household never sweeps, so these tombstones are how a
-    retention expiry (or any old delete) reaches it;
+  - the **post and comment tombstones** — the owner's post sweep
+    soft-deletes expired posts without telling anyone, so these
+    tombstones are how its expiry (or any old delete) reaches a household
+    that has not expired the post itself; every other household's sweep
+    removes its copy — two days past the horizon (`MEMBER_PURGE_GRACE`),
+    so the owner's tombstone normally lands first — and leaves no
+    tombstone, so its expiry never travels;
   - pages, task lists and tasks (and their tombstones) — not governed by
     retention;
   - the sticky, calendar-event, gallery and zone tombstones (migration

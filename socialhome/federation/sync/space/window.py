@@ -21,8 +21,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypeVar
+
+from ....domain.space import retention_cutoff
 
 if TYPE_CHECKING:
     from ....domain.space import Space
@@ -62,12 +64,13 @@ KEEP_FOREVER = SyncWindow()
 
 def window_for_space(space: Space | None, *, now: datetime | None = None) -> SyncWindow:
     """The :class:`SyncWindow` of ``space`` at ``now`` (default: now)."""
-    if space is None or not space.retention_days or space.retention_days <= 0:
+    if space is None:
         return KEEP_FOREVER
-    at = now if now is not None else datetime.now(UTC)
-    cutoff = (at - timedelta(days=int(space.retention_days))).strftime(
-        "%Y-%m-%d %H:%M:%S"
+    cutoff = retention_cutoff(
+        space.retention_days, now if now is not None else datetime.now(UTC)
     )
+    if cutoff is None:
+        return KEEP_FOREVER
     return SyncWindow(
         cutoff=cutoff, exempt_types=tuple(sorted(space.retention_exempt_types))
     )

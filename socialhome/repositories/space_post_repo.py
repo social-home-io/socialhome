@@ -16,6 +16,7 @@ Scope:
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
@@ -153,8 +154,41 @@ class AbstractSpacePostRepo(Protocol):
     ) -> list[Post]:
         """Soft-delete the live posts of ``space_id`` created before
         ``cutoff`` (naive UTC) whose type is not in ``exempt_types`` — the
-        host's retention prune — as :meth:`soft_delete` does. Returns them
+        owner's retention prune — as :meth:`soft_delete` does. Returns them
         as held before, so the caller can free the files they showed."""
+        ...
+
+    async def list_expired_posts(
+        self,
+        space_id: str,
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+        purgeable: bool = False,
+    ) -> list[Post]:
+        """The live posts of ``space_id`` past ``cutoff`` and not exempt —
+        what :meth:`expire_posts` picks. ``purgeable``: only those a
+        household which is NOT the space's owner may remove (see
+        :meth:`purge_posts`) — less any post that anchors a bazaar listing
+        (the listing's buyer conversations hang on it)."""
+        ...
+
+    async def purge_posts(
+        self,
+        space_id: str,
+        post_ids: Iterable[str],
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+    ) -> list[Post]:
+        """The retention prune of a household that is NOT the space's
+        owner: of ``post_ids``, those :meth:`list_expired_posts` with
+        ``purgeable`` would still pick are REMOVED, with every child row (comments, poll,
+        schedule — ``ON DELETE CASCADE``), re-checked and removed in one
+        transaction per call (callers batch the ids). No tombstone
+        is written, so the expiry has nothing to export and cannot delete a
+        post on any other household. Returns the removed posts as held
+        before, so the caller can free the files they showed."""
         ...
 
     async def edit(
@@ -585,9 +619,7 @@ class SqliteSpacePostRepo:
         sides go through ``datetime()``."""
         rows = rows_to_dicts(
             await self._db.fetchall(
-                "SELECT * FROM space_posts WHERE space_id=? AND deleted=0"
-                " AND datetime(created_at) < datetime(?)"
-                " AND type NOT IN (SELECT value FROM json_each(?))",
+                self._EXPIRED_SQL,
                 (space_id, cutoff, orjson.dumps(sorted(set(exempt_types))).decode()),
             )
         )
@@ -603,6 +635,66 @@ class SqliteSpacePostRepo:
                 (space_id, *chunk),
             )
         return posts
+
+    _EXPIRED_SQL = (
+        "SELECT * FROM space_posts p WHERE p.space_id=? AND p.deleted=0"
+        " AND datetime(p.created_at) < datetime(?)"
+        " AND p.type NOT IN (SELECT value FROM json_each(?))"
+    )
+    _PURGEABLE_SQL = (
+        _EXPIRED_SQL
+        + " AND NOT EXISTS (SELECT 1 FROM bazaar_listings b WHERE b.post_id = p.id)"
+    )
+
+    async def list_expired_posts(
+        self,
+        space_id: str,
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+        purgeable: bool = False,
+    ) -> list[Post]:
+        exempt = orjson.dumps(sorted(set(exempt_types))).decode()
+        sql = self._PURGEABLE_SQL if purgeable else self._EXPIRED_SQL
+        rows = rows_to_dicts(await self._db.fetchall(sql, (space_id, cutoff, exempt)))
+        return [_row_to_space_post(d) for d in rows]
+
+    async def purge_posts(
+        self,
+        space_id: str,
+        post_ids: Iterable[str],
+        *,
+        cutoff: str,
+        exempt_types: Iterable[str] = (),
+    ) -> list[Post]:
+        wanted = list(dict.fromkeys(post_ids))
+        exempt = orjson.dumps(sorted(set(exempt_types))).decode()
+
+        def _run(conn: sqlite3.Connection) -> list[dict]:
+            removed: list[dict] = []
+            for start in range(0, len(wanted), _EXPIRE_BATCH):
+                chunk = wanted[start : start + _EXPIRE_BATCH]
+                marks = ", ".join("?" for _ in chunk)
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        self._PURGEABLE_SQL + f" AND p.id IN ({marks})",
+                        (space_id, cutoff, exempt, *chunk),
+                    ).fetchall()
+                ]
+                ids = [r["id"] for r in rows]
+                if ids:
+                    conn.execute(
+                        "DELETE FROM space_posts WHERE space_id=? AND id IN"
+                        f" ({', '.join('?' for _ in ids)})",
+                        (space_id, *ids),
+                    )
+                removed.extend(rows)
+            return removed
+
+        # One transaction per call, whatever its size: a caller that gets
+        # an exception knows nothing was removed. Callers batch.
+        return [_row_to_space_post(d) for d in await self._db.transact(_run)]
 
     async def edit(
         self,

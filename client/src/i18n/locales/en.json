@@ -1965,7 +1965,7 @@
   "space.retention.label": "Delete posts older than",
   "space.retention.placeholder": "Forever",
   "space.retention.days_hint": "days (leave empty or 0 to keep posts forever)",
-  "space.retention.applies": "This applies to posts and comments in the feed. Calendar entries and pages are never deleted.",
+  "space.retention.applies": "This applies to posts in the feed. Calendar entries and pages are never deleted.",
   "space.post_types.legend": "Kinds of posts",
   "space.post_types.hint": "Choose which kinds of posts members can make in this feed. Turning one off hides it from the composer. Existing posts of that kind stay visible.",
   "space.post_types.none_on": "Turn on at least one kind of post.",

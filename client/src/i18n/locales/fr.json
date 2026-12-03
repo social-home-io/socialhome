@@ -1647,7 +1647,7 @@
   "space.retention.label": "Supprimer les messages de plus de",
   "space.retention.placeholder": "Jamais",
   "space.retention.days_hint": "jours (laissez vide ou 0 pour tout garder)",
-  "space.retention.applies": "Cela s'applique aux messages et commentaires du fil. Les entrées d'agenda et les pages ne sont jamais supprimées.",
+  "space.retention.applies": "Cela s'applique aux messages du fil. Les entrées d'agenda et les pages ne sont jamais supprimées.",
   "space.post_types.legend": "Types de messages",
   "space.post_types.hint": "Choisissez les types de messages que les membres peuvent créer dans ce fil. Un type désactivé disparaît de l'éditeur. Les messages existants restent visibles.",
   "space.post_types.none_on": "Activez au moins un type de message.",

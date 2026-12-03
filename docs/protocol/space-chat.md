@@ -218,9 +218,9 @@ The space's `retention_days` also prunes its chat. Expired messages are
 soft-deleted (content cleared, row kept) on every household that holds a
 chat for the space (`SpaceRetentionScheduler`, via
 `AbstractConversationRepo.prune_space_chat_messages`). Like any deleted
-message, they also drop out of the search index. This differs from posts,
-where only the host prunes, because each household keeps its own copy of
-the chat.
+message, they also drop out of the search index. Posts are pruned the same
+way, on every household's own copy (see
+[`spaces.md`](./spaces.md) — retention).
 
 ## Residual: in-flight writes after a demotion
 

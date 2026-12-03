@@ -324,8 +324,9 @@ async def test_patch_sets_retention_exempt_types(client):
     assert body["retention_exempt_types"] == ["event", "poll"]
 
 
-async def test_patch_rejects_unknown_retention_exempt_type(client):
-    """A value that isn't a post type is a 422, and nothing is stored."""
+async def test_patch_rejects_a_malformed_retention_exempt_type(client):
+    """A value that can't be a post type's name is a 422, and nothing is
+    stored. (A well-formed unknown name is kept — delete less.)"""
     r = await client.post(
         "/api/spaces",
         json={"name": "ExemptSpace"},
@@ -334,7 +335,7 @@ async def test_patch_rejects_unknown_retention_exempt_type(client):
     sid = (await r.json())["id"]
     resp = await client.patch(
         f"/api/spaces/{sid}",
-        json={"retention_exempt_types": ["poll", "pages"]},
+        json={"retention_exempt_types": ["poll", "Not A Type!"]},
         headers=_auth(client._admin_token),
     )
     assert resp.status == 422

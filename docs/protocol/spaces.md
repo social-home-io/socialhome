@@ -4055,9 +4055,10 @@ it to the space's current value before running the edit, so neither a
 delegation-ON self-authorized edit nor an owner-approved one can grant
 or revoke delegation. Unknown / non-forwardable actions are dropped at
 the door (no phantom approval is recorded). A forwarded
-`retention_exempt_types` is sanitised on the host: values that are not a
-`PostType` (a newer peer's type, garbage) are dropped rather than failing
-the rest of the edit.
+`retention_exempt_types` is sanitised on the host: a malformed value
+(garbage) is dropped rather than failing the rest of the edit; a
+well-formed name the host does not know (a newer peer's post type) stays an
+exemption — when in doubt, delete less.
 
 A forwarded `update_config` is an **edit**: an absent field means "leave it
 alone", never "reset to the default". The SPA sends only the fields the admin
@@ -4069,15 +4070,39 @@ host's. An edit with nothing left to forward sends nothing.
 **Retention** (`retention_days`, `retention_exempt_types`) is config, not
 content. It rides `space_meta` so every member household mirrors the host's
 values (a co-admin's settings page shows them instead of "Forever"). An older
-sender omits the keys, and the receiver then keeps what it already had. Only
-the host **enforces** retention: the sweep skips spaces hosted elsewhere, so a
-mirror never deletes posts on its own. An expired post is soft-deleted as a
-post delete is (content and media cleared, the row kept as its tombstone), and
-the files it showed go at once with their `space_media_refs` rows
-(`unlink_space_item_media`) unless another row — such as the post's copy in the
-space's Posts album — still names them. The expiry is not announced: no event
-goes over the mesh or the channel, and member households learn it from the
-host's §25.6 `posts_deleted` stream. On the host, an inbound
+sender omits the keys, and the receiver then keeps what it already had.
+**Every household that holds the space enforces** retention on its own local
+copy, with the same horizon and exemptions (owner decision 2026-12-02;
+`SpaceRetentionScheduler`). The **owner** soft-deletes an expired post as a
+post delete is (content and media cleared, the row kept as its tombstone);
+its §25.6 `posts_deleted` stream carries that tombstone as before — how a
+member on an older release, which never sweeps, learns the expiry. **Every
+other household removes its copy outright** (`purge_posts`: the post
+with its comments, poll and schedule rows, in one transaction). It writes no
+tombstone, so its expiry has nothing to export and can never make another
+household delete a post — even when its retention is stale and shorter than
+the space's: the owner's stream or a sync-page fetch brings back a post the
+space keeps, and once the config is corrected it stays. Such a household
+waits two days past the horizon (`MEMBER_PURGE_GRACE`) before it removes a
+copy, so the owner's tombstone normally settles the post first and its copy
+agrees with the owner's sync pages; the removal is the fallback for an owner
+that stays away. An owner offline longer than the grace leaves its old
+sync pages naming the post live while members have removed it; a member
+that compares pages may fetch it back from a household still holding it
+and remove it again at the next sweep, until the owner's tombstone
+arrives — bounded churn, never a deletion elsewhere. Two kinds of post
+stay on such a household: one that anchors a bazaar listing (the listing's
+buyer conversations hang on it) and one with a legacy (not owner-bound) id,
+whose tombstone a member would not store for a post it no longer holds — the
+owner's tombstone soft-deletes those as before. On every household the
+expired post's copy in the space's Posts album and its search entry go too,
+and the files it showed go at once with their `space_media_refs` rows
+(`unlink_space_item_media`). The expiry is not announced: the sweep
+publishes no event, so nothing goes over the mesh, the channel or the GFS.
+Comments are not swept on their own. Only a whole number of days `>= 1` is
+a limit (`retention_cutoff`; anything else keeps forever), capped at
+`MAX_RETENTION_DAYS` (36 500); an exempt post type a household does not know
+stays an exemption (when in doubt, delete less). On the host, an inbound
 `SPACE_CONFIG_CHANGED` snapshot never overwrites the host's retention (a
 delegated admin's mirror may be stale). It also never overwrites the host's
 other local state: join code, geo-gate, bot toggle and dissolve bookkeeping.
@@ -4091,8 +4116,8 @@ retention keeps (exempt post types at any age), a space without it streams
 everything — there is no fixed size limit. Gallery items and every
 tombstone resource (post / comment, and the sticky / calendar-event /
 gallery / zone tombstones of migration 0085) always stream in full; the
-post tombstones are how the host's retention expiry reaches member
-households, which never sweep. See
+post tombstones are the owner's expiries (and every delete) — a member
+household's own expiry removes its copy and leaves no tombstone. See
 [`sync.md`](./sync.md#what-a-sync-streams).
 
 ```mermaid

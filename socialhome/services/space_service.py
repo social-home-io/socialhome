@@ -219,6 +219,7 @@ from ..domain.space import (
     INVITE_VIA_GFS_LEGACY,
     INVITE_VIA_INTERNAL,
     INVITE_VIAS,
+    MAX_RETENTION_DAYS,
     NEW_SPACE_FEATURES,
     PUBLIC_SPACE_TIERS,
     SETTINGS_AUTHORITY_ROLES,
@@ -3970,9 +3971,10 @@ class SpaceService(
             ):
                 return space
 
-        # Retention is enforced by the host alone, and the host pins its own
-        # values against an inbound config snapshot (our mirror may be stale —
-        # see ``keep_local_space_state``). So a seed-holding delegated admin's
+        # Every household enforces retention on its own copy, but the host's
+        # values are the space's: the host pins them against an inbound
+        # config snapshot (our mirror may be stale — see
+        # ``keep_local_space_state``). So a seed-holding delegated admin's
         # retention change, applied to our mirror below, ALSO travels to the
         # host as a forwarded edit carrying just those fields.
         if (
@@ -6168,8 +6170,9 @@ class SpaceService(
             case "update_config":
                 kwargs = {k: v for k, v in p.items() if k in self._REMOTE_CONFIG_FIELDS}
                 if kwargs.get("retention_exempt_types") is not None:
-                    # Lenient on the wire: drop a value we don't know (a newer
-                    # peer's post type, garbage) rather than fail the edit. A
+                    # Lenient on the wire: drop what is malformed (garbage)
+                    # rather than fail the edit; a newer peer's post type
+                    # stays an exemption (delete less). A
                     # null stays null ("leave the stored list alone").
                     kwargs["retention_exempt_types"] = normalize_retention_exempt_types(
                         kwargs["retention_exempt_types"]
@@ -11857,10 +11860,11 @@ def space_metadata_fields(space: Space) -> dict:
         # Retention policy ("delete posts older than N days" + the kept post
         # types). Config, not content: member households mirror it so a
         # co-admin seated on another household sees — and doesn't blindly
-        # re-save — the host's real values. Only the host enforces it (the
-        # sweep skips mirrored spaces) and the host pins its own values
-        # against an inbound snapshot. An older receiver ignores the keys; an
-        # older sender omits them and the receiver keeps what it has.
+        # re-save — the host's real values. Every household that holds the
+        # space enforces them on its own copy (the retention sweep), and the
+        # host pins its own values against an inbound snapshot. An older
+        # receiver ignores the keys; an older sender omits them and the
+        # receiver keeps what it has.
         "retention_days": space.retention_days,
         "retention_exempt_types": list(space.retention_exempt_types),
     }
@@ -13039,8 +13043,9 @@ def keep_local_space_state(
 
     * Host-local state (join code, geo-gate, bot toggle, dissolve bookkeeping)
       never federates; the stored value always wins.
-    * Retention is mirrored (it rides ``space_meta``) but enforced by the host
-      alone, so the host pins its own values — a co-admin's mirror may be
+    * Retention is mirrored (it rides ``space_meta``) and every household
+      enforces it on its own copy, but the host's values are the space's, so
+      the host pins them — a co-admin's mirror may be
       stale, and a co-admin's retention edit reaches the host as a forwarded
       ``update_config`` instead. A member household takes the host's values
       when the snapshot carries them, and keeps what it has when an older
@@ -13088,7 +13093,7 @@ def _coerce_retention_days(value: object) -> int | None:
     """
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
-    return value
+    return min(value, MAX_RETENTION_DAYS)
 
 
 def _coerce_roster_sequence(meta: dict) -> int:

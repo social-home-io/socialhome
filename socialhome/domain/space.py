@@ -24,7 +24,7 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
@@ -398,12 +398,6 @@ _ALL_POST_TYPES: tuple[str, ...] = (
 )
 
 
-#: Values ``spaces.retention_exempt_json`` may hold — every post type. The
-#: retention sweep filters ``space_posts.type NOT IN (...)``, so anything
-#: else (the pre-#733 UI's ``pages`` / ``gallery`` / ``tasks``) could never
-#: match a row and would be a silently-ignored exemption.
-RETENTION_EXEMPTABLE_TYPES: frozenset[str] = frozenset(_ALL_POST_TYPES)
-
 #: The most apps a space's "Games allowed here" list holds (group play
 #: §4, v_77).
 SPACE_ALLOWED_APPS_MAX: int = 20
@@ -447,20 +441,29 @@ def normalize_allowed_apps(raw: object, *, strict: bool = False) -> tuple[str, .
     return tuple(sorted(ids))
 
 
+#: A retention exemption as stored: a post type's spelling (``poll``,
+#: ``schedule``) — known here or not.
+_EXEMPT_TYPE_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
 def normalize_retention_exempt_types(
     value: object,
     *,
     strict: bool = False,
 ) -> tuple[str, ...]:
     """Normalise a ``retention_exempt_types`` list to sorted, de-duplicated
-    post-type values.
+    post-type names, at most ``_POST_TYPES_MAX`` of them.
+
+    When in doubt, delete less: a well-formed name this build does not know
+    (a newer household's post type) is KEPT as an exemption, so this
+    household never prunes what the host keeps, and a re-save of the list
+    never fails on it. It never matches a row of a type this build stores.
 
     ``strict=True`` (a local admin's edit) raises :class:`ValueError` for a
-    non-list or a value outside :data:`RETENTION_EXEMPTABLE_TYPES`, so the
-    API answers 422. ``strict=False`` (a stored row, a remote admin's
-    forwarded edit) drops anything unknown instead — a newer peer's post
-    type must not fail the rest of the config edit. Blank entries are
-    ignored either way; ``None`` means "no exemptions".
+    non-list, a malformed name or too many names, so the API answers 422.
+    ``strict=False`` (a stored row, the wire) drops what it can't read
+    instead. Blank entries are ignored either way; ``None`` means "no
+    exemptions".
     """
     if value is None:
         return ()
@@ -475,12 +478,40 @@ def normalize_retention_exempt_types(
             if strict and not isinstance(raw, str):
                 raise ValueError(f"invalid retention exempt type {raw!r}")
             continue
-        if item not in RETENTION_EXEMPTABLE_TYPES:
+        if not _EXEMPT_TYPE_RE.fullmatch(item):
             if strict:
-                raise ValueError(f"unknown retention exempt type {item!r}")
+                raise ValueError(f"invalid retention exempt type {item!r}")
             continue
         kept.add(item)
+    if len(kept) > _POST_TYPES_MAX:
+        if strict:
+            raise ValueError(
+                f"retention_exempt_types holds at most {_POST_TYPES_MAX} types"
+            )
+        return tuple(sorted(kept)[:_POST_TYPES_MAX])
     return tuple(sorted(kept))
+
+
+#: The longest retention honoured (100 years): a larger value reads as this
+#: one. ``now - timedelta(days=…)`` overflows long before ``int`` does.
+MAX_RETENTION_DAYS: int = 36500
+
+
+def retention_cutoff(retention_days: object, now: datetime) -> str | None:
+    """A space's retention horizon at *now* — naive UTC
+    ``"YYYY-MM-DD HH:MM:SS"``; rows created before it are expired — or
+    ``None`` (keep forever). Only a whole number of days ``>= 1`` is a
+    limit: ``None``, a bool, a fraction, a string or anything ``< 1`` keeps
+    forever — when in doubt, delete less. The one computation the retention
+    sweep, the chat prune and the §25.6 sync window share."""
+    if (
+        isinstance(retention_days, bool)
+        or not isinstance(retention_days, int)
+        or retention_days < 1
+    ):
+        return None
+    days = min(int(retention_days), MAX_RETENTION_DAYS)
+    return (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 @dataclass(slots=True, frozen=True)

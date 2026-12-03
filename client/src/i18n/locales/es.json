@@ -1674,7 +1674,7 @@
   "space.retention.label": "Borrar publicaciones con más de",
   "space.retention.placeholder": "Nunca",
   "space.retention.days_hint": "días (déjalo vacío o en 0 para conservarlas siempre)",
-  "space.retention.applies": "Se aplica a las publicaciones y comentarios del feed. Las entradas del calendario y las páginas nunca se borran.",
+  "space.retention.applies": "Se aplica a las publicaciones del feed. Las entradas del calendario y las páginas nunca se borran.",
   "space.post_types.legend": "Tipos de publicación",
   "space.post_types.hint": "Elige qué tipos de publicación pueden crear los miembros en este feed. Si desactivas uno, desaparece del editor. Las publicaciones existentes siguen visibles.",
   "space.post_types.none_on": "Activa al menos un tipo de publicación.",
