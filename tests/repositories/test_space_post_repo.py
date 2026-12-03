@@ -1754,7 +1754,7 @@ async def test_purge_posts_removes_the_posts_with_every_child(env):
         await env.db.enqueue(sql, params)
     cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
 
-    picked = await env.repo.list_purgeable_posts(
+    picked = await env.repo.list_expired_posts(
         env.space_id, cutoff=cutoff, exempt_types={"poll"}
     )
     assert [p.id for p in picked] == ["old"]
@@ -1781,7 +1781,7 @@ async def test_purge_posts_removes_the_posts_with_every_child(env):
         == []
     )
     assert (
-        await env.repo.list_purgeable_posts(
+        await env.repo.list_expired_posts(
             env.space_id, cutoff=cutoff, exempt_types={"poll"}
         )
         == []
@@ -1803,6 +1803,9 @@ async def test_purge_posts_keeps_a_bazaar_listing_post(env):
         (env.space_id,),
     )
     cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
-    assert await env.repo.list_purgeable_posts(env.space_id, cutoff=cutoff) == []
+    assert (
+        await env.repo.list_expired_posts(env.space_id, cutoff=cutoff, purgeable=True)
+        == []
+    )
     assert await env.repo.purge_posts(env.space_id, ["listing"], cutoff=cutoff) == []
     assert await env.repo.get("listing") is not None

@@ -4086,7 +4086,11 @@ space keeps, and once the config is corrected it stays. Such a household
 waits two days past the horizon (`MEMBER_PURGE_GRACE`) before it removes a
 copy, so the owner's tombstone normally settles the post first and its copy
 agrees with the owner's sync pages; the removal is the fallback for an owner
-that stays away. Two kinds of post
+that stays away. An owner offline longer than the grace leaves its old
+sync pages naming the post live while members have removed it; a member
+that compares pages may fetch it back from a household still holding it
+and remove it again at the next sweep, until the owner's tombstone
+arrives — bounded churn, never a deletion elsewhere. Two kinds of post
 stay on such a household: one that anchors a bazaar listing (the listing's
 buyer conversations hang on it) and one with a legacy (not owner-bound) id,
 whose tombstone a member would not store for a post it no longer holds — the

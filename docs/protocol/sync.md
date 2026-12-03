@@ -598,8 +598,9 @@ what the space's retention keeps (`federation/sync/space/window.py`):
     soft-deletes expired posts without telling anyone, so these
     tombstones are how its expiry (or any old delete) reaches a household
     that has not expired the post itself; every other household's sweep
-    removes its copy and leaves no tombstone, so its expiry never
-    travels;
+    removes its copy — two days past the horizon (`MEMBER_PURGE_GRACE`),
+    so the owner's tombstone normally lands first — and leaves no
+    tombstone, so its expiry never travels;
   - pages, task lists and tasks (and their tombstones) — not governed by
     retention;
   - the sticky, calendar-event, gallery and zone tombstones (migration

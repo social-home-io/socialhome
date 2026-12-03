@@ -192,16 +192,23 @@ class SpaceRetentionScheduler:
         cutoff = retention_cutoff(space.retention_days, now)
         if cutoff is None:
             return 0  # keep forever, as the sync window reads it
-        expired = await self._posts.expire_posts(
-            space.id, cutoff=cutoff, exempt_types=space.retention_exempt_types
+        exempt = space.retention_exempt_types
+        # Album copy and search entry first (both idempotent): once the
+        # post is a tombstone no later pass would find it again.
+        listed = await self._posts.list_expired_posts(
+            space.id, cutoff=cutoff, exempt_types=exempt
         )
+        await self._forget([p.id for p in listed])
+        expired = await self._posts.expire_posts(
+            space.id, cutoff=cutoff, exempt_types=exempt
+        )
+        seen = {p.id for p in listed}
+        await self._forget([p.id for p in expired if p.id not in seen])
         for post in expired:
-            # The album copy first: it names the same files.
-            await self._unmirror(post.id)
+            # After the row: a file is freed once nothing names it.
             await unlink_space_item_media(
                 self._media_dir, self._media_refs, space.id, "posts", post
             )
-        await self._unsearch([p.id for p in expired])
         return len(expired)
 
     async def _purge_held(self, space: Space, now: datetime) -> int:
@@ -216,16 +223,14 @@ class SpaceRetentionScheduler:
         exempt = space.retention_exempt_types
         candidates = [
             p
-            for p in await self._posts.list_purgeable_posts(
-                space.id, cutoff=cutoff, exempt_types=exempt
+            for p in await self._posts.list_expired_posts(
+                space.id, cutoff=cutoff, exempt_types=exempt, purgeable=True
             )
             if _bound_post(space.id, p.id, p.author)
         ]
         if not candidates:
             return 0
-        for post in candidates:
-            await self._unmirror(post.id)
-        await self._unsearch([p.id for p in candidates])
+        await self._forget([p.id for p in candidates])
         removed = await self._posts.purge_posts(
             space.id, [p.id for p in candidates], cutoff=cutoff, exempt_types=exempt
         )
@@ -235,6 +240,12 @@ class SpaceRetentionScheduler:
                 self._media_dir, self._media_refs, space.id, "posts", post
             )
         return len(removed)
+
+    async def _forget(self, post_ids: list[str]) -> None:
+        """Drop posts' album copies and search entries (idempotent)."""
+        for post_id in post_ids:
+            await self._unmirror(post_id)
+        await self._unsearch(post_ids)
 
     async def _unsearch(self, post_ids: list[str]) -> None:
         """Drop posts from search. Fail-soft, like :meth:`_unmirror`."""

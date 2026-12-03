@@ -594,3 +594,28 @@ async def test_a_member_cleans_album_and_search_before_it_removes_the_row(env):
     sched = _sched(db, unmirror_post=_unmirror, on_posts_pruned=_search)
     assert await sched._prune_once() == 1
     assert seen == [("album", True), ("search", True)]
+
+
+async def test_the_owner_cleans_album_and_search_before_it_tombstones(env):
+    """On the owner too, album copy and search entry go while the post is
+    still live — a later pass skips tombstones, so cleanup after the
+    tombstone would be lost to a crash in between."""
+    db = env
+    await _seed_post(db, "p-old", days_old=10)
+    seen: list[tuple[str, int]] = []
+
+    async def _deleted() -> int:
+        row = await db.fetchone("SELECT deleted FROM space_posts WHERE id='p-old'")
+        return row["deleted"]
+
+    async def _unmirror(post_id: str) -> None:
+        seen.append(("album", await _deleted()))
+
+    async def _search(ids: list[str]) -> None:
+        if ids:
+            seen.append(("search", await _deleted()))
+
+    sched = _sched(db, unmirror_post=_unmirror, on_posts_pruned=_search)
+    assert await sched._prune_once() == 1
+    assert seen == [("album", 0), ("search", 0)]
+    assert await _deleted() == 1
