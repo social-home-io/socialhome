@@ -14,9 +14,13 @@ How a post expires depends on whose space it is:
   row kept as its tombstone). Its §25.6 ``posts_deleted`` stream carries
   that tombstone, as always — how a member on an older release, which
   never sweeps, learns the expiry.
-* **Every other household** removes its copy outright
-  (``purge_expired_posts``: the post and its comments, poll and schedule
-  rows, in one transaction; a bazaar listing's post is kept). No tombstone
+* **Every other household** removes its copy outright, once the post is
+  :data:`MEMBER_PURGE_GRACE` past the horizon (the owner's tombstone
+  normally settles it first, so its copy agrees with the owner's sync
+  pages): ``purge_posts`` removes the post and its comments, poll and
+  schedule rows in one transaction, after its album copy and search entry
+  are gone (so a pass cut short leaves nothing unfindable). A bazaar
+  listing's post and a legacy (not owner-bound) id are kept. No tombstone
   is written, so the expiry has nothing to export and cannot make any other
   household delete a post — even when this household's retention is stale
   and shorter than the space's. Such a household self-heals: the host's
@@ -48,8 +52,7 @@ import asyncio
 import logging
 import pathlib
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
-from functools import partial
+from datetime import UTC, datetime, timedelta
 
 from ..domain.space import Space, retention_cutoff
 from ..federation.owner_bound_id import (
@@ -64,6 +67,12 @@ from ..repositories.space_post_repo import AbstractSpacePostRepo
 from ..repositories.space_repo import AbstractSpaceRepo
 
 log = logging.getLogger(__name__)
+
+#: How long past the horizon a household that is not the owner waits
+#: before it removes its copy itself: the owner's tombstone normally lands
+#: first, so its copy and the owner's sync pages agree; the removal is the
+#: fallback for an owner that stays away.
+MEMBER_PURGE_GRACE: timedelta = timedelta(days=2)
 
 
 class SpaceRetentionScheduler:
@@ -139,7 +148,7 @@ class SpaceRetentionScheduler:
                 pruned = await self._prune_once()
                 if pruned:
                     log.info(
-                        "space-retention: soft-deleted %d posts / chat messages",
+                        "space-retention: expired %d posts / chat messages",
                         pruned,
                     )
             except Exception as exc:  # pragma: no cover
@@ -172,34 +181,69 @@ class SpaceRetentionScheduler:
         return total
 
     async def _prune_space(self, space: Space, now: datetime) -> int:
+        if space.owner_instance_id == self._own_instance_id:
+            return await self._expire_owned(space, now)
+        return await self._purge_held(space, now)
+
+    async def _expire_owned(self, space: Space, now: datetime) -> int:
+        """The owner keeps a tombstone: its stream tells every household
+        that has not expired the post itself (one on an older release never
+        sweeps)."""
         cutoff = retention_cutoff(space.retention_days, now)
         if cutoff is None:
             return 0  # keep forever, as the sync window reads it
-        # The owner keeps a tombstone (its stream tells older members);
-        # any other household removes its copy, so nothing can travel.
-        if space.owner_instance_id == self._own_instance_id:
-            expired = await self._posts.expire_posts(
-                space.id, cutoff=cutoff, exempt_types=space.retention_exempt_types
-            )
-        else:
-            expired = await self._posts.purge_expired_posts(
-                space.id,
-                cutoff=cutoff,
-                exempt_types=space.retention_exempt_types,
-                removable=partial(_bound_post, space.id),
-            )
+        expired = await self._posts.expire_posts(
+            space.id, cutoff=cutoff, exempt_types=space.retention_exempt_types
+        )
         for post in expired:
             # The album copy first: it names the same files.
             await self._unmirror(post.id)
             await unlink_space_item_media(
                 self._media_dir, self._media_refs, space.id, "posts", post
             )
-        if expired and self._on_posts_pruned is not None:
-            try:
-                await self._on_posts_pruned([p.id for p in expired])
-            except Exception:
-                log.warning("space-retention: search cleanup failed", exc_info=True)
+        await self._unsearch([p.id for p in expired])
         return len(expired)
+
+    async def _purge_held(self, space: Space, now: datetime) -> int:
+        """Any other household removes its copy, so nothing can travel —
+        after :data:`MEMBER_PURGE_GRACE`, so the owner's tombstone normally
+        settles the post first (and the copy matches the owner's pages).
+        The album copy and the search entry go BEFORE the row: both are
+        idempotent, and a pass cut short finds the post again next time."""
+        cutoff = retention_cutoff(space.retention_days, now - MEMBER_PURGE_GRACE)
+        if cutoff is None:
+            return 0
+        exempt = space.retention_exempt_types
+        candidates = [
+            p
+            for p in await self._posts.list_purgeable_posts(
+                space.id, cutoff=cutoff, exempt_types=exempt
+            )
+            if _bound_post(space.id, p.id, p.author)
+        ]
+        if not candidates:
+            return 0
+        for post in candidates:
+            await self._unmirror(post.id)
+        await self._unsearch([p.id for p in candidates])
+        removed = await self._posts.purge_posts(
+            space.id, [p.id for p in candidates], cutoff=cutoff, exempt_types=exempt
+        )
+        for post in removed:
+            # After the row: a file is freed once nothing names it.
+            await unlink_space_item_media(
+                self._media_dir, self._media_refs, space.id, "posts", post
+            )
+        return len(removed)
+
+    async def _unsearch(self, post_ids: list[str]) -> None:
+        """Drop posts from search. Fail-soft, like :meth:`_unmirror`."""
+        if not post_ids or self._on_posts_pruned is None:
+            return
+        try:
+            await self._on_posts_pruned(post_ids)
+        except Exception:
+            log.warning("space-retention: search cleanup failed", exc_info=True)
 
     async def _unmirror(self, post_id: str) -> None:
         """Drop an expired post's Posts-album copy. Fail-soft: the post is

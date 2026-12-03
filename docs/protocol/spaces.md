@@ -4077,12 +4077,16 @@ copy, with the same horizon and exemptions (owner decision 2026-12-02;
 post delete is (content and media cleared, the row kept as its tombstone);
 its §25.6 `posts_deleted` stream carries that tombstone as before — how a
 member on an older release, which never sweeps, learns the expiry. **Every
-other household removes its copy outright** (`purge_expired_posts`: the post
+other household removes its copy outright** (`purge_posts`: the post
 with its comments, poll and schedule rows, in one transaction). It writes no
 tombstone, so its expiry has nothing to export and can never make another
 household delete a post — even when its retention is stale and shorter than
 the space's: the owner's stream or a sync-page fetch brings back a post the
-space keeps, and once the config is corrected it stays. Two kinds of post
+space keeps, and once the config is corrected it stays. Such a household
+waits two days past the horizon (`MEMBER_PURGE_GRACE`) before it removes a
+copy, so the owner's tombstone normally settles the post first and its copy
+agrees with the owner's sync pages; the removal is the fallback for an owner
+that stays away. Two kinds of post
 stay on such a household: one that anchors a bazaar listing (the listing's
 buyer conversations hang on it) and one with a legacy (not owner-bound) id,
 whose tombstone a member would not store for a post it no longer holds — the

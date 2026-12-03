@@ -1708,7 +1708,7 @@ async def _child_counts(env, post_id: str) -> dict[str, int]:
     return counts
 
 
-async def test_purge_expired_posts_removes_the_posts_with_every_child(env):
+async def test_purge_posts_removes_the_posts_with_every_child(env):
     """A household that is not the owner expires a post by removing its
     copy outright — no tombstone, so nothing can travel — and its comments
     (replies too), poll and schedule rows go with it in the same
@@ -1754,8 +1754,16 @@ async def test_purge_expired_posts_removes_the_posts_with_every_child(env):
         await env.db.enqueue(sql, params)
     cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
 
-    purged = await env.repo.purge_expired_posts(
+    picked = await env.repo.list_purgeable_posts(
         env.space_id, cutoff=cutoff, exempt_types={"poll"}
+    )
+    assert [p.id for p in picked] == ["old"]
+    # Only the ids asked for, and only while they still qualify.
+    purged = await env.repo.purge_posts(
+        env.space_id,
+        ["old", "fresh", "old-poll", "old-gone"],
+        cutoff=cutoff,
+        exempt_types={"poll"},
     )
 
     assert [p.id for p in purged] == ["old"]
@@ -1767,14 +1775,20 @@ async def test_purge_expired_posts_removes_the_posts_with_every_child(env):
     assert (await env.repo.get("old-gone"))[1].deleted  # a tombstone stays
     assert not (await env.repo.get("fresh"))[1].deleted
     assert (
-        await env.repo.purge_expired_posts(
+        await env.repo.purge_posts(
+            env.space_id, ["old"], cutoff=cutoff, exempt_types={"poll"}
+        )
+        == []
+    )
+    assert (
+        await env.repo.list_purgeable_posts(
             env.space_id, cutoff=cutoff, exempt_types={"poll"}
         )
         == []
     )
 
 
-async def test_purge_expired_posts_keeps_a_bazaar_listing_post(env):
+async def test_purge_posts_keeps_a_bazaar_listing_post(env):
     """A listing's post anchors the listing and, through it, the buyers'
     conversations (ON DELETE CASCADE): removing it would delete people's
     chats, so it is kept — when in doubt, delete less."""
@@ -1789,5 +1803,6 @@ async def test_purge_expired_posts_keeps_a_bazaar_listing_post(env):
         (env.space_id,),
     )
     cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
-    assert await env.repo.purge_expired_posts(env.space_id, cutoff=cutoff) == []
+    assert await env.repo.list_purgeable_posts(env.space_id, cutoff=cutoff) == []
+    assert await env.repo.purge_posts(env.space_id, ["listing"], cutoff=cutoff) == []
     assert await env.repo.get("listing") is not None

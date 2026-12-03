@@ -14,6 +14,7 @@ from socialhome.domain.post import Post, PostType
 from socialhome.federation.owner_bound_id import SPACE_POST_KIND, mint_owner_bound_id
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.space_retention_scheduler import (
+    MEMBER_PURGE_GRACE,
     SpaceRetentionScheduler,
 )
 from socialhome.repositories.conversation_repo import SqliteConversationRepo
@@ -526,3 +527,70 @@ async def test_one_failing_space_does_not_stop_the_others(env):
         own_instance_id="iid", space_repo=SqliteSpaceRepo(db), space_post_repo=posts
     )
     assert await sched._prune_once() == 1
+
+
+async def test_a_member_waits_out_the_grace_so_the_owners_tombstone_lands_first(env):
+    """A member removes its copy only :data:`MEMBER_PURGE_GRACE` past the
+    horizon: until then the owner's tombstone normally settles the post,
+    and its copy agrees with the owner's sync pages."""
+    db = env
+    await db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username, "
+        "identity_public_key, retention_days, retention_exempt_json) "
+        "VALUES('sp-mirror', 't', 'other-iid', 'u', ?, 7, '[]')",
+        ("bb" * 32,),
+    )
+    inside, past = (
+        _bound("sp-mirror"),
+        mint_owner_bound_id(
+            SPACE_POST_KIND, space_id="sp-mirror", owner_user_id="u-other"
+        ),
+    )
+    for pid, author, days in ((inside, "u-author", 8), (past, "u-other", 10)):
+        created = (datetime.now(UTC) - timedelta(days=days)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        await db.enqueue(
+            "INSERT INTO space_posts(id, space_id, author, type, content,"
+            " created_at) VALUES(?, 'sp-mirror', ?, 'text', 'hi', ?)",
+            (pid, author, created),
+        )
+    assert MEMBER_PURGE_GRACE == timedelta(days=2)
+    assert await _sched(db)._prune_once() == 1
+    ids = {r["id"] for r in await db.fetchall("SELECT id FROM space_posts")}
+    assert ids == {inside}
+
+
+async def test_a_member_cleans_album_and_search_before_it_removes_the_row(env):
+    """Album copy and search entry go first (both idempotent): a pass cut
+    short leaves the post for the next pass to find, never an album copy or
+    search entry with no post left to find it by."""
+    db = env
+    await db.enqueue(
+        "INSERT INTO spaces(id, name, owner_instance_id, owner_username, "
+        "identity_public_key, retention_days, retention_exempt_json) "
+        "VALUES('sp-mirror', 't', 'other-iid', 'u', ?, 7, '[]')",
+        ("bb" * 32,),
+    )
+    pid = _bound("sp-mirror")
+    created = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%d %H:%M:%S")
+    await db.enqueue(
+        "INSERT INTO space_posts(id, space_id, author, type, content, created_at)"
+        " VALUES(?, 'sp-mirror', 'u-author', 'text', 'hi', ?)",
+        (pid, created),
+    )
+    seen: list[tuple[str, bool]] = []
+
+    async def _held() -> bool:
+        return bool(await db.fetchall("SELECT 1 FROM space_posts WHERE id=?", (pid,)))
+
+    async def _unmirror(post_id: str) -> None:
+        seen.append(("album", await _held()))
+        raise RuntimeError("crash mid-pass")
+
+    async def _search(ids: list[str]) -> None:
+        seen.append(("search", await _held()))
+
+    sched = _sched(db, unmirror_post=_unmirror, on_posts_pruned=_search)
+    assert await sched._prune_once() == 1
+    assert seen == [("album", True), ("search", True)]
