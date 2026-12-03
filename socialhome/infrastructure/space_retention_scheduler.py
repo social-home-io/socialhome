@@ -235,16 +235,15 @@ class SpaceRetentionScheduler:
         if not candidates:
             return 0
         ids = [p.id for p in candidates]
-        await self._forget(ids)
         removed = 0
-        # One batch at a time, its files freed right after it commits: a
-        # later batch that fails cannot strand an earlier batch's files.
+        # One batch (one transaction) at a time, cleaned just before and its
+        # files freed right after it commits: a later batch that fails
+        # leaves earlier ones complete and its own posts live and listed.
         for start in range(0, len(ids), PURGE_BATCH):
+            batch = ids[start : start + PURGE_BATCH]
+            await self._forget(batch)
             for post in await self._posts.purge_posts(
-                space.id,
-                ids[start : start + PURGE_BATCH],
-                cutoff=cutoff,
-                exempt_types=exempt,
+                space.id, batch, cutoff=cutoff, exempt_types=exempt
             ):
                 # After the row: a file is freed once nothing names it.
                 await unlink_space_item_media(

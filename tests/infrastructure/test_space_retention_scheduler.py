@@ -628,8 +628,8 @@ async def test_the_owner_cleans_album_and_search_before_it_tombstones(env):
 async def test_a_failing_purge_batch_still_frees_the_files_of_earlier_ones(
     env, monkeypatch
 ):
-    """A member purges one batch per transaction and frees that batch's
-    files right after it commits — a later batch that fails cannot leave
+    """A member purges one batch per transaction, cleaning it just before and
+    freeing its files right after it commits — a later batch that fails cannot leave
     an earlier batch's files behind with no row to find them by."""
     db = env
     await db.enqueue(
@@ -654,7 +654,12 @@ async def test_a_failing_purge_batch_still_frees_the_files_of_earlier_ones(
         freed.append(post.id)
 
     monkeypatch.setattr(retention_mod, "unlink_space_item_media", _unlink)
-    sched = _sched(db)
+    forgotten: list[str] = []
+
+    async def _unmirror(post_id: str) -> None:
+        forgotten.append(post_id)
+
+    sched = _sched(db, unmirror_post=_unmirror)
     real = sched._posts.purge_posts
     calls = 0
 
@@ -670,6 +675,9 @@ async def test_a_failing_purge_batch_still_frees_the_files_of_earlier_ones(
     left = {r["id"] for r in await db.fetchall("SELECT id FROM space_posts")}
     assert len(left) == 1
     assert freed == [p for p in ids if p not in left]
+    # Each batch is cleaned just before it goes: the failed one was cleaned
+    # (idempotent) but stays live and listed for the next pass.
+    assert forgotten == ids
 
 
 async def test_the_owner_cleans_a_post_that_expires_after_its_list(env, monkeypatch):

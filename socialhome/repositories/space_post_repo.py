@@ -19,7 +19,6 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from functools import partial
 from typing import Protocol, runtime_checkable
 
 import orjson
@@ -186,7 +185,7 @@ class AbstractSpacePostRepo(Protocol):
         owner: of ``post_ids``, those :meth:`list_expired_posts` with
         ``purgeable`` would still pick are REMOVED, with every child row (comments, poll,
         schedule — ``ON DELETE CASCADE``), re-checked and removed in one
-        transaction per batch of ids. No tombstone
+        transaction per call (callers batch the ids). No tombstone
         is written, so the expiry has nothing to export and cannot delete a
         post on any other household. Returns the removed posts as held
         before, so the caller can free the files they showed."""
@@ -671,30 +670,31 @@ class SqliteSpacePostRepo:
         wanted = list(dict.fromkeys(post_ids))
         exempt = orjson.dumps(sorted(set(exempt_types))).decode()
 
-        def _run(chunk: list[str], conn: sqlite3.Connection) -> list[dict]:
-            marks = ", ".join("?" for _ in chunk)
-            rows = [
-                dict(r)
-                for r in conn.execute(
-                    self._PURGEABLE_SQL + f" AND p.id IN ({marks})",
-                    (space_id, cutoff, exempt, *chunk),
-                ).fetchall()
-            ]
-            ids = [r["id"] for r in rows]
-            if ids:
-                conn.execute(
-                    "DELETE FROM space_posts WHERE space_id=? AND id IN"
-                    f" ({', '.join('?' for _ in ids)})",
-                    (space_id, *ids),
-                )
-            return rows
+        def _run(conn: sqlite3.Connection) -> list[dict]:
+            removed: list[dict] = []
+            for start in range(0, len(wanted), _EXPIRE_BATCH):
+                chunk = wanted[start : start + _EXPIRE_BATCH]
+                marks = ", ".join("?" for _ in chunk)
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        self._PURGEABLE_SQL + f" AND p.id IN ({marks})",
+                        (space_id, cutoff, exempt, *chunk),
+                    ).fetchall()
+                ]
+                ids = [r["id"] for r in rows]
+                if ids:
+                    conn.execute(
+                        "DELETE FROM space_posts WHERE space_id=? AND id IN"
+                        f" ({', '.join('?' for _ in ids)})",
+                        (space_id, *ids),
+                    )
+                removed.extend(rows)
+            return removed
 
-        removed: list[Post] = []
-        for start in range(0, len(wanted), _EXPIRE_BATCH):
-            chunk = wanted[start : start + _EXPIRE_BATCH]
-            rows = await self._db.transact(partial(_run, chunk))
-            removed.extend(_row_to_space_post(d) for d in rows)
-        return removed
+        # One transaction per call, whatever its size: a caller that gets
+        # an exception knows nothing was removed. Callers batch.
+        return [_row_to_space_post(d) for d in await self._db.transact(_run)]
 
     async def edit(
         self,
