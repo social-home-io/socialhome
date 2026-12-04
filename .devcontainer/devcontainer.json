@@ -67,8 +67,17 @@
 		// Karma launchers) — set both so any downstream consumer
 		// sees the same binary.
 		"PUPPETEER_EXECUTABLE_PATH": "/usr/bin/chromium",
-		"CHROME_PATH": "/usr/bin/chromium"
+		"CHROME_PATH": "/usr/bin/chromium",
+		// Claude Code keeps its whole config (incl. ``.claude.json``) in
+		// the ``mounts`` volume below, so it survives a rebuild.
+		"CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
 	},
+	// Claude Code config (login, settings, plans, per-project memory) on
+	// a named volume per dev container: kept across rebuilds. Ownership is
+	// fixed in ``post-create.sh``.
+	"mounts": [
+		"source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
+	],
 	// Claude Code installs into the remote user's ``~/.local/bin`` (see
 	// ``post-create.sh``); put it on PATH for VS Code terminals, tasks
 	// and lifecycle commands.
