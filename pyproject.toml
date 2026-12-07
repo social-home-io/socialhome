@@ -112,14 +112,14 @@ dev = [
     # Pulled in so ``tests/global_server/*`` can import the GFS admin
     # modules without a separate ``pip install .[global-server]`` step.
     # Keep these two pins identical to the ``global-server`` group below.
-    "bcrypt==5.0.0",
+    "bcrypt==5.1.0",
     "qrcode[pil]==8.2",
 ]
 # Global Federation Server (GFS) runtime deps — pulled by the
 # `socialhome-global-server` console script.
 # Install with: pip install 'socialhome[global-server]'
 global-server = [
-    "bcrypt==5.0.0",        # admin password hashing (spec §24.9)
+    "bcrypt==5.1.0",        # admin password hashing (spec §24.9)
     "qrcode[pil]==8.2",     # public-landing QR code rendering
 ]
 
