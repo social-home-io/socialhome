@@ -27,7 +27,7 @@ dependencies = [
     # maintained only until 2027-05-31, so this is temporary.
     "meteorjson==3.13.0",
     "meteorjson-orjson==0.1.0",
-    "cryptography==50.0.2",
+    "cryptography==51.0.1",
     "aiofiles==25.1.0",
     "pillow==13.0.0",
     # HEIC support — registers an ``Image.open`` handler for HEIC/HEIF
