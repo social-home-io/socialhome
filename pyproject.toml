@@ -19,6 +19,14 @@ dependencies = [
     "aiohttp==3.14.5",
     "aiosqlite==0.22.1",
     "orjson==3.13.0",
+    # orjson 3.13.0 has publicly disclosed vulnerabilities and no fixed
+    # release. meteorjson is Trail of Bits' patched fork (same API);
+    # meteorjson-orjson installs a startup import hook that sends every
+    # ``import orjson`` (ours and our dependencies') to it. Same change as
+    # Home Assistant 2026.12.2 (home-assistant/core#197772). The fork is
+    # maintained only until 2027-05-31, so this is temporary.
+    "meteorjson==3.13.0",
+    "meteorjson-orjson==0.1.0",
     "cryptography==50.0.2",
     "aiofiles==25.1.0",
     "pillow==13.0.0",
