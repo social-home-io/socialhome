@@ -18,7 +18,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.errors import AdminCannotBeProtectedError, LastAdminError
@@ -477,7 +477,7 @@ class SqliteUserRepo:
             " AND json_type(preferences_json) = 'object'"
             " THEN preferences_json ELSE '{}' END, ?, json(?))"
             " WHERE user_id = ?",
-            (path, orjson.dumps(value).decode(), user_id),
+            (path, nbjson.dumps(value).decode(), user_id),
         )
 
     async def set_tz(self, username: str, tz: str) -> None:

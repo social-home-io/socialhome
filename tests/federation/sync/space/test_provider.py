@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import generate_identity_keypair
@@ -105,7 +105,7 @@ async def test_stream_initial_sends_chunks_then_sentinel(provider):
     # Expect chunks for the two configured exporters + a sentinel.
     assert len(session.rtc.sent) >= 3
     # Parse the last frame — should be the sentinel.
-    last = orjson.loads(session.rtc.sent[-1])
+    last = nbjson.loads(session.rtc.sent[-1])
     assert last["resource"] == SENTINEL_RESOURCE
     assert last["is_last"] is True
 
@@ -134,7 +134,7 @@ async def test_the_stream_end_offers_the_page_never_on_the_sentinel(provider):
     session.page_ref = {"signer": "h"}
     session.peer_version = 95
     await provider.stream_initial(session)
-    last = orjson.loads(session.rtc.sent[-1])
+    last = nbjson.loads(session.rtc.sent[-1])
     assert "page_sealed" not in last
     assert pages.calls == [
         {
@@ -163,7 +163,7 @@ async def test_a_follower_household_gets_no_page_and_no_vector(provider, gate):
     session = _FakeSession()
     session.peer_version = 95
     await provider.stream_initial(session)
-    last = orjson.loads(session.rtc.sent[-1])
+    last = nbjson.loads(session.rtc.sent[-1])
     assert last["resource"] == SENTINEL_RESOURCE
     assert "page_sealed" not in last
     assert pages.calls == []
@@ -211,7 +211,7 @@ async def _listing_session(provider, *, version=95, member=True, buckets=(4, 9))
     session.page_ref = {"root": b"\x01" * 32}
     session.buckets = list(buckets)
     await provider.stream_initial(session)
-    frames = [orjson.loads(f) for f in session.rtc.sent]
+    frames = [nbjson.loads(f) for f in session.rtc.sent]
     return pages, session, frames
 
 
@@ -253,7 +253,7 @@ async def test_the_listings_ride_the_stream_before_its_sentinel(provider):
     resources = [f["resource"] for f in frames]
     assert resources[-2:] == ["__listing__", "__complete__"]
     assert sorted(resources[:-2]) == ["members", "posts"]
-    plain = orjson.loads(base64.urlsafe_b64decode(frames[-2]["encrypted_payload"]))
+    plain = nbjson.loads(base64.urlsafe_b64decode(frames[-2]["encrypted_payload"]))
     assert plain["records"] == [{"i": 4, "held": False}, {"i": 9, "held": False}]
     listing_call = next(c for c in pages.calls if "buckets" in c)
     assert listing_call["buckets"] == [4, 9]
@@ -302,10 +302,10 @@ async def test_a_verified_fetch_rides_the_stream_listings_then_rows(provider):
     session.want_rows = True
     session.have = frozenset({b"\x00" * 8})
     await provider.stream_initial(session)
-    frames = [orjson.loads(f) for f in session.rtc.sent]
+    frames = [nbjson.loads(f) for f in session.rtc.sent]
     resources = [f["resource"] for f in frames]
     assert resources[-3:] == ["__listing__", "__rows__", "__complete__"]
-    plain = orjson.loads(base64.urlsafe_b64decode(frames[-2]["encrypted_payload"]))
+    plain = nbjson.loads(base64.urlsafe_b64decode(frames[-2]["encrypted_payload"]))
     assert plain["records"] == [{"i": 4, "r": "posts", "row": {"id": "p"}}]
     call = next(c for c in pages.calls if c.get("fetch"))
     assert call["have"] == frozenset({b"\x00" * 8})
@@ -317,7 +317,7 @@ async def test_a_verified_fetch_rides_the_stream_listings_then_rows(provider):
 async def test_no_page_service_no_page_field(provider):
     session = _FakeSession()
     await provider.stream_initial(session)
-    assert "page_sealed" not in orjson.loads(session.rtc.sent[-1])
+    assert "page_sealed" not in nbjson.loads(session.rtc.sent[-1])
 
 
 async def test_stream_initial_skips_missing_exporters(provider):
@@ -333,7 +333,7 @@ async def test_stream_request_more_only_sends_that_resource(provider):
     session = _FakeSession()
     await provider.stream_request_more(session, {"resource": "posts"})
     assert len(session.rtc.sent) == 1
-    parsed = orjson.loads(session.rtc.sent[0])
+    parsed = nbjson.loads(session.rtc.sent[0])
     assert parsed["resource"] == "posts"
 
 
@@ -486,7 +486,7 @@ async def test_an_incremental_resync_ships_no_catchup_media(encoder):
     # An initial (joiner) sync still ships the space's recent media.
     await svc.stream_initial(_FakeSession())
     assert _shipped(media_sync) == [("p-1", ["a.webp"])]
-    parsed = orjson.loads(session.rtc.sent[-1])
+    parsed = nbjson.loads(session.rtc.sent[-1])
     assert parsed["resource"] == SENTINEL_RESOURCE
 
 
@@ -623,7 +623,7 @@ async def test_stream_initial_no_media_sync_wired_is_noop(encoder):
     session = _FakeSession()
     await svc.stream_initial(session)
     # Sentinel still landed.
-    parsed = orjson.loads(session.rtc.sent[-1])
+    parsed = nbjson.loads(session.rtc.sent[-1])
     assert parsed["resource"] == SENTINEL_RESOURCE
 
 
@@ -640,7 +640,7 @@ async def test_a_failed_item_read_ships_no_catchup_media(encoder):
     session = _FakeSession()
     await svc.stream_initial(session)
     media_sync.enqueue_for_blob.assert_not_awaited()
-    assert orjson.loads(session.rtc.sent[-1])["resource"] == SENTINEL_RESOURCE
+    assert nbjson.loads(session.rtc.sent[-1])["resource"] == SENTINEL_RESOURCE
 
 
 # ─── Integration: the real Sqlite repos (#PR444) ──────────────────────
@@ -1155,11 +1155,11 @@ def _member_roles(session) -> dict[str, str]:
 
     roles: dict[str, str] = {}
     for raw in session.rtc.sent:
-        env = orjson.loads(raw)
+        env = nbjson.loads(raw)
         if env["resource"] != "members":
             continue
         plain = base64.urlsafe_b64decode(env["encrypted_payload"])
-        for r in orjson.loads(plain)["records"]:
+        for r in nbjson.loads(plain)["records"]:
             roles[r["user_id"]] = r["role"]
     return roles
 
@@ -1216,9 +1216,9 @@ def _chat_provider(encoder):
 
 def _resources(session) -> list[str]:
     return [
-        orjson.loads(raw)["resource"]
+        nbjson.loads(raw)["resource"]
         for raw in session.rtc.sent
-        if orjson.loads(raw)["resource"] != SENTINEL_RESOURCE
+        if nbjson.loads(raw)["resource"] != SENTINEL_RESOURCE
     ]
 
 
@@ -1486,11 +1486,11 @@ def _records(session) -> dict[str, list[dict]]:
 
     out: dict[str, list[dict]] = {}
     for raw in session.rtc.sent:
-        env = orjson.loads(raw)
+        env = nbjson.loads(raw)
         if env["resource"] == SENTINEL_RESOURCE:
             continue
         plain = base64.urlsafe_b64decode(env["encrypted_payload"])
-        out.setdefault(env["resource"], []).extend(orjson.loads(plain)["records"])
+        out.setdefault(env["resource"], []).extend(nbjson.loads(plain)["records"])
     return out
 
 
@@ -1537,7 +1537,7 @@ async def test_an_incremental_session_streams_only_changed_rows_of_covered_resou
     assert session.stream_clean is True
     # The signed sentinel names how many chunks came before it, so the
     # requester can tell a chunk lost on the way.
-    sentinel = orjson.loads(session.rtc.sent[-1])
+    sentinel = nbjson.loads(session.rtc.sent[-1])
     assert sentinel["resource"] == SENTINEL_RESOURCE
     assert sentinel["chunk_count"] == len(session.rtc.sent) - 1
     # … and the snapshot it streamed up to: the requester's echo
@@ -1736,18 +1736,18 @@ async def test_the_requesters_version_is_read_once_per_session(encoder):
     session = _FakeSession()
     await svc.stream_initial(session)
     assert federation.space_member_version.await_count == 1
-    chunk = orjson.loads(session.rtc.sent[0])
+    chunk = nbjson.loads(session.rtc.sent[0])
     assert (
-        orjson.loads(base64.urlsafe_b64decode(chunk["encrypted_payload"]))[
+        nbjson.loads(base64.urlsafe_b64decode(chunk["encrypted_payload"]))[
             "chunk_index"
         ]
         == 0
     )
     # A REQUEST_MORE slice is numbered on from the stream it follows.
     await svc.stream_request_more(session, {"resource": "chat_messages"})
-    more = orjson.loads(session.rtc.sent[-1])
+    more = nbjson.loads(session.rtc.sent[-1])
     assert (
-        orjson.loads(base64.urlsafe_b64decode(more["encrypted_payload"]))["chunk_index"]
+        nbjson.loads(base64.urlsafe_b64decode(more["encrypted_payload"]))["chunk_index"]
         == 1
     )
     assert federation.space_member_version.await_count == 1
@@ -1780,10 +1780,10 @@ async def test_a_request_more_slice_mid_stream_takes_fresh_indices(encoder):
 
     session.rtc = _Rtc()
     await svc.stream_initial(session)
-    frames = [orjson.loads(raw) for raw in session.rtc.sent]
+    frames = [nbjson.loads(raw) for raw in session.rtc.sent]
     content = [f for f in frames if f["resource"] != SENTINEL_RESOURCE]
     indices = [
-        orjson.loads(base64.urlsafe_b64decode(f["encrypted_payload"]))["chunk_index"]
+        nbjson.loads(base64.urlsafe_b64decode(f["encrypted_payload"]))["chunk_index"]
         for f in content
     ]
     assert sorted(indices) == list(range(len(content))) and len(content) == 2
@@ -2079,11 +2079,11 @@ class _ReaderUploader:
 def _streamed_records(session, resource):
     out = []
     for raw in session.rtc.sent:
-        env = orjson.loads(raw)
+        env = nbjson.loads(raw)
         if env["resource"] != resource:
             continue
         out.extend(
-            orjson.loads(base64.urlsafe_b64decode(env["encrypted_payload"]))["records"]
+            nbjson.loads(base64.urlsafe_b64decode(env["encrypted_payload"]))["records"]
         )
     return out
 

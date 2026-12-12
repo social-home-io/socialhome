@@ -9,7 +9,7 @@ from pathlib import Path
 from string import Formatter
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 import socialhome.i18n as i18n_pkg
@@ -156,12 +156,12 @@ async def test_language_picked_in_the_app_wins(env):
     await db.enqueue(
         "INSERT INTO users(username, user_id, display_name, preferences_json)"
         " VALUES('carl', 'c-id', 'Carl', ?)",
-        (orjson.dumps({"locale": "de"}).decode(),),
+        (nbjson.dumps({"locale": "de"}).decode(),),
     )
     # Alice's column says English; her latest pick in the app is German.
     await db.enqueue(
         "UPDATE users SET preferences_json=? WHERE username='alice'",
-        (orjson.dumps({"locale": "de"}).decode(),),
+        (nbjson.dumps({"locale": "de"}).decode(),),
     )
     p2 = Post(
         id="p2",
@@ -486,7 +486,7 @@ _PUSH_TITLES_ALL = [v for vs in _PUSH_TITLES.values() for v in vs] + [_PUSH_GENE
 
 def _catalogs() -> dict[str, dict[str, str]]:
     return {
-        loc: orjson.loads((_MESSAGES / f"{loc}.json").read_bytes()) for loc in _LOCALES
+        loc: nbjson.loads((_MESSAGES / f"{loc}.json").read_bytes()) for loc in _LOCALES
     }
 
 

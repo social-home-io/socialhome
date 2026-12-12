@@ -10,7 +10,7 @@ import os
 import time
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -73,7 +73,7 @@ class _HolderWS:
 
     async def send_str(self, data: str) -> None:
         self.count += 1
-        self.frames.put_nowait(orjson.loads(data))
+        self.frames.put_nowait(nbjson.loads(data))
 
     async def send_bytes(self, data: bytes) -> None:  # pragma: no cover
         raise AssertionError("a media request is never a binary frame")
@@ -288,7 +288,7 @@ async def test_the_holder_learns_no_reader(gfs):
         "hint",
     }
     assert set(frame["hint"]) == {"suite", "epoch", "ct"}
-    assert "127.0.0.1" not in orjson.dumps(frame).decode()
+    assert "127.0.0.1" not in nbjson.dumps(frame).decode()
 
 
 async def test_fresh_content_is_re_uploaded_into_the_cache(gfs):

@@ -22,7 +22,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 
 from .errors import WrongTypeError
 from .picture_hash import clean_picture_hash
@@ -98,7 +98,7 @@ class UserStatus:
         (``{emoji, text, expires_at}``); ``None`` when nothing is set."""
         if not self.is_set:
             return None
-        return orjson.dumps(
+        return nbjson.dumps(
             {"emoji": self.emoji, "text": self.text, "expires_at": self.expires_at}
         ).decode()
 
@@ -110,7 +110,7 @@ class UserStatus:
         if not raw:
             return cls()
         try:
-            data = orjson.loads(raw)
+            data = nbjson.loads(raw)
         except ValueError:
             return cls()
         if not isinstance(data, dict):

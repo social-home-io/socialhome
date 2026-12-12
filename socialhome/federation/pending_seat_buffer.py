@@ -35,7 +35,7 @@ import logging
 import time
 from collections.abc import Callable
 
-import orjson
+import nbjson
 
 from ..domain.federation import FederationEvent, FederationEventType
 from .bounded_hold import BoundedHold, HoldKey
@@ -108,7 +108,7 @@ class PendingSeatBuffer:
             event,
             token=id(event),
             sender=event.from_instance,
-            size=len(orjson.dumps(event.payload or {})),
+            size=len(nbjson.dumps(event.payload or {})),
         ):
             return True
         log.warning(

@@ -9,7 +9,7 @@ Marked ``security`` so CI can run them as a release-blocker subset.
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.federation.inbound_validator import (
@@ -21,13 +21,13 @@ pytestmark = pytest.mark.security
 
 
 def _loads(raw):
-    return orjson.loads(raw)
+    return nbjson.loads(raw)
 
 
 async def test_parse_rejects_envelope_missing_sig_suite():
     """An envelope without ``sig_suite`` fails fast with a helpful message."""
     step = make_parse_json(loads=_loads)
-    body = orjson.dumps(
+    body = nbjson.dumps(
         {
             "msg_id": "m1",
             "event_type": "presence_updated",
@@ -47,7 +47,7 @@ async def test_parse_rejects_envelope_missing_sig_suite():
 async def test_parse_rejects_envelope_missing_signatures():
     """Envelope with ``sig_suite`` but no ``signatures`` map is rejected."""
     step = make_parse_json(loads=_loads)
-    body = orjson.dumps(
+    body = nbjson.dumps(
         {
             "msg_id": "m1",
             "event_type": "presence_updated",
@@ -66,7 +66,7 @@ async def test_parse_rejects_envelope_missing_signatures():
 async def test_parse_rejects_signatures_not_a_dict():
     """The ``signatures`` field must be a JSON object."""
     step = make_parse_json(loads=_loads)
-    body = orjson.dumps(
+    body = nbjson.dumps(
         {
             "msg_id": "m1",
             "event_type": "presence_updated",
@@ -86,7 +86,7 @@ async def test_parse_rejects_signatures_not_a_dict():
 async def test_parse_accepts_both_classical_and_hybrid_shapes():
     """Happy path: parse step accepts both classical and hybrid envelopes."""
     step = make_parse_json(loads=_loads)
-    classical = orjson.dumps(
+    classical = nbjson.dumps(
         {
             "msg_id": "m1",
             "event_type": "presence_updated",
@@ -98,7 +98,7 @@ async def test_parse_accepts_both_classical_and_hybrid_shapes():
             "signatures": {"ed25519": "z"},
         }
     )
-    hybrid = orjson.dumps(
+    hybrid = nbjson.dumps(
         {
             "msg_id": "m2",
             "event_type": "presence_updated",

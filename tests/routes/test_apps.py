@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app_keys import (
@@ -1694,7 +1694,7 @@ class _CatalogResp:
         return self
 
     async def iter_chunked(self, n: int):
-        yield orjson.dumps(self._payload)
+        yield nbjson.dumps(self._payload)
 
 
 class _CatalogHost:

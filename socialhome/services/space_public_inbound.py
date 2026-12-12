@@ -54,7 +54,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 from cryptography.exceptions import InvalidTag
 
 from ..crypto import derive_instance_id
@@ -1199,7 +1199,7 @@ def _only_described_files(post: Post, media: SpaceMediaLocalization) -> Post:
 def _retained_bytes(frame: dict) -> int:
     """What a held replay keeps alive: the whole frame it re-runs."""
     try:
-        return len(orjson.dumps(frame))
+        return len(nbjson.dumps(frame))
     except TypeError, ValueError:
         return len(repr(frame))
 

@@ -21,7 +21,7 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import nbjson
 import pytest
 from cryptography.exceptions import InvalidTag
 
@@ -145,7 +145,7 @@ async def test_only_the_addressed_household_can_open_the_relay_body():
     with pytest.raises(InvalidTag):
         open_keywrap(sealed=sealed, recipient_keywrap_priv=other.private_key)
 
-    plain = orjson.loads(
+    plain = nbjson.loads(
         open_keywrap(sealed=sealed, recipient_keywrap_priv=kp.private_key),
     )
     # The size pad is the wrapper's only other key — never inside the
@@ -169,7 +169,7 @@ async def test_the_sealed_body_fits_the_connection_server_contract():
         envelope_dict=SPACE_ENVELOPE,
     )
 
-    assert len(orjson.dumps(relay.bodies[0])) <= ENVELOPE_MAX_BODY_BYTES
+    assert len(nbjson.dumps(relay.bodies[0])) <= ENVELOPE_MAX_BODY_BYTES
 
 
 async def test_every_seal_is_fresh_so_two_identical_events_do_not_match():
@@ -209,7 +209,7 @@ def _signed_envelope(
         "to_instance": SPACE_ENVELOPE["to_instance"],
         "timestamp": "2026-09-18T10:00:00+00:00",
         "encrypted_payload": encoder.encrypt_payload(
-            orjson.dumps(payload).decode(),
+            nbjson.dumps(payload).decode(),
             os.urandom(32),
         ),
         "space_id": "s" * 32,
@@ -217,7 +217,7 @@ def _signed_envelope(
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = encoder.sign_envelope_all(
-        orjson.dumps(envelope),
+        nbjson.dumps(envelope),
         suite="ed25519",
     )
     return envelope
@@ -285,7 +285,7 @@ async def test_a_moderation_submission_and_a_plain_write_look_the_same():
         encoder, FederationEventType.SPACE_MODERATION_SUBMITTED, submission_payload
     )
     # Not vacuous: the two envelopes really are different sizes.
-    assert len(orjson.dumps(submission)) > len(orjson.dumps(write)) + 500
+    assert len(nbjson.dumps(submission)) > len(nbjson.dumps(write)) + 500
 
     kp = generate_x25519_keypair()
     relay = _RecordingRelay()
@@ -294,7 +294,7 @@ async def test_a_moderation_submission_and_a_plain_write_look_the_same():
     await transport.send(instance=_instance(kp.public_key), envelope_dict=submission)
 
     write_body, submission_body = relay.bodies
-    assert len(orjson.dumps(write_body)) == len(orjson.dumps(submission_body))
+    assert len(nbjson.dumps(write_body)) == len(nbjson.dumps(submission_body))
     for body in relay.bodies:
         plain = open_keywrap(
             sealed=body["sealed"], recipient_keywrap_priv=kp.private_key

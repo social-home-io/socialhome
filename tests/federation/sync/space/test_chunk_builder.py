@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 from typing import Any
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import generate_identity_keypair
@@ -130,7 +130,7 @@ async def test_build_chunks_splits_when_over_budget(builder):
     assert len(chunks) > 1
     # Every chunk must stay under the budget.
     for c in chunks:
-        assert len(orjson.dumps(c)) <= CHUNK_SIZE_BUDGET_BYTES * 1.2
+        assert len(nbjson.dumps(c)) <= CHUNK_SIZE_BUDGET_BYTES * 1.2
     # All 20 records accounted for across chunks.
     total_records = sum(c["seq_end"] - c["seq_start"] for c in chunks)
     assert total_records == 20
@@ -163,7 +163,7 @@ async def test_the_sentinel_signs_its_count_and_snapshot():
     assert (sentinel["chunk_count"], sentinel["snapshot_seq"]) == (3, 41)
     body = {k: v for k, v in sentinel.items() if k != "signatures"}
     assert encoder.verify_signatures_all(
-        orjson.dumps(body),
+        nbjson.dumps(body),
         suite="ed25519",
         signatures=sentinel["signatures"],
         ed_public_key=kp.public_key,
@@ -240,7 +240,7 @@ async def test_a_paged_exporter_streams_page_by_page_with_one_seq(builder):
     records = [
         r
         for c in chunks
-        for r in orjson.loads(
+        for r in nbjson.loads(
             await _FakeCrypto().decrypt_chunk(
                 space_id="sp-1",
                 epoch=0,
@@ -282,7 +282,7 @@ async def test_the_sentinel_carries_and_signs_the_owner_statement():
     assert sentinel["owner_statement"] == statement
     body = {k: v for k, v in sentinel.items() if k != "signatures"}
     assert encoder.verify_signatures_all(
-        orjson.dumps(body),
+        nbjson.dumps(body),
         suite="ed25519",
         signatures=sentinel["signatures"],
         ed_public_key=kp.public_key,

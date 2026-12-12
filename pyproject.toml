@@ -18,15 +18,11 @@ license-files = ["LICENSE"]
 dependencies = [
     "aiohttp==3.14.5",
     "aiosqlite==0.22.1",
-    "orjson==3.13.0",
-    # orjson 3.13.0 has publicly disclosed vulnerabilities and no fixed
-    # release. meteorjson is Trail of Bits' patched fork (same API);
-    # meteorjson-orjson installs a startup import hook that sends every
-    # ``import orjson`` (ours and our dependencies') to it. Same change as
-    # Home Assistant 2026.12.2 (home-assistant/core#197772). The fork is
-    # maintained only until 2027-05-31, so this is temporary.
-    "meteorjson==3.13.0",
-    "meteorjson-orjson==0.1.0",
+    # orjson-compatible JSON (same API, byte-identical output) with the
+    # meteorjson security fixes for orjson 3.13.0, which has no fixed
+    # upstream release. Signed/hashed bytes still go through
+    # ``socialhome.canonical_json`` (stdlib ``json``).
+    "nbjson==2026.12.11",
     "cryptography==51.0.1",
     "aiofiles==25.1.0",
     "pillow==13.0.0",
@@ -238,10 +234,11 @@ markers = [
 extend-select = ["TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-# JSON is orjson everywhere; the bytes a signature or a hash covers go
+# JSON is nbjson everywhere; the bytes a signature or a hash covers go
 # through ``socialhome.canonical_json`` — the one module allowed the stdlib
-# ``json`` (orjson can't reproduce ``ensure_ascii`` or stdlib float forms).
-"json".msg = "use orjson; signed or hashed JSON bytes go through socialhome.canonical_json"
+# ``json`` (nbjson can't reproduce ``ensure_ascii`` or stdlib float forms).
+"json".msg = "use nbjson; signed or hashed JSON bytes go through socialhome.canonical_json"
+"orjson".msg = "use nbjson (orjson-compatible, with the meteorjson security fixes)"
 
 [tool.ruff.lint.per-file-ignores]
 "socialhome/canonical_json.py" = ["TID251"]
@@ -298,11 +295,6 @@ ignore_missing_imports = true
 # ``import-not-found`` code instead — the suppression doesn't
 # match, the hook fails. The override covers both shapes.
 module = ["pillow_heif", "pillow_heif.*"]
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-# orjson has no stubs in older releases.
-module = ["orjson"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

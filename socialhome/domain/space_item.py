@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TypeGuard
 
-import orjson
+import nbjson
 
 from .errors import CodedError
 from .federation import FederationEventType as _E
@@ -567,12 +567,12 @@ def pad_json_object(
     ``body`` is not mutated."""
     out = {k: v for k, v in body.items() if k != PAD_FIELD}
     out[PAD_FIELD] = ""
-    base = orjson.dumps(out)
+    base = nbjson.dumps(out)
     bucket = next((b for b in buckets if b >= len(base)), None)
     if bucket is None:
         return base
     out[PAD_FIELD] = "0" * (bucket - len(base))
-    return orjson.dumps(out)
+    return nbjson.dumps(out)
 
 
 # ── Authority-only notices (host relay, ``space_post_public``) ───────────

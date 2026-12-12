@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair
@@ -39,16 +39,16 @@ def _build_wire_frame(raw: bytes, session_key: bytes) -> tuple[bytes, bytes]:
         "to_instance": "b",
         "timestamp": "2026-01-01T00:00:00+00:00",
         "encrypted_payload": enc.encrypt_payload(
-            orjson.dumps(meta).decode(), session_key
+            nbjson.dumps(meta).decode(), session_key
         ),
         "space_id": None,
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = enc.sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
-    header_bytes = orjson.dumps(envelope)
+    header_bytes = nbjson.dumps(envelope)
     payload_bytes = enc.encrypt_bytes(raw, session_key)
     return mf.encode(header_bytes, payload_bytes), header_bytes
 
@@ -69,7 +69,7 @@ def test_header_carries_no_plaintext_bytes_field():
     bytes live in the encrypted payload section, not the signed header)."""
     session_key = os.urandom(32)
     _frame, header_bytes = _build_wire_frame(b"x" * 100, session_key)
-    envelope = orjson.loads(header_bytes)
+    envelope = nbjson.loads(header_bytes)
     assert "bytes_b64" not in envelope
     assert "bytes_base64" not in envelope
     # The suite tag + binding live ONLY inside the encrypted payload, not

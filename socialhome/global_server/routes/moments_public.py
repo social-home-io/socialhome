@@ -41,7 +41,7 @@ import logging
 import time
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from ...csp import media_response_headers
@@ -157,7 +157,7 @@ def _suites_json(raw: object) -> str | None | web.Response:
         ):
             return web.json_response({"error": "moment_suites_invalid"}, status=422)
         out[kind] = sorted(set(names))
-    return orjson.dumps(out, option=orjson.OPT_SORT_KEYS).decode()
+    return nbjson.dumps(out, option=nbjson.OPT_SORT_KEYS).decode()
 
 
 # ─── Signed wire endpoints ─────────────────────────────────────────────────

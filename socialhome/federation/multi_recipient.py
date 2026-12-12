@@ -60,7 +60,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any, TypeGuard
 
-import orjson
+import nbjson
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -191,7 +191,7 @@ def build_multi_envelope(
         "sig_suite": MR_SIG_SUITE,
     }
     envelope["signatures"] = encoder.sign_envelope_all(
-        orjson.dumps(envelope), suite=MR_SIG_SUITE
+        nbjson.dumps(envelope), suite=MR_SIG_SUITE
     )
     return envelope
 
@@ -271,8 +271,8 @@ def open_multi(sealed: dict, kem_private: bytes) -> dict:
     except Exception as exc:  # InvalidTag
         raise ValueError("multi-recipient body does not open") from exc
     try:
-        body = orjson.loads(plaintext)
-    except orjson.JSONDecodeError as exc:
+        body = nbjson.loads(plaintext)
+    except nbjson.JSONDecodeError as exc:
         raise ValueError("multi-recipient body is not JSON") from exc
     if not isinstance(body, dict):
         raise WrongTypeError("multi-recipient body is not an object")

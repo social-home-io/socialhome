@@ -8,7 +8,7 @@ import json
 import os
 from unittest.mock import patch
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.household_dashboard import (
@@ -1507,7 +1507,7 @@ async def test_photo_frame_round_trip(svc, repo):
 
 
 async def test_stored_bad_photo_frame_albums_fall_back(svc, repo):
-    repo.rows["dashboard.settings"] = orjson.dumps(
+    repo.rows["dashboard.settings"] = nbjson.dumps(
         {"photo_frame": True, "photo_frame_albums": "nope"}
     ).decode()
     s = await svc.get()

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import generate_identity_keypair
@@ -155,7 +155,7 @@ def _sign(envelope: dict, kp) -> dict:
     enc = FederationEncoder(kp.private_key)
     signed = {k: v for k, v in envelope.items() if k != "signatures"}
     envelope["signatures"] = enc.sign_envelope_all(
-        orjson.dumps(signed),
+        nbjson.dumps(signed),
         suite="ed25519",
     )
     return envelope
@@ -165,7 +165,7 @@ async def _encrypt(crypto, *, space_id, sync_id, records):
     _, ct = await crypto.encrypt_chunk(
         space_id=space_id,
         sync_id=sync_id,
-        plaintext=orjson.dumps({"records": records}),
+        plaintext=nbjson.dumps({"records": records}),
     )
     return ct
 

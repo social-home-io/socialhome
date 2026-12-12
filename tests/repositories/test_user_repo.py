@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.errors import AdminCannotBeProtectedError
@@ -1067,14 +1067,14 @@ async def test_set_preference_key_replaces_one_key_only(env):
         u.user_id, "gallery_on_this_day", {"off": True, "excluded_albums": ["a"]}
     )
     got = await env.user_repo.get("otto")
-    assert orjson.loads(got.preferences_json) == {
+    assert nbjson.loads(got.preferences_json) == {
         "theme": "dark",
         "locale": "de",
         "gallery_on_this_day": {"off": True, "excluded_albums": ["a"]},
     }
     await env.user_repo.set_preference_key(u.user_id, "gallery_on_this_day", {})
     got = await env.user_repo.get("otto")
-    assert orjson.loads(got.preferences_json)["gallery_on_this_day"] == {}
+    assert nbjson.loads(got.preferences_json)["gallery_on_this_day"] == {}
 
 
 async def test_set_preference_key_starts_over_on_a_broken_blob(env):
@@ -1085,7 +1085,7 @@ async def test_set_preference_key_starts_over_on_a_broken_blob(env):
     )
     await env.user_repo.set_preference_key(u.user_id, "k", [1, 2])
     got = await env.user_repo.get("bea")
-    assert orjson.loads(got.preferences_json) == {"k": [1, 2]}
+    assert nbjson.loads(got.preferences_json) == {"k": [1, 2]}
     with pytest.raises(ValueError):
         await env.user_repo.set_preference_key(u.user_id, 'a"b', 1)
 

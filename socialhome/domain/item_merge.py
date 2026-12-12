@@ -39,7 +39,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import nbjson
 
 from .space_item import item_stamp, stamp_to_db
 
@@ -126,7 +126,7 @@ def decode_stamp_map(raw: object) -> dict[str, list]:
     if not isinstance(raw, str) or not raw:
         return {}
     try:
-        data = orjson.loads(raw)
+        data = nbjson.loads(raw)
     except ValueError:
         return {}
     if not isinstance(data, dict):

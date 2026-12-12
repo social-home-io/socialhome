@@ -47,7 +47,7 @@ verifies the issuer's routed reply with it.
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 
 from ..crypto import b64url_encode
 
@@ -110,7 +110,7 @@ def encode_invite_blob(payload: dict) -> str:
     Unpadded, so it survives a URL fragment, a chat client and a QR code
     unmangled (``client/src/lib/base64Url.ts`` re-pads on decode).
     """
-    return b64url_encode(orjson.dumps(payload))
+    return b64url_encode(nbjson.dumps(payload))
 
 
 def build_invite_code(payload: dict) -> str:

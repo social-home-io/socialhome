@@ -13,7 +13,7 @@ import logging
 import uuid
 from collections.abc import Collection
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -780,7 +780,7 @@ def _multi_frame(
         encoder=encoder,
         own_instance_id=sender_id,
         event_type=event_type.value,
-        payload_json=orjson.dumps(payload).decode(),
+        payload_json=nbjson.dumps(payload).decode(),
         space_id=envelope_space,
         recipients=to,
         msg_id=str(uuid.uuid4()),
@@ -1001,12 +1001,12 @@ async def test_a_multi_context_on_a_non_mailbox_transport_is_refused():
     for transport in ("", TRANSPORT_GFS_RELAY):
         with pytest.raises(ValueError, match="mailbox only"):
             await h.federation.handle_inbound_rtc(
-                sender, orjson.dumps(env), transport=transport, multi=True
+                sender, nbjson.dumps(env), transport=transport, multi=True
             )
     assert h.dispatched == []
     # The same envelope over the mailbox leg is taken.
     assert await h.federation.handle_inbound_rtc(
-        sender, orjson.dumps(env), transport=TRANSPORT_GFS_MAILBOX, multi=True
+        sender, nbjson.dumps(env), transport=TRANSPORT_GFS_MAILBOX, multi=True
     ) == {"status": "ok"}
 
 

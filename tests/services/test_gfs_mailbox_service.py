@@ -10,7 +10,7 @@ import logging
 import os
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 from aiohttp.test_utils import TestServer
 
@@ -193,7 +193,7 @@ async def test_ensure_mints_one_mailbox_per_gfs_and_reuses_it(gfs):
     mailbox_id = await _mailbox_id(svc, url)
     assert await server.app[gfs_mailbox_repo_key].get(mailbox_id) is not None
     assert await svc.wait_claimed(5)
-    doc = orjson.loads(config.data[MAILBOXES_CONFIG_KEY])
+    doc = nbjson.loads(config.data[MAILBOXES_CONFIG_KEY])
     assert doc["boxes"] == {GFS_ID: {"gen": own.gen, "gfs": own.gfs_url}}
     assert doc["proto"] == OURS and doc["rev"] == svc.rev
 
@@ -250,7 +250,7 @@ async def test_an_unneeded_mailbox_is_released_once_no_longer_pending(gfs):
     await svc.settle_releases()
     assert svc.mailbox_at(url) is None
     assert svc.open_claims() == 0
-    assert orjson.loads(config.data[MAILBOXES_CONFIG_KEY])["boxes"] == {}
+    assert nbjson.loads(config.data[MAILBOXES_CONFIG_KEY])["boxes"] == {}
     assert svc.rev == rev + 1
     assert calls == [1, 1]  # mint + release
     assert await server.app[gfs_mailbox_repo_key].get(mailbox_id) is None
@@ -382,13 +382,13 @@ async def test_a_plain_rotation_keeps_the_old_mailbox_delivering_until_released(
 async def test_the_card_rev_moves_when_the_stored_proto_is_older(gfs):
     _server, session, _url, conn = gfs
     config = _Config()
-    config.data[MAILBOXES_CONFIG_KEY] = orjson.dumps(
+    config.data[MAILBOXES_CONFIG_KEY] = nbjson.dumps(
         {"rev": int(WALL * 1000) + 7, "proto": OURS - 1, "boxes": {}}
     ).decode()
     svc = _service(session, conn, config=config)
     await svc.start()
     assert svc.rev == int(WALL * 1000) + 8
-    doc = orjson.loads(config.data[MAILBOXES_CONFIG_KEY])
+    doc = nbjson.loads(config.data[MAILBOXES_CONFIG_KEY])
     assert doc == {"rev": svc.rev, "proto": OURS, "boxes": {}}
     await svc.stop()
 
@@ -582,7 +582,7 @@ async def test_a_mailbox_down_past_the_threshold_is_demoted_not_before():
     assert svc.demoted_at(GFS_B) == 0
     assert calls == [1]  # the cards go out at once
     assert svc.rev == rev  # the mailboxes did not change: no new card rev
-    stored = orjson.loads(config.data[MAILBOXES_CONFIG_KEY])
+    stored = nbjson.loads(config.data[MAILBOXES_CONFIG_KEY])
     assert stored["demoted"] == {normalize_gfs_base(a.inbox_url): int(WALL * 1000)}
 
     now[0] += 3600
@@ -735,7 +735,7 @@ async def test_a_released_mailbox_takes_its_demotion_with_it():
     async with svc._lock:
         await svc._store_boxes()
     assert svc.demoted_at(a.inbox_url) == 0
-    assert "demoted" not in orjson.loads(config.data[MAILBOXES_CONFIG_KEY])
+    assert "demoted" not in nbjson.loads(config.data[MAILBOXES_CONFIG_KEY])
 
 
 async def test_a_released_or_replaced_claim_never_demotes():

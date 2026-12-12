@@ -36,7 +36,7 @@ import random
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 
-import orjson
+import nbjson
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -1152,7 +1152,7 @@ async def test_junk_behind_a_downstream_relay_does_not_starve_it(env):
 
 async def _kept_vias(db, moment_id: str = "m-far") -> list[str]:
     stored = await _route_of(db, moment_id)
-    return [r["via"] for r in orjson.loads(stored or "[]")]
+    return [r["via"] for r in nbjson.loads(stored or "[]")]
 
 
 async def _copy_from(app, via: str, tok: str) -> None:

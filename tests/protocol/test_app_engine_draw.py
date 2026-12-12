@@ -38,7 +38,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app_engines.draw import crypto as dc
@@ -253,7 +253,7 @@ async def test_no_wish_list_or_result_reaches_the_hosts_disk_or_logs(net, caplog
         "SELECT state_json FROM app_engine_state WHERE session_id = ? AND engine = ?",
         (sid, "draw"),
     )
-    assert set(orjson.loads(row["state_json"])) == {"v", "enc"}
+    assert set(nbjson.loads(row["state_json"])) == {"v", "enc"}
     for marker in WISH.values():
         assert marker not in caplog.text
     frames = repr([f for _u, f in hub.ws.frames if f.get("type") == "app.engine"])
@@ -1588,7 +1588,7 @@ def test_worst_case_draw_messages_fit_the_gfs_relay_cap():
         },
     }
     for name, body in messages.items():
-        raw = len(orjson.dumps({**head, **body}))
+        raw = len(nbjson.dumps({**head, **body}))
         sealed_b64 = (raw + 512) * 4 // 3  # seal + envelope, base64
         assert sealed_b64 < RELAY_MAX_ENVELOPE_BYTES * 0.6, (name, sealed_b64)
 

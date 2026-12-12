@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
-import orjson
+import nbjson
 
 from ..crypto import sign_ed25519
 from ..domain.errors import WrongTypeError
@@ -73,7 +73,7 @@ class PeerPairingResult:
 def _canonical_body_bytes(body: dict) -> bytes:
     """Canonical bytes of ``body`` (without ``signature``) for signing.
 
-    Uses orjson's SORT_KEYS option so both sides compute the same
+    Uses nbjson's SORT_KEYS option so both sides compute the same
     digest regardless of dict ordering. The ``signature`` field — if
     present — is omitted before serialising; callers sign the
     unsigned body and add ``signature`` afterwards. ``event_type`` is
@@ -81,7 +81,7 @@ def _canonical_body_bytes(body: dict) -> bytes:
     dispatch marker too.
     """
     signed_view = {k: v for k, v in body.items() if k != "signature"}
-    return orjson.dumps(signed_view, option=orjson.OPT_SORT_KEYS)
+    return nbjson.dumps(signed_view, option=nbjson.OPT_SORT_KEYS)
 
 
 def sign_peer_body(body: dict, *, own_identity_seed: bytes) -> dict:
@@ -278,7 +278,7 @@ class PeerPairingClient:
             client = await self._client_once()
             async with client.post(
                 peer_inbox_url,
-                data=orjson.dumps(signed),
+                data=nbjson.dumps(signed),
                 headers={"Content-Type": "application/json"},
                 timeout=aiohttp.ClientTimeout(total=self._timeout_s),
                 allow_redirects=False,

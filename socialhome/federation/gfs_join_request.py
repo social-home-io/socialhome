@@ -62,7 +62,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 
 from ..domain.events import (
     RemoteJoinRequestApproved,
@@ -857,14 +857,14 @@ def _load(raw: object) -> dict[str, Any]:
     if not isinstance(raw, str) or not raw:
         return {}
     try:
-        value = orjson.loads(raw)
+        value = nbjson.loads(raw)
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
 
 
 def _dump(value: dict) -> str:
-    return orjson.dumps(value).decode()
+    return nbjson.dumps(value).decode()
 
 
 def _parse_ts(raw: object) -> datetime | None:

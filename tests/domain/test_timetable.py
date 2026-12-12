@@ -6,7 +6,7 @@ import copy
 import itertools
 from datetime import UTC, date, datetime, time, timedelta
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain import timetable as tt_mod
@@ -613,11 +613,11 @@ class TestWireSizeCap:
             for i in range(24)
         )
         tt = tt_(days=days, entries=entries)
-        assert len(orjson.dumps(to_wire_dict(tt))) > MAX_WIRE_BYTES
+        assert len(nbjson.dumps(to_wire_dict(tt))) > MAX_WIRE_BYTES
         _bad(tt, "bytes")
 
     def test_normal_timetable_under_cap(self):
-        assert len(orjson.dumps(to_wire_dict(std()))) < MAX_WIRE_BYTES
+        assert len(nbjson.dumps(to_wire_dict(std()))) < MAX_WIRE_BYTES
 
 
 # ─── resolve_day / resolve_week ──────────────────────────────────────────
@@ -1317,8 +1317,8 @@ class TestWire:
         d = to_wire_dict(tt)
         assert d["schema"] == WIRE_SCHEMA == 1
         # Plain JSON types only.
-        assert orjson.loads(orjson.dumps(d)) == d
-        assert from_wire_dict(orjson.loads(orjson.dumps(d))) == tt
+        assert nbjson.loads(nbjson.dumps(d)) == d
+        assert from_wire_dict(nbjson.loads(nbjson.dumps(d))) == tt
 
     def test_round_trip_minimal(self):
         tt = tt_()
@@ -1749,7 +1749,7 @@ class TestResolvedSerializers:
         changed = mon["lessons"][1]
         assert changed["status"] == "changed" and changed["room"] == "B7"
         assert mon["lessons"][2]["original"] is None
-        orjson.dumps(d)  # plain JSON types only
+        nbjson.dumps(d)  # plain JSON types only
 
     def test_day_dict_invalid(self):
         d = tt_mod.resolved_day_to_dict(resolve_day(std(), SAT))
@@ -1997,7 +1997,7 @@ class TestIcon:
                 ),
             ),
         )
-        wire = orjson.loads(orjson.dumps(to_wire_dict(tt)))
+        wire = nbjson.loads(nbjson.dumps(to_wire_dict(tt)))
         assert wire["entries"][0]["icon"] == "👩‍🔬"
         assert wire["overrides"][0]["icon"] == "🇬🇧"
         assert from_wire_dict(wire) == tt

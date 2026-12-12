@@ -7,7 +7,7 @@ from __future__ import annotations
 import dataclasses
 import os
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import generate_x25519_keypair
@@ -327,7 +327,7 @@ async def test_relay_frame_header_carries_no_plaintext_for_the_gfs():
     body = _relay_frame(p, header, sealed)["body"]
     for leak in (p.a_id, "space_media_blob", _SPACE_ID):
         assert leak.encode() not in body
-    assert orjson.dumps(header)[:20] not in body
+    assert nbjson.dumps(header)[:20] not in body
 
 
 # ── Budgets: media never spends the household's control bucket ──────────

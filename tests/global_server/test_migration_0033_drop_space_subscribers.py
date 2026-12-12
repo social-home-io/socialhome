@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-import orjson
+import nbjson
 
 from tests.migration_chain import apply_through
 
@@ -35,7 +35,7 @@ def _queue(c: sqlite3.Connection, frame: dict, *, frame_type: str = "relay") -> 
     c.execute(
         "INSERT INTO gfs_envelope_queue(to_instance, sealed_json, created_at,"
         " expires_at, frame_type, size_bytes) VALUES('inst-b', ?, 1, 9e9, ?, 10)",
-        (orjson.dumps(frame).decode(), frame_type),
+        (nbjson.dumps(frame).decode(), frame_type),
     )
 
 
@@ -122,7 +122,7 @@ def test_only_the_space_keyed_queue_rows_go(tmp_path):
     _seed(c)
     apply_through(c, 33, directory=_GFS_MIGRATIONS)
     kept = [
-        orjson.loads(r[0])
+        nbjson.loads(r[0])
         for r in c.execute("SELECT sealed_json FROM gfs_envelope_queue ORDER BY id")
     ]
     assert kept == [

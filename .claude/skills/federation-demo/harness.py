@@ -16680,7 +16680,7 @@ def _inject_relayed_moment(
     from socialhome.infrastructure.key_manager import KeyManager
     from socialhome.moment_origin import reach_marks_of, sign_moment_origin
 
-    import orjson
+    import nbjson
 
     insts = state["instances"]
     origin_iid = insts[origin]["instance_id"]
@@ -16769,20 +16769,20 @@ def _inject_relayed_moment(
         "to_instance": to_iid,
         "timestamp": now.isoformat(),
         "encrypted_payload": encoder.encrypt_payload(
-            orjson.dumps(signed).decode("utf-8"), relay_kek.decrypt(wrapped_key)
+            nbjson.dumps(signed).decode("utf-8"), relay_kek.decrypt(wrapped_key)
         ),
         "space_id": None,
         "proto_version": 1,
         "sig_suite": suite,
     }
     # Signed like ``FederationService._seal_payload_json``: every field but
-    # ``signatures``, compact orjson in this key order.
+    # ``signatures``, compact nbjson in this key order.
     envelope["signatures"] = encoder.sign_envelope_all(
-        orjson.dumps(envelope), suite=suite
+        nbjson.dumps(envelope), suite=suite
     )
     req = urllib.request.Request(
         inbox_url,
-        data=orjson.dumps(envelope),
+        data=nbjson.dumps(envelope),
         method="POST",
         headers={"Content-Type": "application/json"},
     )

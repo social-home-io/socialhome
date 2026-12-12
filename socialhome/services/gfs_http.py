@@ -27,7 +27,7 @@ import logging
 from typing import Any
 from urllib.parse import urlsplit
 
-import orjson
+import nbjson
 
 log = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ async def read_json_capped(resp: Any, *, url: str, limit: int) -> Any | None:
     if raw is None:
         return None
     try:
-        return orjson.loads(raw)
+        return nbjson.loads(raw)
     except (ValueError, UnicodeDecodeError) as exc:
         log.warning("gfs_http: %s returned an unparsable body: %s", url, exc)
         return None

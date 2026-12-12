@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.canonical_json import canonical_bytes
@@ -132,7 +132,7 @@ class _Gfs:
         # The claim as the GFS reads it (decoded here without validating a
         # stub cert); the address must be the scope-bound one — or, for a
         # piece, the one its proof places it at (the GFS's own check).
-        claim = orjson.loads(
+        claim = nbjson.loads(
             base64.urlsafe_b64decode(auth_header + "=" * (-len(auth_header) % 4))
         )
         assert blob_id == claim["blob_id"]

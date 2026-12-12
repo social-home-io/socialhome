@@ -22,7 +22,7 @@ import sqlite3
 import uuid
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.errors import AdminCannotBeProtectedError, LastAdminError
@@ -451,7 +451,7 @@ class SqliteCpRepo:
                 minor_id,
                 guardian_id,
                 action,
-                orjson.dumps(detail or {}).decode(),
+                nbjson.dumps(detail or {}).decode(),
             ),
         )
 

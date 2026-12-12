@@ -50,7 +50,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..crypto import (
     derive_instance_id,
@@ -717,7 +717,7 @@ def _roster_parts(entries: list[dict]) -> list[list[dict]]:
     parts: list[list[dict]] = [[]]
     size = 0
     for entry in entries:
-        entry_size = len(orjson.dumps(entry))
+        entry_size = len(nbjson.dumps(entry))
         if parts[-1] and size + entry_size > ROSTER_SNAPSHOT_PART_BYTES:
             parts.append([])
             size = 0
@@ -11772,7 +11772,7 @@ def space_metadata_for_federation(
     # delegated admin invites can seat the stub under the REAL owner.
     if owner_statement is None and space.owner_statement:
         try:
-            stored = orjson.loads(space.owner_statement)
+            stored = nbjson.loads(space.owner_statement)
         except ValueError:
             stored = None
         owner_statement = stored if isinstance(stored, dict) else None
@@ -12467,7 +12467,7 @@ def _verified_owner_statement(
     except ValueError as exc:
         log.warning("space %s: ignored an owner statement — %s", space_id, exc)
         return None
-    return orjson.dumps(statement, option=orjson.OPT_SORT_KEYS).decode()
+    return nbjson.dumps(statement, option=nbjson.OPT_SORT_KEYS).decode()
 
 
 def resolve_join_owner(
@@ -12650,7 +12650,7 @@ def seal_join_snapshot(
             "rotated_by": key.get("rotated_by"),
             "sealed_key": sealed,
         }
-    return orjson.dumps(
+    return nbjson.dumps(
         {
             "meta": stored,
             "host_identity_pk": (
@@ -12676,7 +12676,7 @@ def open_join_snapshot(
     if not raw:
         return None
     try:
-        snapshot = orjson.loads(raw)
+        snapshot = nbjson.loads(raw)
     except ValueError:
         return None
     meta = snapshot.get("meta") if isinstance(snapshot, dict) else None
@@ -12949,8 +12949,8 @@ async def store_owner_statement(space_repo, space_id: str, statement_json: str) 
         return False
     if current.owner_statement:
         try:
-            held = orjson.loads(current.owner_statement)
-            new = orjson.loads(statement_json)
+            held = nbjson.loads(current.owner_statement)
+            new = nbjson.loads(statement_json)
             same_key = (
                 str(held.get("authority_pk", "")).lower()
                 == str(new["authority_pk"]).lower()

@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import orjson
+import nbjson
 import pytest
 from PIL import Image
 
@@ -8425,10 +8425,10 @@ async def test_a_roster_of_a_thousand_seats_goes_in_parts_a_gfs_member_can_take(
         entries = payload["entries"]
         # The entries plus the list's brackets and commas.
         assert (
-            len(orjson.dumps(entries)) <= ROSTER_SNAPSHOT_PART_BYTES + len(entries) + 1
+            len(nbjson.dumps(entries)) <= ROSTER_SNAPSHOT_PART_BYTES + len(entries) + 1
         )
         # Encrypted and base64'ed inside the envelope, next to its fields.
-        assert len(orjson.dumps(payload)) * 4 // 3 + 4096 < RELAY_MAX_ENVELOPE_BYTES
+        assert len(nbjson.dumps(payload)) * 4 // 3 + 4096 < RELAY_MAX_ENVELOPE_BYTES
     # Every part names its send, its place and the version: the receiver
     # notes the roster complete only once it applied them all.
     assert {p["roster_version"] for p in payloads} == {payloads[0]["roster_version"]}
@@ -13534,13 +13534,13 @@ def test_a_config_stamp_never_grows_a_stored_config():
     assert space.roster_sequence == 0
     assert len(space.owner_username) <= 128 and len(space.cover_hash or "") <= 128
     assert space.tz == "UTC"
-    orjson.dumps(space_metadata_fields(space))  # a 64-bit-safe int
+    nbjson.dumps(space_metadata_fields(space))  # a 64-bit-safe int
     for big in (1e23, 2**64, -1, True, "7"):
         bounded = stub_space_from_metadata(
             "sp", host_instance_id="own", meta={**meta, "config_sequence": big}
         )
         assert 0 <= bounded.config_sequence < 2**63
-        orjson.dumps(space_metadata_fields(bounded))
+        nbjson.dumps(space_metadata_fields(bounded))
 
 
 def test_a_config_measures_the_same_whatever_its_counters():
@@ -13632,7 +13632,7 @@ async def test_deleting_a_post_never_unlinks_a_reserved_attachment(stack, tmp_di
     p = await svc.create_post(
         space.id, author_user_id=a.user_id, type=PostType.TEXT, content="x"
     )
-    meta = orjson.dumps(
+    meta = nbjson.dumps(
         {
             "url": f"api/media/{dm}",
             "mime_type": "application/pdf",
@@ -13675,7 +13675,7 @@ async def test_deleting_a_post_removes_its_gfs_reader_copies(stack, tmp_dir):
     )
     await stack.db.enqueue(
         "UPDATE space_posts SET type='image', image_urls_json=? WHERE id=?",
-        (orjson.dumps([f"api/media/{own}", f"api/media/{foreign}"]).decode(), p.id),
+        (nbjson.dumps([f"api/media/{own}", f"api/media/{foreign}"]).decode(), p.id),
     )
     await stack.db.enqueue(
         "INSERT INTO space_media_refs(local_name, filename, space_id, blob_id, suite, epoch, size, scope, addr_suite, item_id, origin) VALUES(?, 'f.webp', ?, ?, 'aesgcm-256-pad-det', 1, 10, 'space', 'sm1', ?, 'o')",
@@ -13719,11 +13719,11 @@ async def test_a_freed_gfs_reader_copy_takes_its_descriptor_row_with_it(stack, t
     )
     await stack.db.enqueue(
         "UPDATE space_posts SET type='image', image_urls_json=? WHERE id=?",
-        (orjson.dumps([f"api/media/{freed}", f"api/media/{shared}"]).decode(), p1.id),
+        (nbjson.dumps([f"api/media/{freed}", f"api/media/{shared}"]).decode(), p1.id),
     )
     await stack.db.enqueue(
         "UPDATE space_posts SET type='image', image_urls_json=? WHERE id=?",
-        (orjson.dumps([f"api/media/{shared}"]).decode(), p2.id),
+        (nbjson.dumps([f"api/media/{shared}"]).decode(), p2.id),
     )
     for name, blob in ((freed, "e" * 64), (shared, "f" * 64)):
         await stack.db.enqueue(

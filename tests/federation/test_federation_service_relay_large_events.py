@@ -20,7 +20,7 @@ import os
 from collections import deque
 from unittest.mock import AsyncMock, MagicMock
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app import _redeliver_envelope
@@ -114,7 +114,7 @@ def _sync_chunk(kib: int = 240) -> dict:
     record = base64.b64encode(os.urandom(kib * 1024)).decode()
     return {
         "sync_id": "sync-1",
-        "chunk": orjson.dumps(
+        "chunk": nbjson.dumps(
             {"resource": "pages", "encrypted_payload": record}
         ).decode(),
     }
@@ -134,7 +134,7 @@ class _Gfs:
 
     # ── RelayEnvelopeSender ──
     async def send_sealed_envelope(self, *, to_instance_id, envelope, gfs_url=""):
-        raw = orjson.dumps(envelope)
+        raw = nbjson.dumps(envelope)
         assert len(raw) <= RELAY_MAX_BODY_BYTES  # the GFS would answer 413
         self.seen.append(("json", to_instance_id, raw))
         self._queue.append((to_instance_id, {"type": "envelope", **envelope}, False))
@@ -165,7 +165,7 @@ class _Gfs:
             self.seen.append(("media", mailbox_id, media_body))
             self._queue.append((mailbox_id, media_body, True))
         else:
-            raw = orjson.dumps({"to_instance": mailbox_id, "sealed": sealed})
+            raw = nbjson.dumps({"to_instance": mailbox_id, "sealed": sealed})
             assert len(raw) <= RELAY_MAX_BODY_BYTES
             self.seen.append(("json", mailbox_id, raw))
             self._queue.append(
@@ -362,7 +362,7 @@ async def test_a_sync_chunk_over_the_envelope_cap_crosses_as_one_frame(mailbox):
     """§25.6: a catch-up whose chunk holds one large record."""
     w = _world(mailbox=mailbox)
     chunk = _sync_chunk()
-    assert len(orjson.dumps(chunk)) > RELAY_MAX_ENVELOPE_BYTES
+    assert len(nbjson.dumps(chunk)) > RELAY_MAX_ENVELOPE_BYTES
     result = await w.send(w.host, w.member, CHUNK, chunk)
     assert result.ok and result.via == "gfs_relay"
     assert [kind for kind, _to, _wire in w.gfs.seen] == ["media"]
@@ -481,7 +481,7 @@ def _frame(sender: _House, to: _House, event_type, payload: dict, **meta) -> dic
         sig_suite=row.sig_suite or sender.svc._encoder.sig_suite,
         event_type=event_type,
         payload={EVENT_BODY_SUITE_FIELD: EVENT_BODY_SUITE_JSON, **meta},
-        raw_chunk=orjson.dumps(payload),
+        raw_chunk=nbjson.dumps(payload),
         space_id=SPACE,
     )
     body = seal_relay_media(
@@ -591,11 +591,11 @@ async def test_a_frame_whose_bytes_were_swapped_is_refused():
         sig_suite=row.sig_suite or w.host.svc._encoder.sig_suite,
         event_type=PAGE,
         payload={EVENT_BODY_SUITE_FIELD: EVENT_BODY_SUITE_JSON},
-        raw_chunk=orjson.dumps(_page(4)),
+        raw_chunk=nbjson.dumps(_page(4)),
         space_id=SPACE,
     )
     other = w.host.svc._encoder.encrypt_bytes(
-        orjson.dumps({**_page(4), "title": "swapped"}), session
+        nbjson.dumps({**_page(4), "title": "swapped"}), session
     )
     body = seal_relay_media(
         to_instance=w.member.id,
@@ -745,8 +745,8 @@ async def test_a_framed_event_from_a_paired_peer_needs_the_relay_opt_in():
 def _payload_of(size: int) -> dict:
     """A page payload whose JSON is exactly *size* bytes."""
     base = {"space_id": SPACE, "page_id": "page-at-the-bound", "content": ""}
-    payload = {**base, "content": "x" * (size - len(orjson.dumps(base)))}
-    assert len(orjson.dumps(payload)) == size
+    payload = {**base, "content": "x" * (size - len(nbjson.dumps(base)))}
+    assert len(nbjson.dumps(payload)) == size
     return payload
 
 
@@ -755,7 +755,7 @@ def _chunk_of(record: dict) -> dict:
     way ``ChunkBuilder`` and ``encrypt_chunk`` build it: the records JSON
     AES-GCM-sealed, ``b64url(nonce):b64url(ciphertext)`` inside a signed
     chunk envelope, serialised into the event."""
-    ciphertext = orjson.dumps({"records": [record], "chunk_index": 3}) + os.urandom(16)
+    ciphertext = nbjson.dumps({"records": [record], "chunk_index": 3}) + os.urandom(16)
     envelope = {
         "sync_id": "s" * 32,
         "resource": "pages",
@@ -770,7 +770,7 @@ def _chunk_of(record: dict) -> dict:
         # A hybrid signature set: the larger of the two shapes.
         "signatures": {"ed25519": "s" * 88, "mldsa65": "p" * 4412},
     }
-    return {"sync_id": "s" * 32, "chunk": orjson.dumps(envelope).decode()}
+    return {"sync_id": "s" * 32, "chunk": nbjson.dumps(envelope).decode()}
 
 
 @pytest.mark.parametrize("mailbox", [False, True], ids=["relay-seat", "mailbox"])
@@ -790,7 +790,7 @@ async def test_a_payload_at_the_bound_goes_live_and_heals_by_sync(mailbox):
     record = {**page, "version_hash": "h" * 64, "updated_at": "t" * 32, "seq": 9}
     chunk = _chunk_of(record)
     # As JSON the chunk would not fit any frame; raw it does.
-    assert len(orjson.dumps(chunk)) > RELAY_EVENT_FRAME_MAX_PAYLOAD_BYTES
+    assert len(nbjson.dumps(chunk)) > RELAY_EVENT_FRAME_MAX_PAYLOAD_BYTES
     result = await w.send(w.host, w.member, CHUNK, chunk)
     assert result.ok and result.via == "gfs_relay"
     assert len(w.gfs.seen[-1][2]) <= RELAY_MEDIA_MAX_BODY_BYTES
@@ -816,7 +816,7 @@ async def test_a_sync_chunk_to_a_paired_peer_is_not_touched():
             row,
             envelope,
             event_type=CHUNK,
-            payload_json=lambda: orjson.dumps(chunk).decode(),
+            payload_json=lambda: nbjson.dumps(chunk).decode(),
             space_id=SPACE,
         )
         is None
@@ -836,7 +836,7 @@ async def test_a_framed_event_without_a_known_body_suite_is_refused():
             sig_suite=row.sig_suite or w.host.svc._encoder.sig_suite,
             event_type=PAGE,
             payload=meta,
-            raw_chunk=orjson.dumps(_page(100)),
+            raw_chunk=nbjson.dumps(_page(100)),
             space_id=SPACE,
         )
         body = seal_relay_media(
@@ -867,7 +867,7 @@ async def test_a_sync_chunk_may_fill_the_frame():
     w = _world()
     chunk = {"sync_id": "s" * 32, "chunk": ""}
     chunk["chunk"] = "c" * (
-        RELAY_EVENT_FRAME_MAX_PAYLOAD_BYTES - len(orjson.dumps(chunk))
+        RELAY_EVENT_FRAME_MAX_PAYLOAD_BYTES - len(nbjson.dumps(chunk))
     )
     assert (await w.send(w.host, w.member, CHUNK, chunk)).ok
     assert await w.gfs.deliver() == [{"status": "ok"}]
@@ -911,7 +911,7 @@ async def test_a_framed_event_from_a_paired_peer_with_the_opt_in_is_refused():
 async def test_a_framed_page_claiming_the_raw_sync_layout_is_refused():
     w = _world()
     chunk = _chunk_of(_payload_of(200 * 1024))
-    _suite, raw = pack_event_body(CHUNK, orjson.dumps(chunk).decode())
+    _suite, raw = pack_event_body(CHUNK, nbjson.dumps(chunk).decode())
     row = w.host.repo._instances[w.member.id]
     header, sealed = build_media_envelope(
         encoder=w.host.svc._encoder,
@@ -967,7 +967,7 @@ async def test_the_smallest_raw_sync_chunk_a_sender_frames_is_over_the_floor(hyb
             envelope = _with_hybrid_signature(envelope)
         if relay_envelope_fits(envelope):
             return None
-        return pack_event_body(CHUNK, orjson.dumps(chunk).decode())[1]
+        return pack_event_body(CHUNK, nbjson.dumps(chunk).decode())[1]
 
     low, high = 64 * 1024, 200 * 1024
     assert _framed(low) is None and _framed(high) is not None
@@ -1022,7 +1022,7 @@ def _host_hop_leg(inner_event_type, inner: dict, *, raw_sync: bool = False) -> d
     the origin's signature beside it (a hybrid-sized one)."""
     o_priv, o_pub = routed_crypto.generate_ephemeral_keypair()
     _t_priv, t_pub = routed_crypto.generate_ephemeral_keypair()
-    inner_json = orjson.dumps(inner, option=orjson.OPT_SORT_KEYS).decode()
+    inner_json = nbjson.dumps(inner, option=nbjson.OPT_SORT_KEYS).decode()
     suite, body = (
         pack_event_body(inner_event_type, inner_json)
         if raw_sync
@@ -1070,7 +1070,7 @@ async def test_a_host_hop_carries_the_largest_item_in_one_frame(mailbox, item):
     else:
         record = {"id": "page-at-the-bound", "content": ""}
         record["content"] = "x" * (
-            RELAY_SYNC_RECORD_MAX_BYTES - len(orjson.dumps(record))
+            RELAY_SYNC_RECORD_MAX_BYTES - len(nbjson.dumps(record))
         )
         leg = _host_hop_leg(CHUNK, _chunk_of(record), raw_sync=True)
         assert leg["sealed"][EVENT_BODY_SUITE_FIELD] == EVENT_BODY_SUITE_SYNC_CHUNK_RAW

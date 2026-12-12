@@ -8,7 +8,7 @@ from __future__ import annotations
 import string
 from pathlib import Path
 
-import orjson
+import nbjson
 import pytest
 
 import socialhome.i18n as i18n_pkg
@@ -295,7 +295,7 @@ async def test_rows_and_pushes_are_in_the_readers_language(env):
 def test_every_title_has_a_catalog_entry_with_its_fields():
     """The table's English fallbacks match the English catalog."""
     catalogs = {
-        loc: orjson.loads((_MESSAGES / f"{loc}.json").read_bytes())
+        loc: nbjson.loads((_MESSAGES / f"{loc}.json").read_bytes())
         for loc in ("en", "de", "nl", "fr", "es")
     }
 
@@ -407,7 +407,7 @@ async def test_a_share_row_is_in_the_readers_language(env):
 
 def test_every_share_title_has_a_catalog_entry_with_its_fields():
     catalogs = {
-        loc: orjson.loads((_MESSAGES / f"{loc}.json").read_bytes())
+        loc: nbjson.loads((_MESSAGES / f"{loc}.json").read_bytes())
         for loc in ("en", "de", "nl", "fr", "es")
     }
 

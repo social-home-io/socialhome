@@ -42,7 +42,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
-import orjson
+import nbjson
 
 from ..canonical_json import canonical_utf8_str, legacy_json_dumps
 
@@ -145,7 +145,7 @@ def decode_profile_content(content: object) -> AuthorProfile | None:
     if not isinstance(content, str):
         return None
     try:
-        body = orjson.loads(content)
+        body = nbjson.loads(content)
     except ValueError:
         return None
     if not isinstance(body, dict):

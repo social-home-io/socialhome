@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 
 from ..domain.errors import WrongTypeError
 from ..domain.federation import (
@@ -1131,7 +1131,7 @@ def make_verify_signature(*, encoder) -> InboundStep:
             "proto_version": data.get("proto_version", 1),
             "sig_suite": data["sig_suite"],
         }
-        envelope_bytes = orjson.dumps(envelope_for_verify)
+        envelope_bytes = nbjson.dumps(envelope_for_verify)
 
         def _verifies(instance: Any) -> bool:
             pq_hex = getattr(instance, "remote_pq_identity_pk", None)

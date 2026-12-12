@@ -50,7 +50,7 @@ import binascii
 import hashlib
 from dataclasses import dataclass
 
-import orjson
+import nbjson
 
 from ..canonical_json import canonical_bytes
 from ..moment_public_media import MAX_BLOB_BYTES, MAX_MEDIA_BYTES, is_blob_id
@@ -200,7 +200,7 @@ class PieceProof:
         if not isinstance(raw, str) or not raw or len(raw) > _PIECE_PROOF_MAX_CHARS:
             raise InvalidPieceProof("bad header")
         try:
-            obj = orjson.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+            obj = nbjson.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
         except (ValueError, binascii.Error) as exc:
             raise InvalidPieceProof("not base64url JSON") from exc
         if not isinstance(obj, dict) or set(obj) != _PIECE_PROOF_KEYS:
@@ -375,7 +375,7 @@ class SpaceMediaUploadAuth:
         if not isinstance(raw, str) or not raw or len(raw) > SPACE_MEDIA_AUTH_MAX_CHARS:
             raise InvalidSpaceMediaAuth("bad header")
         try:
-            obj = orjson.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+            obj = nbjson.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
         except (ValueError, binascii.Error) as exc:
             raise InvalidSpaceMediaAuth("header is not base64url JSON") from exc
         if not isinstance(obj, dict):

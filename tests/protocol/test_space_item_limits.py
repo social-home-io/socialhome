@@ -29,7 +29,7 @@ import secrets
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app_keys import federation_service_key, space_repo_key
@@ -447,7 +447,7 @@ async def test_an_over_limit_calendar_event_from_a_member_is_not_stored(mesh, ca
         ),
     )
     row = await c.db.fetchone("SELECT attendees_json FROM space_calendar_events", ())
-    assert orjson.loads(row["attendees_json"]) == ["u-1"]
+    assert nbjson.loads(row["attendees_json"]) == ["u-1"]
     # Within the limit: applied.
     await _receive(
         c,

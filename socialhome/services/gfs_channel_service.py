@@ -103,7 +103,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
 import aiohttp
-import orjson
+import nbjson
 
 from ..crypto import b64url_decode, b64url_encode, ed25519_public_key, sign_ed25519
 from ..domain.events import (
@@ -1928,7 +1928,7 @@ class GfsChannelService:
             raw = self._kek.decrypt(
                 wrapped, associated_data=_grant_aad(space_id, epoch)
             )
-            grant = GfsChannelGrant.from_wire(orjson.loads(raw))
+            grant = GfsChannelGrant.from_wire(nbjson.loads(raw))
             verify_grant(
                 grant,
                 space_pubkey=bytes.fromhex(space.identity_public_key),
@@ -2512,8 +2512,8 @@ class GfsChannelService:
                 if answer is not None and outcome.kind == "delivered":
                     raw = await read_body_capped(resp, url=url, limit=_ANSWER_MAX_BYTES)
                     try:
-                        data = orjson.loads(raw) if raw is not None else None
-                    except orjson.JSONDecodeError:
+                        data = nbjson.loads(raw) if raw is not None else None
+                    except nbjson.JSONDecodeError:
                         data = None
                     if isinstance(data, dict):
                         answer.append(data)

@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import aiohttp
-import orjson
+import nbjson
 
 from ..domain.errors import CodedError, NotFoundError
 from ..domain.federation import GfsConnection
@@ -217,7 +217,7 @@ class InviteLinkService:
     async def _ask(session: aiohttp.ClientSession, base: str, token: str) -> str:
         async with session.post(
             f"{base}/gfs/pages/invite",
-            data=orjson.dumps({"token": token}),
+            data=nbjson.dumps({"token": token}),
             headers={
                 "Content-Type": "application/json",
                 # Neutral on every path (the shared GFS session's default
@@ -238,7 +238,7 @@ class InviteLinkService:
             raw, _cut = await read_capped(
                 resp.content, max_bytes=MAX_ANSWER_BYTES, truncate=False
             )
-        body = orjson.loads(raw)
+        body = nbjson.loads(raw)
         code = body.get("invite_code") if isinstance(body, dict) else None
         if (
             not isinstance(code, str)

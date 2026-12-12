@@ -44,7 +44,7 @@ import logging
 from collections.abc import Awaitable
 from typing import Any
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from ..domain.gfs_channel import MAX_WATCHED_CHANNELS, RING_CLASS_FIELD
@@ -103,7 +103,7 @@ def _write_buffer_size(ws: web.WebSocketResponse) -> int:
 
 def _dumps(payload: Any) -> bytes:
     """The JSON of every pushed frame (text frames and binary headers)."""
-    return orjson.dumps(payload, default=str, option=orjson.OPT_PASSTHROUGH_DATETIME)
+    return nbjson.dumps(payload, default=str, option=nbjson.OPT_PASSTHROUGH_DATETIME)
 
 
 class GfsWebSocketRegistry:

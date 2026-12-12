@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import generate_x25519_keypair
@@ -116,7 +116,7 @@ def test_the_sealed_plaintext_carries_the_kind_marker_and_the_envelope():
 
     assert set(sealed) == {"kem_suite", "eph_pk", "ciphertext"}
     assert sealed["kem_suite"] == "x25519"
-    body = orjson.loads(
+    body = nbjson.loads(
         open_keywrap(sealed=sealed, recipient_keywrap_priv=kp.private_key),
     )
     assert body["kind"] == RELAY_KIND_ENVELOPE
@@ -331,7 +331,7 @@ def test_the_bucket_ladder_extends_the_item_ladder_and_fits_every_cap():
     assert top <= MAX_INNER_BYTES
     assert len(sealed["ciphertext"]) <= MAX_SEALED_BLOB_BYTES
     body = {"to_instance": "b" * 32, "sealed": sealed}
-    assert len(orjson.dumps(body)) <= RELAY_MAX_BODY_BYTES
+    assert len(nbjson.dumps(body)) <= RELAY_MAX_BODY_BYTES
 
 
 @pytest.mark.parametrize(
@@ -359,7 +359,7 @@ async def test_two_envelopes_in_one_bucket_look_identical_to_the_relay():
         )
         assert ok is True
 
-    lengths = {len(orjson.dumps(c["envelope"])) for c in relay.calls}
+    lengths = {len(nbjson.dumps(c["envelope"])) for c in relay.calls}
     assert len(lengths) == 1
     for call in relay.calls:
         plain = open_keywrap(
@@ -377,7 +377,7 @@ async def test_a_receiver_from_before_padding_still_reads_the_envelope():
     signature step are exactly the unpadded envelope's."""
     kp = generate_x25519_keypair()
     relay = _FakeRelay()
-    signed_bytes = orjson.dumps(ENVELOPE)
+    signed_bytes = nbjson.dumps(ENVELOPE)
 
     await GfsRelayTransport(relay_sender=relay).send(
         instance=_instance(kp),
@@ -391,7 +391,7 @@ async def test_a_receiver_from_before_padding_still_reads_the_envelope():
     assert is_relay_envelope_body(body)
     inner = body.get("envelope")
     assert PAD_FIELD not in inner
-    assert orjson.dumps(inner) == signed_bytes
+    assert nbjson.dumps(inner) == signed_bytes
 
 
 async def test_an_envelope_that_only_overflows_once_wrapped_is_refused():
@@ -400,12 +400,12 @@ async def test_an_envelope_that_only_overflows_once_wrapped_is_refused():
     permanent status — never shipped to be dropped silently over there."""
     kp = generate_x25519_keypair()
     relay = _FakeRelay()
-    base = len(orjson.dumps({**ENVELOPE, "encrypted_payload": ""}))
+    base = len(nbjson.dumps({**ENVELOPE, "encrypted_payload": ""}))
     envelope = {
         **ENVELOPE,
         "encrypted_payload": "x" * (RELAY_MAX_ENVELOPE_BYTES - base),
     }
-    assert len(orjson.dumps(envelope)) == RELAY_MAX_ENVELOPE_BYTES
+    assert len(nbjson.dumps(envelope)) == RELAY_MAX_ENVELOPE_BYTES
 
     ok, status = await GfsRelayTransport(relay_sender=relay).send(
         instance=_instance(kp),

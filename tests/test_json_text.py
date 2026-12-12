@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.json_text import dumps_str
@@ -16,7 +16,7 @@ def test_dumps_str_is_compact_utf8_text() -> None:
 
 def test_dumps_str_round_trips() -> None:
     value = {"a": {"b": ["x", 0.0001, -3]}}
-    assert orjson.loads(dumps_str(value)) == value
+    assert nbjson.loads(dumps_str(value)) == value
 
 
 def test_dumps_str_stringifies_non_str_keys_like_the_stdlib() -> None:

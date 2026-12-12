@@ -32,7 +32,7 @@ import os
 from datetime import UTC, datetime, time
 from types import MappingProxyType
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app import create_app
@@ -579,7 +579,7 @@ def _huge() -> dict:
         TT, created_by="u-adm", updated_by="u-adm", days=tuple(range(7))
     )
     wire["entries"] = [entry_to_dict(e) for e in entries]
-    assert len(orjson.dumps(wire)) > MAX_WIRE_BYTES
+    assert len(nbjson.dumps(wire)) > MAX_WIRE_BYTES
     return {"timetable": wire}
 
 
@@ -768,10 +768,10 @@ async def test_the_timetable_travels_only_inside_the_sealed_payload(local_space)
             "proto_version",
             "sig_suite",
         }
-        clear = orjson.dumps({k: v for k, v in envelope.items()}).decode()
+        clear = nbjson.dumps({k: v for k, v in envelope.items()}).decode()
         for secret in ("Geheimplan", "Mathematik", "Raum-B2", "Keller", LOCAL_USER):
             assert secret not in clear
-        opened = orjson.loads(
+        opened = nbjson.loads(
             fed._encoder.decrypt_payload(envelope["encrypted_payload"], session_key)
         )
         assert opened == s["payload"]

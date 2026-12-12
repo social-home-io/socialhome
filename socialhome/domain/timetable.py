@@ -32,7 +32,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from typing import Any, Final
 
-import orjson
+import nbjson
 
 from ..utils.timezones import is_valid_tz, local_instant
 from .emoji import MAX_EMOJI_CODEPOINTS, is_single_emoji
@@ -96,7 +96,7 @@ MAX_LABEL = 8
 MAX_ICON = MAX_EMOJI_CODEPOINTS  # code points — room for ZWJ sequences and tag flags
 MAX_ID = 64  # timetable / entry / override ids and user ids
 MAX_TZ = 64
-#: Fits SQLite's INTEGER and orjson; stops a peer from pinning LWW forever
+#: Fits SQLite's INTEGER and nbjson; stops a peer from pinning LWW forever
 #: with an absurd version.
 MAX_VERSION = 2**31 - 1
 #: The furthest a replicated copy may move a timetable's version in one
@@ -506,8 +506,8 @@ def validate(tt: Timetable) -> None:
     _validate_overrides(tt, entries_by_id)
     _validate_validity(tt)
     try:
-        wire = orjson.dumps(to_wire_dict(tt))
-    except TypeError as exc:  # orjson.JSONEncodeError: e.g. a lone surrogate
+        wire = nbjson.dumps(to_wire_dict(tt))
+    except TypeError as exc:  # nbjson.JSONEncodeError: e.g. a lone surrogate
         raise TimetableValidationError("text must be valid UTF-8") from exc
     if len(wire) > MAX_WIRE_BYTES:
         raise TimetableValidationError(
@@ -1487,7 +1487,7 @@ def from_wire_dict(d: Mapping[str, Any]) -> Timetable:
     :func:`validate` — callers ingesting untrusted input call it next.
     List lengths and the version range are bounded here already, so a
     hostile payload can't make the parser do unbounded work or hand the
-    database / orjson an integer they can't hold.
+    database / nbjson an integer they can't hold.
     """
     d = _as_mapping(d, "timetable")
     schema = d.get("schema")

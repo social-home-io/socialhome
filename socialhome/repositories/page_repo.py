@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.page_version import DraftBase, PageConflictSide, version_hash
@@ -1144,7 +1144,7 @@ def encode_side_body(
         data["resolves"] = list(resolves)
     if sent:
         data["sent"] = sent
-    return orjson.dumps(data, option=orjson.OPT_SORT_KEYS).decode()
+    return nbjson.dumps(data, option=nbjson.OPT_SORT_KEYS).decode()
 
 
 def decode_side_body(body: str, *, fallback_title: str) -> _StoredVersion:
@@ -1152,7 +1152,7 @@ def decode_side_body(body: str, *, fallback_title: str) -> _StoredVersion:
     bare-content row under ``fallback_title``."""
     if body.startswith("{"):
         try:
-            data = orjson.loads(body)
+            data = nbjson.loads(body)
         except ValueError:
             data = None
         if (

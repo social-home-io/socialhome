@@ -1331,7 +1331,7 @@ async def test_remote_space_dissolved_broadcasts_dissolved_frame(env):
     """A member household's inbound SPACE_DISSOLVED → RemoteSpaceDissolved
     pushes the same ``dissolved`` frame the host path emits, so the SPA
     drops the space card uniformly."""
-    import orjson
+    import nbjson
 
     from socialhome.domain.events import RemoteSpaceDissolved
 
@@ -1340,7 +1340,7 @@ async def test_remote_space_dissolved_broadcasts_dissolved_frame(env):
     await ws.register("u1", sock)
     await bus.publish(RemoteSpaceDissolved(space_id="sp-1"))
     assert sock.sent
-    frames = [orjson.loads(s) for s in sock.sent]
+    frames = [nbjson.loads(s) for s in sock.sent]
     assert any(
         f.get("type") == "space.config.changed"
         and f.get("event_type") == "dissolved"
@@ -1353,7 +1353,7 @@ async def test_media_transcode_ready_pushes_media_ready_to_owner(env):
     """A finished background video transcode → ``media.ready`` to the
     uploader's SPA so it swaps the 'Processing…' placeholder for the
     player."""
-    import orjson
+    import nbjson
 
     from socialhome.domain.events import MediaTranscodeReady
 
@@ -1368,7 +1368,7 @@ async def test_media_transcode_ready_pushes_media_ready_to_owner(env):
         )
     )
     assert sock.sent
-    frames = [orjson.loads(s) for s in sock.sent]
+    frames = [nbjson.loads(s) for s in sock.sent]
     ready = [f for f in frames if f.get("type") == "media.ready"]
     assert len(ready) == 1
     frame = ready[0]
@@ -1380,7 +1380,7 @@ async def test_media_transcode_ready_pushes_media_ready_to_owner(env):
 async def test_media_transcode_ready_signs_urls_when_signer_present(env):
     """With a signer attached the ``media_url`` / ``thumbnail_url`` arrive
     pre-signed so the SPA can drop them straight into the player."""
-    import orjson
+    import nbjson
 
     from socialhome.domain.events import MediaTranscodeReady
     from socialhome.media_signer import MediaUrlSigner
@@ -1398,9 +1398,9 @@ async def test_media_transcode_ready_signs_urls_when_signer_present(env):
     )
     assert sock.sent
     frame = next(
-        orjson.loads(s)
+        nbjson.loads(s)
         for s in sock.sent
-        if orjson.loads(s).get("type") == "media.ready"
+        if nbjson.loads(s).get("type") == "media.ready"
     )
     assert "api/media/v.webm?exp=" in frame["media_url"]
     assert "sig=" in frame["media_url"]
@@ -1430,7 +1430,7 @@ async def test_media_transcode_failed_pushes_media_failed_to_owner(env):
     """A permanently-failed background transcode → ``media.failed`` to the
     uploader's SPA so it flips the placeholder to the failed state without
     waiting for the next list fetch."""
-    import orjson
+    import nbjson
 
     from socialhome.domain.events import MediaTranscodeFailed
 
@@ -1441,7 +1441,7 @@ async def test_media_transcode_failed_pushes_media_failed_to_owner(env):
         MediaTranscodeFailed(output_filename="v.webm", owner_user_id="u1")
     )
     assert sock.sent
-    frames = [orjson.loads(s) for s in sock.sent]
+    frames = [nbjson.loads(s) for s in sock.sent]
     failed = [f for f in frames if f.get("type") == "media.failed"]
     assert len(failed) == 1
     assert failed[0]["output_filename"] == "v.webm"

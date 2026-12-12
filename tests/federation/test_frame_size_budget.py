@@ -24,7 +24,7 @@ import random
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -205,7 +205,7 @@ def channel_frame(world: _World, item_type: str, inner: dict) -> tuple[bytes, in
         "epoch": EPOCH,
         "payload": _encrypt(world, plaintext),
     }
-    return orjson.dumps(frame), len(plaintext)
+    return nbjson.dumps(frame), len(plaintext)
 
 
 def size_table(*, binary: bool = False) -> list[tuple[str, int, int]]:
@@ -217,7 +217,7 @@ def size_table(*, binary: bool = False) -> list[tuple[str, int, int]]:
         return [(c, b, len(f)) for c, b, f in rows]
     out = []
     for case, bucket, frame in rows:
-        raw = encode_binary_frame(orjson.loads(frame))
+        raw = encode_binary_frame(nbjson.loads(frame))
         assert raw is not None, case
         out.append((case, bucket, len(raw)))
     return out
@@ -297,7 +297,7 @@ def test_channel_frames_carry_no_frame_cert_and_no_space() -> None:
     """The channel frame names no space and carries no plaintext writer
     cert (it rides inside the ciphertext)."""
     for _case, _bucket, frame in _size_table():
-        parsed = orjson.loads(frame)
+        parsed = nbjson.loads(frame)
         assert "writer_cert" not in parsed
         assert "space_id" not in parsed
         assert "payload_suite" not in parsed

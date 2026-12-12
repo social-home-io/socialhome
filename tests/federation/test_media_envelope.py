@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 
-import orjson
+import nbjson
 
 from socialhome.crypto import (
     b64url_decode,
@@ -62,7 +62,7 @@ def test_header_carries_routing_fields_only_in_plaintext():
         "sig_suite",
         "signatures",
     }
-    flat = orjson.dumps(header)
+    flat = nbjson.dumps(header)
     # Encryption-first: no metadata leaks into the plaintext header.
     for secret in (
         b"x.webp",
@@ -77,7 +77,7 @@ def test_header_carries_routing_fields_only_in_plaintext():
 def test_metadata_binds_the_chunk_and_names_both_suites():
     raw = os.urandom(4096)
     _kp, enc, session, header, sealed = _build(raw)
-    meta = orjson.loads(enc.decrypt_payload(header["encrypted_payload"], session))
+    meta = nbjson.loads(enc.decrypt_payload(header["encrypted_payload"], session))
     assert meta["chunk_sha256"] == b64url_encode(hashlib.sha256(raw).digest())
     assert meta["media_aead_suite"] == mf.MEDIA_AEAD_SUITE_AESGCM_256
     assert meta["media_frame_suite"] == mf.MEDIA_FRAME_SUITE_V1
@@ -89,7 +89,7 @@ def test_signature_covers_the_canonical_envelope():
     kp, _enc, _s, header, _sealed = _build()
     signed = {k: v for k, v in header.items() if k != "signatures"}
     sig = header["signatures"]["ed25519"]
-    assert verify_ed25519(kp.public_key, orjson.dumps(signed), b64url_decode(sig))
+    assert verify_ed25519(kp.public_key, nbjson.dumps(signed), b64url_decode(sig))
 
 
 def test_sealed_chunk_is_raw_bytes_not_base64():
@@ -104,5 +104,5 @@ def test_encode_media_body_is_one_decodable_frame():
     assert mf.is_media_body(body)
     suite, frame = mf.decode_body(body)
     assert suite == mf.MEDIA_FRAME_SUITE_V1
-    assert frame.header == orjson.dumps(header)  # the signed bytes verbatim
+    assert frame.header == nbjson.dumps(header)  # the signed bytes verbatim
     assert frame.payload == sealed

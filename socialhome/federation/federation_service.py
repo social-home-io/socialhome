@@ -40,7 +40,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 import aiohttp
-import orjson as _orjson
+import nbjson as _nbjson
 
 if TYPE_CHECKING:
     from .host_hop import HostHop
@@ -249,14 +249,14 @@ from .web_address import (
 
 def _dumps(obj: dict) -> str:
     """Compact UTF-8 JSON — the wire format for every federation envelope."""
-    return _orjson.dumps(obj).decode("utf-8")
+    return _nbjson.dumps(obj).decode("utf-8")
 
 
 def _group_key(obj: dict) -> bytes:
     """A payload's content, key order aside — what one multi frame's
     recipients must share (v_90). Grouping only; the bytes sent stay
     :func:`_dumps`."""
-    return _orjson.dumps(obj, option=_orjson.OPT_SORT_KEYS)
+    return _nbjson.dumps(obj, option=_nbjson.OPT_SORT_KEYS)
 
 
 def _multi_group_key(
@@ -270,7 +270,7 @@ def _multi_group_key(
 
 
 def _loads(s: str | bytes) -> dict:
-    return _orjson.loads(s)
+    return _nbjson.loads(s)
 
 
 def _digest_matches(expected: object, actual: str) -> bool:
@@ -457,7 +457,7 @@ DEFERRED_SEND_SNAPSHOT_EVENTS: frozenset[FederationEventType] = frozenset(
 
 def _deferred_payload_size(payload: dict) -> int:
     """Serialized size of a broadcast payload, for the deferral byte budget."""
-    return len(_orjson.dumps(payload, default=str))
+    return len(_nbjson.dumps(payload, default=str))
 
 
 #: Events that are file traffic themselves: they never mark their space
@@ -3522,7 +3522,7 @@ class FederationService:
             space_id, event_type
         ):
             try:
-                item_id = _orjson.loads(self._unwrap_outbox_payload(stored)).get("id")
+                item_id = _nbjson.loads(self._unwrap_outbox_payload(stored)).get("id")
             except ValueError, AttributeError:
                 continue
             if isinstance(item_id, str) and item_id:

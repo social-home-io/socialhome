@@ -28,7 +28,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 
 from .....domain.calendar import (
     MAX_RSVPS_PER_EVENT,
@@ -110,7 +110,7 @@ class CalendarExporter(PagedExporterMixin):
                 }
                 for r in held
             )
-            if len(orjson.dumps(entry)) <= RSVP_RECORD_MAX_BYTES
+            if len(nbjson.dumps(entry)) <= RSVP_RECORD_MAX_BYTES
         ]
         record["rsvps"] = entries[:MAX_RSVPS_PER_EVENT]
         if len(record["rsvps"]) < len(held):

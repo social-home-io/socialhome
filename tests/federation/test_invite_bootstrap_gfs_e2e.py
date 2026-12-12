@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -1314,7 +1314,7 @@ async def test_an_envelope_from_a_household_that_is_not_this_pair_is_rejected(
     }
     envelope["signatures"] = {
         "ed25519": b64url_encode(
-            sign_ed25519(stranger.private_key, orjson.dumps(envelope)),
+            sign_ed25519(stranger.private_key, nbjson.dumps(envelope)),
         ),
     }
     sealed = seal_relay_envelope(
@@ -1596,7 +1596,7 @@ async def _sealed_envelope_from(sender, recipient, *, timestamp, msg_id, space_i
         "to_instance": recipient.instance_id,
         "timestamp": timestamp,
         "encrypted_payload": sender.federation._encrypt_payload(
-            orjson.dumps(_post_payload("queued-overnight")).decode(),
+            nbjson.dumps(_post_payload("queued-overnight")).decode(),
             session_key,
         ),
         "space_id": space_id,
@@ -1604,7 +1604,7 @@ async def _sealed_envelope_from(sender, recipient, *, timestamp, msg_id, space_i
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = sender.federation._encoder.sign_envelope_all(
-        orjson.dumps(envelope),
+        nbjson.dumps(envelope),
         suite="ed25519",
     )
     return seal_relay_envelope(
@@ -1674,7 +1674,7 @@ async def test_a_wire_envelope_keeps_the_300s_window(households, gfs):
         "to_instance": a.instance_id,
         "timestamp": stale,
         "encrypted_payload": b.federation._encrypt_payload(
-            orjson.dumps(_post_payload()).decode(),
+            nbjson.dumps(_post_payload()).decode(),
             session_key,
         ),
         "space_id": space.id,
@@ -1682,14 +1682,14 @@ async def test_a_wire_envelope_keeps_the_300s_window(households, gfs):
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = b.federation._encoder.sign_envelope_all(
-        orjson.dumps(envelope),
+        nbjson.dumps(envelope),
         suite="ed25519",
     )
 
     with pytest.raises(ValueError, match="skew"):
         await a.federation.handle_inbound_rtc(
             b.instance_id,
-            orjson.dumps(envelope),
+            nbjson.dumps(envelope),
         )
 
 
@@ -2038,7 +2038,7 @@ async def mailbox_households(tmp_path, gfs, http_session):
 
 async def _rows(h):
     return {
-        (sp, iid): orjson.loads(raw)
+        (sp, iid): nbjson.loads(raw)
         for sp, iid, raw in await h.space_repo.list_space_instance_mailboxes()
     }
 
@@ -2269,14 +2269,14 @@ async def test_a_frame_from_a_sender_without_a_card_is_refused(mailbox_household
         "to_instance": a.instance_id,
         "timestamp": datetime.now(UTC).isoformat(),
         "encrypted_payload": b.federation._encrypt_payload(
-            orjson.dumps(_post_payload("wrong-space")).decode(), session_key
+            nbjson.dumps(_post_payload("wrong-space")).decode(), session_key
         ),
         "space_id": "some-other-space",
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = b.federation._encoder.sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
     frame = {
         "type": "envelope",

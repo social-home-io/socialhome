@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -543,7 +543,7 @@ async def _admin_posts_chunk(signing_seed: bytes) -> bytes:
     _, ciphertext = await _B64Crypto().encrypt_chunk(
         space_id=SPACE,
         sync_id="sync-1",
-        plaintext=orjson.dumps(
+        plaintext=nbjson.dumps(
             {
                 "records": [
                     {
@@ -568,7 +568,7 @@ async def _admin_posts_chunk(signing_seed: bytes) -> bytes:
         "encrypted_payload": ciphertext,
     }
     envelope["signatures"] = FederationEncoder(signing_seed).sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
     return serialise_chunk(envelope)
 

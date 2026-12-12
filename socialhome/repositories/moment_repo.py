@@ -35,7 +35,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.moment import (
@@ -1103,7 +1103,7 @@ class SqliteMomentRepo:
         named, only when its ``rev`` is newer than the one held. Returns
         whether it was kept; one statement, so two copies racing can't
         roll a newer one back."""
-        text = orjson.dumps(
+        text = nbjson.dumps(
             {
                 "rev": summary.rev,
                 "counts": dict(summary.counts),
@@ -1601,15 +1601,15 @@ def _routes_from_json(text: object) -> tuple[MomentReactionRoute, ...]:
     ``{kw, via, rt, rt_suite}`` (#1178 F13), or one such object as first
     written (0125). Unreadable entries are skipped."""
     try:
-        data = orjson.loads(str(text))
-    except orjson.JSONDecodeError:
+        data = nbjson.loads(str(text))
+    except nbjson.JSONDecodeError:
         return ()
     items = data if isinstance(data, list) else [data]
     return tuple(r for r in map(_route_from_dict, items) if r is not None)
 
 
 def _routes_to_json(routes: list[MomentReactionRoute]) -> str:
-    return orjson.dumps(
+    return nbjson.dumps(
         [
             {
                 "kw": r.keywrap_pk,
@@ -1626,9 +1626,9 @@ def _summary_from_json(text: object) -> MomentReactionSummary | None:
     """A stored ``reaction_summary`` as :class:`MomentReactionSummary`, or
     ``None`` when it doesn't parse into one."""
     try:
-        data = orjson.loads(str(text))
+        data = nbjson.loads(str(text))
         rev, counts, total = data["rev"], data["counts"], data["total"]
-    except orjson.JSONDecodeError, KeyError, TypeError:
+    except nbjson.JSONDecodeError, KeyError, TypeError:
         return None
     if not isinstance(rev, int) or not reaction_counts_valid(counts, total):
         return None

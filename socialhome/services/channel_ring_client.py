@@ -49,7 +49,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Protocol
 
-import orjson
+import nbjson
 
 from ..domain.events import SpaceChannelActivity
 from ..domain.gfs_channel import (
@@ -249,7 +249,7 @@ class ChannelRingClient:
         if not raw:
             return
         try:
-            stored = orjson.loads(raw)
+            stored = nbjson.loads(raw)
             if not isinstance(stored, dict) or len(stored) > MAX_CURSORS_PER_GFS:
                 raise InvalidChannelWire("cursor blob")
             parsed = {
@@ -278,7 +278,7 @@ class ChannelRingClient:
             }
             try:
                 await self._config.set(
-                    CURSOR_KEY_PREFIX + gfs_id, orjson.dumps(body).decode()
+                    CURSOR_KEY_PREFIX + gfs_id, nbjson.dumps(body).decode()
                 )
             except Exception:
                 self._dirty.add(gfs_id)

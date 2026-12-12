@@ -65,7 +65,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import orjson
+import nbjson
 
 from ..authority_cert import (
     InvalidAuthorityCert,
@@ -178,7 +178,7 @@ def load_pin(raw: str | None) -> dict[str, Any] | None:
     if not raw:
         return None
     try:
-        value = orjson.loads(raw)
+        value = nbjson.loads(raw)
     except ValueError:
         return None
     if not isinstance(value, dict) or not isinstance(value.get("authority_pk"), str):
@@ -354,7 +354,7 @@ def _load_candidate(raw: str | None) -> dict[str, Any] | None:
     if not raw:
         return None
     try:
-        value = orjson.loads(raw)
+        value = nbjson.loads(raw)
     except ValueError:
         return None
     if not isinstance(value, dict) or not isinstance(value.get("authority_pk"), str):
@@ -406,7 +406,7 @@ def _from_the_future(contact: dict[str, str]) -> bool:
 
 
 def _dump(value: dict) -> str:
-    return orjson.dumps(value, option=orjson.OPT_SORT_KEYS).decode()
+    return nbjson.dumps(value, option=nbjson.OPT_SORT_KEYS).decode()
 
 
 __all__ = ["candidate_from_listing", "load_pin", "merge_pin", "usable_contact"]

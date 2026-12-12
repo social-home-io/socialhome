@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.authority_cert import sign_authority_cert
@@ -194,7 +194,7 @@ def test_another_authority_from_another_gfs_is_a_lasting_conflict():
 def test_garbage_reads_as_nothing():
     assert load_pin(None) is None
     assert load_pin("not json") is None
-    assert load_pin(orjson.dumps([1]).decode()) is None
+    assert load_pin(nbjson.dumps([1]).decode()) is None
     assert merge_pin("x", None, space_id="sp") == "x"
 
 

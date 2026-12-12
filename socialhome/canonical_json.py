@@ -1,8 +1,8 @@
 """Canonical JSON — the bytes a signature or a hash covers.
 
-Social Home serializes JSON with :mod:`orjson` everywhere except here. A
+Social Home serializes JSON with :mod:`nbjson` everywhere except here. A
 signature (or a digest) that a peer recomputes from *parsed* JSON covers the
-exact bytes of one fixed encoding, and orjson cannot reproduce it: it has no
+exact bytes of one fixed encoding, and nbjson cannot reproduce it: it has no
 ``ensure_ascii=True`` (a non-ASCII name would sign as raw UTF-8 instead of
 ``\\uXXXX`` escapes) and it renders small or large floats differently
 (``5e-05`` vs ``5e-5``, ``1e+16`` vs ``1e16``). Every signed or hashed JSON

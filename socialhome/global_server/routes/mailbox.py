@@ -50,7 +50,7 @@ import asyncio
 import logging
 import secrets
 
-import orjson
+import nbjson
 from aiohttp import WSMsgType, web
 
 from ... import crypto
@@ -120,7 +120,7 @@ class MailboxRegisterView(GfsBaseView):
             raise web.HTTPNotFound()
         raw = await self.bounded_raw(REGISTER_MAX_BODY_BYTES)
         try:
-            body = orjson.loads(raw)
+            body = nbjson.loads(raw)
         except ValueError:
             return web.json_response({"error": "invalid_json"}, status=400)
         resolver = self.svc(K.gfs_client_ip_key)
@@ -145,7 +145,7 @@ class MailboxUnregisterView(GfsBaseView):
             raise web.HTTPNotFound()
         raw = await self.bounded_raw(REGISTER_MAX_BODY_BYTES)
         try:
-            body = orjson.loads(raw)
+            body = nbjson.loads(raw)
         except ValueError:
             return web.json_response({"error": "invalid_json"}, status=400)
         try:
@@ -255,8 +255,8 @@ class MailboxWebSocketView(web.View):
             await ws.close(code=WS_CLOSE_PROTOCOL_VIOLATION, message=b"claim-required")
             return None
         try:
-            claim = orjson.loads(msg.data)
-        except orjson.JSONDecodeError:
+            claim = nbjson.loads(msg.data)
+        except nbjson.JSONDecodeError:
             await ws.close(code=WS_CLOSE_PROTOCOL_VIOLATION, message=b"claim-not-json")
             return None
         if not isinstance(claim, dict) or claim.get("type") != FRAME_MAILBOX_CLAIM:
@@ -284,7 +284,7 @@ class MailboxTicketsView(GfsBaseView):
             raise web.HTTPNotFound()
         raw = await self.bounded_raw(TICKETS_MAX_BODY_BYTES)
         try:
-            body = orjson.loads(raw)
+            body = nbjson.loads(raw)
         except ValueError:
             return web.json_response({"error": "invalid_json"}, status=400)
         try:

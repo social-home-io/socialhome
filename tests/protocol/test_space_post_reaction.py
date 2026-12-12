@@ -23,7 +23,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app import create_app
@@ -72,7 +72,7 @@ def _reaction(user="u-o", *, action="add", at=None, emoji="👍", post=POST) -> 
 
 async def _reactions(db, post=POST) -> dict[str, list[str]]:
     row = await db.fetchone("SELECT reactions FROM space_posts WHERE id=?", (post,))
-    return {k: sorted(v) for k, v in orjson.loads(row["reactions"] or "{}").items()}
+    return {k: sorted(v) for k, v in nbjson.loads(row["reactions"] or "{}").items()}
 
 
 async def _send(app, payload, *, sender=OTHER) -> None:
@@ -414,7 +414,7 @@ async def test_a_hosts_stream_never_drops_a_reaction_it_does_not_hold(homes):
     old = "2026-01-01 00:00:00.000000"
     await b.db.enqueue(
         "UPDATE space_posts SET reaction_stamps_json=? WHERE id='p-1'",
-        (orjson.dumps({"u-anna\x00👍": [old, True]}).decode(),),
+        (nbjson.dumps({"u-anna\x00👍": [old, True]}).decode(),),
     )
     record = {
         "id": "p-1",
@@ -515,7 +515,7 @@ async def test_an_old_free_text_reaction_can_still_be_taken_back(env):
     app, db = env
     await db.enqueue(
         "UPDATE space_posts SET reactions=? WHERE id=?",
-        (orjson.dumps({"nice": ["u-o"], "+1": [LOCAL_USER]}).decode(), POST),
+        (nbjson.dumps({"nice": ["u-o"], "+1": [LOCAL_USER]}).decode(), POST),
     )
     await _send(app, _reaction(emoji="nice"))  # an add: refused
     await _send(app, _reaction(emoji="nice", action="remove"))

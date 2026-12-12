@@ -57,7 +57,7 @@ from datetime import UTC, datetime
 from typing import Self
 
 import aiohttp
-import orjson
+import nbjson
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -717,8 +717,8 @@ def build_register_body(
 async def _json_body(resp: aiohttp.ClientResponse) -> dict:
     raw = await resp.read()
     try:
-        body = orjson.loads(raw) if raw else {}
-    except orjson.JSONDecodeError:
+        body = nbjson.loads(raw) if raw else {}
+    except nbjson.JSONDecodeError:
         body = {}
     return body if isinstance(body, dict) else {}
 
@@ -967,8 +967,8 @@ class MailboxClaim:
                 close_code=ws.close_code,
             )
         try:
-            body = orjson.loads(msg.data)
-        except orjson.JSONDecodeError as exc:
+            body = nbjson.loads(msg.data)
+        except nbjson.JSONDecodeError as exc:
             raise MailboxClaimError("claim frame is not JSON") from exc
         if not isinstance(body, dict):
             raise MailboxClaimError("claim frame is not an object")
@@ -986,8 +986,8 @@ class MailboxClaim:
                 return bytes(msg.data)
             if msg.type == aiohttp.WSMsgType.TEXT:
                 try:
-                    body = orjson.loads(msg.data)
-                except orjson.JSONDecodeError:
+                    body = nbjson.loads(msg.data)
+                except nbjson.JSONDecodeError:
                     log.debug("gfs.mailbox.client: skipped a non-JSON frame")
                     continue
                 if isinstance(body, dict):

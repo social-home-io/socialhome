@@ -42,7 +42,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import aiolibdatachannel as rtc
-import orjson
+import nbjson
 from aiohttp import ClientError, ClientTimeout
 
 from ..domain.events import PeerTransportChanged
@@ -304,8 +304,8 @@ def _answer_receipt(body: bytes | None) -> object:
     if body is None:
         return None
     try:
-        answer = orjson.loads(body)
-    except orjson.JSONDecodeError:
+        answer = nbjson.loads(body)
+    except nbjson.JSONDecodeError:
         return None
     return answer.get(WEB_RECEIPT_FIELD) if isinstance(answer, dict) else None
 
@@ -324,7 +324,7 @@ def _retry_after_s(value: str | None) -> float | None:
 
 # The frame format on the DataChannel is the same envelope dict the
 # HTTPS inbox transport would have POSTed — serialised as UTF-8 JSON with
-# orjson for consistency with the HTTPS-inbox path.
+# nbjson for consistency with the HTTPS-inbox path.
 _InboundCallback = Callable[[dict], Awaitable[None]]
 
 # Inbound binary media frames carry the signed envelope header bytes
@@ -1317,10 +1317,10 @@ class _RtcPeer:
         try:
             async for msg in channel:
                 try:
-                    data = orjson.loads(
+                    data = nbjson.loads(
                         msg if isinstance(msg, (bytes, str)) else bytes(msg)
                     )
-                except Exception as exc:  # noqa: BLE001 — orjson raises orjson.JSONDecodeError + anything
+                except Exception as exc:  # noqa: BLE001 — nbjson raises nbjson.JSONDecodeError + anything
                     log.warning(
                         "fed RTC malformed frame from %s: %s",
                         self.instance_id,
@@ -1640,7 +1640,7 @@ class _RtcPeer:
                 self._send_hwm,
             )
             return False
-        data = orjson.dumps(envelope_dict)
+        data = nbjson.dumps(envelope_dict)
         limit = getattr(self._channel, "max_message_size", None)
         if isinstance(limit, int) and 0 < limit < len(data):
             # A large event (a long page) is more than one DataChannel
@@ -2651,7 +2651,7 @@ class FederationTransport:
         if peer is None or not peer.is_media_ready:
             return False
         try:
-            return await peer.send_media(orjson.dumps(header_dict), payload_bytes)
+            return await peer.send_media(nbjson.dumps(header_dict), payload_bytes)
         except Exception as exc:  # noqa: BLE001 — defensive: any RTC error → fallback
             log.warning(
                 "fed RTC media send to %s raised (%s) — falling back to JSON",
@@ -2922,7 +2922,7 @@ class FederationTransport:
         if peer is None or not peer.is_app_ready:
             return False
         try:
-            return await peer.send_app(orjson.dumps(header_dict), payload_bytes)
+            return await peer.send_app(nbjson.dumps(header_dict), payload_bytes)
         except Exception as exc:  # noqa: BLE001 — defensive: any RTC error → fallback
             log.warning(
                 "fed RTC app send to %s raised (%s) — falling back to JSON",
@@ -3110,7 +3110,7 @@ class FederationTransport:
             # instance resolved by instance_id (already known from the
             # peer connection) instead of inbox_id.
             if self._inbound_handler is not None:
-                raw = orjson.dumps(envelope)
+                raw = nbjson.dumps(envelope)
                 try:
                     await self._inbound_handler(instance_id, raw)
                 except ValueError as exc:

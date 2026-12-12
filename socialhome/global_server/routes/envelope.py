@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from ...domain.relay_media_frame import (
@@ -86,7 +86,7 @@ class EnvelopeRelayView(GfsBaseView):
                 max_size=ENVELOPE_MAX_BODY_BYTES, actual_size=len(raw)
             )
         try:
-            parsed = orjson.loads(raw)
+            parsed = nbjson.loads(raw)
         except ValueError as exc:
             raise web.HTTPBadRequest(reason=f"Invalid JSON body: {exc}") from exc
         try:
@@ -147,7 +147,7 @@ class EnvelopeMultiRelayView(GfsBaseView):
             raise web.HTTPNotFound()
         raw = await self.bounded_raw(ENVELOPE_MULTI_MAX_BODY_BYTES)
         try:
-            parsed = orjson.loads(raw)
+            parsed = nbjson.loads(raw)
         except ValueError as exc:
             raise web.HTTPBadRequest(reason=f"Invalid JSON body: {exc}") from exc
         try:

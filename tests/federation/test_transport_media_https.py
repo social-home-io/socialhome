@@ -8,7 +8,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -112,7 +112,7 @@ async def test_a_probe_posts_the_json_envelope_and_reads_its_receipt(media_serve
     res = await wt.send_probe(instance=inst, envelope_dict={"msg_id": "m1"})
     assert res.ok and res.status_code == 200
     assert res.receipt == {"suite": "s", "mac": "m"}
-    assert [(path, orjson.loads(body)) for path, _ct, body in hits] == [
+    assert [(path, nbjson.loads(body)) for path, _ct, body in hits] == [
         ("/federation/inbox/abc", {"msg_id": "m1"})
     ]
     status["code"] = 503
@@ -124,7 +124,7 @@ async def test_an_answer_in_fragments_is_read_to_its_end(media_server):
     """Round-4 I4: ``read(n)`` returns what has ARRIVED — the receipt of an
     answer split over several network chunks is still read whole."""
     srv, wt, _hits, status = media_server
-    body = orjson.dumps({"status": "ok", "web_receipt": {"suite": "s", "mac": "m"}})
+    body = nbjson.dumps({"status": "ok", "web_receipt": {"suite": "s", "mac": "m"}})
     status["answer"] = [body[:9], body[9:20], body[20:]]
     inst = _instance(f"http://127.0.0.1:{srv.port}/federation/inbox/abc")
     res = await wt.send_media(instance=inst, body=b"x", want_receipt=True)
@@ -133,7 +133,7 @@ async def test_an_answer_in_fragments_is_read_to_its_end(media_server):
 
 async def test_an_answer_past_the_cap_in_fragments_carries_no_receipt(media_server):
     srv, wt, _hits, status = media_server
-    body = orjson.dumps(
+    body = nbjson.dumps(
         {"status": "ok", "pad": "x" * 5000, "web_receipt": {"suite": "s", "mac": "m"}}
     )
     status["answer"] = [body[:2000], body[2000:]]
@@ -217,7 +217,7 @@ async def test_facade_frames_the_header_and_sealed_chunk(media_server):
     [(_path, _ctype, body)] = hits
     suite, frame = mf.decode_body(body)
     assert suite == mf.MEDIA_FRAME_SUITE_V1
-    assert frame.header == orjson.dumps(header)  # signed bytes verbatim
+    assert frame.header == nbjson.dumps(header)  # signed bytes verbatim
     assert frame.payload == b"sealed"
 
 

@@ -75,7 +75,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from ..domain.errors import CodedError
@@ -256,7 +256,7 @@ async def _json_object(request: web.Request) -> dict[str, object] | None:
     if not raw.strip():
         return {}
     try:
-        body = orjson.loads(raw)
+        body = nbjson.loads(raw)
     except ValueError:
         return None
     return body if isinstance(body, dict) else None
@@ -322,7 +322,7 @@ async def _locked(request: web.Request, *, status: int = 423) -> web.Response:
 
 
 def _dumps(value: object) -> str:
-    return orjson.dumps(value).decode()
+    return nbjson.dumps(value).decode()
 
 
 def _etag_matches(request: web.Request, etag: str) -> bool:
@@ -337,7 +337,7 @@ def _etag_matches(request: web.Request, etag: str) -> bool:
 def json_answer(request: web.Request, payload: object) -> web.Response:
     """``payload`` as JSON with an ``ETag`` of its bytes — ``304`` (no
     body) when the panel already has it."""
-    body = orjson.dumps(payload)
+    body = nbjson.dumps(payload)
     etag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
     headers = {"ETag": etag, "Cache-Control": DISPLAY_CACHE}
     if _etag_matches(request, etag):

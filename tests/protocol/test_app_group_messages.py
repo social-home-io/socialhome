@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import copy
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair
@@ -96,8 +96,8 @@ async def test_the_hub_never_holds_a_directed_messages_plaintext(net):
     await net.flush()
     assert [f["data"] for f in _frames(c, "cleo")] == [{"whisper": "MARKER-91827"}]
     # Not in any envelope (to or from the hub), its frames, or its database.
-    assert b"MARKER-91827" not in orjson.dumps([p for _s, _t, p in net.sent])
-    assert b"MARKER-91827" not in orjson.dumps([f for _u, f in hub.ws.frames])
+    assert b"MARKER-91827" not in nbjson.dumps([p for _s, _t, p in net.sent])
+    assert b"MARKER-91827" not in nbjson.dumps([f for _u, f in hub.ws.frames])
     rows = await hub.db.fetchall("SELECT held_json FROM app_group_held")
     assert all(b"MARKER" not in r["held_json"].encode() for r in rows)
 

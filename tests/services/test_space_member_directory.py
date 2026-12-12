@@ -10,7 +10,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -128,7 +128,7 @@ class FakeSpaceRepo:
             identity_public_key=key,
             authority_key_epoch=0,
             # The owner's (already verified) statement for the pinned key.
-            owner_statement=orjson.dumps(
+            owner_statement=nbjson.dumps(
                 {
                     "authority_pk": key,
                     "authority_key_epoch": 0,
@@ -177,10 +177,10 @@ class FakeSpaceRepo:
     # test helpers
     def doc(self, space_id, instance_id) -> dict:
         raw = self.rows.get(space_id, {}).get(instance_id)
-        return orjson.loads(raw) if raw else {}
+        return nbjson.loads(raw) if raw else {}
 
     def put_card(self, space_id, card) -> None:
-        self.rows.setdefault(space_id, {})[card.instance_id] = orjson.dumps(
+        self.rows.setdefault(space_id, {})[card.instance_id] = nbjson.dumps(
             {"card": card.to_wire()}
         ).decode()
 
@@ -444,9 +444,9 @@ class World:
         a sync) — directory frames go only to such a household."""
         for iid in self.writers.writers.get(space_id, set()):
             row = self.spaces.rows.setdefault(space_id, {})
-            doc = orjson.loads(row[iid]) if row.get(iid) else {}
+            doc = nbjson.loads(row[iid]) if row.get(iid) else {}
             doc["seated"] = True
-            row[iid] = orjson.dumps(doc).decode()
+            row[iid] = nbjson.dumps(doc).decode()
 
     def member(self, *households: dict, space_id: str = SPACE) -> None:
         for h in households:
@@ -3262,7 +3262,7 @@ def _on_two_gfs(w: World, *, space_id: str = SPACE) -> None:
     for h, url in ((x, GFS), (y, OTHER_GFS)):
         doc = w.spaces.doc(space_id, h["id"])
         doc.update({"card": _card(h, gfs=url).to_wire(), "gfs_reached": True})
-        w.spaces.rows[space_id][h["id"]] = orjson.dumps(doc).decode()
+        w.spaces.rows[space_id][h["id"]] = nbjson.dumps(doc).decode()
 
 
 def _sent_gfs(w: World) -> list[str | None]:
@@ -3331,7 +3331,7 @@ async def test_one_card_per_affected_space_and_host():
     _on_two_gfs(w)  # SPACE reaches GFS and OTHER_GFS
     only = _hh()  # SPACE_2 reaches GFS only
     w.member(only, space_id=SPACE_2)
-    w.spaces.rows[SPACE_2][only["id"]] = orjson.dumps(
+    w.spaces.rows[SPACE_2][only["id"]] = nbjson.dumps(
         {"card": _card(only, gfs=GFS).to_wire(), "gfs_reached": True}
     ).decode()
     assert await w.dir.publish_cards() == 2

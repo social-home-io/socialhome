@@ -29,7 +29,7 @@ import logging
 from collections import defaultdict
 from typing import Any
 
-import orjson
+import nbjson
 from aiohttp import WSCloseCode, web
 
 from ..security import sanitise_for_api
@@ -203,10 +203,10 @@ class WebSocketManager:
         sessions: list[web.WebSocketResponse],
         payload: dict[str, Any],
     ) -> int:
-        msg = orjson.dumps(
+        msg = nbjson.dumps(
             sanitise_for_api(payload),
             default=str,
-            option=orjson.OPT_PASSTHROUGH_DATETIME,
+            option=nbjson.OPT_PASSTHROUGH_DATETIME,
         ).decode()
         delivered = 0
         dead: list[web.WebSocketResponse] = []

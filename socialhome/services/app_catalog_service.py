@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
-import orjson
+import nbjson
 
 from ..domain.apps import (
     MAX_BUNDLE_DOWNLOAD_BYTES,
@@ -251,11 +251,11 @@ class AppCatalogService:
                     raw += chunk
                     if len(raw) > MAX_CATALOG_BYTES:
                         raise ValueError(f"catalog is over {MAX_CATALOG_BYTES} bytes")
-            doc = orjson.loads(raw)
+            doc = nbjson.loads(raw)
             if not isinstance(doc, dict):
                 raise TypeError("catalog is not a JSON object")
         except (aiohttp.ClientError, TimeoutError, ValueError, TypeError) as exc:
-            # orjson.JSONDecodeError is a ValueError.
+            # nbjson.JSONDecodeError is a ValueError.
             self._failed_ts = time.monotonic()
             log.warning(
                 "app catalog %s unreachable (%s); %s",

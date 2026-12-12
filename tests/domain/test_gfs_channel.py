@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -309,9 +309,9 @@ def test_the_largest_live_event_fits_one_channel_item_and_one_publish():
     keys = generate_identity_keypair()
     body = {"id": "p" * 32, "space_id": "s" * 32, "title": "t" * 200, "content": ""}
     body["content"] = "x" * (
-        RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES - len(orjson.dumps(body))
+        RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES - len(nbjson.dumps(body))
     )
-    assert len(orjson.dumps(body)) == RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
+    assert len(nbjson.dumps(body)) == RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
     inner = build_signed_event_item(
         item_type="space_page_created",
         item_id="i" * 32,

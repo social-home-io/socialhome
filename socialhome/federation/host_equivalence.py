@@ -40,7 +40,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..crypto import ed25519_public_key
 from ..domain.space import SpaceRole, space_ended
@@ -61,7 +61,7 @@ def owner_statement_current(space: Space, *, now_ms: int | None = None) -> bool:
     if not space.owner_statement:
         return False
     try:
-        held = orjson.loads(space.owner_statement)
+        held = nbjson.loads(space.owner_statement)
         issued_at = int(held["issued_at"])
         same_key = (
             str(held["authority_pk"]).lower()

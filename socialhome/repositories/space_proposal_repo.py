@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db.database import AsyncDatabase
 from ..domain.space_proposal import (
@@ -79,13 +79,13 @@ class SqliteSpaceProposalRepo:
                 proposal.id,
                 proposal.space_id,
                 proposal.action.value,
-                orjson.dumps(proposal.params).decode(),
+                nbjson.dumps(proposal.params).decode(),
                 proposal.proposed_by_instance,
                 proposal.proposed_by_user,
                 proposal.status.value,
                 proposal.created_at,
                 proposal.expires_at,
-                orjson.dumps(proposal.host_view).decode()
+                nbjson.dumps(proposal.host_view).decode()
                 if proposal.host_view is not None
                 else None,
             ),
@@ -170,16 +170,16 @@ class SqliteSpaceProposalRepo:
 def _proposal(row: dict) -> SpaceAdminProposal:
     raw = row.get("params_json") or "{}"
     try:
-        params = orjson.loads(raw)
-    except orjson.JSONDecodeError:
+        params = nbjson.loads(raw)
+    except nbjson.JSONDecodeError:
         params = {}
     host_view: dict | None = None
     hv_raw = row.get("host_view_json")
     if hv_raw:
         try:
-            parsed = orjson.loads(hv_raw)
+            parsed = nbjson.loads(hv_raw)
             host_view = parsed if isinstance(parsed, dict) else None
-        except orjson.JSONDecodeError:
+        except nbjson.JSONDecodeError:
             host_view = None
     return SpaceAdminProposal(
         id=row["id"],

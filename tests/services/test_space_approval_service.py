@@ -12,7 +12,7 @@ import dataclasses
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -495,11 +495,11 @@ async def test_a_mirror_never_keeps_an_old_hosts_ban_reason(stack):
         },
     )
     (listed,) = await _open(stack, stub.id)
-    assert b"harassed" not in orjson.dumps(listed)
-    assert all(b"harassed" not in orjson.dumps(e.view) for e in seen)
+    assert b"harassed" not in nbjson.dumps(listed)
+    assert all(b"harassed" not in nbjson.dumps(e.view) for e in seen)
     (row,) = await stack.proposals.list_open(stub.id)
-    assert b"harassed" not in orjson.dumps(row.host_view)
-    assert b"harassed" not in orjson.dumps(row.params)
+    assert b"harassed" not in nbjson.dumps(row.host_view)
+    assert b"harassed" not in nbjson.dumps(row.params)
 
 
 async def test_mirror_update_drops_resolved_proposal(stack):
@@ -603,7 +603,7 @@ async def test_a_forwarded_ban_reason_reaches_owner_and_admins_only(stack):
     assert "reason" not in plain["params"]["fwd_params"]
     assert "reason" not in plain["fwd_params"]
     assert "fwd_reason" not in plain
-    assert all(b"harassed" not in orjson.dumps(e.view) for e in seen)
+    assert all(b"harassed" not in nbjson.dumps(e.view) for e in seen)
     (mine,) = await stack.approvals.list_for_space(
         space.id, viewer_user_id=owner.user_id
     )

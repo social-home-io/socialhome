@@ -103,7 +103,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-import orjson
+import nbjson
 from cryptography.hazmat.primitives import hashes as _hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -361,7 +361,7 @@ def canonical_signing_bytes(body: dict[str, Any]) -> bytes:
     view so the signature covers the discriminator too.
     """
     signed_view = {k: v for k, v in body.items() if k != "signature"}
-    return orjson.dumps(signed_view, option=orjson.OPT_SORT_KEYS)
+    return nbjson.dumps(signed_view, option=nbjson.OPT_SORT_KEYS)
 
 
 def sign_bootstrap_body(body: dict[str, Any], *, identity_seed: bytes) -> dict:
@@ -408,7 +408,7 @@ def seal_bootstrap_envelope(
             "substitution)",
         )
     signed = sign_bootstrap_body(body, identity_seed=identity_seed)
-    plaintext = orjson.dumps(signed)
+    plaintext = nbjson.dumps(signed)
     if len(plaintext) > MAX_INNER_BYTES:
         raise BootstrapEnvelopeTooLarge(
             f"bootstrap body is {len(plaintext)} bytes (> {MAX_INNER_BYTES})",
@@ -472,7 +472,7 @@ def unseal_envelope_body(
     if len(plaintext) > MAX_INNER_BYTES:
         raise ValueError("bootstrap body too large")
     try:
-        body = orjson.loads(plaintext)
+        body = nbjson.loads(plaintext)
     except Exception as exc:
         raise ValueError(f"bootstrap body is not JSON: {exc}") from exc
     if not isinstance(body, dict):

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import b64url_encode
@@ -145,7 +145,7 @@ async def test_send_unserialisable_frame_returns_false_without_raising(registry)
     turned the whole relay request into a 500."""
 
     class _Unhashable:
-        """A key orjson cannot encode — ``default=`` covers values, not keys."""
+        """A key nbjson cannot encode — ``default=`` covers values, not keys."""
 
     ws = _FakeWS()
     await registry.register("inst-1", ws)
@@ -306,7 +306,7 @@ async def test_a_binary_socket_gets_a_binary_frame_and_a_text_one_text(registry)
     assert await registry.send("txt", _ITEM)
     assert binary.sent == [] and len(binary.sent_bytes) == 1
     assert text.sent_bytes == [] and len(text.sent) == 1
-    assert decode_binary_frame(binary.sent_bytes[0]) == orjson.loads(text.sent[0])
+    assert decode_binary_frame(binary.sent_bytes[0]) == nbjson.loads(text.sent[0])
     assert len(binary.sent_bytes[0]) < len(text.sent[0].encode()) * 0.8
     by_kind = registry.fanout_stats.snapshot()["by_kind"]["relay:space_item"]
     assert by_kind["bytes"] == len(binary.sent_bytes[0]) + len(text.sent[0])
@@ -328,7 +328,7 @@ async def test_the_binary_header_encodes_exactly_like_a_text_frame(registry):
     frame = {**_ITEM, "when": datetime(2026, 1, 1, tzinfo=UTC)}
     assert await registry.send("bin", frame)
     assert await registry.send("txt", frame)
-    assert decode_binary_frame(binary.sent_bytes[0]) == orjson.loads(text.sent[0])
+    assert decode_binary_frame(binary.sent_bytes[0]) == nbjson.loads(text.sent[0])
 
 
 async def test_the_binary_choice_follows_the_current_socket(registry):

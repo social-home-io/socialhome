@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.authority_cert import sign_authority_cert
@@ -956,7 +956,7 @@ async def _sentinel(receiver, *, sender: str, seed: bytes, **extra) -> None:
         **extra,
     }
     envelope["signatures"] = FederationEncoder(seed).sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
     await receiver.on_chunk(serialise_chunk(envelope), from_instance=sender)
 

@@ -125,7 +125,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-import orjson
+import nbjson
 
 from ..app_engines.domain import VERB_ENGINE
 from ..domain.app_group import GROUP_VERBS, AppGroupSessionError
@@ -1564,7 +1564,7 @@ class AppFederationService(ProtectionGateMixin):
         if not from_user:
             return False
         held = {"kind": kind, "payload": payload}
-        if len(orjson.dumps(held)) > HELD_MESSAGE_MAX_BYTES:
+        if len(nbjson.dumps(held)) > HELD_MESSAGE_MAX_BYTES:
             log.info(
                 "app_federation: %s for session %s too large to hold — live only",
                 kind,

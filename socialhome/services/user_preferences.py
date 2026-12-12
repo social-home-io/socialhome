@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-import orjson
+import nbjson
 
 from ..domain.gallery import (
     ON_THIS_DAY_MAX_EXCLUDED,
@@ -73,8 +73,8 @@ def parse_highlights_preferences(preferences_json: str | None) -> HighlightsPref
     """
     blob: dict[str, Any] = {}
     try:
-        blob = orjson.loads(preferences_json or "{}") if preferences_json else {}
-    except orjson.JSONDecodeError:
+        blob = nbjson.loads(preferences_json or "{}") if preferences_json else {}
+    except nbjson.JSONDecodeError:
         log.debug("preferences_json is not valid JSON; using defaults")
         blob = {}
     if not isinstance(blob, dict):
@@ -168,8 +168,8 @@ def parse_moment_preferences(preferences_json: str | None) -> MomentPreferences:
     """
     blob: dict[str, Any] = {}
     try:
-        blob = orjson.loads(preferences_json or "{}") if preferences_json else {}
-    except orjson.JSONDecodeError:
+        blob = nbjson.loads(preferences_json or "{}") if preferences_json else {}
+    except nbjson.JSONDecodeError:
         log.debug("preferences_json is not valid JSON; using defaults")
         blob = {}
     if not isinstance(blob, dict):
@@ -210,8 +210,8 @@ def parse_timetable_home_pins(preferences_json: str | None) -> tuple[str, ...]:
     :data:`MAX_TIMETABLE_HOME_PINS`.
     """
     try:
-        blob = orjson.loads(preferences_json) if preferences_json else {}
-    except orjson.JSONDecodeError:
+        blob = nbjson.loads(preferences_json) if preferences_json else {}
+    except nbjson.JSONDecodeError:
         log.debug("preferences_json is not valid JSON; no timetable pins")
         return ()
     raw = blob.get("timetable_home_pins") if isinstance(blob, dict) else None
@@ -240,8 +240,8 @@ def parse_ha_automation_events(preferences_json: str | None) -> bool:
     opts someone in.
     """
     try:
-        blob = orjson.loads(preferences_json) if preferences_json else {}
-    except orjson.JSONDecodeError:
+        blob = nbjson.loads(preferences_json) if preferences_json else {}
+    except nbjson.JSONDecodeError:
         log.debug("preferences_json is not valid JSON; HA automations off")
         return False
     if not isinstance(blob, dict):
@@ -261,8 +261,8 @@ def parse_locale(preferences_json: str | None) -> str | None:
     if not isinstance(preferences_json, str):
         return None
     try:
-        blob = orjson.loads(preferences_json)
-    except orjson.JSONDecodeError:
+        blob = nbjson.loads(preferences_json)
+    except nbjson.JSONDecodeError:
         return None
     value = blob.get(LOCALE_KEY) if isinstance(blob, dict) else None
     if not isinstance(value, str):
@@ -281,8 +281,8 @@ def parse_notif_settings(preferences_json: str | None) -> NotifSettings:
     Never raises: bad JSON reads as the defaults (every kind at its
     default, nothing muted)."""
     try:
-        blob = orjson.loads(preferences_json) if preferences_json else {}
-    except orjson.JSONDecodeError:
+        blob = nbjson.loads(preferences_json) if preferences_json else {}
+    except nbjson.JSONDecodeError:
         log.debug("preferences_json is not valid JSON; default notifications")
         return NotifSettings()
     return NotifSettings.from_dict(blob)
@@ -303,8 +303,8 @@ def parse_gallery_on_this_day(preferences_json: str | None) -> OnThisDaySettings
     hidden, no album left out); only ``"off": true`` turns it off, and at
     most :data:`ON_THIS_DAY_MAX_EXCLUDED` album ids are kept (the newest)."""
     try:
-        blob = orjson.loads(preferences_json) if preferences_json else {}
-    except orjson.JSONDecodeError:
+        blob = nbjson.loads(preferences_json) if preferences_json else {}
+    except nbjson.JSONDecodeError:
         return OnThisDaySettings()
     raw = blob.get(GALLERY_ON_THIS_DAY_KEY) if isinstance(blob, dict) else None
     if not isinstance(raw, dict):
@@ -332,8 +332,8 @@ GALLERY_SEEN_KEY = "gallery_seen"
 def parse_gallery_seen(preferences_json: str | None) -> GallerySeen:
     """The person's album visits; never raises (bad JSON reads as none)."""
     try:
-        blob = orjson.loads(preferences_json) if preferences_json else {}
-    except orjson.JSONDecodeError:
+        blob = nbjson.loads(preferences_json) if preferences_json else {}
+    except nbjson.JSONDecodeError:
         return GallerySeen()
     return GallerySeen.from_dict(
         blob.get(GALLERY_SEEN_KEY) if isinstance(blob, dict) else None

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.app_group import (
@@ -93,7 +93,7 @@ def _seat_from_json(d: dict) -> GroupSeat:
 def _card_to_json(card: TableCard | None) -> str | None:
     if card is None:
         return None
-    return orjson.dumps(
+    return nbjson.dumps(
         {"seated": card.seated, "announce": card.announce, "seen_at": card.seen_at}
     ).decode()
 
@@ -101,7 +101,7 @@ def _card_to_json(card: TableCard | None) -> str | None:
 def _card_from_json(raw: str | None) -> TableCard | None:
     if not raw:
         return None
-    d = orjson.loads(raw)
+    d = nbjson.loads(raw)
     return TableCard(
         seated=int(d.get("seated") or 0),
         announce=bool(d.get("announce")),
@@ -123,7 +123,7 @@ def _row_to_table(row) -> GroupSession:
         max_players=int(row["max_players"]),
         late_join=bool(row["late_join"]),
         note=row["note"],
-        roster=tuple(_seat_from_json(d) for d in orjson.loads(row["roster_json"])),
+        roster=tuple(_seat_from_json(d) for d in nbjson.loads(row["roster_json"])),
         roster_rev=int(row["roster_rev"]),
         seq=int(row["seq"]),
         created_at=str(row["created_at"]),
@@ -179,7 +179,7 @@ def _args(t: GroupSession) -> tuple:
         t.max_players,
         1 if t.late_join else 0,
         t.note,
-        orjson.dumps([_seat_to_json(e) for e in t.roster]).decode(),
+        nbjson.dumps([_seat_to_json(e) for e in t.roster]).decode(),
         t.roster_rev,
         t.created_at,
         t.started_at,
@@ -377,7 +377,7 @@ class SqliteAppGroupRepo:
                 session_id,
                 from_seat,
                 seq,
-                orjson.dumps(held).decode(),
+                nbjson.dumps(held).decode(),
                 now,
                 app_id,
                 user_id,
@@ -414,7 +414,7 @@ class SqliteAppGroupRepo:
                         session_id=str(row["session_id"]),
                         from_seat=int(row["from_seat"]),
                         seq=int(row["seq"]),
-                        held=orjson.loads(row["held_json"]),
+                        held=nbjson.loads(row["held_json"]),
                         updated_at=str(row["updated_at"]),
                     )
                 )

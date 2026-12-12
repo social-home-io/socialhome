@@ -9,7 +9,7 @@ are not paired with each other.
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.app_group import (
@@ -134,8 +134,8 @@ async def test_a_directed_message_reaches_only_its_seat_and_the_hub_sees_ciphert
     assert _frames(hub, hub.uid("anna")) == [] and _frames(hub, hub.uid("ada")) == []
     # Nothing the hub received or sent carries the plaintext.
     for _s, _t, payload in net.sent:
-        assert b"QUEEN-OF-HEARTS" not in orjson.dumps(payload)
-    assert b"QUEEN-OF-HEARTS" not in orjson.dumps([f for _u, f in hub.ws.frames])
+        assert b"QUEEN-OF-HEARTS" not in nbjson.dumps(payload)
+    assert b"QUEEN-OF-HEARTS" not in nbjson.dumps([f for _u, f in hub.ws.frames])
     # Ben's household sealed it; the hub kept nothing readable.
     assert (await hub.group_repo.take_group_held(APP, hub.uid("anna"))) == []
 
@@ -312,7 +312,7 @@ async def test_one_seat_key_per_household(net):
     assert ben.seat_key is not None and ben.seat_key != anna.seat_key
     # Ben's household keeps its key KEK-wrapped, never in the clear.
     raw = await b.group_repo.get_seat_key(sid)
-    record = orjson.loads(raw)
+    record = nbjson.loads(raw)
     assert record["pub"] == ben.seat_key.pub and ":" in record["priv"]
 
 

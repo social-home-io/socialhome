@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
@@ -35,7 +35,7 @@ class _NotFoundView(BaseView):
 
 async def _error_of(view_cls) -> tuple[int, dict]:
     resp = await view_cls(make_mocked_request("GET", "/api/x"))
-    return resp.status, orjson.loads(resp.body)["error"]
+    return resp.status, nbjson.loads(resp.body)["error"]
 
 
 async def test_a_bare_key_error_is_still_a_logged_404(caplog):

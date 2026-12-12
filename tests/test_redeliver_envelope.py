@@ -7,7 +7,7 @@ import logging
 from datetime import UTC
 from typing import ClassVar
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app import (
@@ -98,7 +98,7 @@ def _stored_envelope_json(svc, *, to_instance, msg_id="m1"):
     envelope dict (not a ``"{}"`` placeholder) for the redelivery path
     to parse it.
     """
-    import orjson
+    import nbjson
 
     envelope = {
         "msg_id": msg_id,
@@ -112,9 +112,9 @@ def _stored_envelope_json(svc, *, to_instance, msg_id="m1"):
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = svc._encoder.sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
-    return orjson.dumps(envelope).decode()
+    return nbjson.dumps(envelope).decode()
 
 
 @pytest.fixture
@@ -551,7 +551,7 @@ async def test_redeliver_re_signs_with_fresh_timestamp(env):
     is preserved (replay-dedup still keys correctly)."""
     from datetime import datetime, timedelta
 
-    import orjson
+    import nbjson
 
     svc, fed_repo, kek = env
     peer_kp = generate_identity_keypair()
@@ -583,7 +583,7 @@ async def test_redeliver_re_signs_with_fresh_timestamp(env):
         "sig_suite": "ed25519",
     }
     stored["signatures"] = svc._encoder.sign_envelope_all(
-        orjson.dumps(stored), suite="ed25519"
+        nbjson.dumps(stored), suite="ed25519"
     )
 
     captured = {}
@@ -604,12 +604,12 @@ async def test_redeliver_re_signs_with_fresh_timestamp(env):
 
     svc._http_client = _Client()
     entry = _OutboxEntry(
-        id="e-resign", instance_id=peer.id, payload_json=orjson.dumps(stored).decode()
+        id="e-resign", instance_id=peer.id, payload_json=nbjson.dumps(stored).decode()
     )
     outcome = await _redeliver_envelope(svc, fed_repo, entry)
     assert outcome is DeliveryOutcome.SUCCESS
 
-    posted = orjson.loads(captured["body"])
+    posted = nbjson.loads(captured["body"])
     # msg_id preserved → replay-dedup keys correctly.
     assert posted["msg_id"] == "never-drop-msg-1"
     # encrypted payload untouched.
@@ -1534,13 +1534,13 @@ async def test_redeliver_a_ref_row_seals_its_stored_payload_for_the_peer(env):
     assert await _redeliver_envelope(svc, fed_repo, entry) is DeliveryOutcome.SUCCESS
 
     (body,) = client.bodies
-    posted = orjson.loads(body)
+    posted = nbjson.loads(body)
     assert posted["msg_id"] == "m-ref"
     assert posted["to_instance"] == peer.id
     assert posted["space_id"] == "space-1"
     assert posted["event_type"] == "space_post_created"
     plain = svc._decrypt_payload(posted["encrypted_payload"], b"\x05" * 32)
-    assert orjson.loads(plain) == {"space_id": "space-1", "post_id": "p-1"}
+    assert nbjson.loads(plain) == {"space_id": "space-1", "post_id": "p-1"}
 
 
 async def test_redeliver_a_ref_row_without_its_payload_is_permanent(env):

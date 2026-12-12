@@ -6,7 +6,7 @@ import logging
 import time
 from dataclasses import asdict
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from ...domain.gfs_mailbox import (
@@ -365,7 +365,7 @@ class GfsProofView(GfsBaseView):
     async def post(self) -> web.Response:
         raw = await self.bounded_raw(_PROOF_MAX_BODY_BYTES)
         try:
-            body = orjson.loads(raw)
+            body = nbjson.loads(raw)
         except ValueError as exc:
             raise web.HTTPBadRequest(reason="Invalid JSON body") from exc
         if not isinstance(body, dict):

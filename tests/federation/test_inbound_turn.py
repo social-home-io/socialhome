@@ -17,7 +17,7 @@ import logging
 import time
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.events import SpaceSyncComplete
@@ -112,7 +112,7 @@ async def test_a_handler_waiting_on_route_discovery_does_not_block_its_reply():
     fed = _rowless_federation(_mesh_send)
 
     async def _handler(from_instance: str, raw: bytes) -> None:
-        frame = orjson.loads(raw)
+        frame = nbjson.loads(raw)
         if frame["kind"] == "offer":
             # d answers c's OFFER — through the real send_link_signal.
             await FederationService.send_link_signal(
@@ -151,7 +151,7 @@ async def test_frames_stay_in_order_until_a_handler_yields():
     gate = asyncio.Event()
 
     async def _handler(from_instance: str, raw: bytes) -> None:
-        frame = orjson.loads(raw)
+        frame = nbjson.loads(raw)
         started.append(frame["n"])
         if frame["n"] == 1:
             await gate.wait()
@@ -390,7 +390,7 @@ async def _reply_reaches_c(fed_for, handle) -> None:
     fed = fed_for(_mesh_send, c.instance_id)
 
     async def _handler(from_instance: str, raw: bytes) -> None:
-        frame = orjson.loads(raw)
+        frame = nbjson.loads(raw)
         if frame["kind"] == "go":
             await handle(fed, c.instance_id)
         else:

@@ -120,7 +120,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 
 from ..domain.gfs_channel import RING_CLASS_FIELD
 from ..domain.gfs_mailbox import (
@@ -901,7 +901,7 @@ class GfsEnvelopeRelay:
             wraps.setdefault(mailbox_id, wrap)
         ids = list(wraps)
         known = await self._mailbox_repo.mailboxes_among(ids)
-        targets = [(i, orjson.dumps(wraps[i]).decode()) for i in ids if i in known]
+        targets = [(i, nbjson.dumps(wraps[i]).decode()) for i in ids if i in known]
         if not targets:
             log.debug("gfs.envelope: multi frame for no registered mailbox here")
             return
@@ -909,7 +909,7 @@ class GfsEnvelopeRelay:
         now = int(time.time())
         admitted = await self._queue_repo.enqueue_multi(
             targets,
-            orjson.dumps(body).decode(),
+            nbjson.dumps(body).decode(),
             created_at=now,
             expires_at=now + self._ttl,
             max_per_recipient=cfg.mailbox_queue_max_per_recipient,
@@ -1185,7 +1185,7 @@ class GfsEnvelopeRelay:
         now = int(time.time())
         queued = await self._queue_repo.enqueue(
             to_instance,
-            orjson.dumps(sealed).decode(),
+            nbjson.dumps(sealed).decode(),
             created_at=now,
             expires_at=now + self._ttl,
             frame_type=QUEUE_KIND_ENVELOPE,
@@ -1297,7 +1297,7 @@ class GfsEnvelopeRelay:
         if reaction:
             # ``type`` first, so the row starts with QUEUED_REACTION_PREFIX.
             frame = {"type": FRAME_MOMENT_REACTION, **frame}
-        blob = orjson.dumps(frame).decode()  # once, however many targets
+        blob = nbjson.dumps(frame).decode()  # once, however many targets
         if reaction:
             queued = 0
             for target in targets:

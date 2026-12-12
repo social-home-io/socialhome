@@ -33,7 +33,7 @@ import base64
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app import create_app
@@ -672,11 +672,11 @@ async def test_without_retention_a_post_1200_back_still_syncs(houses):
     async for chunk in builder.build_chunks(
         exporter=exporter, space_id=SPACE, sync_id="s-1", sig_suite="ed25519"
     ):
-        assert len(orjson.dumps(chunk)) <= CHUNK_SIZE_BUDGET_BYTES
+        assert len(nbjson.dumps(chunk)) <= CHUNK_SIZE_BUDGET_BYTES
         assert chunk["seq_start"] == seq
         seq = chunk["seq_end"]
         payload = base64.urlsafe_b64decode(chunk["encrypted_payload"])
-        seen.extend(r["id"] for r in orjson.loads(payload)["records"])
+        seen.extend(r["id"] for r in nbjson.loads(payload)["records"])
     assert len(seen) == len(set(seen)) == 1200 == seq
     assert "bulk-00000" in seen  # the oldest, 1 200 posts back
     # And the joiner stores all of them.

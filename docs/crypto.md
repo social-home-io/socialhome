@@ -134,9 +134,10 @@ parsed fields, so both sides must produce them exactly.
 the few shapes first signed with raw UTF-8 (the moment origin signature,
 the page version hash, the author-profile item), and `legacy_json_dumps`
 for the remaining pre-existing shapes with other arguments. Everything
-else in the code uses orjson, which cannot produce this form (no
+else in the code uses nbjson, which cannot produce this form (no
 `ensure_ascii`, different small-float text); the federation envelope,
-the space sync stream and pairing were born orjson and sign orjson bytes.
+the space sync stream and pairing were born orjson and sign its bytes,
+which nbjson (orjson-compatible) writes byte for byte the same.
 Golden vectors in `tests/test_canonical_json.py` pin the bytes.
 
 ## Where each primitive is used

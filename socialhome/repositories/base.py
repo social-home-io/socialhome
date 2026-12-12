@@ -10,7 +10,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-import orjson
+import nbjson
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -44,8 +44,8 @@ def dump_json(value: Any) -> str:
     Uses ``sort_keys=True`` + compact separators so equality checks on the
     DB column (e.g. idempotent upserts) are reliable.
     """
-    return orjson.dumps(
-        value, option=orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS
+    return nbjson.dumps(
+        value, option=nbjson.OPT_SORT_KEYS | nbjson.OPT_NON_STR_KEYS
     ).decode()
 
 
@@ -53,8 +53,8 @@ def load_json(value: str | None, default: Any) -> Any:
     if value is None or value == "":
         return default
     try:
-        return orjson.loads(value)
-    except orjson.JSONDecodeError:
+        return nbjson.loads(value)
+    except nbjson.JSONDecodeError:
         return default
 
 
@@ -107,7 +107,7 @@ def retention_window_sql(
             f" AND (datetime({created_col}) >= datetime(?)"
             f" OR {type_col} IN (SELECT value FROM json_each(?)))"
         ),
-        (cutoff, orjson.dumps(exempt).decode()),
+        (cutoff, nbjson.dumps(exempt).decode()),
     )
 
 

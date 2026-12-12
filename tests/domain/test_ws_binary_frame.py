@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import struct
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.authority_sig import (
@@ -78,14 +78,14 @@ def test_every_listed_frame_round_trips_exactly(name):
     assert raw is not None
     assert decode_binary_frame(raw) == frame
     # The ciphertext travels raw: a quarter smaller than its base64 text.
-    assert len(raw) < len(orjson.dumps(frame)) - 1040 // 4
+    assert len(raw) < len(nbjson.dumps(frame)) - 1040 // 4
 
 
 def test_the_layout_is_version_length_header_body():
     raw = encode_binary_frame(_relay_frame())
     version, header_len = struct.unpack_from(">BH", raw)
     assert version == WS_BINARY_VERSION == 1
-    header = orjson.loads(raw[3 : 3 + header_len])
+    header = nbjson.loads(raw[3 : 3 + header_len])
     assert header[BIN_PATH_FIELD] == ["payload", "encrypted_payload"]
     # The nonce part stays in the header; only the long part goes raw.
     nonce, _ = CT.split(":")
@@ -109,9 +109,9 @@ def test_the_frame_list_is_explicit():
 
 def test_the_caller_frame_is_never_mutated():
     frame = _relay_frame()
-    before = orjson.dumps(frame)
+    before = nbjson.dumps(frame)
     encode_binary_frame(frame)
-    assert orjson.dumps(frame) == before
+    assert nbjson.dumps(frame) == before
 
 
 @pytest.mark.parametrize(
@@ -170,7 +170,7 @@ def test_a_signature_over_the_rebuilt_frame_still_verifies():
 
 
 def _wrap(header: object, body: bytes = b"\x00" * 10, *, version: int = 1) -> bytes:
-    raw = orjson.dumps(header)
+    raw = nbjson.dumps(header)
     return struct.pack(">BH", version, len(raw)) + raw + body
 
 

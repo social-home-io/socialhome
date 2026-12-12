@@ -29,7 +29,7 @@ import math
 import unicodedata
 from dataclasses import dataclass
 
-import orjson
+import nbjson
 
 from .errors import WrongTypeError
 
@@ -58,7 +58,7 @@ class DmLocation:
 
     def to_content(self) -> str:
         """Canonical compact JSON for ``ConversationMessage.content``."""
-        return orjson.dumps(
+        return nbjson.dumps(
             {
                 "lat": self.lat,
                 "lon": self.lon,
@@ -108,14 +108,14 @@ def _accuracy(raw: object) -> int | None:
 
 
 def parse_location_content(content: str) -> DmLocation:
-    """Parse + validate + round a location message's ``content``. orjson
+    """Parse + validate + round a location message's ``content``. nbjson
     refuses ``NaN`` / ``Infinity`` outright, so no coordinate parses to a
     non-finite float."""
     if not isinstance(content, str) or len(content) > _MAX_RAW_LEN:
         raise ValueError("location content must be a short JSON object")
     try:
-        data = orjson.loads(content)
-    except orjson.JSONDecodeError as exc:
+        data = nbjson.loads(content)
+    except nbjson.JSONDecodeError as exc:
         raise ValueError("location content must be a JSON object") from exc
     if not isinstance(data, dict):
         raise WrongTypeError("location content must be a JSON object")

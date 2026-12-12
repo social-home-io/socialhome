@@ -40,7 +40,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..domain.federation import FederationEventType, GfsConnection
 from ..domain.federation_retention import supersede_key
@@ -162,7 +162,7 @@ def parse_item_plaintext(plaintext: bytes) -> tuple[str, dict] | None:
     """``(item_type, inner)`` from decrypted bytes, or ``None`` if malformed
     or of a type this build does not carry. The size padding is ignored."""
     try:
-        body = orjson.loads(plaintext)
+        body = nbjson.loads(plaintext)
     except ValueError:
         return None
     if not isinstance(body, dict):

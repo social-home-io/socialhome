@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-import orjson
+import nbjson
 
 from ...domain.app_group import GROUP_MAX_PLAYERS, GROUP_SEAT_MAX
 from ...domain.errors import CodedError
@@ -356,7 +356,7 @@ class DrawSettings:
 
     def digest_bytes(self) -> bytes:
         """The canonical bytes a round's context binds (``crypto``)."""
-        return orjson.dumps(self.to_wire(), option=orjson.OPT_SORT_KEYS)
+        return nbjson.dumps(self.to_wire(), option=nbjson.OPT_SORT_KEYS)
 
     def only(self, seats: frozenset[int]) -> DrawSettings:
         """The settings with only the pairs whose both people are in

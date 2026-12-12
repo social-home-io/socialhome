@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.federation import (
@@ -138,7 +138,7 @@ async def test_inbound_frame_that_ends_the_pairing_is_processed_to_the_end():
     holder: dict = {}
 
     async def _handler(instance_id: str, raw: bytes) -> dict:
-        envelope = orjson.loads(raw)
+        envelope = nbjson.loads(raw)
         # What ``PeerUnpairService.forget`` does with an inbound UNPAIR:
         # purge (which closes the peer this frame arrived on), then more
         # awaits (publish PeerUnpaired, its subscribers).
@@ -152,7 +152,7 @@ async def test_inbound_frame_that_ends_the_pairing_is_processed_to_the_end():
     peer = await _open_peer(t)
     pc = peer._pc
 
-    await peer._channel._inbox.put(orjson.dumps({"event_type": "unpair"}))
+    await peer._channel._inbox.put(nbjson.dumps({"event_type": "unpair"}))
 
     for _ in range(100):
         if finished:
@@ -210,7 +210,7 @@ async def test_repair_after_close_builds_a_working_connection():
     assert signals.offers == offers_before + 1
     sent = await t.send(instance=_instance(), envelope_dict={"msg_id": "over-rtc"})
     assert sent.ok and sent.via == "rtc"
-    assert fresh._channel.sent[-1] == orjson.dumps({"msg_id": "over-rtc"})
+    assert fresh._channel.sent[-1] == nbjson.dumps({"msg_id": "over-rtc"})
 
 
 async def test_peer_whose_channel_ended_is_rebuilt_on_next_send():
@@ -314,7 +314,7 @@ async def test_close_all_cancels_in_flight_shielded_handlers():
 
     t = _transport(inbound_handler=_handler)
     peer = await _open_peer(t)
-    await peer._channel._inbox.put(orjson.dumps({"event_type": "post"}))
+    await peer._channel._inbox.put(nbjson.dumps({"event_type": "post"}))
     await asyncio.wait_for(started.wait(), 2)
 
     await asyncio.wait_for(t.close_all(), 2)

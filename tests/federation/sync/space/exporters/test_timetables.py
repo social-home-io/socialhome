@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime, time
 
-import orjson
+import nbjson
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from socialhome.crypto import b64url_encode
@@ -115,7 +115,7 @@ def _max_size_record() -> dict:
             entries.pop()
             continue
         wire = to_wire_dict(tt)
-        assert MAX_WIRE_BYTES - 2048 < len(orjson.dumps(wire)) <= MAX_WIRE_BYTES
+        assert MAX_WIRE_BYTES - 2048 < len(nbjson.dumps(wire)) <= MAX_WIRE_BYTES
         return wire
 
 
@@ -140,7 +140,7 @@ async def test_a_max_size_timetable_sync_chunk_fits_every_transport():
     raw = serialise_chunk(chunk)
     assert len(raw) < _DATACHANNEL_MAX_MESSAGE_BYTES
     # The provider's HTTPS leg: {sync_id, chunk} sealed per peer.
-    payload = orjson.dumps({"sync_id": "y" * 36, "chunk": raw.decode()}).decode()
+    payload = nbjson.dumps({"sync_id": "y" * 36, "chunk": raw.decode()}).decode()
     envelope = {
         "msg_id": "0" * 36,
         "event_type": "space_sync_chunk",
@@ -153,6 +153,6 @@ async def test_a_max_size_timetable_sync_chunk_fits_every_transport():
         "sig_suite": "ed25519+mldsa65",
         "signatures": _SIGS,
     }
-    assert len(orjson.dumps(envelope)) < RELAY_MAX_ENVELOPE_BYTES
+    assert len(nbjson.dumps(envelope)) < RELAY_MAX_ENVELOPE_BYTES
     # And it pads into a relay size bucket, i.e. a seal every receiver opens.
     assert len(build_relay_plaintext(envelope)) in RELAY_SIZE_BUCKETS

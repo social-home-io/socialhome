@@ -34,7 +34,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
-import orjson
+import nbjson
 
 from ..domain.federation import FederationEvent, FederationEventType
 from ..domain.gfs_channel import (
@@ -94,7 +94,7 @@ def parse_event_item(plaintext: bytes) -> tuple[str, dict] | None:
     event-shaped item (its type in ``ITEM_SPECS``), else ``None`` — a v1
     item, an authority item or garbage go their own way."""
     try:
-        body = orjson.loads(plaintext)
+        body = nbjson.loads(plaintext)
     except ValueError:
         return None
     if not isinstance(body, dict):

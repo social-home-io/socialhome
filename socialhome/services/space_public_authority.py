@@ -39,7 +39,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..authority_sig import (
     AUTHORITY_EVENT_SPACE_CHANNEL_AUTHORITY,
@@ -209,7 +209,7 @@ def open_channel_authority(
     included — no default). The returned inner has its signature fields
     removed."""
     try:
-        body = orjson.loads(opened)
+        body = nbjson.loads(opened)
     except ValueError:
         return None
     if (
@@ -245,7 +245,7 @@ def is_channel_authority(opened: bytes) -> bool:
     """Whether an opened channel plaintext claims to be an authority item
     (signature not checked — :func:`open_channel_authority` does)."""
     try:
-        body = orjson.loads(opened)
+        body = nbjson.loads(opened)
     except ValueError:
         return False
     return (

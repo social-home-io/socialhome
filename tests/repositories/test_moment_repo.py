@@ -6,7 +6,7 @@ import unicodedata
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.moment import (
@@ -1284,7 +1284,7 @@ async def test_a_route_stored_as_one_object_still_reads(db, repo):
     one = {"kw": "ab" * 32, "via": "peer-b", "rt": ["t1"], "rt_suite": "aesgcm-256"}
     await db.enqueue(
         "UPDATE moments SET reaction_route=? WHERE id='m-r'",
-        (orjson.dumps(one).decode(),),
+        (nbjson.dumps(one).decode(),),
     )
     assert await repo.get_reaction_routes(["m-r"]) == {"m-r": (_route(),)}
     assert await repo.add_reaction_route("m-r", _route("peer-c"), keep=2)

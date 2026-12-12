@@ -56,7 +56,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-import orjson
+import nbjson
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes as _hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -428,7 +428,7 @@ def seal_reaction(
     dict relays carry."""
     return seal_to_keywrap(
         recipient_keywrap_pub=origin_keywrap_pub,
-        plaintext=_pad(orjson.dumps(inner)),
+        plaintext=_pad(nbjson.dumps(inner)),
     )
 
 
@@ -461,8 +461,8 @@ def open_reaction(*, sealed: dict[str, str], keywrap_priv: bytes) -> dict[str, A
     """
     plain = _unpad(open_keywrap(sealed=sealed, recipient_keywrap_priv=keywrap_priv))
     try:
-        inner = orjson.loads(plain)
-    except orjson.JSONDecodeError as exc:
+        inner = nbjson.loads(plain)
+    except nbjson.JSONDecodeError as exc:
         raise ValueError("sealed reaction is not JSON") from exc
     if not isinstance(inner, dict):
         raise ValueError("sealed reaction is not an object")  # noqa: TRY004 — one refusal type

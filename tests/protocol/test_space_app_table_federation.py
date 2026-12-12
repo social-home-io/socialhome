@@ -22,7 +22,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.federation import FederationEventType
@@ -108,13 +108,13 @@ async def test_a_follower_sees_the_card_never_the_play_and_outsiders_nothing(net
     await net.flush()
     to_f = h["f"].instance
     assert {net.types[id(p)] for _s, t, p in net.sent if t == to_f} <= {TABLE}
-    assert b"SECRET-77" not in orjson.dumps([p for _s, t, p in net.sent if t == to_f])
+    assert b"SECRET-77" not in nbjson.dumps([p for _s, t, p in net.sent if t == to_f])
     to_x = h["x"].instance
     assert [p for _s, t, p in net.sent if t == to_x] == []
     assert await h["x"].home.group_repo.get(sid) is None
     # Every envelope of the table rode the space (never a bare app event).
     assert {net.types[id(p)] for _s, _t, p in net.sent} <= {TABLE, SESSION}
-    assert b"SECRET-77" in orjson.dumps([p for _s, _t, p in net.sent])
+    assert b"SECRET-77" in nbjson.dumps([p for _s, _t, p in net.sent])
 
 
 async def test_a_global_space_has_no_tables(net):

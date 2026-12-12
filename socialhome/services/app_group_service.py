@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-import orjson
+import nbjson
 
 from ..app_engines.domain import VERB_ENGINE
 from ..crypto import b64url_decode, derive_instance_id
@@ -296,7 +296,7 @@ def _batches(msgs: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     batch: list[dict[str, Any]] = []
     size = 0
     for msg in msgs:
-        n = len(orjson.dumps(msg))
+        n = len(nbjson.dumps(msg))
         if batch and (
             len(batch) >= GROUP_BATCH_MAX_MESSAGES or size + n > GROUP_BATCH_MAX_BYTES
         ):
@@ -1502,7 +1502,7 @@ class AppGroupService(ProtectionGateMixin):
                     priv, associated_data=_seat_key_ad(session_id)
                 ),
             }
-            await self._repo.set_seat_key(session_id, orjson.dumps(record).decode())
+            await self._repo.set_seat_key(session_id, nbjson.dumps(record).decode())
             # Two joins racing: whichever key was kept first stays.
             stored = await self._own_seat_secret(session_id)
             if stored is None:
@@ -1514,7 +1514,7 @@ class AppGroupService(ProtectionGateMixin):
         raw = await self._repo.get_seat_key(session_id)
         if raw is None:
             return None
-        record = orjson.loads(raw)
+        record = nbjson.loads(raw)
         priv = self._key_manager.decrypt(
             record["priv"], associated_data=_seat_key_ad(session_id)
         )
@@ -1674,7 +1674,7 @@ class AppGroupService(ProtectionGateMixin):
             if not targets:
                 raise AppGroupSeatError()
             priv, _pub = await self._own_seat_secret_or_mint(table.session_id)
-            plaintext = orjson.dumps(data)
+            plaintext = nbjson.dumps(data)
             if len(plaintext) * len(targets) > GROUP_DIRECT_MAX_PLAINTEXT:
                 raise AppGroupTooLargeError()
             sealed = []
@@ -1817,7 +1817,7 @@ class AppGroupService(ProtectionGateMixin):
             if msg.final and table.state != GROUP_ENDED:
                 _check_finish(table, instance, user)
             if msg.to is None:
-                if len(orjson.dumps(msg.data)) > GROUP_MESSAGE_MAX_BYTES:
+                if len(nbjson.dumps(msg.data)) > GROUP_MESSAGE_MAX_BYTES:
                     raise GroupWireError("message too large")
             else:
                 try:
@@ -2140,8 +2140,8 @@ class AppGroupService(ProtectionGateMixin):
                 from_seat=msg.from_seat,
                 msg_id=msg.msg_id,
             )
-            return orjson.loads(raw)
-        except (SeatSealError, UnsupportedSeatKemSuite, orjson.JSONDecodeError) as exc:
+            return nbjson.loads(raw)
+        except (SeatSealError, UnsupportedSeatKemSuite, nbjson.JSONDecodeError) as exc:
             log.info(
                 "app_group: directed seq %s at %s dropped: %s",
                 msg.seq,
@@ -2201,7 +2201,7 @@ class AppGroupService(ProtectionGateMixin):
             )
         held = {"data": data, "direct": msg.direct}
         kept = False
-        if len(orjson.dumps(held)) <= GROUP_HELD_MAX_BYTES:
+        if len(nbjson.dumps(held)) <= GROUP_HELD_MAX_BYTES:
             kept = await self._repo.hold_group_message(
                 table.app_id,
                 user.user_id,

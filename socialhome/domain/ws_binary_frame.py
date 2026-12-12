@@ -36,7 +36,7 @@ import struct
 from collections.abc import Callable
 from typing import Any
 
-import orjson
+import nbjson
 
 #: The one binary layout this build writes and reads.
 WS_BINARY_VERSION: int = 1
@@ -111,7 +111,7 @@ def _with(frame: dict, path: tuple[str, ...], value: object) -> dict:
 
 
 def encode_binary_frame(
-    frame: dict, *, dumps: Callable[[Any], bytes] = orjson.dumps
+    frame: dict, *, dumps: Callable[[Any], bytes] = nbjson.dumps
 ) -> bytes | None:
     """``frame`` as a ``ws_binary1`` frame, or ``None`` when it should go as
     text (unlisted type, no usable ciphertext field, oversized header).
@@ -149,8 +149,8 @@ def decode_binary_frame(data: bytes) -> dict:
     if end > len(data):
         raise InvalidBinaryFrame("header length past the frame")
     try:
-        header = orjson.loads(data[_HEADER.size : end])
-    except orjson.JSONDecodeError as exc:
+        header = nbjson.loads(data[_HEADER.size : end])
+    except nbjson.JSONDecodeError as exc:
         raise InvalidBinaryFrame("header is not JSON") from exc
     if not isinstance(header, dict):
         raise InvalidBinaryFrame("header is not an object")

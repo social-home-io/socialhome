@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.global_server import federation as federation_mod
@@ -46,10 +46,10 @@ def _sent_field(ws: _StubWs, key: str) -> list:
     """Decoded values of ``key`` across every frame a stub WS received.
 
     Parses each frame so assertions are robust to JSON formatting
-    (compact vs spaced) — the registry serialises with orjson, which is
+    (compact vs spaced) — the registry serialises with nbjson, which is
     always compact.
     """
-    return [orjson.loads(s).get(key) for s in ws.sent]
+    return [nbjson.loads(s).get(key) for s in ws.sent]
 
 
 @pytest.fixture
@@ -291,7 +291,7 @@ async def test_without_an_instance_repo_no_follower_keys_are_named(gfs_setup):
     author_ws = _StubWs()
     await gfs_setup["ws"].register("inst-author", author_ws)  # type: ignore[arg-type]
     reg = await _with_follow(gfs_setup)
-    assert "follower" not in orjson.loads(author_ws.sent[-1])
+    assert "follower" not in nbjson.loads(author_ws.sent[-1])
     author_ws.sent.clear()
     await reg.request_key(
         follower_instance_id="inst-follower", followed_user_id="u-author", want_gen=0
@@ -306,7 +306,7 @@ async def test_an_inactive_follower_household_is_never_named(gfs_setup, gfs_db):
     author_ws = _StubWs()
     await gfs_setup["ws"].register("inst-author", author_ws)  # type: ignore[arg-type]
     await _with_follow(gfs_setup, instances=SqliteGfsFederationRepo(gfs_db))
-    assert "follower" not in orjson.loads(author_ws.sent[-1])
+    assert "follower" not in nbjson.loads(author_ws.sent[-1])
 
 
 async def test_key_request_for_a_suspended_author_is_dropped(gfs_setup, gfs_db):
@@ -746,7 +746,7 @@ async def test_a_reaction_goes_to_the_authors_socket_here(gfs_setup, gfs_db):
         sealed=dict(_SEALED),
     )
     assert outcome == "accepted"
-    assert [orjson.loads(s) for s in author_ws.sent] == [_REACTION]
+    assert [nbjson.loads(s) for s in author_ws.sent] == [_REACTION]
     assert relay.queued == []
 
 

@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 
@@ -222,7 +222,7 @@ class SqliteDmRoutingRepo:
                         sender_user_id,
                         idx,
                         target_instance,
-                        orjson.dumps(path).decode(),
+                        nbjson.dumps(path).decode(),
                         len(path),
                         now,
                     ),
@@ -262,7 +262,7 @@ class SqliteDmRoutingRepo:
         target_instance = ""
         for r in rows:
             try:
-                path = orjson.loads(r["relay_path"])
+                path = nbjson.loads(r["relay_path"])
             except TypeError, ValueError:
                 continue
             if not isinstance(path, list):
@@ -514,7 +514,7 @@ class SqliteDmRoutingRepo:
         out: list[dict] = []
         for r in rows:
             try:
-                path = orjson.loads(r["relay_path"])
+                path = nbjson.loads(r["relay_path"])
             except TypeError, ValueError:
                 path = []
             out.append(
@@ -578,7 +578,7 @@ class SqliteDmRoutingRepo:
         control the ``target_instance``, ``via`` (first hop), and
         ``last_used_at`` timestamp independently.
         """
-        relay_path_json = orjson.dumps([via, target_instance]).decode()
+        relay_path_json = nbjson.dumps([via, target_instance]).decode()
         await self._db.enqueue(
             "INSERT OR REPLACE INTO conversation_relay_paths("
             "  conversation_id, sender_user_id, path_index,"

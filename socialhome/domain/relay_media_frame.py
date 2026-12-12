@@ -32,7 +32,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-import orjson
+import nbjson
 
 from .calendar import MAX_RSVPS_PER_EVENT, RSVP_RECORD_MAX_BYTES
 from .errors import SpaceItemTooLargeError
@@ -162,7 +162,7 @@ def relay_event_payload_limit(event_type: FederationEventType) -> int:
 # so that the worst-case event and the worst-case sync record of the item
 # fit one relay frame.
 #
-# An item is measured WHOLE: its record exactly as it travels (orjson, as
+# An item is measured WHOLE: its record exactly as it travels (nbjson, as
 # every payload is written), every field — so no field, today's or a future
 # one, can grow it unseen. Held out is only what OTHER people add after it
 # was saved, each under its own hard cap, and reserved next to the limit
@@ -227,7 +227,7 @@ SPACE_CONFIG_ITEM_MAX_BYTES: int = (
 def space_item_bytes(item: Mapping[str, Any]) -> int:
     """The bytes *item* (a space item's record) takes on the wire: its JSON
     exactly as a payload is written — every field, separators, escapes."""
-    return len(orjson.dumps(item))
+    return len(nbjson.dumps(item))
 
 
 def space_item_too_large(
@@ -266,7 +266,7 @@ STAMP_MAX_CHARS: int = 64
 ITEM_ID_MAX_CHARS: int = 128
 
 #: The largest counter (a sequence number) kept: a signed 64-bit integer,
-#: what SQLite stores and orjson writes.
+#: what SQLite stores and nbjson writes.
 COUNTER_MAX: int = 2**63 - 1
 
 #: Each at its widest, for the measure.

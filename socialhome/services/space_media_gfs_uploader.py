@@ -74,7 +74,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import aiofiles
 import aiofiles.os
-import orjson
+import nbjson
 
 from ..crypto import b64url_decode, b64url_encode, sign_ed25519
 from ..domain.federation import InstanceSource
@@ -1646,7 +1646,7 @@ def _locator(ref: SpaceMediaRef, index: int, manifest: tuple[str, ...]) -> str:
     """The queue row's payload for one blob (``index`` -1) or one piece of
     *ref*: what :meth:`SpaceMediaGfsUploader.deliver` seals it again from —
     never the bytes."""
-    return orjson.dumps(
+    return nbjson.dumps(
         {
             "f": ref.filename,
             "i": ref.item_id,
@@ -1667,8 +1667,8 @@ def _from_locator(
 ) -> tuple[SpaceMediaRef, int, tuple[str, ...]] | None:
     """``(ref, piece index, manifest)`` of a queue row, or ``None``."""
     try:
-        body = orjson.loads(row.payload or "")
-    except orjson.JSONDecodeError:
+        body = nbjson.loads(row.payload or "")
+    except nbjson.JSONDecodeError:
         return None
     if not isinstance(body, dict):
         return None

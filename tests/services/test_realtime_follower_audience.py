@@ -6,7 +6,7 @@ frames (joined / left / profile, D3, v_96)."""
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.events import (
@@ -159,7 +159,7 @@ async def test_the_sync_state_frame_carries_the_status(env):
         "waiting_to_send": 2,
     }
     await bus.publish(SpaceSyncStateChanged(space_id="sp-1", sync=sync))
-    frame = orjson.loads(socks["mem"].sent[0])
+    frame = nbjson.loads(socks["mem"].sent[0])
     assert frame == {"type": "space.sync_state", "space_id": "sp-1", "sync": sync}
 
 
@@ -168,5 +168,5 @@ async def test_the_activity_frame_reaches_every_seat(env):
     bus, socks = env
     await bus.publish(SpaceChannelActivity(space_id="sp-1", unread=3))
     for uid in _ROLES:
-        frame = orjson.loads(socks[uid].sent[0])
+        frame = nbjson.loads(socks[uid].sent[0])
         assert frame == {"type": "space.activity", "space_id": "sp-1", "unread": 3}
