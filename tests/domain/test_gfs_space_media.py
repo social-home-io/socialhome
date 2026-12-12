@@ -6,7 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.canonical_json import canonical_bytes
@@ -57,7 +57,7 @@ CERT_WIRE = {
 
 
 def _b64(obj: dict) -> str:
-    return base64.urlsafe_b64encode(orjson.dumps(obj)).rstrip(b"=").decode()
+    return base64.urlsafe_b64encode(nbjson.dumps(obj)).rstrip(b"=").decode()
 
 
 def test_claim_signing_body_is_exactly_the_seven_fields():
@@ -329,7 +329,7 @@ def test_piece_proof_header_round_trips():
 
 
 def _raw_proof(obj) -> str:
-    return base64.urlsafe_b64encode(orjson.dumps(obj)).decode().rstrip("=")
+    return base64.urlsafe_b64encode(nbjson.dumps(obj)).decode().rstrip("=")
 
 
 @pytest.mark.parametrize(

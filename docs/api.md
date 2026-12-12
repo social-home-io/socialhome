@@ -67,7 +67,7 @@ and needs the same treatment.
   limits.
 - Pagination uses `?limit=N&cursor=…`. Cursors are opaque; don't
   parse them.
-- Timestamps are ISO-8601 UTC, serialised via orjson.
+- Timestamps are ISO-8601 UTC, serialised via nbjson.
 - **Space feature access levels (§4.3).** Every write to a space's posts,
   pages, tasks / task lists, stickies or calendar events (including a
   poll / schedule-poll attach, a Bazaar listing edit and a bot's post)

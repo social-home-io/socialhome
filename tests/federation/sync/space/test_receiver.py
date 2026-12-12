@@ -10,7 +10,7 @@ import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -65,7 +65,7 @@ async def test_on_chunk_persists_members(receiver, peer_setup):
     _peer, kp = peer_setup
     crypto = _FakeCrypto()
     # Build an encrypted payload for "members" resource.
-    plaintext = orjson.dumps(
+    plaintext = nbjson.dumps(
         {
             "records": [
                 {
@@ -178,7 +178,7 @@ async def test_listing_chunks_and_their_sentinel_reach_the_page_service(
     _, ciphertext = await _FakeCrypto().encrypt_chunk(
         space_id="sp-1",
         sync_id="L1",
-        plaintext=orjson.dumps({"records": records, "chunk_index": 0}),
+        plaintext=nbjson.dumps({"records": records, "chunk_index": 0}),
     )
     chunk = await _sign_as_peer(
         kp,
@@ -225,7 +225,7 @@ async def test_fetched_row_chunks_go_to_the_page_service_never_applied(
     _, ciphertext = await _FakeCrypto().encrypt_chunk(
         space_id="sp-1",
         sync_id="F1",
-        plaintext=orjson.dumps({"records": records, "chunk_index": 1}),
+        plaintext=nbjson.dumps({"records": records, "chunk_index": 1}),
     )
     chunk = await _sign_as_peer(
         kp,
@@ -368,7 +368,7 @@ async def test_decrypt_missing_epoch_stashes_in_cache_and_replays(
         gallery_repo=_Stub(),
         pending_decrypts=cache,
     )
-    plaintext = orjson.dumps(
+    plaintext = nbjson.dumps(
         {
             "records": [
                 {
@@ -484,7 +484,7 @@ async def test_on_chunk_verifies_mesh_host_via_space_host_identity_pk(
     _, ciphertext = await crypto.encrypt_chunk(
         space_id="sp-mesh",
         sync_id="sync-mesh",
-        plaintext=orjson.dumps(
+        plaintext=nbjson.dumps(
             {
                 "records": [
                     {
@@ -597,7 +597,7 @@ async def test_on_chunk_refuses_a_chunk_for_another_space(receiver, peer_setup):
     r, space_repo, _ = receiver
     _peer, kp = peer_setup
     crypto = _FakeCrypto()
-    plaintext = orjson.dumps({"records": [{"user_id": "u-1", "role": "admin"}]})
+    plaintext = nbjson.dumps({"records": [{"user_id": "u-1", "role": "admin"}]})
     _, ciphertext = await crypto.encrypt_chunk(
         space_id="sp-1",
         sync_id="sync-1",
@@ -631,7 +631,7 @@ async def test_on_chunk_accepts_a_chunk_matching_the_session_space(
     r, space_repo, _ = receiver
     _peer, kp = peer_setup
     crypto = _FakeCrypto()
-    plaintext = orjson.dumps({"records": [{"user_id": "u-1", "role": "member"}]})
+    plaintext = nbjson.dumps({"records": [{"user_id": "u-1", "role": "member"}]})
     _, ciphertext = await crypto.encrypt_chunk(
         space_id="sp-1",
         sync_id="sync-1",
@@ -664,7 +664,7 @@ async def _members_chunk(
     body: dict = {"records": [{"user_id": user, "role": "member", "joined_at": "2026"}]}
     if index is not None:
         body["chunk_index"] = index
-    plaintext = orjson.dumps(body)
+    plaintext = nbjson.dumps(body)
     _, ciphertext = await _FakeCrypto().encrypt_chunk(
         space_id="sp-1", sync_id=sync_id, plaintext=plaintext
     )
@@ -743,9 +743,9 @@ async def test_a_chunk_that_failed_to_apply_makes_the_stream_unclean(
 async def test_a_tampered_chunk_makes_the_stream_unclean(bus, receiver, peer_setup):
     r, _, _ = receiver
     _, kp = peer_setup
-    frame = orjson.loads(await _members_chunk(kp, "s-tamper"))
+    frame = nbjson.loads(await _members_chunk(kp, "s-tamper"))
     frame["seq_end"] = 99
-    await r.on_chunk(orjson.dumps(frame), from_instance="peer-a")
+    await r.on_chunk(nbjson.dumps(frame), from_instance="peer-a")
     assert (await _completion(bus, r, kp, "s-tamper", 1)).clean is False
 
 
@@ -900,7 +900,7 @@ async def test_an_unknown_resource_we_cannot_open_still_counts(bus, peer_setup):
         gallery_repo=_Stub(),
     )
     await r.on_chunk(await _members_chunk(kp, "s-opq", index=0), from_instance="peer-a")
-    frame = orjson.loads(await _members_chunk(kp, "s-opq", index=1))
+    frame = nbjson.loads(await _members_chunk(kp, "s-opq", index=1))
     frame.update(resource="from_the_future", encrypted_payload="opaque")
     del frame["signatures"]
     await r.on_chunk(
@@ -908,7 +908,7 @@ async def test_an_unknown_resource_we_cannot_open_still_counts(bus, peer_setup):
     )
     assert (await _completion(bus, r, kp, "s-opq", 2)).clean is True
     # A KNOWN resource that fails to decrypt is a failure, as ever.
-    bad = orjson.loads(await _members_chunk(kp, "s-bad2", index=0))
+    bad = nbjson.loads(await _members_chunk(kp, "s-bad2", index=0))
     bad["encrypted_payload"] = "opaque"
     del bad["signatures"]
     await r.on_chunk(
@@ -988,7 +988,7 @@ async def test_in_a_numbered_stream_only_indices_count(bus, receiver, peer_setup
     assert (await _completion(bus, r, kp, "s-mix", 2)).clean is False
 
     await r.on_chunk(await _members_chunk(kp, "s-new", index=0), from_instance="peer-a")
-    frame = orjson.loads(await _members_chunk(kp, "s-new", index=1))
+    frame = nbjson.loads(await _members_chunk(kp, "s-new", index=1))
     frame["resource"] = "some_future_resource"
     del frame["signatures"]
     await r.on_chunk(
@@ -1143,7 +1143,7 @@ async def _empty_members_chunk(kp, space_id="sp-mesh"):
     _, ciphertext = await crypto.encrypt_chunk(
         space_id=space_id,
         sync_id="sync-adm",
-        plaintext=orjson.dumps({"records": []}),
+        plaintext=nbjson.dumps({"records": []}),
     )
     return serialise_chunk(
         await _sign_as_peer(
@@ -1283,7 +1283,7 @@ async def test_missing_outer_fields_drops(setup):
         "space_id": "sp-1",
     }
     enc = FederationEncoder(kp.private_key)
-    bytes_to_sign = orjson.dumps(envelope)
+    bytes_to_sign = nbjson.dumps(envelope)
     envelope["signatures"] = enc.sign_envelope_all(
         bytes_to_sign,
         suite="ed25519",

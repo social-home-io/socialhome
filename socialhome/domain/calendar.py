@@ -26,7 +26,7 @@ from .space_item import stored_stamp, stored_stamp_iso
 OCCURRENCE_ID_SEPARATOR: str = "@"
 
 #: The largest capacity kept: a signed 64-bit integer (what SQLite stores
-#: and orjson writes).
+#: and nbjson writes).
 CAPACITY_MAX: int = 2**63 - 1
 
 

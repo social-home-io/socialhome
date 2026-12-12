@@ -23,7 +23,7 @@ import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -152,16 +152,16 @@ def _envelope(
         "to_instance": to_instance,
         "timestamp": datetime.now(UTC).isoformat(),
         "encrypted_payload": signer.encrypt_payload(
-            orjson.dumps({}).decode(), _SESSION_KEY
+            nbjson.dumps({}).decode(), _SESSION_KEY
         ),
         "space_id": None,
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = signer.sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
-    return orjson.dumps(envelope)
+    return nbjson.dumps(envelope)
 
 
 async def _next_attempt(env) -> str:

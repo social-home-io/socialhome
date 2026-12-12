@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
-import orjson
+import nbjson
 import pytest
 
 import tests.federation.sync.space.test_sync_coverage as coverage
@@ -149,7 +149,7 @@ class _Wire:
             have=hint_from_wire(have),
             max_record_bytes=None,
         )
-        listings, rows = orjson.loads(orjson.dumps([listings, rows]))
+        listings, rows = nbjson.loads(nbjson.dumps([listings, rows]))
         if self.forge is not None:
             listings, rows = self.forge(listings, rows)
         await self.requester.take_listing(
@@ -1606,7 +1606,7 @@ async def _host_listing_round(wire: _Wire, host_pages: SyncPageService) -> None:
         space_id=SPACE,
         sync_id="H1",
         provider=HOST,
-        records=orjson.loads(orjson.dumps(records)),
+        records=nbjson.loads(nbjson.dumps(records)),
     )
     await wire.requester.listing_done(space_id=SPACE, sync_id="H1", provider=HOST)
 

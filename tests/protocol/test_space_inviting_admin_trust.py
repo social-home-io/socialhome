@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -214,7 +214,7 @@ def _receiver(j) -> SpaceSyncReceiver:
 
 async def _chunk(seed: bytes, resource: str, records: list[dict]) -> bytes:
     _, ciphertext = await _B64Crypto().encrypt_chunk(
-        space_id=SPACE, sync_id="s-1", plaintext=orjson.dumps({"records": records})
+        space_id=SPACE, sync_id="s-1", plaintext=nbjson.dumps({"records": records})
     )
     envelope = {
         "sync_id": "s-1",
@@ -227,7 +227,7 @@ async def _chunk(seed: bytes, resource: str, records: list[dict]) -> bytes:
         "encrypted_payload": ciphertext,
     }
     envelope["signatures"] = FederationEncoder(seed).sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
     return serialise_chunk(envelope)
 

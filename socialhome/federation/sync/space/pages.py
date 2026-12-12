@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
-import orjson
+import nbjson
 
 from ....canonical_json import canonical_str
 from ....crypto import ed25519_public_key
@@ -643,7 +643,7 @@ def _fetch_answer(
             continue
         for resource, record in scan.records.get(index, []):
             wire = fetched_row_to_wire(index, resource, record)
-            size = len(orjson.dumps(wire))
+            size = len(nbjson.dumps(wire))
             if max_record_bytes is not None and size > max_record_bytes:
                 continue  # over the requester's frame cap
             if len(fetched) >= MAX_FETCH_ROWS or used + size > MAX_FETCH_BYTES:
@@ -1031,8 +1031,8 @@ class SyncPageService:
         epoch = int(space.authority_key_epoch or 0)
         for row in await self._repo.list_all(space.id):
             try:
-                page = parse_page(orjson.loads(row.page_json))
-            except ValueError, orjson.JSONDecodeError:
+                page = parse_page(nbjson.loads(row.page_json))
+            except ValueError, nbjson.JSONDecodeError:
                 log.warning("sync page: a stored page of %s is unreadable", space.id)
                 continue
             if page.epoch == epoch:
@@ -1353,7 +1353,7 @@ class SyncPageService:
         keeps only routing fields in the clear)."""
         body = {"page": held.page.to_wire(), "vector": vector_to_wire(held.row.vector)}
         epoch, ciphertext = await self._crypto.encrypt_chunk(
-            space_id=space_id, sync_id=PAGE_PUSH_AAD, plaintext=orjson.dumps(body)
+            space_id=space_id, sync_id=PAGE_PUSH_AAD, plaintext=nbjson.dumps(body)
         )
         return {
             "page_sealed": {
@@ -1689,8 +1689,8 @@ class SyncPageService:
                 f"page_sealed does not open ({type(exc).__name__})"
             ) from exc
         try:
-            body = orjson.loads(plaintext)
-        except orjson.JSONDecodeError as exc:
+            body = nbjson.loads(plaintext)
+        except nbjson.JSONDecodeError as exc:
             raise PageRefused("page_sealed is not JSON") from exc
         if not isinstance(body, dict):
             raise PageRefused("page_sealed is not an object")
@@ -2482,7 +2482,7 @@ class SyncPageService:
         got = wanted.rows.setdefault(sync_id, [])
         used = wanted.row_bytes.get(sync_id, 0)
         for raw in records:
-            size = len(orjson.dumps(raw))
+            size = len(nbjson.dumps(raw))
             if len(got) >= MAX_FETCH_ROWS or used + size > MAX_FETCH_BYTES:
                 log.info(
                     "sync page: rows of space %s from %s over the cap — the "

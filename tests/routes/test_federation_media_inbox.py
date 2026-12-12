@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -121,17 +121,17 @@ def _frame(
         return header, sealed
     header.pop("signatures")
     if meta is not None:
-        current = orjson.loads(
+        current = nbjson.loads(
             enc.decrypt_payload(header["encrypted_payload"], env["session_key"])
         )
         current.update(meta)
         header["encrypted_payload"] = enc.encrypt_payload(
-            orjson.dumps(current).decode(), env["session_key"]
+            nbjson.dumps(current).decode(), env["session_key"]
         )
     unsigned = dict(header)
     header.update(header_patch or {})
     signed = header if resign else unsigned
-    header["signatures"] = enc.sign_envelope_all(orjson.dumps(signed), suite="ed25519")
+    header["signatures"] = enc.sign_envelope_all(nbjson.dumps(signed), suite="ed25519")
     return header, sealed
 
 
@@ -340,7 +340,7 @@ async def test_a_bare_frame_without_the_magic_is_refused(client, env):
     as JSON and refused."""
     header, sealed = _frame(env)
     with _dispatch() as dispatch:
-        r = await _post(client, mf.encode(orjson.dumps(header), sealed))
+        r = await _post(client, mf.encode(nbjson.dumps(header), sealed))
     assert r.status == 400
     dispatch.assert_not_awaited()
 
@@ -554,16 +554,16 @@ def _json_envelope_with_id(env, event_type, payload) -> tuple[bytes, str]:
         "to_instance": env["own_iid"],
         "timestamp": datetime.now(UTC).isoformat(),
         "encrypted_payload": enc.encrypt_payload(
-            orjson.dumps(payload).decode(), env["session_key"]
+            nbjson.dumps(payload).decode(), env["session_key"]
         ),
         "space_id": None,
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = enc.sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
-    return orjson.dumps(envelope), msg_id
+    return nbjson.dumps(envelope), msg_id
 
 
 async def test_a_tampered_frame_is_refused_through_the_relay(client, env, relay):
@@ -586,7 +586,7 @@ def _json_envelope(env) -> bytes:
         "to_instance": env["own_iid"],
         "timestamp": datetime.now(UTC).isoformat(),
         "encrypted_payload": enc.encrypt_payload(
-            orjson.dumps({"user_id": "alice", "state": "home"}).decode(),
+            nbjson.dumps({"user_id": "alice", "state": "home"}).decode(),
             env["session_key"],
         ),
         "space_id": None,
@@ -594,6 +594,6 @@ def _json_envelope(env) -> bytes:
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = enc.sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
-    return orjson.dumps(envelope)
+    return nbjson.dumps(envelope)

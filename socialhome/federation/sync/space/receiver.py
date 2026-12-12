@@ -45,7 +45,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
-import orjson as _orjson
+import nbjson as _nbjson
 
 from ....crypto import derive_instance_id
 from ....domain.events import SpaceSyncComplete
@@ -532,7 +532,7 @@ class SpaceSyncReceiver(
 
         signatures = envelope.get("signatures") or {}
         envelope_for_verify = {k: v for k, v in envelope.items() if k != "signatures"}
-        bytes_for_verify = _orjson.dumps(envelope_for_verify)
+        bytes_for_verify = _nbjson.dumps(envelope_for_verify)
         ok = self._encoder.verify_signatures_all(
             bytes_for_verify,
             suite=sig_suite,
@@ -682,7 +682,7 @@ class SpaceSyncReceiver(
             return
 
         try:
-            body = _orjson.loads(plaintext)
+            body = _nbjson.loads(plaintext)
             records = body.get("records") or []
             # v_56: the chunk's position in the stream, inside the signed and
             # encrypted payload; an older provider sends none.

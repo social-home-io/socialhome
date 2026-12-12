@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 import os
 
-import orjson
+import nbjson
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -95,7 +95,7 @@ def _canonical_header_aad(header: dict) -> bytes:
     the header so no field can be altered without breaking decryption.
     """
     clear = {k: header[k] for k in _HEADER_FIELDS}
-    return orjson.dumps(clear, option=orjson.OPT_SORT_KEYS)
+    return nbjson.dumps(clear, option=nbjson.OPT_SORT_KEYS)
 
 
 def _derive_key(passphrase: str, salt: bytes) -> bytes:
@@ -132,7 +132,7 @@ def seal_kit(
         "nonce": b64url_encode(nonce),
         "ciphertext": b64url_encode(ciphertext),
     }
-    return orjson.dumps(kit)
+    return nbjson.dumps(kit)
 
 
 def _parse_and_validate_header(kit_bytes: bytes) -> dict:
@@ -142,8 +142,8 @@ def _parse_and_validate_header(kit_bytes: bytes) -> dict:
     :class:`UnsupportedRecoverySuite` on an unknown suite.
     """
     try:
-        obj = orjson.loads(kit_bytes)
-    except orjson.JSONDecodeError as exc:
+        obj = nbjson.loads(kit_bytes)
+    except nbjson.JSONDecodeError as exc:
         raise RecoveryKitError("recovery kit is not valid JSON") from exc
     if not isinstance(obj, dict):
         raise RecoveryKitError("recovery kit must be a JSON object")

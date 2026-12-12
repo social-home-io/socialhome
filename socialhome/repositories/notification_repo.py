@@ -27,7 +27,7 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.notification import (
@@ -562,7 +562,7 @@ class SqliteNotificationRepo:
                 "                         json(?)),"
                 "       read_at = COALESCE(read_at, datetime('now'))"
                 f" WHERE {where}",
-                (orjson.dumps(handled.to_dict()).decode(), *args),
+                (nbjson.dumps(handled.to_dict()).decode(), *args),
             )
         return user_ids
 
@@ -799,7 +799,7 @@ def _row_to_notification(row: dict | None) -> Notification | None:
 
 
 def _params_json(params: NotificationParams | None) -> str | None:
-    return orjson.dumps(params.to_dict()).decode() if params is not None else None
+    return nbjson.dumps(params.to_dict()).decode() if params is not None else None
 
 
 def _parse_params(raw: str | None) -> NotificationParams | None:
@@ -808,8 +808,8 @@ def _parse_params(raw: str | None) -> NotificationParams | None:
     if not raw:
         return None
     try:
-        return NotificationParams.from_dict(orjson.loads(raw))
-    except orjson.JSONDecodeError:
+        return NotificationParams.from_dict(nbjson.loads(raw))
+    except nbjson.JSONDecodeError:
         return None
 
 

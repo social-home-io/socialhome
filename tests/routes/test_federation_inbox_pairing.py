@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
-import orjson
+import nbjson
 
 from socialhome.app_keys import federation_repo_key, federation_service_key
 from socialhome.crypto import (
@@ -70,7 +70,7 @@ async def test_peer_accept_via_inbox_happy_path(client):
     # No auth header — the federation inbox path is public.
     r = await client.post(
         path,
-        data=orjson.dumps(signed),
+        data=nbjson.dumps(signed),
         headers={"Content-Type": "application/json"},
     )
     assert r.status == 200
@@ -101,7 +101,7 @@ async def test_peer_accept_via_inbox_replay_is_idempotent(client):
 
     r1 = await client.post(
         path,
-        data=orjson.dumps(signed),
+        data=nbjson.dumps(signed),
         headers={"Content-Type": "application/json"},
     )
     assert r1.status == 200
@@ -109,7 +109,7 @@ async def test_peer_accept_via_inbox_replay_is_idempotent(client):
 
     r2 = await client.post(
         path,
-        data=orjson.dumps(signed),
+        data=nbjson.dumps(signed),
         headers={"Content-Type": "application/json"},
     )
     assert r2.status == 200
@@ -124,7 +124,7 @@ async def test_peer_accept_via_inbox_rejects_missing_fields(client):
     the pairing dispatch (never falls through to the §24.11 pipeline)."""
     r = await client.post(
         "/federation/inbox/anything",
-        data=orjson.dumps(
+        data=nbjson.dumps(
             {
                 "event_type": FederationEventType.PAIRING_PEER_ACCEPT.value,
                 "token": "x",
@@ -149,7 +149,7 @@ async def test_peer_accept_via_inbox_rejects_unknown_token(client):
     signed = sign_peer_body(body, own_identity_seed=b_id_kp.private_key)
     r = await client.post(
         "/federation/inbox/anything",
-        data=orjson.dumps(signed),
+        data=nbjson.dumps(signed),
         headers={"Content-Type": "application/json"},
     )
     assert r.status == 404
@@ -172,7 +172,7 @@ async def test_peer_accept_via_inbox_rejects_bad_signature(client):
     }
     r = await client.post(
         path,
-        data=orjson.dumps(body),
+        data=nbjson.dumps(body),
         headers={"Content-Type": "application/json"},
     )
     assert r.status == 403
@@ -204,7 +204,7 @@ async def test_peer_accept_via_inbox_rejects_wrong_url_inbox_id(client):
     # Deliberately POST to a different inbox_id than the QR's.
     r = await client.post(
         "/federation/inbox/wrong-inbox-id",
-        data=orjson.dumps(signed),
+        data=nbjson.dumps(signed),
         headers={"Content-Type": "application/json"},
     )
     assert r.status == 400
@@ -228,7 +228,7 @@ async def test_peer_accept_via_inbox_rejects_instance_id_mismatch(client):
     signed = sign_peer_body(body, own_identity_seed=b_id_kp.private_key)
     r = await client.post(
         path,
-        data=orjson.dumps(signed),
+        data=nbjson.dumps(signed),
         headers={"Content-Type": "application/json"},
     )
     assert r.status == 403
@@ -238,7 +238,7 @@ async def test_peer_confirm_via_inbox_requires_fields(client):
     """``PAIRING_PEER_CONFIRM`` with no fields → 400."""
     r = await client.post(
         "/federation/inbox/anything",
-        data=orjson.dumps(
+        data=nbjson.dumps(
             {"event_type": FederationEventType.PAIRING_PEER_CONFIRM.value},
         ),
         headers={"Content-Type": "application/json"},
@@ -256,7 +256,7 @@ async def test_peer_confirm_via_inbox_unknown_token(client):
     signed = sign_peer_body(body, own_identity_seed=a_id_kp.private_key)
     r = await client.post(
         "/federation/inbox/anything",
-        data=orjson.dumps(signed),
+        data=nbjson.dumps(signed),
         headers={"Content-Type": "application/json"},
     )
     assert r.status == 404
@@ -285,7 +285,7 @@ async def test_pairing_event_dispatch_skips_pipeline(client):
 
     r = await client.post(
         path,
-        data=orjson.dumps(signed),
+        data=nbjson.dumps(signed),
         headers={"Content-Type": "application/json"},
     )
     assert r.status == 200
@@ -297,7 +297,7 @@ async def test_non_pairing_event_falls_through_to_pipeline(client):
     instead of pairing's 200 happy path."""
     r = await client.post(
         "/federation/inbox/wh-nope",
-        data=orjson.dumps(
+        data=nbjson.dumps(
             {
                 "msg_id": "x",
                 "event_type": "presence_updated",
@@ -321,7 +321,7 @@ async def test_pairing_dispatch_no_auth_header_required(client):
     """
     r = await client.post(
         "/federation/inbox/anything",
-        data=orjson.dumps(
+        data=nbjson.dumps(
             {"event_type": FederationEventType.PAIRING_PEER_ACCEPT.value},
         ),
         headers={"Content-Type": "application/json"},

@@ -40,7 +40,7 @@ import os
 import time
 from dataclasses import dataclass
 
-import orjson
+import nbjson
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -158,7 +158,7 @@ def seal_space_media_hint(
 ) -> dict[str, object]:
     """The wire hint ``{suite, epoch, ct}`` for *locator*, under the media
     key of *epoch*, bound to the blob and its scope."""
-    plaintext = orjson.dumps(
+    plaintext = nbjson.dumps(
         {
             "i": locator.item_id,
             "o": locator.origin,
@@ -219,8 +219,8 @@ def open_space_media_hint(
         nonce, ct, _aad(scope, scope_id, blob_id, hint.epoch)
     )
     try:
-        body = orjson.loads(plaintext)
-    except orjson.JSONDecodeError as exc:
+        body = nbjson.loads(plaintext)
+    except nbjson.JSONDecodeError as exc:
         raise InvalidSpaceMediaHint("hint plaintext is not JSON") from exc
     if not isinstance(body, dict):
         raise InvalidSpaceMediaHint("hint plaintext is not an object")

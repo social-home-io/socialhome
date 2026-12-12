@@ -52,7 +52,7 @@ sibling of ``envelope``:
 
 * it sits inside the seal, so it is authenticated with everything else;
 * the receiver only ever reads ``kind`` and ``envelope`` and hands the
-  pipeline ``orjson.dumps(body["envelope"])`` — so the envelope bytes the
+  pipeline ``nbjson.dumps(body["envelope"])`` — so the envelope bytes the
   §24.11 signature step sees are identical with or without the pad, and a
   receiver from before padding (which ignores unknown wrapper keys) opens
   a padded blob unchanged. No seal-format change, no new ``kem_suite``, no
@@ -119,7 +119,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-import orjson
+import nbjson
 
 from ..domain.federation import RemoteInstance
 from ..domain.space import SpacePermissionError
@@ -163,7 +163,7 @@ RELAY_MAX_BODY_BYTES: int = 320 * 1024
 #: learns the bucket and not the size. The item ladder
 #: (:data:`~socialhome.domain.space_item.ITEM_SIZE_BUCKETS`) from 4 KiB up
 #: (4 / 16 / 64 / 128 KiB) plus one rung at 191 KiB. No 1 KiB rung: a plain
-#: space write's compact (orjson) envelope fits in 1 KiB while a moderation
+#: space write's compact (nbjson) envelope fits in 1 KiB while a moderation
 #: submission of the same post (item + snapshot + the author's signed inner)
 #: does not, so a 1 KiB rung would tell the relay "this post went to the
 #: moderators" by bucket alone. Under the stdlib encoding every envelope was
@@ -253,7 +253,7 @@ def relay_envelope_fits(envelope_dict: dict) -> bool:
     that does not fit goes as a binary relay frame instead (v_87,
     :meth:`~socialhome.federation.federation_service.FederationService
     .relay_event_frames_ok`), or is refused."""
-    raw_len = len(orjson.dumps(envelope_dict))
+    raw_len = len(nbjson.dumps(envelope_dict))
     if raw_len > RELAY_MAX_ENVELOPE_BYTES:
         return False
     if raw_len <= RELAY_MAX_ENVELOPE_BYTES - _RELAY_WRAP_SLACK_BYTES:
@@ -274,7 +274,7 @@ def _seal_for_relay(
     status)`` — :data:`RELAY_STATUS_TOO_LARGE` for a frame no relay carries
     (permanent), ``None`` for a seal failure. *who* names the household in
     the log line (never a mailbox id)."""
-    raw_len = len(orjson.dumps(envelope_dict))
+    raw_len = len(nbjson.dumps(envelope_dict))
     if raw_len > RELAY_MAX_ENVELOPE_BYTES:
         # Refused HERE, not by the relay: shipping it would burn a seal + a
         # request to earn a 413, and the failure would read as "the
@@ -416,7 +416,7 @@ class GfsRelayTransport:
         if sealed is None:
             return False, status
 
-        body_len = len(orjson.dumps({"to_instance": instance.id, "sealed": sealed}))
+        body_len = len(nbjson.dumps({"to_instance": instance.id, "sealed": sealed}))
         if body_len > RELAY_MAX_BODY_BYTES:  # pragma: no cover — guarded above
             log.warning(
                 "gfs relay: sealed body for %s is %d bytes, over the %d cap",

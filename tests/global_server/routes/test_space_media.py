@@ -16,7 +16,7 @@ import os
 import time
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -187,7 +187,7 @@ def _identified_header(claim: SpaceMediaClaim, kind: str) -> dict:
         "epoch": 3,
         kind: {"cert_suite": "ed25519"},
     }
-    raw = base64.urlsafe_b64encode(orjson.dumps(body)).rstrip(b"=").decode()
+    raw = base64.urlsafe_b64encode(nbjson.dumps(body)).rstrip(b"=").decode()
     return {SPACE_MEDIA_AUTH_HEADER: raw}
 
 
@@ -697,7 +697,7 @@ async def test_the_space_scope_is_refused(gfs):
         "sig": "x" * 86,
         "sig_suite": "ed25519",
     }
-    raw = base64.urlsafe_b64encode(orjson.dumps(body)).rstrip(b"=").decode()
+    raw = base64.urlsafe_b64encode(nbjson.dumps(body)).rstrip(b"=").decode()
     r = await gfs.put(
         "/gfs/media/" + "ab" * 32, data=data, headers={SPACE_MEDIA_AUTH_HEADER: raw}
     )
@@ -1180,13 +1180,13 @@ async def test_a_piece_under_another_index_is_refused(gfs):
         "garbage",
         # index out of range
         base64.urlsafe_b64encode(
-            orjson.dumps({"manifest": ["a" * 64, "b" * 64], "index": 5})
+            nbjson.dumps({"manifest": ["a" * 64, "b" * 64], "index": 5})
         )
         .decode()
         .rstrip("="),
         # past the 200 MiB / 8 MiB bound
         base64.urlsafe_b64encode(
-            orjson.dumps({"manifest": ["a" * 64] * 26, "index": 0})
+            nbjson.dumps({"manifest": ["a" * 64] * 26, "index": 0})
         )
         .decode()
         .rstrip("="),

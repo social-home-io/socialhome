@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import aiofiles
 import aiofiles.os
-import orjson
+import nbjson
 
 from ..crypto import (
     UnsupportedUserSigSuite,
@@ -3432,7 +3432,7 @@ class FederationInboundService(ProtectionGateMixin):
             parent_id=parent_id,
             token=f"{event.event_type}:{row_id}:{event.from_instance}:{event.msg_id}",
             sender=event.from_instance,
-            size=len(orjson.dumps(event.payload or {})),
+            size=len(nbjson.dumps(event.payload or {})),
             replay=functools.partial(federation.replay_held, event, reason=reason),
             label=f"{event.event_type} from {event.from_instance} ({what} {row_id})",
         )

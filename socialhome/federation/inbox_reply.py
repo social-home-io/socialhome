@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Final
 
-import orjson
+import nbjson
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +63,7 @@ async def inbox_holds_envelope(resp: Any) -> bool:
     if resp.status != INBOX_REPLAY_STATUS:
         return False
     try:
-        body = orjson.loads(await resp.content.read(_MAX_BODY_BYTES))
+        body = nbjson.loads(await resp.content.read(_MAX_BODY_BYTES))
     except Exception:
         log.debug("inbox answer: unreadable 410 body", exc_info=True)
         return False

@@ -41,7 +41,7 @@ from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from unittest.mock import AsyncMock, patch
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app import create_app
@@ -175,7 +175,7 @@ class _Wire:
         self._during = during
 
     async def send_chunk(self, data: bytes) -> None:
-        self.frames.append(orjson.loads(data))
+        self.frames.append(nbjson.loads(data))
         if self._during is not None and self.frames[-1]["resource"] == "posts":
             during, self._during = self._during, None
             await during()
@@ -312,12 +312,12 @@ async def _stream(
             if frame["resource"] in drop:
                 continue  # lost on the way: the receiver never sees it
             if frame["resource"] != SENTINEL_RESOURCE:
-                records = orjson.loads(
+                records = nbjson.loads(
                     base64.urlsafe_b64decode(frame["encrypted_payload"])
                 )["records"]
                 streamed.setdefault(frame["resource"], []).extend(records)
             await receiver.on_chunk(
-                orjson.dumps(frame), from_instance=provider, expected_space_id=SPACE
+                nbjson.dumps(frame), from_instance=provider, expected_space_id=SPACE
             )
     finally:
         to_app[event_bus_key].unsubscribe(SpaceSyncComplete, _landed)
@@ -1169,7 +1169,7 @@ async def test_an_older_requester_gets_the_expanded_calendar_and_no_index(houses
 
 
 def _index(frame: dict):
-    return orjson.loads(base64.urlsafe_b64decode(frame["encrypted_payload"])).get(
+    return nbjson.loads(base64.urlsafe_b64decode(frame["encrypted_payload"])).get(
         "chunk_index"
     )
 
@@ -1309,7 +1309,7 @@ class _CutChannel:
     async def recv_chunk(self) -> bytes:
         if not self._frames:
             raise ConnectionError("DataChannel closed")
-        return orjson.dumps(self._frames.pop(0))
+        return nbjson.dumps(self._frames.pop(0))
 
     def close(self) -> None:
         pass

@@ -65,7 +65,7 @@ import asyncio
 import logging
 import time
 
-import orjson
+import nbjson
 from aiohttp import WSMsgType, web
 
 from ... import crypto
@@ -212,8 +212,8 @@ class GfsWebSocketView(web.View):
                 # logged and ignored — a polite client shouldn't send it.
                 if msg.type == WSMsgType.TEXT and ring:
                     try:
-                        frame = orjson.loads(msg.data)
-                    except orjson.JSONDecodeError:
+                        frame = nbjson.loads(msg.data)
+                    except nbjson.JSONDecodeError:
                         continue
                     try:
                         await channel_ring.on_frame(instance_id, frame)
@@ -279,8 +279,8 @@ class GfsWebSocketView(web.View):
             return None
 
         try:
-            payload = orjson.loads(msg.data)
-        except orjson.JSONDecodeError:
+            payload = nbjson.loads(msg.data)
+        except nbjson.JSONDecodeError:
             await ws.close(
                 code=WS_CLOSE_PROTOCOL_VIOLATION,
                 message=b"hello-not-json",

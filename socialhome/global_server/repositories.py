@@ -22,7 +22,7 @@ import secrets
 import time
 from typing import Any, Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..authority_cert import MAX_AUTHORITY_KEY_EPOCH
 from ..db import AsyncDatabase
@@ -786,7 +786,7 @@ class SqliteGfsAdminRepo:
                 action,
                 target_type,
                 target_id,
-                orjson.dumps(metadata or {}).decode(),
+                nbjson.dumps(metadata or {}).decode(),
                 admin_ip,
             ),
         )
@@ -1350,7 +1350,7 @@ def _safe_json(value) -> dict:
     if not value:
         return {}
     try:
-        parsed = orjson.loads(value)
+        parsed = nbjson.loads(value)
         return parsed if isinstance(parsed, dict) else {}
     except ValueError, TypeError:
         return {}
@@ -1421,14 +1421,14 @@ def _dump_cert(cert: dict | None) -> str | None:
     """Canonical JSON for the stored cert (stable for the CAS compare)."""
     if cert is None:
         return None
-    return orjson.dumps(cert, option=orjson.OPT_SORT_KEYS).decode()
+    return nbjson.dumps(cert, option=nbjson.OPT_SORT_KEYS).decode()
 
 
 def _load_cert(raw: object) -> dict | None:
     if not isinstance(raw, str) or not raw:
         return None
     try:
-        value = orjson.loads(raw)
+        value = nbjson.loads(raw)
     except ValueError:
         return None
     return value if isinstance(value, dict) else None
@@ -3490,13 +3490,13 @@ class SqliteGfsEnvelopeQueueRepo:
             if not d:
                 continue
             try:
-                sealed = orjson.loads(d["sealed_json"])
+                sealed = nbjson.loads(d["sealed_json"])
                 if d.get("body_id") is not None:
-                    body = orjson.loads(d["body_json"] or "null")
+                    body = nbjson.loads(d["body_json"] or "null")
                     if not isinstance(body, dict):
                         continue
                     sealed = {**body, "wrap": sealed}
-            except orjson.JSONDecodeError:
+            except nbjson.JSONDecodeError:
                 # Unreachable through the route (the dicts are serialised from
                 # a validated shape), but a corrupt row must not wedge the
                 # whole drain — skip it and let the TTL sweep collect it.

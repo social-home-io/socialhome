@@ -19,7 +19,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import orjson
+import nbjson
 
 from ..crypto import derive_user_id, generate_identity_keypair
 from ..domain.child_protection import ProtectedCapability
@@ -684,8 +684,8 @@ class UserService(ProtectionGateMixin):
                 user.user_id, ProtectedCapability.HA_AUTOMATIONS
             )
         try:
-            prefs = orjson.loads(user.preferences_json or "{}")
-        except orjson.JSONDecodeError:
+            prefs = nbjson.loads(user.preferences_json or "{}")
+        except nbjson.JSONDecodeError:
             prefs = {}
         for key, value in patch.items():
             if value is None:
@@ -701,7 +701,7 @@ class UserService(ProtectionGateMixin):
                 prefs[key] = value
         new_user = replace(
             user,
-            preferences_json=orjson.dumps(prefs, option=orjson.OPT_SORT_KEYS).decode(),
+            preferences_json=nbjson.dumps(prefs, option=nbjson.OPT_SORT_KEYS).decode(),
         )
         await self._repo.save(new_user)
         if patch:

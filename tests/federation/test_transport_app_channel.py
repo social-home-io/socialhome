@@ -13,7 +13,7 @@ imports, so ``_RtcPeer`` builds against the stub PeerConnection.
 from __future__ import annotations
 
 import aiolibdatachannel as rtc
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.federation import PairingStatus, RemoteInstance
@@ -267,7 +267,7 @@ async def test_facade_send_app_delegates_to_ready_peer():
     )
     assert ok is True
     frame = af.decode(ch.sent[0])
-    assert orjson.loads(frame.header)["msg_id"] == "x"
+    assert nbjson.loads(frame.header)["msg_id"] == "x"
     assert frame.payload == b"raw"
 
 

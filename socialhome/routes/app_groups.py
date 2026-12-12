@@ -14,7 +14,7 @@ knows where people live). Refusals are coded domain errors
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from ..app_keys import app_group_service_key
@@ -217,7 +217,7 @@ class AppGroupMessagesView(AppPermissionView):
         if not isinstance(final, bool):
             return error_response(400, "UNPROCESSABLE", "final must be true or false.")
         try:
-            size = len(orjson.dumps(body["data"]))
+            size = len(nbjson.dumps(body["data"]))
         except TypeError, ValueError:
             return error_response(
                 400, "UNPROCESSABLE", "data must be JSON-serialisable."

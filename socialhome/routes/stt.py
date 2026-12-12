@@ -31,7 +31,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 
-import orjson
+import nbjson
 from aiohttp import WSMsgType, web
 
 from .. import app_keys as K
@@ -120,7 +120,7 @@ class SttStreamView(BaseView):
             await ws.close()
             return ws
 
-        await ws.send_str(orjson.dumps({"type": "final", "text": text}).decode())
+        await ws.send_str(nbjson.dumps({"type": "final", "text": text}).decode())
         await ws.close()
         return ws
 
@@ -139,8 +139,8 @@ async def _read_start_frame(ws: web.WebSocketResponse) -> dict:
     if msg.type != WSMsgType.TEXT:
         raise _BadStartError("Expected initial 'start' text frame.")
     try:
-        payload = orjson.loads(msg.data)
-    except orjson.JSONDecodeError as exc:
+        payload = nbjson.loads(msg.data)
+    except nbjson.JSONDecodeError as exc:
         raise _BadStartError("Initial frame was not valid JSON.") from exc
     if not isinstance(payload, dict) or payload.get("type") != "start":
         raise _BadStartError("Initial frame must have type='start'.")
@@ -157,8 +157,8 @@ async def _drain_client_frames(
             await audio_q.put(msg.data)
         elif msg.type == WSMsgType.TEXT:
             try:
-                payload = orjson.loads(msg.data)
-            except orjson.JSONDecodeError:
+                payload = nbjson.loads(msg.data)
+            except nbjson.JSONDecodeError:
                 continue
             if isinstance(payload, dict) and payload.get("type") == "end":
                 break
@@ -170,6 +170,6 @@ async def _drain_client_frames(
 async def _send_error(ws: web.WebSocketResponse, detail: str) -> None:
     """Send a standard error frame. Best-effort; swallow send failures."""
     try:
-        await ws.send_str(orjson.dumps({"type": "error", "detail": detail}).decode())
+        await ws.send_str(nbjson.dumps({"type": "error", "detail": detail}).decode())
     except Exception:
         log.debug("stt: could not send the error frame", exc_info=True)

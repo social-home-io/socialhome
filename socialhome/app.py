@@ -28,7 +28,7 @@ from typing import Any
 
 import aiohttp
 import aiolibdatachannel as rtc
-import orjson
+import nbjson
 from aiohttp import web
 
 from . import __version__
@@ -1009,7 +1009,7 @@ async def _redeliver_via_gfs_relay(
             entry.instance_id,
         )
         return DeliveryOutcome.PERMANENT
-    envelope_dict = orjson.loads(body)
+    envelope_dict = nbjson.loads(body)
     result = None
     if not fallback:
         try:

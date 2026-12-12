@@ -30,7 +30,7 @@ import logging
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..authority_cert import (
     InvalidAuthorityCert,
@@ -108,7 +108,7 @@ def owner_statement_via(federation: object, space: Space) -> dict | None:
     if not space.owner_statement:
         return None
     try:
-        stored = orjson.loads(space.owner_statement)
+        stored = nbjson.loads(space.owner_statement)
     except ValueError:
         return None
     return stored if isinstance(stored, dict) else None

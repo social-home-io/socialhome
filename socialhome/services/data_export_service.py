@@ -18,7 +18,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.errors import NotFoundError
@@ -397,13 +397,13 @@ class DataExportService:
     ) -> bytes:
         """Convenience: build the export and serialise to UTF-8 JSON."""
         export = await self.export_for_user(user_id, viewer_user_id=viewer_user_id)
-        return orjson.dumps(
+        return nbjson.dumps(
             {
                 "user_id": export.user_id,
                 "exported_at": export.exported_at,
                 "tables": export.tables,
             },
-            option=orjson.OPT_INDENT_2,
+            option=nbjson.OPT_INDENT_2,
             default=_json_default,
         )
 

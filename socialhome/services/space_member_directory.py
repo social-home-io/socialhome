@@ -62,7 +62,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeGuard
 
-import orjson
+import nbjson
 
 from ..canonical_json import canonical_bytes
 from ..domain.events import SpaceRemoteSeatEnded, SpaceRemoteSeatLive
@@ -150,8 +150,8 @@ def _parse(raw: str | None) -> dict[str, Any]:
     if not raw:
         return {}
     try:
-        data = orjson.loads(raw)
-    except orjson.JSONDecodeError:
+        data = nbjson.loads(raw)
+    except nbjson.JSONDecodeError:
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -468,11 +468,11 @@ class SpaceMemberDirectory:
                 await self._spaces.get_space_instance_mailbox(space_id, instance_id)
             )
             _apply_changes(now, _parse(doc.raw), doc)
-            value = orjson.dumps(now).decode() if now else None
+            value = nbjson.dumps(now).decode() if now else None
             await self._spaces.set_space_instance_mailbox(space_id, instance_id, value)
             # What it holds is written: a later write of the same document
             # carries only what changed after this one.
-            doc.raw = orjson.dumps(doc).decode()
+            doc.raw = nbjson.dumps(doc).decode()
 
     async def _rows(self) -> dict[tuple[str, str], _Doc]:
         out: dict[tuple[str, str], _Doc] = {}

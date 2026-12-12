@@ -32,7 +32,7 @@ import hashlib
 import os
 import re
 
-import orjson
+import nbjson
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -210,7 +210,7 @@ def seal_share(
     """A moment's share copy: *body* (text, timestamps, the media
     descriptor) as a ``share`` blob — what a per-moment link's viewer opens
     with the moment's item key. Normally the 4 KB bucket."""
-    data = orjson.dumps(body, option=orjson.OPT_SORT_KEYS)
+    data = nbjson.dumps(body, option=nbjson.OPT_SORT_KEYS)
     return seal_media(
         item_key=item_key,
         author_user_id=author_user_id,
@@ -225,7 +225,7 @@ def open_share(
 ) -> dict:
     """The body of a share copy. Raises like :func:`open_media`, and
     :class:`TypeError` when it is not a JSON object."""
-    body = orjson.loads(
+    body = nbjson.loads(
         open_media(
             blob=blob,
             item_key=item_key,

@@ -19,7 +19,7 @@ import hashlib
 import os
 from unittest.mock import MagicMock
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -173,9 +173,9 @@ def test_signature_binds_the_binary_chunk():
         raw_chunk=raw,
         space_id=None,
     )
-    signed = orjson.dumps({k: v for k, v in header.items() if k != "signatures"})
+    signed = nbjson.dumps({k: v for k, v in header.items() if k != "signatures"})
     assert header["encrypted_payload"].encode() in signed
-    meta = orjson.loads(enc.decrypt_payload(header["encrypted_payload"], session))
+    meta = nbjson.loads(enc.decrypt_payload(header["encrypted_payload"], session))
     assert meta["chunk_sha256"] == b64url_encode(hashlib.sha256(raw).digest())
     assert meta["media_frame_suite"] in mf.SUPPORTED_MEDIA_FRAME_SUITES
 

@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import re
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from ..app_keys import (
@@ -757,7 +757,7 @@ class AppMessagesView(AppPermissionView):
         # Guard against excessively large payloads before forwarding to
         # the federation layer.  JSON-encode to get a byte-accurate count.
         try:
-            encoded_size = len(orjson.dumps(payload))
+            encoded_size = len(nbjson.dumps(payload))
         except TypeError, ValueError:
             return error_response(
                 400, "UNPROCESSABLE", "payload must be JSON-serialisable."

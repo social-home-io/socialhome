@@ -64,7 +64,7 @@ import re
 from collections.abc import Collection, Iterable
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.file_hashes import is_space_content_media_name
@@ -558,8 +558,8 @@ def _names_in_side(raw: object) -> set[str]:
     if not raw.startswith("{"):
         return _names_in_markdown(raw)
     try:
-        side = orjson.loads(raw)
-    except orjson.JSONDecodeError:
+        side = nbjson.loads(raw)
+    except nbjson.JSONDecodeError:
         return set()
     if not isinstance(side, dict):
         return set()
@@ -610,7 +610,7 @@ def _json_list(raw: object) -> list[object]:
     if not isinstance(raw, str) or not raw:
         return []
     try:
-        values = orjson.loads(raw)
+        values = nbjson.loads(raw)
     except ValueError, TypeError:
         return []
     return values if isinstance(values, list) else []
@@ -620,7 +620,7 @@ def _names_in_list(raw: object) -> list[str]:
     if not isinstance(raw, str) or not raw:
         return []
     try:
-        urls = orjson.loads(raw)
+        urls = nbjson.loads(raw)
     except ValueError, TypeError:  # pragma: no cover — defensive
         return []
     if not isinstance(urls, list):

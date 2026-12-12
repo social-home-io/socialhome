@@ -25,7 +25,7 @@ import asyncio
 import dataclasses
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -95,7 +95,7 @@ async def _wire(h, session) -> SimpleNamespace:
     async def _inbox(request: web.Request) -> web.Response:
         inbox_id = request.match_info["inbox_id"]
         raw = await request.read()
-        body = orjson.loads(raw)
+        body = nbjson.loads(raw)
         event_type = str(body.get("event_type") or "")
         try:
             if event_type in _PAIRING_BODIES:
@@ -374,7 +374,7 @@ async def test_envelopes_racing_the_confirmation_all_arrive(world):
     approval = await _request_and_approve(world)
     a_row = await _row(a, c)
     raws = [
-        orjson.dumps(
+        nbjson.dumps(
             a.h.federation._seal_envelope(
                 a_row,
                 event_type=FederationEventType.SPACE_POST_CREATED,
@@ -414,7 +414,7 @@ async def test_a_withdrawn_approval_and_a_racing_confirmation_have_one_winner(wo
     a, c = world.a, world.c
     approval = await _request_and_approve(world)
     a_row = await _row(a, c)
-    raw = orjson.dumps(
+    raw = nbjson.dumps(
         a.h.federation._seal_envelope(
             a_row,
             event_type=FederationEventType.SPACE_POST_CREATED,

@@ -28,7 +28,7 @@ from __future__ import annotations
 import uuid
 from typing import Protocol
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 
@@ -73,7 +73,7 @@ class SqliteAuthAuditLogRepo:
                 event_type,
                 username,
                 ip_address,
-                orjson.dumps(metadata).decode() if metadata else None,
+                nbjson.dumps(metadata).decode() if metadata else None,
             ),
         )
 
@@ -92,7 +92,7 @@ class SqliteAuthAuditLogRepo:
             row = dict(r)
             if row.get("metadata"):
                 try:
-                    row["metadata"] = orjson.loads(row["metadata"])
+                    row["metadata"] = nbjson.loads(row["metadata"])
                 except ValueError, TypeError:
                     row["metadata"] = None
             out.append(row)

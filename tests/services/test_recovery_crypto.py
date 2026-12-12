@@ -7,7 +7,7 @@ checks, malformed input, and the no-plaintext-leak property.
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import b64url_decode, b64url_encode
@@ -26,9 +26,9 @@ def _seal() -> bytes:
 
 
 def _mutate_header(kit_bytes: bytes, **changes: object) -> bytes:
-    obj = orjson.loads(kit_bytes)
+    obj = nbjson.loads(kit_bytes)
     obj.update(changes)
-    return orjson.dumps(obj)
+    return nbjson.dumps(obj)
 
 
 def test_round_trip_returns_payload_and_header() -> None:
@@ -71,12 +71,12 @@ def test_tamper_created_at_breaks_aad() -> None:
 
 
 def test_tamper_ciphertext_byte_raises() -> None:
-    obj = orjson.loads(_seal())
+    obj = nbjson.loads(_seal())
     ct = bytearray(b64url_decode(obj["ciphertext"]))
     ct[0] ^= 0x01
     obj["ciphertext"] = b64url_encode(bytes(ct))
     with pytest.raises(rc.RecoveryKitError):
-        rc.unseal_kit(orjson.dumps(obj), PASSPHRASE)
+        rc.unseal_kit(nbjson.dumps(obj), PASSPHRASE)
 
 
 def test_unknown_kdf_suite_raises_unsupported() -> None:
@@ -124,22 +124,22 @@ def test_malformed_not_json_raises() -> None:
 
 def test_malformed_json_array_not_object_raises() -> None:
     with pytest.raises(rc.RecoveryKitError):
-        rc.read_kit_header(orjson.dumps([1, 2, 3]))
+        rc.read_kit_header(nbjson.dumps([1, 2, 3]))
     with pytest.raises(rc.RecoveryKitError):
-        rc.unseal_kit(orjson.dumps([1, 2, 3]), PASSPHRASE)
+        rc.unseal_kit(nbjson.dumps([1, 2, 3]), PASSPHRASE)
 
 
 def test_short_nonce_decrypt_error_raises() -> None:
     # A valid-b64 but wrong-length nonce makes AESGCM.decrypt raise a plain
     # ValueError (not InvalidTag) — that branch must also map to RecoveryKitError.
-    obj = orjson.loads(_seal())
+    obj = nbjson.loads(_seal())
     obj["nonce"] = b64url_encode(b"\x00" * 4)  # too short for GCM
     with pytest.raises(rc.RecoveryKitError):
-        rc.unseal_kit(orjson.dumps(obj), PASSPHRASE)
+        rc.unseal_kit(nbjson.dumps(obj), PASSPHRASE)
 
 
 def test_malformed_missing_fields_raises() -> None:
-    kit = orjson.dumps({"kit_version": rc.RECOVERY_KIT_VERSION})
+    kit = nbjson.dumps({"kit_version": rc.RECOVERY_KIT_VERSION})
     with pytest.raises(rc.RecoveryKitError):
         rc.read_kit_header(kit)
     with pytest.raises(rc.RecoveryKitError):
@@ -147,10 +147,10 @@ def test_malformed_missing_fields_raises() -> None:
 
 
 def test_malformed_bad_b64_raises() -> None:
-    obj = orjson.loads(_seal())
+    obj = nbjson.loads(_seal())
     obj["ciphertext"] = "!!!not-base64!!!"
     with pytest.raises(rc.RecoveryKitError):
-        rc.unseal_kit(orjson.dumps(obj), PASSPHRASE)
+        rc.unseal_kit(nbjson.dumps(obj), PASSPHRASE)
 
 
 def test_empty_payload_round_trips() -> None:

@@ -10,7 +10,7 @@ import dataclasses
 import os
 from collections import deque
 
-import orjson
+import nbjson
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.domain.federation import (
@@ -64,7 +64,7 @@ async def test_three_failed_recipients_store_one_payload_and_three_refs():
     # in the database.
     assert b"secret" not in stored.payload_enc.encode()
     ad = f"sh-outbox-payload:v1\n{stored.id}\n{POST.value}\n{_SPACE}".encode()
-    assert orjson.loads(s.km.decrypt(stored.payload_enc, associated_data=ad)) == (
+    assert nbjson.loads(s.km.decrypt(stored.payload_enc, associated_data=ad)) == (
         _PAYLOAD
     )
     # The id is a keyed MAC, not a digest anyone can recompute.
@@ -125,7 +125,7 @@ async def test_a_ref_row_seals_into_an_envelope_the_receiver_accepts():
     assert entry.payload_id is not None and entry.payload_json == ""
 
     body = await sender.seal_outbox_entry(entry, b_at_a)
-    envelope = orjson.loads(body)
+    envelope = nbjson.loads(body)
     assert envelope["msg_id"] == entry.id  # replay-dedup keys on the row
     assert envelope["to_instance"] == b_at_a.id
     assert await receiver.handle_inbound_envelope(
@@ -185,7 +185,7 @@ async def test_due_ref_rows_on_one_gfs_go_up_as_one_multi_upload():
     )
     [body, *_] = _opened(s, upload)
     envelope = body["envelope"]
-    assert orjson.loads(envelope["encrypted_payload"]) == _PAYLOAD
+    assert nbjson.loads(envelope["encrypted_payload"]) == _PAYLOAD
     assert all(s.svc.last_relay_accepted_at(i) for i in seats)
 
 
@@ -223,7 +223,7 @@ async def test_a_refused_upload_goes_per_row_under_the_msg_id():
         assert await s.svc.outbox_multi_groups(s.outbox.entries()) == []
     [stored] = s.outbox.payloads.values()
     instance = await s.repo.get_instance(group[0].instance_id)
-    envelope = orjson.loads(await s.svc.seal_outbox_entry(group[0], instance))
+    envelope = nbjson.loads(await s.svc.seal_outbox_entry(group[0], instance))
     assert envelope["msg_id"] == stored.msg_id
 
 
@@ -242,7 +242,7 @@ async def test_an_oversize_frame_goes_per_row_under_the_msg_id():
     [stored] = s.outbox.payloads.values()
     assert stored.msg_id is not None
     instance = await s.repo.get_instance(group[0].instance_id)
-    envelope = orjson.loads(await s.svc.seal_outbox_entry(group[0], instance))
+    envelope = nbjson.loads(await s.svc.seal_outbox_entry(group[0], instance))
     assert envelope["msg_id"] == stored.msg_id != group[0].id
 
 

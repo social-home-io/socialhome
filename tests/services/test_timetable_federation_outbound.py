@@ -6,7 +6,7 @@ import os
 from datetime import UTC, datetime, time
 from typing import Any
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.events import TimetableDeleted, TimetableSaved
@@ -156,9 +156,9 @@ def test_a_max_size_timetable_fits_the_relay_envelope_cap():
     whose envelope cap is far below a paired peer's. The domain's 128 KiB
     wire cap must leave a sealed upsert inside it."""
     tt = _max_size_timetable()
-    wire = orjson.dumps(to_wire_dict(tt))
+    wire = nbjson.dumps(to_wire_dict(tt))
     assert MAX_WIRE_BYTES - 2048 < len(wire) <= MAX_WIRE_BYTES
-    payload = orjson.dumps(upsert_payload(tt, "s" * 32)).decode()
+    payload = nbjson.dumps(upsert_payload(tt, "s" * 32)).decode()
     sealed = FederationEncoder(os.urandom(32)).encrypt_payload(payload, os.urandom(32))
     envelope = {
         "msg_id": "0" * 36,
@@ -173,6 +173,6 @@ def test_a_max_size_timetable_fits_the_relay_envelope_cap():
         # An Ed25519 + ML-DSA-65 pair, base64 — the largest signature set.
         "signatures": {"ed25519": "x" * 88, "mldsa65": "y" * 4412},
     }
-    assert len(orjson.dumps(envelope)) < RELAY_MAX_ENVELOPE_BYTES
+    assert len(nbjson.dumps(envelope)) < RELAY_MAX_ENVELOPE_BYTES
     # And it pads into a relay size bucket, i.e. a seal every receiver opens.
     assert len(build_relay_plaintext(envelope)) in RELAY_SIZE_BUCKETS

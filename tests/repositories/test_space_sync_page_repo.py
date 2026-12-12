@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sqlite3
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.canonical_json import canonical_str
@@ -27,7 +27,7 @@ def _row(
     """A stored row whose header carries the order key ``(epoch, issued_at,
     seq)`` the repo compares and its ``signer`` (the rest of a header plays
     no part here)."""
-    page_json = orjson.dumps(
+    page_json = nbjson.dumps(
         {"epoch": epoch, "issued_at": issued_at, "seq": seq, "signer": signer}
     ).decode()
     return StoredSyncPage("sp", page_json, vector)
@@ -173,7 +173,7 @@ async def test_each_signer_keeps_its_own_newest_page(env):
     assert await repo.put(newer_admin, key=KEY)
     assert await repo.list_all("sp") == [newer_admin, owner]
     nameless = StoredSyncPage(
-        "sp", orjson.dumps({"epoch": 0, "issued_at": 9, "seq": 1}).decode(), VECTOR
+        "sp", nbjson.dumps({"epoch": 0, "issued_at": 9, "seq": 1}).decode(), VECTOR
     )
     assert not await repo.put(nameless, key=KEY)
     await db.enqueue(

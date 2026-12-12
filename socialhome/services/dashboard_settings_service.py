@@ -46,7 +46,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-import orjson
+import nbjson
 
 from ..domain.household_dashboard import (
     IDLE_RETURN_CHOICES,
@@ -276,7 +276,7 @@ def _settings_to_json(settings: DashboardSettings) -> str:
     data["people"] = {
         uid: {"show": p.show, "picture": p.picture} for uid, p in settings.people
     }
-    return orjson.dumps(data, option=orjson.OPT_SORT_KEYS).decode()
+    return nbjson.dumps(data, option=nbjson.OPT_SORT_KEYS).decode()
 
 
 def _settings_from_json(raw: str | None) -> DashboardSettings:
@@ -285,7 +285,7 @@ def _settings_from_json(raw: str | None) -> DashboardSettings:
     if raw is None:
         return DashboardSettings()
     try:
-        data = orjson.loads(raw)
+        data = nbjson.loads(raw)
     except ValueError:
         log.warning("stored dashboard settings are not valid JSON — using defaults")
         return DashboardSettings()
@@ -371,7 +371,7 @@ def _displays_from_json(raw: str | None) -> tuple[DashboardDisplay, ...]:
     if raw is None:
         return ()
     try:
-        data = orjson.loads(raw)
+        data = nbjson.loads(raw)
     except ValueError:
         log.warning("stored dashboard displays are not valid JSON — none paired")
         return ()
@@ -389,7 +389,7 @@ def _displays_from_json(raw: str | None) -> tuple[DashboardDisplay, ...]:
 
 
 def _displays_to_json(displays: tuple[DashboardDisplay, ...]) -> str:
-    return orjson.dumps([_display_to_dict(d) for d in displays]).decode()
+    return nbjson.dumps([_display_to_dict(d) for d in displays]).decode()
 
 
 def _token_hash(raw: str) -> str:
@@ -793,7 +793,7 @@ class DashboardSettingsService:
             "expires_at": issued_at + SETUP_TOKEN_TTL_SECONDS,
         }
         async with self._lock:
-            await self._repo.set(KEY_SETUP_TOKEN, orjson.dumps(record).decode())
+            await self._repo.set(KEY_SETUP_TOKEN, nbjson.dumps(record).decode())
         return raw
 
     async def consume_setup_token(self, raw: str, *, now: float | None = None) -> bool:
@@ -806,7 +806,7 @@ class DashboardSettingsService:
             if stored is None:
                 return False
             try:
-                record = orjson.loads(stored)
+                record = nbjson.loads(stored)
                 expected = record["hash"]
                 expires_at = float(record["expires_at"])
                 if not isinstance(expected, str):

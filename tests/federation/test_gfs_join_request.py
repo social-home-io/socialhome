@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 from aiohttp.test_utils import TestServer
 
@@ -914,9 +914,9 @@ async def test_an_approval_without_an_expiry_is_treated_as_expired(households, g
     )
     await _settle(gfs, a, b)
     row = await a.space_repo.get_join_request(rid)
-    relay = orjson.loads(row["gfs_relay"])
+    relay = nbjson.loads(row["gfs_relay"])
     relay["approval"]["expires_at"] = ""
-    await a.space_repo.set_join_request_gfs_relay(rid, orjson.dumps(relay).decode())
+    await a.space_repo.set_join_request_gfs_relay(rid, nbjson.dumps(relay).decode())
     assert await a.gfsjoin.join.resume_approvals() == 0
     assert (await a.space_repo.get_join_request(rid))["status"] == "expired"
 
@@ -1156,9 +1156,9 @@ async def test_a_busy_never_cancels_an_approval_being_seated(households, gfs):
     rid = await _ask(a, b, space)
     await _settle(gfs, a, b)
     row = await a.space_repo.get_join_request(rid)
-    relay = orjson.loads(row["gfs_relay"])
+    relay = nbjson.loads(row["gfs_relay"])
     relay["approval"] = {"invite_token": "t", "expires_at": "2099-01-01T00:00:00+00:00"}
-    await a.space_repo.set_join_request_gfs_relay(rid, orjson.dumps(relay).decode())
+    await a.space_repo.set_join_request_gfs_relay(rid, nbjson.dumps(relay).decode())
     body = _signed(
         b,
         kind=KIND_JOIN_REQUEST_ANSWER,
@@ -1395,7 +1395,7 @@ async def test_a_follow_is_handed_to_the_approver_with_the_relay_contact(
     )
     assert out == {"ok": True, "filed": True}
     kwargs = dict(approve.await_args.kwargs)
-    relay = orjson.loads(kwargs.pop("gfs_relay"))
+    relay = nbjson.loads(kwargs.pop("gfs_relay"))
     assert kwargs == {
         "space_id": space.id,
         "instance_id": a.instance_id,

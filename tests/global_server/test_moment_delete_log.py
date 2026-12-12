@@ -7,7 +7,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.global_server import moment_delete_log as mdl
@@ -85,13 +85,13 @@ async def _add(env, author: str, mid: str, at: int) -> None:
     await env.repo.add(
         author_user_id=author,
         moment_id=mid,
-        cert=orjson.dumps(_cert(author, mid)).decode(),
+        cert=nbjson.dumps(_cert(author, mid)).decode(),
         now=at,
     )
 
 
 def _pushed(env) -> list[list[str]]:
-    frames = [orjson.loads(s) for s in env.sock.sent]
+    frames = [nbjson.loads(s) for s in env.sock.sent]
     assert all(f["type"] == FRAME_DELETE_CERTS for f in frames)
     return [[c["moment_id"] for c in f["certs"]] for f in frames]
 
@@ -110,7 +110,7 @@ async def test_a_certificate_is_kept_once_and_only_when_someone_follows(env):
     row = await env.db.fetchone(
         "SELECT cert, created_at FROM gfs_moment_delete_log WHERE moment_id='m1'"
     )
-    assert orjson.loads(row["cert"]) == cert and row["created_at"] == NOW
+    assert nbjson.loads(row["cert"]) == cert and row["created_at"] == NOW
 
 
 async def test_an_author_past_the_cap_keeps_no_more(env, monkeypatch):
@@ -156,7 +156,7 @@ async def test_a_reconnect_gets_only_followed_authors_certs_since_it_left(env):
         await env.repo.add(
             author_user_id=author,
             moment_id=mid,
-            cert=orjson.dumps(_cert(author, mid)).decode(),
+            cert=nbjson.dumps(_cert(author, mid)).decode(),
             now=at,
         )
     # An author nobody here follows: never pushed.
@@ -183,7 +183,7 @@ async def test_a_household_never_seen_gets_the_whole_window(env):
         await env.repo.add(
             author_user_id="u-author",
             moment_id=mid,
-            cert=orjson.dumps(_cert("u-author", mid)).decode(),
+            cert=nbjson.dumps(_cert("u-author", mid)).decode(),
             now=at,
         )
     assert await env.log.push_to("inst-follower", now=NOW) == 1
@@ -211,7 +211,7 @@ async def test_no_socket_no_push_and_never_a_raise(env):
     await env.repo.add(
         author_user_id="u-author",
         moment_id="m1",
-        cert=orjson.dumps(_cert("u-author", "m1")).decode(),
+        cert=nbjson.dumps(_cert("u-author", "m1")).decode(),
         now=NOW,
     )
     await env.ws.unregister("inst-follower", env.sock)  # type: ignore[arg-type]
@@ -230,7 +230,7 @@ async def test_schedule_runs_the_push_in_the_background(env):
     await env.repo.add(
         author_user_id="u-author",
         moment_id="m1",
-        cert=orjson.dumps(_cert("u-author", "m1")).decode(),
+        cert=nbjson.dumps(_cert("u-author", "m1")).decode(),
         now=int(time.time()),
     )
     env.log.schedule_household_connected("inst-follower")

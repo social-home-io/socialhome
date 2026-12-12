@@ -54,7 +54,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 from cryptography.exceptions import InvalidTag
 
@@ -89,7 +89,7 @@ def _seal(payload: dict, *, target_pub: str) -> dict:
     """Seal ``payload`` as the origin would, for ``target_pub``."""
     origin_priv, origin_pub = routed_crypto.generate_ephemeral_keypair()
     return routed_crypto.seal_inner_payload(
-        inner_payload_json=orjson.dumps(payload).decode(),
+        inner_payload_json=nbjson.dumps(payload).decode(),
         origin_eph_priv_b64=origin_priv,
         origin_eph_pub_b64=origin_pub,
         target_eph_pub_b64=target_pub,
@@ -1034,7 +1034,7 @@ async def test_a_forged_retry_of_cannot_suppress_a_dispatch():
     def _signed(route_id: str, post_id: str) -> FederationEvent:
         origin_priv, origin_pub = routed_crypto.generate_ephemeral_keypair()
         sealed = routed_crypto.seal_inner_payload(
-            inner_payload_json=orjson.dumps(
+            inner_payload_json=nbjson.dumps(
                 {"space_id": "sp-1", "post_id": post_id}
             ).decode(),
             origin_eph_priv_b64=origin_priv,

@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -420,7 +420,7 @@ async def gfs(tmp_dir):
 
 
 def _frames(sock: _Socket) -> list[dict]:
-    return [orjson.loads(s) for s in sock.sent]
+    return [nbjson.loads(s) for s in sock.sent]
 
 
 async def test_an_offline_follower_catches_up_through_the_gfs(db, gfs):
@@ -456,7 +456,7 @@ async def test_the_gfs_pushes_only_followed_authors_within_thirty_days_capped(gf
         await repo.add(
             author_user_id="u-dana",
             moment_id=f"m{i:04d}",
-            cert=orjson.dumps({"moment_id": f"m{i:04d}"}).decode(),
+            cert=nbjson.dumps({"moment_id": f"m{i:04d}"}).decode(),
             now=now - 1000 + i,
         )
     # One push carries one author's fair share…
@@ -496,7 +496,7 @@ async def test_a_flood_by_one_followed_author_never_loses_anothers_delete(db, gf
         await repo.add(
             author_user_id="u-sam",
             moment_id=f"fake-{i:03d}",
-            cert=orjson.dumps({"moment_id": f"fake-{i:03d}"}).decode(),
+            cert=nbjson.dumps({"moment_id": f"fake-{i:03d}"}).decode(),
             now=now - 86_400 + i,
         )
     env = await _follower(db)
@@ -504,7 +504,7 @@ async def test_a_flood_by_one_followed_author_never_loses_anothers_delete(db, gf
     await repo.add(
         author_user_id="u-dana",
         moment_id="m-1",
-        cert=orjson.dumps(_cert()).decode(),
+        cert=nbjson.dumps(_cert()).decode(),
         now=now - 86_400 + 400,
     )
     await gfs.log.push_to("inst-follower", now=now)

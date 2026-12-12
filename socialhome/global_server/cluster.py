@@ -31,7 +31,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import aiohttp
-import orjson
+import nbjson
 
 from ..authority_cert import MAX_AUTHORITY_KEY_EPOCH
 from ..canonical_json import canonical_bytes
@@ -2407,7 +2407,7 @@ class ClusterService:
                     if len(raw) > DRAIN_HINT_REPLY_MAX_BYTES:
                         return None
                 try:
-                    reply = orjson.loads(raw)
+                    reply = nbjson.loads(raw)
                 except ValueError:
                     return None
                 return reply if isinstance(reply, dict) else None
@@ -2468,7 +2468,7 @@ def _key_view(row: ClusterNode, own_key_lower: str) -> dict:
 def _node_address_key(node_id: str, client_ip: str) -> str:
     """Unambiguous limiter key for a (node id, address) pair — a node id
     may contain any character, so no separator would do."""
-    return orjson.dumps([node_id, client_ip]).decode()
+    return nbjson.dumps([node_id, client_ip]).decode()
 
 
 def _frame_digest(raw: bytes) -> bytes:

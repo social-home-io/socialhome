@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.gallery import (
@@ -109,7 +109,7 @@ def test_parse_timetable_home_pins(blob, expected):
 
 
 def test_timetable_home_pins_are_capped():
-    blob = orjson.dumps(
+    blob = nbjson.dumps(
         {"timetable_home_pins": [f"tt-{i}" for i in range(500)]}
     ).decode()
     pins = parse_timetable_home_pins(blob)
@@ -164,13 +164,13 @@ def test_moment_max_hops_is_capped_at_the_wire_cap(monkeypatch):
 )
 def test_moment_max_hops_takes_1_to_5(raw, hops):
     """v_96: a viewer may look up to 5 hops (the wire cap); 3 by default."""
-    blob = orjson.dumps({"moments": {"max_hops": raw}}).decode()
+    blob = nbjson.dumps({"moments": {"max_hops": raw}}).decode()
     assert parse_moment_preferences(blob).max_hops == hops
     assert MOMENT_DEFAULT_MAX_HOPS == 3
 
 
 def test_moment_preferences_keep_max_hops_beside_retention():
-    blob = orjson.dumps({"moments": {"max_hops": 1, "follower_retention_days": 14}})
+    blob = nbjson.dumps({"moments": {"max_hops": 1, "follower_retention_days": 14}})
     prefs = parse_moment_preferences(blob.decode())
     assert (prefs.max_hops, prefs.follower_retention_days) == (1, 14)
 
@@ -210,10 +210,10 @@ def test_ha_automation_events_off_by_default():
 
 
 def test_ha_automation_events_on_only_for_literal_true():
-    on = orjson.dumps({HA_AUTOMATION_EVENTS_KEY: True}).decode()
+    on = nbjson.dumps({HA_AUTOMATION_EVENTS_KEY: True}).decode()
     assert parse_ha_automation_events(on) is True
     for junk in ("yes", 1, "true", None, False, [True]):
-        blob = orjson.dumps({HA_AUTOMATION_EVENTS_KEY: junk}).decode()
+        blob = nbjson.dumps({HA_AUTOMATION_EVENTS_KEY: junk}).decode()
         assert parse_ha_automation_events(blob) is False
 
 
@@ -231,7 +231,7 @@ def test_notif_settings_default_on_missing_or_bad_json():
 
 def test_notif_settings_read_the_kinds_and_muted_posts():
     s = parse_notif_settings(
-        orjson.dumps(
+        nbjson.dumps(
             {
                 "notif_kinds": {"activity": "push"},
                 "notif_muted_posts": {"post:p1": "2026-10-28T10:00:00+00:00"},
@@ -268,7 +268,7 @@ def test_parse_locale(blob, want):
         "not json",
         "[]",
         "{}",
-        orjson.dumps({GALLERY_ON_THIS_DAY_KEY: 3}).decode(),
+        nbjson.dumps({GALLERY_ON_THIS_DAY_KEY: 3}).decode(),
     ],
 )
 def test_on_this_day_is_on_by_default(blob):
@@ -283,16 +283,16 @@ def test_on_this_day_settings_are_read_defensively():
             "excluded_albums": ["a", 7, "", "b"],
         }
     }
-    got = parse_gallery_on_this_day(orjson.dumps(blob).decode())
+    got = parse_gallery_on_this_day(nbjson.dumps(blob).decode())
     assert got == OnThisDaySettings(
         enabled=False, hidden_on="2026-11-02", excluded_album_ids=frozenset({"a", "b"})
     )
     # Only a literal true turns it off; a bad day is no day.
     odd = {GALLERY_ON_THIS_DAY_KEY: {"off": "yes", "hidden_on": "today"}}
-    got = parse_gallery_on_this_day(orjson.dumps(odd).decode())
+    got = parse_gallery_on_this_day(nbjson.dumps(odd).decode())
     assert got.enabled and got.hidden_on is None
     many = {GALLERY_ON_THIS_DAY_KEY: {"excluded_albums": [f"a{i}" for i in range(300)]}}
-    got = parse_gallery_on_this_day(orjson.dumps(many).decode())
+    got = parse_gallery_on_this_day(nbjson.dumps(many).decode())
     assert len(got.excluded_album_ids) == ON_THIS_DAY_MAX_EXCLUDED
     assert "a299" in got.excluded_album_ids
 
@@ -314,6 +314,6 @@ def test_gallery_seen_keeps_only_readable_visits():
             },
         }
     }
-    got = parse_gallery_seen(orjson.dumps(blob).decode())
+    got = parse_gallery_seen(nbjson.dumps(blob).decode())
     assert got.since == "2026-11-01T10:00:00+00:00"
     assert dict(got.albums) == {"a1": "2026-11-02T08:00:00+00:00"}

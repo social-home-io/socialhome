@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.app_group import (
@@ -556,7 +556,7 @@ async def test_group_messages_ride_the_space_and_reach_unpaired_players(net):
         t for _s, t, _p in net.space_events(to=h["f"].instance) if t == SPACE_SESSION
     ]
     assert not net.space_events(to=h["x"].instance)
-    assert b'"go"' not in orjson.dumps(
+    assert b'"go"' not in nbjson.dumps(
         [p for s, t, p in net.sent if t in (h["f"].instance, h["x"].instance)]
     )
 

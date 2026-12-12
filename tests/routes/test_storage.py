@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app_keys import instance_config_repo_key
@@ -87,7 +87,7 @@ async def test_the_storage_settings_are_kept_in_the_instance_config(client):
     body = await r.json()
     assert body["space_sync_total_bytes"] == 5000
     saved = await client.server.app[instance_config_repo_key].get("storage.settings")
-    assert orjson.loads(saved) == {
+    assert nbjson.loads(saved) == {
         "quota_bytes": 7_000_000,
         "space_sync_bytes": 1000,
         "space_sync_total_bytes": 5000,

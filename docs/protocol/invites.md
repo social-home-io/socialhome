@@ -924,7 +924,7 @@ inner) is about twice a plain write, a reaction a fraction of a post.
 Padded, the relay learns per envelope only **the recipient, the timing and
 the size bucket**. The pad sits inside the seal (authenticated with the
 rest) and beside `envelope`, never in it: the receiver reads `kind` and
-`envelope` only and hands the pipeline `orjson.dumps(envelope)`, so the
+`envelope` only and hands the pipeline `nbjson.dumps(envelope)`, so the
 bytes the signature step verifies are identical with or without the pad,
 and a receiver from before padding — which ignores wrapper keys it does
 not know — opens a padded blob unchanged. No seal-format change, no new

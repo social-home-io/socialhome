@@ -9,7 +9,7 @@ import io
 import pathlib
 
 import av
-import orjson
+import nbjson
 import pytest
 from PIL import Image
 
@@ -132,7 +132,7 @@ def _post_urls(rows) -> list[str]:
     for r in rows:
         if r["media_url"]:
             out.append(r["media_url"])
-        out.extend(orjson.loads(r["image_urls_json"] or "[]"))
+        out.extend(nbjson.loads(r["image_urls_json"] or "[]"))
     return out
 
 

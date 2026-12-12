@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-import orjson
+import nbjson
 
 from ..domain.call import CallQualitySample, CallSession
 from ..domain.conversation import ConversationMessage, ConversationType
@@ -1774,7 +1774,7 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
         """
         if not session.conversation_id:
             return
-        content = orjson.dumps(
+        content = nbjson.dumps(
             {
                 "event": event,
                 "call_id": session.id,
@@ -1783,7 +1783,7 @@ class CallSignalingService(BusPublisherMixin, ProtectionGateMixin):
                 "callee_user_id": session.callee_user_id,
                 "duration_seconds": session.duration_seconds,
             },
-            option=orjson.OPT_SORT_KEYS,
+            option=nbjson.OPT_SORT_KEYS,
         ).decode()
         await self._conv_repo.save_message(
             ConversationMessage(

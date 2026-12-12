@@ -67,7 +67,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 
 from ..domain.moment_public import DIRECTORY_SORT_FOLLOWERS, DIRECTORY_SORT_NEW
 from ..moment_public_seal import (
@@ -213,7 +213,7 @@ def suites_take_counts(raw: str | None) -> bool:
     if not suites_can_open(raw):
         return False
     assert raw is not None
-    ops = orjson.loads(raw).get("ops")
+    ops = nbjson.loads(raw).get("ops")
     return isinstance(ops, list) and MOMENT_OP_COUNTS in ops
 
 
@@ -223,7 +223,7 @@ def suites_can_open(raw: str | None) -> bool:
     if not raw:
         return False
     try:
-        parsed = orjson.loads(raw)
+        parsed = nbjson.loads(raw)
     except ValueError:
         return False
     if not isinstance(parsed, dict):
@@ -729,7 +729,7 @@ class MomentPublicRegistry:
                 follower_instance_id=to,
                 key_gen=int(item.get("key_gen") or 0),
                 key_step=int(item.get("key_step") or 0),
-                delivery=orjson.dumps(item, option=orjson.OPT_SORT_KEYS).decode(),
+                delivery=nbjson.dumps(item, option=nbjson.OPT_SORT_KEYS).decode(),
             )
             # An older key than the one kept is a re-posted capture: neither
             # kept nor pushed (the household already has a newer one).
@@ -756,7 +756,7 @@ class MomentPublicRegistry:
         mailbox and the household id rides the next drain hint. Never with
         *wake* from a push the hint itself started — that would loop."""
         try:
-            payload = orjson.loads(mail.delivery)
+            payload = nbjson.loads(mail.delivery)
         except ValueError:  # pragma: no cover - we wrote it
             return False
         ok = await self._ws_registry.send(
@@ -950,7 +950,7 @@ class MomentPublicRegistry:
             return None
         suites_raw = await self._follows.suites_at(followed_user_id, instance_id)
         try:
-            suites = orjson.loads(suites_raw) if suites_raw else None
+            suites = nbjson.loads(suites_raw) if suites_raw else None
         except ValueError:
             suites = None
         return {

@@ -47,7 +47,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from .. import app_keys as K
@@ -454,7 +454,7 @@ class FederationInboxView(BaseView):
         the pipeline produces a stable 400 with the same wire shape.
         """
         try:
-            body = orjson.loads(raw_body)
+            body = nbjson.loads(raw_body)
         except ValueError:
             return None
         if not isinstance(body, dict):

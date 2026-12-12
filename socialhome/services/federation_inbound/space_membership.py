@@ -12,7 +12,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ...authority_sig import authority_payload_verified
 from ...domain.emoji import MAX_EMOJI_CODEPOINTS
@@ -353,7 +353,7 @@ class SpaceMembershipInboundHandlers:
         except ValueError as exc:
             log.warning("owner statement for %s refused — %s", space_id, exc)
             return
-        statement_json = orjson.dumps(statement, option=orjson.OPT_SORT_KEYS).decode()
+        statement_json = nbjson.dumps(statement, option=nbjson.OPT_SORT_KEYS).decode()
         pinned = (
             str(space.identity_public_key or "").lower(),
             space.authority_key_epoch,

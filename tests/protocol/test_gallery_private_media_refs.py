@@ -15,7 +15,7 @@ sink that the one guard (``services/media_ref_guard.py``) is wired there.
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app_keys import (
@@ -230,7 +230,7 @@ async def test_the_admin_export_leaves_out_private_albums(home):
     )
     # Her own export keeps all of it (GDPR: her own data).
     r = await home.get("/api/me/export", headers=_h(home, "anna"))
-    raw = orjson.dumps(orjson.loads(await r.read())).decode()
+    raw = nbjson.dumps(nbjson.loads(await r.read())).decode()
     assert "Gifts" in raw and _file(home.item["url"]) in raw
     # The admin's: neither the album, nor its photo, nor the notice of
     # the admin's own delete (it names the album).
@@ -239,7 +239,7 @@ async def test_the_admin_export_leaves_out_private_albums(home):
         f"/api/users/{home.uids['anna']}/export", headers=_h(home, "admin")
     )
     assert r.status == 200, await r.text()
-    raw = orjson.dumps(orjson.loads(await r.read())).decode()
+    raw = nbjson.dumps(nbjson.loads(await r.read())).decode()
     assert "Gifts" not in raw
     assert "bicycle" not in raw
     assert _file(home.item["url"]) not in raw

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..domain.calendar import CalendarEvent, all_day_covers
 from ..domain.post import BazaarStatus
@@ -393,8 +393,8 @@ class CornerService(ProtectionGateMixin):
             return (), ()
 
         try:
-            prefs = orjson.loads(user.preferences_json or "{}")
-        except orjson.JSONDecodeError:
+            prefs = nbjson.loads(user.preferences_json or "{}")
+        except nbjson.JSONDecodeError:
             prefs = {}
         raw_ids = prefs.get("followed_space_ids", [])
         if not isinstance(raw_ids, list):

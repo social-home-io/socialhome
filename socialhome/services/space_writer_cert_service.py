@@ -47,7 +47,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..crypto import b64url_decode, derive_instance_id, ed25519_public_key
 from ..domain.federation_capabilities import FederationCapability
@@ -598,7 +598,7 @@ class SpaceWriterCertService:
         stored = await self._keys.set_writer_cert(
             space_id,
             cert.epoch,
-            orjson.dumps(cert.to_wire(), option=orjson.OPT_SORT_KEYS).decode(),
+            nbjson.dumps(cert.to_wire(), option=nbjson.OPT_SORT_KEYS).decode(),
         )
         if not stored:
             log.info(
@@ -618,7 +618,7 @@ class SpaceWriterCertService:
         if space is None:
             return None
         try:
-            cert = WriterCert.from_wire(orjson.loads(raw))
+            cert = WriterCert.from_wire(nbjson.loads(raw))
             verify_writer_cert(
                 cert,
                 space_pubkey=bytes.fromhex(space.identity_public_key),

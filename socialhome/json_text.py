@@ -1,4 +1,4 @@
-"""orjson as a ``str`` — for aiohttp hooks that want text.
+"""nbjson as a ``str`` — for aiohttp hooks that want text.
 
 aiohttp's ``ClientSession(json_serialize=…)`` and
 ``web.json_response(dumps=…)`` default to the stdlib :mod:`json`; Social Home
@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from typing import Any
 
-import orjson
+import nbjson
 
 
 def dumps_str(obj: Any) -> str:
-    """``obj`` as compact orjson text."""
-    return orjson.dumps(obj, option=orjson.OPT_NON_STR_KEYS).decode("utf-8")
+    """``obj`` as compact nbjson text."""
+    return nbjson.dumps(obj, option=nbjson.OPT_NON_STR_KEYS).decode("utf-8")

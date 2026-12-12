@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import os
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair
@@ -93,8 +93,8 @@ async def _sync_chunk(record_bytes: int) -> dict:
     exactly *record_bytes* JSON — built by the real ``ChunkBuilder``, its
     signature set made hybrid-sized."""
     record = {"id": "page-at-the-limit", "content": ""}
-    record["content"] = "x" * (record_bytes - len(orjson.dumps(record)))
-    assert len(orjson.dumps(record)) == record_bytes
+    record["content"] = "x" * (record_bytes - len(nbjson.dumps(record)))
+    assert len(nbjson.dumps(record)) == record_bytes
     index = iter(range(10))
     [envelope] = [
         e
@@ -118,9 +118,9 @@ def _live_page() -> dict:
     """A live page event's payload of exactly the live bound."""
     page = {"space_id": SPACE, "page_id": "page-at-the-limit", "content": ""}
     page["content"] = "x" * (
-        RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES - len(orjson.dumps(page))
+        RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES - len(nbjson.dumps(page))
     )
-    assert len(orjson.dumps(page)) == RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
+    assert len(nbjson.dumps(page)) == RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
     return page
 
 
@@ -142,7 +142,7 @@ def _hop_envelope_bytes(routed_payload: dict) -> int:
     )
     envelope["sig_suite"] = "ed25519+mldsa65"
     envelope["signatures"]["mldsa65"] = "p" * _MLDSA65_SIG_CHARS
-    return len(orjson.dumps(envelope))
+    return len(nbjson.dumps(envelope))
 
 
 async def _route(
@@ -207,7 +207,7 @@ def test_the_hop_allowance_covers_a_hybrid_signed_header():
     )
     envelope["sig_suite"] = "ed25519+mldsa65"
     envelope["signatures"]["mldsa65"] = "p" * _MLDSA65_SIG_CHARS
-    header = len(orjson.dumps(envelope)) - len(envelope["encrypted_payload"])
+    header = len(nbjson.dumps(envelope)) - len(envelope["encrypted_payload"])
     # ... and a route origin signature that turned hybrid (Ed25519 today).
     assert header + len(HYBRID_ORIGIN_SIG) <= _HOP_ENVELOPE_ALLOWANCE_BYTES
 

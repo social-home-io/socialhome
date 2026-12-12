@@ -23,7 +23,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Literal, Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.item_merge import (
@@ -79,7 +79,7 @@ def _encode_votes(stamps: dict[str, list]) -> str | None:
         del stamps[voter]
     if not stamps:
         return None
-    return orjson.dumps(stamps, option=orjson.OPT_SORT_KEYS).decode()
+    return nbjson.dumps(stamps, option=nbjson.OPT_SORT_KEYS).decode()
 
 
 def _is_closed(poll, now: datetime | None = None) -> bool:

@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import aiofiles.os
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.picture_hash import clean_picture_hash
@@ -391,14 +391,14 @@ class BackupService:
             exported_at=datetime.now(UTC).isoformat(),
             table_names=list(EXPORTABLE_TABLES),
         )
-        manifest_payload = orjson.dumps(
+        manifest_payload = nbjson.dumps(
             {
                 "schema_version": manifest.schema_version,
                 "instance_id": manifest.instance_id,
                 "exported_at": manifest.exported_at,
                 "table_names": manifest.table_names,
             },
-            option=orjson.OPT_INDENT_2,
+            option=nbjson.OPT_INDENT_2,
         )
 
         table_payloads: list[tuple[str, bytes]] = []
@@ -407,7 +407,7 @@ class BackupService:
                 continue
             rows = await self._dump_table(table)
             table_payloads.append(
-                (table, orjson.dumps(rows, default=_encode_bytes)),
+                (table, nbjson.dumps(rows, default=_encode_bytes)),
             )
         return manifest_payload, table_payloads
 
@@ -475,7 +475,7 @@ class BackupService:
             self._read_restore_tar, blob
         )
 
-        manifest = orjson.loads(manifest_payload)
+        manifest = nbjson.loads(manifest_payload)
         if int(manifest.get("schema_version", -1)) != self._schema_version:
             raise BackupError(
                 f"schema_version mismatch: backup={manifest.get('schema_version')!r} "
@@ -489,8 +489,8 @@ class BackupService:
         tables: list[tuple[str, list[dict]]] = []
         for table, payload in sorted(table_payloads, key=lambda tp: order[tp[0]]):
             try:
-                rows = orjson.loads(payload)
-            except orjson.JSONDecodeError as exc:
+                rows = nbjson.loads(payload)
+            except nbjson.JSONDecodeError as exc:
                 raise BackupError(f"tables/{table}.json is not JSON") from exc
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
                 raise BackupError(f"tables/{table}.json is not a list of rows")
@@ -750,7 +750,7 @@ def _usernames(conn: sqlite3.Connection, where: str) -> list[str]:
 
 
 def _encode_bytes(value: object) -> dict[str, str]:
-    """orjson ``default``: a BLOB cell becomes ``{"$b64": "..."}``."""
+    """nbjson ``default``: a BLOB cell becomes ``{"$b64": "..."}``."""
     if isinstance(value, bytes | bytearray | memoryview):
         return {_BYTES_KEY: base64.b64encode(bytes(value)).decode("ascii")}
     raise TypeError(f"unserialisable {type(value).__name__}")

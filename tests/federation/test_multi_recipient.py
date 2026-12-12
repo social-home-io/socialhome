@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 
-import orjson
+import nbjson
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -101,7 +101,7 @@ def test_the_inner_envelope_is_signed_in_the_canonical_order():
         "sig_suite",
         "signatures",
     ]
-    signed = orjson.dumps({k: v for k, v in env.items() if k != "signatures"})
+    signed = nbjson.dumps({k: v for k, v in env.items() if k != "signatures"})
     encoder, _ = _encoder()
     assert encoder.verify_signatures_all(
         signed,
@@ -145,7 +145,7 @@ def test_another_mailboxs_key_does_not_open_the_wrap():
 
 def test_the_wire_names_nothing():
     env, key, _ = _envelope()
-    wire = orjson.dumps(_frame(env, key))
+    wire = nbjson.dumps(_frame(env, key))
     # Long markers only: a short one can turn up in random b64url.
     for secret in (b"a" * 32, b"space_post_created", b'"space_id"', b"sp-1"):
         assert secret not in wire

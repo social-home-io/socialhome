@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-import orjson
+import nbjson
 from aiohttp import web
 
 from .. import app_keys as K
@@ -121,8 +121,8 @@ class ClusterSyncView(GfsBaseView):
 
         raw = await self.request.read()
         try:
-            body = orjson.loads(raw)
-        except orjson.JSONDecodeError:
+            body = nbjson.loads(raw)
+        except nbjson.JSONDecodeError:
             body = None
         if not isinstance(body, dict):
             return _reject(

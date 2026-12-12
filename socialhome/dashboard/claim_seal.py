@@ -35,7 +35,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-import orjson
+import nbjson
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -213,7 +213,7 @@ def open_sealed_claim(
     the key and open it. Any other failure — malformed, wrong key,
     tampered — is one :class:`SealedClaimInvalid` with no detail."""
     try:
-        parsed = orjson.loads(sealed)
+        parsed = nbjson.loads(sealed)
     except (TypeError, ValueError) as exc:
         raise SealedClaimInvalid() from exc
     if not isinstance(parsed, dict):
@@ -232,7 +232,7 @@ def open_sealed_claim(
     try:
         key = claim_key(_shared(panel_private, epk), epk, panel_pub)
         plain = AESGCM(key).decrypt(nonce, ct, claim_aad(str(suite), panel_pub))
-        body = orjson.loads(plain)
+        body = nbjson.loads(plain)
     except (InvalidPanelKey, InvalidTag, ValueError) as exc:
         raise SealedClaimInvalid() from exc
     if not isinstance(body, dict):

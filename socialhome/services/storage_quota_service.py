@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..domain.space_media_sync import (
     DEFAULT_SPACE_SYNC_BYTES,
@@ -157,7 +157,7 @@ class StorageQuotaService:
             return
         try:
             raw = await self._settings.get(STORAGE_SETTINGS_KEY)
-            saved = orjson.loads(raw) if raw else {}
+            saved = nbjson.loads(raw) if raw else {}
         except Exception:
             log.warning("storage settings not read — the defaults apply", exc_info=True)
             return
@@ -189,7 +189,7 @@ class StorageQuotaService:
         if self._settings is not None:
             # Kept first (Fable B9): a failed write changes nothing.
             await self._settings.set(
-                STORAGE_SETTINGS_KEY, orjson.dumps(values).decode()
+                STORAGE_SETTINGS_KEY, nbjson.dumps(values).decode()
             )
         for field, value in values.items():
             setattr(self, "_" + field, value)

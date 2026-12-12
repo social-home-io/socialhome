@@ -33,7 +33,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 
 from ..domain.events import (
     HighlightAudienceChanged,
@@ -769,7 +769,7 @@ class HighlightService(MediaRefGuardedMixin):
             caption_text=frame.caption_text,
             caption_emoji=frame.caption_emoji,
         )
-        snapshot_json = orjson.dumps(
+        snapshot_json = nbjson.dumps(
             {
                 "thumb_url": snapshot.thumb_url,
                 "author_user_id": snapshot.author_user_id,
@@ -777,7 +777,7 @@ class HighlightService(MediaRefGuardedMixin):
                 "caption_text": snapshot.caption_text,
                 "caption_emoji": snapshot.caption_emoji,
             },
-            option=orjson.OPT_SORT_KEYS,
+            option=nbjson.OPT_SORT_KEYS,
         ).decode()
         return await dm_service.send_message(
             conversation_id,

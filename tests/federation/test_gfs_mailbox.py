@@ -9,7 +9,7 @@ import logging
 import time
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 from aiohttp.client_reqrep import ConnectionKey
 from aiohttp.test_utils import TestServer
@@ -705,7 +705,7 @@ class _Resp:
         self._body = body
 
     async def read(self) -> bytes:
-        return orjson.dumps(self._body)
+        return nbjson.dumps(self._body)
 
 
 class _FlakySession:

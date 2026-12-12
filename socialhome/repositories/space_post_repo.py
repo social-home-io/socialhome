@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.errors import NotFoundError
@@ -620,7 +620,7 @@ class SqliteSpacePostRepo:
         rows = rows_to_dicts(
             await self._db.fetchall(
                 self._EXPIRED_SQL,
-                (space_id, cutoff, orjson.dumps(sorted(set(exempt_types))).decode()),
+                (space_id, cutoff, nbjson.dumps(sorted(set(exempt_types))).decode()),
             )
         )
         posts = [_row_to_space_post(d) for d in rows]
@@ -654,7 +654,7 @@ class SqliteSpacePostRepo:
         exempt_types: Iterable[str] = (),
         purgeable: bool = False,
     ) -> list[Post]:
-        exempt = orjson.dumps(sorted(set(exempt_types))).decode()
+        exempt = nbjson.dumps(sorted(set(exempt_types))).decode()
         sql = self._PURGEABLE_SQL if purgeable else self._EXPIRED_SQL
         rows = rows_to_dicts(await self._db.fetchall(sql, (space_id, cutoff, exempt)))
         return [_row_to_space_post(d) for d in rows]
@@ -668,7 +668,7 @@ class SqliteSpacePostRepo:
         exempt_types: Iterable[str] = (),
     ) -> list[Post]:
         wanted = list(dict.fromkeys(post_ids))
-        exempt = orjson.dumps(sorted(set(exempt_types))).decode()
+        exempt = nbjson.dumps(sorted(set(exempt_types))).decode()
 
         def _run(conn: sqlite3.Connection) -> list[dict]:
             removed: list[dict] = []
@@ -924,7 +924,7 @@ class SqliteSpacePostRepo:
     ) -> bool:
         incoming = {
             k: v
-            for k, v in _decode_stamps(orjson.dumps(stamps).decode()).items()
+            for k, v in _decode_stamps(nbjson.dumps(stamps).decode()).items()
             if k.partition("\x00")[0] not in keep_users
         }
         source: set[str] | None = (
@@ -1493,4 +1493,4 @@ def _encode_stamps(stamps: dict[str, list]) -> str:
     for keys in by_user.values():
         _evict(keys, MAX_REACTION_STAMPS_PER_USER)
     _evict(list(stamps), MAX_REACTION_STAMPS_PER_POST)
-    return orjson.dumps(stamps, option=orjson.OPT_SORT_KEYS).decode()
+    return nbjson.dumps(stamps, option=nbjson.OPT_SORT_KEYS).decode()

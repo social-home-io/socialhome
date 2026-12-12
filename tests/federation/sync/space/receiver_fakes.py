@@ -6,7 +6,7 @@ from __future__ import annotations
 import base64
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 
 from socialhome.crypto import generate_identity_keypair
 from socialhome.domain.federation import InstanceSource, PairingStatus, RemoteInstance
@@ -171,7 +171,7 @@ def _make_peer() -> tuple[RemoteInstance, object]:
 async def _sign_as_peer(kp, envelope):
     """Sign an envelope as if we were the peer."""
     encoder = FederationEncoder(kp.private_key)
-    bytes_to_sign = orjson.dumps(
+    bytes_to_sign = nbjson.dumps(
         {k: v for k, v in envelope.items() if k != "signatures"}
     )
     envelope["signatures"] = encoder.sign_envelope_all(
@@ -515,7 +515,7 @@ def _here(name: str, space_id: str = "sp-1") -> str:
 async def _send(r, kp, resource, records, *, space_id="sp-1", sync_id="sync-1"):
     """Build + sign + deliver one envelope for the given resource."""
     crypto = _FakeCrypto()
-    plaintext = orjson.dumps({"records": records})
+    plaintext = nbjson.dumps({"records": records})
     _, ct = await crypto.encrypt_chunk(
         space_id=space_id,
         sync_id=sync_id,
@@ -532,7 +532,7 @@ async def _send(r, kp, resource, records, *, space_id="sp-1", sync_id="sync-1"):
         "encrypted_payload": ct,
     }
     enc = FederationEncoder(kp.private_key)
-    bytes_to_sign = orjson.dumps(
+    bytes_to_sign = nbjson.dumps(
         {k: v for k, v in envelope.items() if k != "signatures"},
     )
     envelope["signatures"] = enc.sign_envelope_all(
@@ -562,7 +562,7 @@ async def _send_sentinel(
     }
     enc = FederationEncoder(kp.private_key)
     sentinel["signatures"] = enc.sign_envelope_all(
-        orjson.dumps(sentinel), suite="ed25519"
+        nbjson.dumps(sentinel), suite="ed25519"
     )
     await r.on_chunk(serialise_chunk(sentinel), from_instance=from_instance)
 

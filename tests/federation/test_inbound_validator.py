@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import REPLAY_CACHE_WINDOW, ReplayCache
@@ -74,7 +74,7 @@ from socialhome.rate_limiter import RateLimiter
 
 
 def _loads(raw):
-    return orjson.loads(raw)
+    return nbjson.loads(raw)
 
 
 def _minimal_envelope(**overrides) -> dict:
@@ -98,7 +98,7 @@ def _minimal_envelope(**overrides) -> dict:
 async def test_parse_json_success():
     step = make_parse_json(loads=_loads)
     ctx = InboundContext(
-        raw_body=orjson.dumps(_minimal_envelope()),
+        raw_body=nbjson.dumps(_minimal_envelope()),
     )
     await step(ctx)
     assert ctx.envelope["msg_id"] == "m1"
@@ -113,7 +113,7 @@ async def test_parse_json_rejects_garbage():
 
 async def test_parse_json_rejects_missing_fields():
     step = make_parse_json(loads=_loads)
-    ctx = InboundContext(raw_body=orjson.dumps({"msg_id": "m1"}))
+    ctx = InboundContext(raw_body=nbjson.dumps({"msg_id": "m1"}))
     with pytest.raises(ValueError, match="Missing required fields"):
         await step(ctx)
 
@@ -121,7 +121,7 @@ async def test_parse_json_rejects_missing_fields():
 async def test_parse_json_rejects_unknown_event_type():
     step = make_parse_json(loads=_loads)
     ctx = InboundContext(
-        raw_body=orjson.dumps(_minimal_envelope(event_type="not_a_real_event")),
+        raw_body=nbjson.dumps(_minimal_envelope(event_type="not_a_real_event")),
     )
     with pytest.raises(ValueError, match="Unknown event_type"):
         await step(ctx)
@@ -134,7 +134,7 @@ async def test_parse_json_rejects_the_retired_subscriber_key_handoff():
     unknown type: a clean ``ValueError``, never a crash further in."""
     step = make_parse_json(loads=_loads)
     ctx = InboundContext(
-        raw_body=orjson.dumps(
+        raw_body=nbjson.dumps(
             _minimal_envelope(event_type="space_subscriber_key_handoff")
         ),
     )
@@ -148,7 +148,7 @@ async def test_parse_json_accepts_space_route_stale():
     signature verify rather than rejecting it as unknown."""
     step = make_parse_json(loads=_loads)
     ctx = InboundContext(
-        raw_body=orjson.dumps(_minimal_envelope(event_type="space_route_stale")),
+        raw_body=nbjson.dumps(_minimal_envelope(event_type="space_route_stale")),
     )
     await step(ctx)
     assert ctx.envelope["event_type"] == FederationEventType.SPACE_ROUTE_STALE
@@ -2663,7 +2663,7 @@ async def test_a_payload_the_seat_keys_do_not_open_is_read_under_the_approved_ha
         transport=TRANSPORT_GFS_RELAY,
     )
     step = make_decrypt_and_parse(
-        key_manager=_KeyRing(), encoder=_OneKeyEncoder(), loads=orjson.loads
+        key_manager=_KeyRing(), encoder=_OneKeyEncoder(), loads=nbjson.loads
     )
     await step(ctx)
     assert ctx.instance is half and ctx.event.payload == {"hello": 1}
@@ -2676,7 +2676,7 @@ async def test_a_payload_neither_key_opens_is_refused():
 
     ctx = _seat_ctx(FederationEventType.SPACE_POST_CREATED, alt=_ApprovedHalf())
     step = make_decrypt_and_parse(
-        key_manager=_KeyRing(), encoder=_NoKeyEncoder(), loads=orjson.loads
+        key_manager=_KeyRing(), encoder=_NoKeyEncoder(), loads=nbjson.loads
     )
     with pytest.raises(ValueError, match="Failed to decrypt payload"):
         await step(ctx)
@@ -2693,7 +2693,7 @@ async def test_the_seats_own_traffic_stays_the_seats():
 
     ctx = _seat_ctx(FederationEventType.SPACE_POST_CREATED, alt=_ApprovedHalf())
     await make_decrypt_and_parse(
-        key_manager=_KeyRing(), encoder=_SeatKeyEncoder(), loads=orjson.loads
+        key_manager=_KeyRing(), encoder=_SeatKeyEncoder(), loads=nbjson.loads
     )(ctx)
     assert isinstance(ctx.instance, _SeatRow)
 
@@ -2956,7 +2956,7 @@ async def test_an_envelope_id_in_a_reserved_replay_namespace_is_refused(msg_id):
     """REGRESSION (Fable round 2): the replay cache is keyed by the raw
     string, so an envelope whose ``msg_id`` is another household's item key
     would make every receiver drop that item (and its legacy twin)."""
-    ctx = InboundContext(raw_body=orjson.dumps(_minimal_envelope(msg_id=msg_id)))
+    ctx = InboundContext(raw_body=nbjson.dumps(_minimal_envelope(msg_id=msg_id)))
     with pytest.raises(ValueError, match="reserved"):
         await make_parse_json(loads=_loads)(ctx)
 

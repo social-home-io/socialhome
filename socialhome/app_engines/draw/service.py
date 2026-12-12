@@ -88,7 +88,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
-import orjson
+import nbjson
 
 from ...crypto import b64url_decode, b64url_encode, sign_ed25519, verify_ed25519
 from ...domain.app_group import (
@@ -1030,18 +1030,18 @@ class AppDrawService:
         raw = await self._state.get(session_id, DRAW_ENGINE_ID)
         if raw is None:
             return {"v": 1}
-        record = orjson.loads(raw)
+        record = nbjson.loads(raw)
         plain = self._key_manager.decrypt(
             record["enc"], associated_data=self._ad(session_id)
         )
-        return orjson.loads(plain)
+        return nbjson.loads(plain)
 
     async def _save(self, session_id: str, st: dict) -> None:
         enc = self._key_manager.encrypt(
-            orjson.dumps(st), associated_data=self._ad(session_id)
+            nbjson.dumps(st), associated_data=self._ad(session_id)
         )
         await self._state.set(
-            session_id, DRAW_ENGINE_ID, orjson.dumps({"v": 1, "enc": enc}).decode()
+            session_id, DRAW_ENGINE_ID, nbjson.dumps({"v": 1, "enc": enc}).decode()
         )
 
     def _sign(self, message: bytes) -> str:
@@ -1063,7 +1063,7 @@ class AppDrawService:
         }
         # Inside a section: a snapshot (the state it came from may still
         # change in the section) that leaves after the lock.
-        snap = orjson.loads(orjson.dumps(payload))
+        snap = nbjson.loads(nbjson.dumps(payload))
         if self._sends.defer(partial(self._deliver, table, to_instance, snap)):
             return
         await self._deliver(table, to_instance, payload)

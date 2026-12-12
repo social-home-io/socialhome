@@ -14,7 +14,7 @@ import asyncio
 import logging
 import sqlite3
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import derive_instance_id
@@ -785,7 +785,7 @@ async def test_a_target_not_in_queue_ok_gets_no_row(wiring):
 
 async def test_the_server_wide_relay_byte_cap_holds_by_eviction(wiring, monkeypatch):
     _fed, queue_repo, _registry, relay = wiring
-    one = len(orjson.dumps(_item("x")))
+    one = len(nbjson.dumps(_item("x")))
     monkeypatch.setattr(envelope_relay_mod, "RELAY_QUEUE_MAX_TOTAL_BYTES", one + 1)
     assert await _send(relay, _item("x")) == 1
     assert await _send(relay, _item("y")) == 1

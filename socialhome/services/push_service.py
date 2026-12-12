@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import orjson
+import nbjson
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -104,7 +104,7 @@ def withdraw_payloads(tags: list[str]) -> list[str]:
 
 
 def _withdraw_json(tags: list[str]) -> str:
-    return orjson.dumps({"withdraw": tags, "tag": tags[0]}).decode()
+    return nbjson.dumps({"withdraw": tags, "tag": tags[0]}).decode()
 
 
 try:  # pragma: no cover
@@ -139,7 +139,7 @@ class PushPayload:
     icon_url: str | None = None
 
     def to_json(self) -> str:
-        return orjson.dumps(
+        return nbjson.dumps(
             {
                 k: v
                 for k, v in {

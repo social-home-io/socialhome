@@ -27,7 +27,7 @@ import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-import orjson as _orjson
+import nbjson as _nbjson
 
 from ...encoder import FederationEncoder
 
@@ -386,7 +386,7 @@ class ChunkBuilder:
                 is_last=False,
                 chunk_index=index,
             )
-            encoded = _orjson.dumps(envelope)
+            encoded = _nbjson.dumps(envelope)
             while len(encoded) > CHUNK_SIZE_BUDGET_BYTES and len(chunk_records) > 1:
                 chunk_records = chunk_records[: max(1, len(chunk_records) // 2)]
                 envelope = await self._build_one(
@@ -400,7 +400,7 @@ class ChunkBuilder:
                     is_last=False,
                     chunk_index=index,
                 )
-                encoded = _orjson.dumps(envelope)
+                encoded = _nbjson.dumps(envelope)
             yield envelope
             cursor += len(chunk_records)
             pending = pending[len(chunk_records) :]
@@ -455,7 +455,7 @@ class ChunkBuilder:
             # delegated admin): households it invited re-confirm it after a
             # rotation (migration 0093). Public; an older receiver ignores it.
             envelope["inviter_proof"] = inviter_proof
-        bytes_to_sign = _orjson.dumps(envelope)
+        bytes_to_sign = _nbjson.dumps(envelope)
         envelope["signatures"] = self._encoder.sign_envelope_all(
             bytes_to_sign,
             suite=sig_suite,
@@ -483,7 +483,7 @@ class ChunkBuilder:
         body: dict[str, Any] = {"records": records}
         if chunk_index is not None:
             body["chunk_index"] = int(chunk_index)
-        plaintext = _orjson.dumps(body)
+        plaintext = _nbjson.dumps(body)
         epoch, encrypted_payload = await self._crypto.encrypt_chunk(
             space_id=space_id,
             sync_id=sync_id,
@@ -499,7 +499,7 @@ class ChunkBuilder:
             "is_last": is_last,
             "encrypted_payload": encrypted_payload,
         }
-        bytes_to_sign = _orjson.dumps(envelope)
+        bytes_to_sign = _nbjson.dumps(envelope)
         envelope["signatures"] = self._encoder.sign_envelope_all(
             bytes_to_sign,
             suite=sig_suite,
@@ -514,7 +514,7 @@ def _records_that_fit(
     in a WARNING (its id and size — never its content)."""
     kept: list[dict[str, Any]] = []
     for record in records:
-        size = len(_orjson.dumps(record))
+        size = len(_nbjson.dumps(record))
         if size <= max_bytes:
             kept.append(record)
             continue
@@ -532,14 +532,14 @@ def _records_that_fit(
 
 def serialise_chunk(envelope: dict[str, Any]) -> bytes:
     """Serialise a chunk envelope to wire bytes."""
-    return _orjson.dumps(envelope)
+    return _nbjson.dumps(envelope)
 
 
 def parse_chunk(raw: bytes | str) -> dict[str, Any]:
     """Inverse of :func:`serialise_chunk`. Raises :class:`ValueError`
     on malformed JSON."""
     try:
-        return _orjson.loads(raw)
+        return _nbjson.loads(raw)
     except Exception as exc:
         raise ValueError(f"malformed sync chunk: {exc}") from exc
 

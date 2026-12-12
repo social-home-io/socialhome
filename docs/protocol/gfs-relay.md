@@ -557,7 +557,7 @@ at how any household is reached: it is what the worst-case event **and**
 the worst-case sync record of that kind take to cross one relay frame.
 
 **The item is measured whole.** What is measured is the item's record
-exactly as it travels — its JSON as every payload is written (orjson),
+exactly as it travels — its JSON as every payload is written (nbjson),
 every field, separators and escapes included — not a chosen set of text
 fields: a recurrence rule, an attendee list, a location, a name, a cover
 reference or a field added later all count without anyone listing them.

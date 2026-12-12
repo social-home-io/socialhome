@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 
-import orjson
+import nbjson
 
 from socialhome.repositories.push_subscription_repo import PushSubscription
 from socialhome.services import push_service as push_mod
@@ -161,7 +161,7 @@ async def test_webpush_runs_in_a_worker_thread_not_the_event_loop(monkeypatch):
     [(thread_id, kwargs)] = seen
     assert thread_id != loop_thread
     assert kwargs["subscription_info"]["endpoint"] == "https://push.example/s1"
-    assert orjson.loads(kwargs["data"]) == {"title": "Hi", "click_url": "/dms"}
+    assert nbjson.loads(kwargs["data"]) == {"title": "Hi", "click_url": "/dms"}
     assert kwargs["vapid_claims"] == {"sub": "mailto:op@x"}
 
 
@@ -280,12 +280,12 @@ def test_silent_push_only_where_the_browser_tolerates_it():
 
 def test_withdraw_payload_is_tags_only_and_bounded():
     [one] = push_mod.withdraw_payloads(["a:/x", "b:/y", "a:/x"])
-    assert orjson.loads(one) == {"withdraw": ["a:/x", "b:/y"], "tag": "a:/x"}
+    assert nbjson.loads(one) == {"withdraw": ["a:/x", "b:/y"], "tag": "a:/x"}
     many = [f"t{i}:/post/{'p' * 90}{i}" for i in range(100)]
     payloads = push_mod.withdraw_payloads(many)
     assert len(payloads) > 1
     assert all(len(p) <= push_mod.MAX_WITHDRAW_PAYLOAD_BYTES for p in payloads)
-    assert [t for p in payloads for t in orjson.loads(p)["withdraw"]] == many
+    assert [t for p in payloads for t in nbjson.loads(p)["withdraw"]] == many
     assert push_mod.withdraw_payloads(["x" * 5000]) == []
 
 
@@ -294,7 +294,7 @@ async def test_withdraw_goes_once_per_device_to_chromium_push_services(monkeypat
 
     def fake_webpush(**kwargs):
         sent.append(
-            (kwargs["subscription_info"]["endpoint"], orjson.loads(kwargs["data"]))
+            (kwargs["subscription_info"]["endpoint"], nbjson.loads(kwargs["data"]))
         )
 
     monkeypatch.setattr(push_mod, "_PYWEBPUSH_AVAILABLE", True)

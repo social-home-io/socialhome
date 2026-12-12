@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.db.database import AsyncDatabase
@@ -457,7 +457,7 @@ async def test_a_stored_icon_the_emoji_rule_now_refuses_never_blocks_edits(env):
     stored[0]["icon"] = legacy
     await env.db.enqueue(
         "UPDATE timetables SET entries_json=? WHERE id=?",
-        (orjson.dumps(stored).decode(), tt.id),
+        (nbjson.dumps(stored).decode(), tt.id),
     )
     tt = await env.svc.update_entry(
         tt.id, second.id, version=3, by="u-anna", fields={"title": "Mathe"}

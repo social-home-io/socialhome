@@ -96,7 +96,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..crypto import derive_instance_id
 from ..domain.errors import WrongTypeError
@@ -481,7 +481,7 @@ def _fits_as_json(routed_payload: dict, *, relay_frame_leg: bool) -> bool:
     its route: one mesh hop, and — on a host hop, whose leg to the seat is a
     GFS relay frame — that frame too, measured as the frame would carry it
     (``space-routed-raw-v1``) with room for a hybrid origin signature."""
-    routed_json = orjson.dumps(routed_payload)
+    routed_json = nbjson.dumps(routed_payload)
     if not _fits_one_hop(len(routed_json)):
         return False
     if not relay_frame_leg:
@@ -539,7 +539,7 @@ class _PendingRouted:
     target_eph_pk: str
     inner_event_type: FederationEventType
     #: The exact compact-JSON wire bytes that were measured and sealed
-    #: (``orjson.loads`` at retransmit), or ``None`` when nothing is kept:
+    #: (``nbjson.loads`` at retransmit), or ``None`` when nothing is kept:
     #: the retransmit itself (its nack gives up), a media chunk, or a large
     #: inner that did not stay inside :data:`_MAX_RETAINED_LARGE_BYTES`
     #: (invalidate-only, no retransmit). The serialized bytes, not the caller's dict: a shallow
@@ -869,7 +869,7 @@ class SpaceRoutedHandler:
             space_id=space_id,
             label=label,
             report_undelivered=report_undelivered,
-            size=len(orjson.dumps(payload)),
+            size=len(nbjson.dumps(payload)),
             row_key=(
                 relayed_route_key(secrets.token_hex(16))
                 if await self._pure_transit(event_type, space_id)
@@ -1274,7 +1274,7 @@ class SpaceRoutedHandler:
         # Mint origin ephemeral, seal the inner payload, stash priv
         # for the reply leg.
         origin_priv_b64, origin_pub_b64 = routed_crypto.generate_ephemeral_keypair()
-        inner_bytes = orjson.dumps(inner_payload, option=orjson.OPT_SORT_KEYS)
+        inner_bytes = nbjson.dumps(inner_payload, option=nbjson.OPT_SORT_KEYS)
         sent_at = await self._sent_at_for(path[-1])
         if retry_of is not None and not await self._retry_bound_for(path[-1]):
             # v_99 only: a target below it never had #1467's dedupe in a
@@ -1616,8 +1616,8 @@ class SpaceRoutedHandler:
         target_priv_b64, target_pub_b64, origin_pub_b64, reply_path, _exp, space_id = (
             entry
         )
-        inner_payload_json = orjson.dumps(
-            inner_payload, option=orjson.OPT_SORT_KEYS
+        inner_payload_json = nbjson.dumps(
+            inner_payload, option=nbjson.OPT_SORT_KEYS
         ).decode()
         sealed = routed_crypto.seal_reply_payload(
             inner_payload_json=inner_payload_json,
@@ -2228,7 +2228,7 @@ class SpaceRoutedHandler:
             return
         self._origin_eph_state.pop(route_id, None)
         try:
-            inner_payload = orjson.loads(inner_payload_json)
+            inner_payload = nbjson.loads(inner_payload_json)
         except ValueError, TypeError:
             log.warning(
                 "SPACE_ROUTED route_id=%s: reply inner_payload JSON parse failed",
@@ -3216,7 +3216,7 @@ class SpaceRoutedHandler:
                 path=new_path,
                 target_eph_pk_b64=new_eph,
                 inner_event_type=pending.inner_event_type,
-                inner_payload=orjson.loads(inner_payload_json),
+                inner_payload=nbjson.loads(inner_payload_json),
                 target_identity_pk=route_service.cached_target_identity_pk(target)
                 or "",
                 is_retry=True,

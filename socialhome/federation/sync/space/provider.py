@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
-import orjson
+import nbjson
 
 from ....domain.federation import (
     DELIVERY_ERROR_RELAY_THROTTLED,
@@ -603,7 +603,7 @@ def _records_digest(records: list[dict[str, Any]]) -> str:
     """Order-free: rows tied on the listing's sort key (``joined_at``) may
     come back in any order, which is no change."""
     digest = hashlib.sha256()
-    for row in sorted(orjson.dumps(r, option=orjson.OPT_SORT_KEYS) for r in records):
+    for row in sorted(nbjson.dumps(r, option=nbjson.OPT_SORT_KEYS) for r in records):
         digest.update(row)
         digest.update(b"\n")
     return digest.hexdigest()

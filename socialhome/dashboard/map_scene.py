@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Final
 
-import orjson
+import nbjson
 
 from .contrast import BUBBLE_DARK, BUBBLE_LIGHT, hex_color
 from .emoji import emoji_code
@@ -223,7 +223,7 @@ def scene_key(
     """A hex digest of everything that decides the picture's pixels at a
     given size: the scene, ``palettes`` (every scheme a panel may ask
     for), the tile source tag and :data:`RENDER_VERSION`."""
-    body = orjson.dumps(
+    body = nbjson.dumps(
         {
             "v": RENDER_VERSION,
             "scene": asdict(scene),

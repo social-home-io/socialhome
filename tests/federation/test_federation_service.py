@@ -109,7 +109,7 @@ from tests.pairing_fakes import SavesPendingMixin
 # ─── Shared fixtures & stubs ──────────────────────────────────────────────
 
 try:
-    import orjson as _json_lib
+    import nbjson as _json_lib
 
     def _dumps(obj):
         return _json_lib.dumps(obj).decode("utf-8")
@@ -2924,7 +2924,7 @@ async def test_dispatch_unknown_event():
 import hashlib
 import types
 
-import orjson
+import nbjson
 
 from socialhome.crypto import b64url_encode as _b64url_encode
 
@@ -3047,7 +3047,7 @@ def _make_frame(
     meta = {**(payload or {"media_blob_id": "m1", "message_id": "m1"})}
     meta["chunk_sha256"] = sha
     meta["media_aead_suite"] = suite
-    encrypted_payload = enc_a.encrypt_payload(orjson.dumps(meta).decode(), p.session)
+    encrypted_payload = enc_a.encrypt_payload(nbjson.dumps(meta).decode(), p.session)
     envelope = {
         "msg_id": str(uuid.uuid4()),
         "event_type": event_type.value,
@@ -3059,12 +3059,12 @@ def _make_frame(
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
-    envelope_bytes = orjson.dumps(envelope)
+    envelope_bytes = nbjson.dumps(envelope)
     envelope["signatures"] = enc_a.sign_envelope_all(envelope_bytes, suite="ed25519")
     if corrupt_sig:
         envelope["signatures"]["ed25519"] = b64url_encode(b"\x00" * 64)
     payload_bytes = enc_a.encrypt_bytes(raw, p.session)
-    return orjson.dumps(envelope), payload_bytes
+    return nbjson.dumps(envelope), payload_bytes
 
 
 @pytest.mark.asyncio
@@ -3097,7 +3097,7 @@ async def test_send_media_chunk_uses_binary_when_peer_supports():
     assert header["from_instance"] == p.a_id
     assert header["proto_version"] == 1
     assert "signatures" in header
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(header["encrypted_payload"], p.session)
     )
     assert "bytes_b64" not in meta
@@ -3547,7 +3547,7 @@ async def test_media_frame_round_trip_dispatches_with_raw_bytes():
     )
     header, payload_bytes = p.cap.media
     res = await p.svc_b.handle_inbound_media_frame(
-        p.a_id, orjson.dumps(header), payload_bytes
+        p.a_id, nbjson.dumps(header), payload_bytes
     )
     assert res == {"status": "ok"}
     assert len(p.received) == 1
@@ -3570,7 +3570,7 @@ async def test_space_media_frame_round_trip():
     )
     header, payload_bytes = p.cap.media
     await p.svc_b.handle_inbound_media_frame(
-        p.a_id, orjson.dumps(header), payload_bytes
+        p.a_id, nbjson.dumps(header), payload_bytes
     )
     assert len(p.received) == 1
     assert p.received[0].event_type is FederationEventType.SPACE_MEDIA_BLOB
@@ -3593,7 +3593,7 @@ async def test_send_media_chunk_falls_back_when_peer_unsupported():
     assert len(p.cap.json_envelopes) == 1
     # The JSON envelope's encrypted payload carries the base64 bytes.
     env = p.cap.json_envelopes[0]
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(env["encrypted_payload"], p.session)
     )
     assert base64_b64decode_eq(meta["bytes_b64"], raw)
@@ -3989,7 +3989,7 @@ async def test_send_app_message_uses_binary_when_peer_supports():
     assert "signatures" in header
     # Decrypt the metadata — should have app_id / session_id / aead_suite /
     # payload_sha256 (integrity binding — FIX-I1).
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(header["encrypted_payload"], p.session)
     )
     assert meta["app_id"] == "chess"
@@ -3999,7 +3999,7 @@ async def test_send_app_message_uses_binary_when_peer_supports():
     assert "payload_sha256" in meta
     # Application payload is sealed — decrypt binary payload.
     raw = p.svc_b._encoder.decrypt_bytes(payload_bytes, p.session)
-    assert orjson.loads(raw) == app_payload
+    assert nbjson.loads(raw) == app_payload
     # Verify the sha256 binding.
     import base64 as _b64
     import hashlib as _hashlib
@@ -4029,7 +4029,7 @@ async def test_send_app_message_falls_back_to_json_when_peer_unsupported():
     env = p.cap.json_envelopes[0]
     assert env["event_type"] == "app_message"
     # Decrypt the envelope payload — must contain app_id + session_id + data.
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(env["encrypted_payload"], p.session)
     )
     assert meta["app_id"] == "chess"
@@ -4039,7 +4039,7 @@ async def test_send_app_message_falls_back_to_json_when_peer_unsupported():
     # the envelope dict itself.
     # Compare against the whole plaintext payload, not a short word: a short
     # marker turns up by chance in base64 ciphertext and flakes.
-    assert orjson.dumps(app_payload).decode() not in str(
+    assert nbjson.dumps(app_payload).decode() not in str(
         env.get("encrypted_payload", "")
     )
     # The key fields that the caller passed must not be in any top-level field
@@ -4064,7 +4064,7 @@ async def test_send_app_message_json_carries_to_user_from_user_routing():
     assert p.cap.app is None
     assert len(p.cap.json_envelopes) == 1
     env = p.cap.json_envelopes[0]
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(env["encrypted_payload"], p.session)
     )
     assert meta["to_user"] == "bob"
@@ -4082,7 +4082,7 @@ async def test_send_app_message_json_omits_routing_when_none():
         payload={"move": "e7e5"},
     )
     env = p.cap.json_envelopes[0]
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(env["encrypted_payload"], p.session)
     )
     assert "to_user" not in meta
@@ -4105,8 +4105,8 @@ async def test_send_app_message_json_seals_the_turn_flag():
         turn=True,
     )
     env = p.cap.json_envelopes[0]
-    assert "turn" not in orjson.dumps(env).decode()
-    meta = orjson.loads(
+    assert "turn" not in nbjson.dumps(env).decode()
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(env["encrypted_payload"], p.session)
     )
     assert meta["turn"] is True
@@ -4140,11 +4140,11 @@ async def test_app_binary_frame_seals_the_turn_flag():
     # The clear header's keys, not its text: its values hold random base64
     # (signature, nonce) that can spell "turn" by chance.
     assert "turn" not in _all_keys(header)
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(header["encrypted_payload"], p.session)
     )
     assert meta["turn"] is True
-    await p.svc_b._app_inbound_handler(p.a_id, orjson.dumps(header), payload_bytes)
+    await p.svc_b._app_inbound_handler(p.a_id, nbjson.dumps(header), payload_bytes)
     assert routings == [{"to_user": "bob", "from_user": "alice", "turn": True}]
 
 
@@ -4183,7 +4183,7 @@ async def test_send_app_message_falls_back_when_binary_send_returns_false():
 @pytest.mark.asyncio
 async def test_app_inbound_handler_dispatches_to_app_fed():
     """_app_inbound_handler: valid binary frame → on_inbound_message called."""
-    import orjson as _orjson
+    import nbjson as _nbjson
 
     p = _paired_app()
 
@@ -4211,7 +4211,7 @@ async def test_app_inbound_handler_dispatches_to_app_fed():
     header, payload_bytes = p.cap.app
 
     # Feed to svc_b's binary inbound handler.
-    await p.svc_b._app_inbound_handler(p.a_id, _orjson.dumps(header), payload_bytes)
+    await p.svc_b._app_inbound_handler(p.a_id, _nbjson.dumps(header), payload_bytes)
     assert len(inbound_calls) == 1
     inst_id, app_id, session_id, payload = inbound_calls[0]
     assert inst_id == p.a_id
@@ -4269,23 +4269,23 @@ async def test_app_binary_frame_carries_the_people_it_is_between():
     assert p.cap.app is not None
     assert p.cap.json_envelopes == []  # the binary path carried it
     header, payload_bytes = p.cap.app
-    clear = orjson.dumps(header).decode()
+    clear = nbjson.dumps(header).decode()
     # The names carry "@", which base64 never holds, so the random signature
     # and nonce bytes in the clear header can never spell them by chance.
     assert _TO_USER not in clear and _FROM_USER not in clear
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(header["encrypted_payload"], p.session)
     )
     assert (meta["to_user"], meta["from_user"]) == (_TO_USER, _FROM_USER)
 
-    await p.svc_b._app_inbound_handler(p.a_id, orjson.dumps(header), payload_bytes)
+    await p.svc_b._app_inbound_handler(p.a_id, nbjson.dumps(header), payload_bytes)
     assert routings == [{"to_user": _TO_USER, "from_user": _FROM_USER, "turn": False}]
 
 
 @pytest.mark.asyncio
 async def test_app_inbound_handler_rejects_unknown_aead_suite():
     """_app_inbound_handler raises UnsupportedAppAeadSuite for unknown suite."""
-    import orjson as _orjson
+    import nbjson as _nbjson
 
     p = _paired_app()
 
@@ -4305,7 +4305,7 @@ async def test_app_inbound_handler_rejects_unknown_aead_suite():
         "app_aead_suite": "chacha-bogus",
     }
     encrypted_payload = enc_a.encrypt_payload(
-        _orjson.dumps(bad_meta).decode(), p.session
+        _nbjson.dumps(bad_meta).decode(), p.session
     )
     envelope = {
         "msg_id": str(uuid.uuid4()),
@@ -4318,13 +4318,13 @@ async def test_app_inbound_handler_rejects_unknown_aead_suite():
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
-    env_bytes = orjson.dumps(envelope)
+    env_bytes = nbjson.dumps(envelope)
     envelope["signatures"] = enc_a.sign_envelope_all(env_bytes, suite="ed25519")
 
     payload_bytes = enc_a.encrypt_bytes(b"{}", p.session)
     with pytest.raises(UnsupportedAppAeadSuite):
         await p.svc_b._app_inbound_handler(
-            p.a_id, orjson.dumps(envelope), payload_bytes
+            p.a_id, nbjson.dumps(envelope), payload_bytes
         )
 
 
@@ -4337,7 +4337,7 @@ async def test_app_inbound_handler_rejects_tampered_payload():
     signed+encrypted metadata.  The handler logs a warning and returns without
     calling on_inbound_message (i.e. the frame is silently dropped).
     """
-    import orjson as _orjson
+    import nbjson as _nbjson
 
     p = _paired_app()
 
@@ -4372,7 +4372,7 @@ async def test_app_inbound_handler_rejects_tampered_payload():
 
     # Feed tampered frame to svc_b — must NOT reach on_inbound_message.
     await p.svc_b._app_inbound_handler(
-        p.a_id, _orjson.dumps(header), tampered_payload_bytes
+        p.a_id, _nbjson.dumps(header), tampered_payload_bytes
     )
     assert inbound_calls == [], "tampered payload must be dropped, not delivered"
 
@@ -4423,7 +4423,7 @@ def _build_stored_envelope(svc, peer_kp, *, timestamp_iso, msg_id="msg-fixed-1")
     Mirrors the canonical verifier field order so the produced
     signature verifies against ``make_verify_signature``.
     """
-    import orjson
+    import nbjson
 
     envelope_dict = {
         "msg_id": msg_id,
@@ -4436,7 +4436,7 @@ def _build_stored_envelope(svc, peer_kp, *, timestamp_iso, msg_id="msg-fixed-1")
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
-    envelope_bytes = orjson.dumps(envelope_dict)
+    envelope_bytes = nbjson.dumps(envelope_dict)
     envelope_dict["signatures"] = svc._encoder.sign_envelope_all(
         envelope_bytes, suite="ed25519"
     )
@@ -4500,7 +4500,7 @@ async def test_resign_for_redelivery_passes_real_inbound_timestamp_and_sig():
     field order drifts from inbound_validator's envelope_for_verify, the
     signature verification below fails.
     """
-    import orjson
+    import nbjson
 
     from socialhome.federation.inbound_validator import (
         InboundContext,
@@ -4564,7 +4564,7 @@ async def test_resign_for_redelivery_passes_real_inbound_timestamp_and_sig():
         "sig_suite": resigned["sig_suite"],
     }
     assert verifier_encoder.verify_signatures_all(
-        orjson.dumps(envelope_for_verify),
+        nbjson.dumps(envelope_for_verify),
         suite=resigned["sig_suite"],
         signatures=resigned["signatures"],
         ed_public_key=own_kp.public_key,
@@ -7348,7 +7348,7 @@ def _frame_from(p, *, raw=b"chunk", meta_extra=None, drop_frame_suite=False):
     )
     if meta_extra is not None or drop_frame_suite:
         # Re-seal the metadata with the knob applied, then re-sign.
-        meta = orjson.loads(
+        meta = nbjson.loads(
             enc_a.decrypt_payload(header["encrypted_payload"], p.session)
         )
         meta.update(meta_extra or {})
@@ -7356,10 +7356,10 @@ def _frame_from(p, *, raw=b"chunk", meta_extra=None, drop_frame_suite=False):
             meta.pop("media_frame_suite")
         header.pop("signatures")
         header["encrypted_payload"] = enc_a.encrypt_payload(
-            orjson.dumps(meta).decode(), p.session
+            nbjson.dumps(meta).decode(), p.session
         )
         header["signatures"] = enc_a.sign_envelope_all(
-            orjson.dumps(header), suite="ed25519"
+            nbjson.dumps(header), suite="ed25519"
         )
     return header, sealed
 
@@ -7368,7 +7368,7 @@ def _resign(p, header: dict) -> dict:
     header.pop("signatures", None)
     enc_a = FederationEncoder(p.a_kp.private_key)
     header["signatures"] = enc_a.sign_envelope_all(
-        orjson.dumps(header), suite="ed25519"
+        nbjson.dumps(header), suite="ed25519"
     )
     return header
 
@@ -7400,7 +7400,7 @@ async def test_v_n_peer_without_a_media_channel_gets_a_binary_https_frame():
     body = _encode_media_body(header, sealed)
     # A full 512 KiB chunk fits the route's cap with room to spare.
     assert len(body) <= _mf.HTTPS_MEDIA_MAX_BODY_BYTES
-    meta = orjson.loads(
+    meta = nbjson.loads(
         p.svc_b._encoder.decrypt_payload(header["encrypted_payload"], p.session)
     )
     assert meta["media_frame_suite"] == _mf.MEDIA_FRAME_SUITE_V1
@@ -7578,7 +7578,7 @@ async def test_https_frame_replayed_from_the_channel_is_refused():
     """One replay cache across both binary transports."""
     p = _paired_https()
     header, sealed = _frame_from(p)
-    await p.svc_b.handle_inbound_media_frame(p.a_id, orjson.dumps(header), sealed)
+    await p.svc_b.handle_inbound_media_frame(p.a_id, nbjson.dumps(header), sealed)
     with pytest.raises(ValueError, match="Replay detected"):
         await p.svc_b.handle_inbound_media_https(
             p.inbox_id, _encode_media_body(header, sealed)
@@ -7614,7 +7614,7 @@ async def test_channel_frame_without_a_frame_suite_defaults_to_v1():
     """A v_14..v_80 sender never sent the field on the channel."""
     p = _paired_https()
     header, sealed = _frame_from(p, drop_frame_suite=True)
-    await p.svc_b.handle_inbound_media_frame(p.a_id, orjson.dumps(header), sealed)
+    await p.svc_b.handle_inbound_media_frame(p.a_id, nbjson.dumps(header), sealed)
     assert len(p.received) == 1
 
 
@@ -7623,7 +7623,7 @@ async def test_channel_frame_with_an_unknown_frame_suite_is_refused():
     p = _paired_https()
     header, sealed = _frame_from(p, meta_extra={"media_frame_suite": "nope"})
     with pytest.raises(_mf.UnsupportedMediaFrameSuite):
-        await p.svc_b.handle_inbound_media_frame(p.a_id, orjson.dumps(header), sealed)
+        await p.svc_b.handle_inbound_media_frame(p.a_id, nbjson.dumps(header), sealed)
     assert p.received == []
 
 
@@ -7665,7 +7665,7 @@ async def test_https_frame_from_a_banned_household_is_dropped():
     # The uniform answer, no ban oracle: the same receipt every validated
     # body gets (I3).
     assert res["status"] == "ok" and set(res) == {"status", "web_receipt"}
-    msg_id = orjson.loads(header)["msg_id"]
+    msg_id = nbjson.loads(header)["msg_id"]
     assert check_web_receipt(p.session, msg_id, res["web_receipt"])
     assert p.received == []
 
@@ -7851,7 +7851,7 @@ async def test_a_malformed_chunk_sha256_is_a_clean_refusal_on_the_channel(bad):
     p = _paired_https()
     header, sealed = _frame_from(p, meta_extra={"chunk_sha256": bad})
     with pytest.raises(ValueError, match="sha256 mismatch"):
-        await p.svc_b.handle_inbound_media_frame(p.a_id, orjson.dumps(header), sealed)
+        await p.svc_b.handle_inbound_media_frame(p.a_id, nbjson.dumps(header), sealed)
     assert p.received == []
 
 
@@ -7874,16 +7874,16 @@ async def test_app_frame_with_a_non_ascii_payload_sha256_is_dropped_cleanly():
     )
     header, payload_bytes = p.cap.app
     enc_a = FederationEncoder(p.a_kp.private_key)
-    meta = orjson.loads(enc_a.decrypt_payload(header["encrypted_payload"], p.session))
+    meta = nbjson.loads(enc_a.decrypt_payload(header["encrypted_payload"], p.session))
     meta["payload_sha256"] = "é" * 43
     header.pop("signatures")
     header["encrypted_payload"] = enc_a.encrypt_payload(
-        orjson.dumps(meta).decode(), p.session
+        nbjson.dumps(meta).decode(), p.session
     )
     header["signatures"] = enc_a.sign_envelope_all(
-        orjson.dumps(header), suite=header["sig_suite"]
+        nbjson.dumps(header), suite=header["sig_suite"]
     )
-    await p.svc_b._app_inbound_handler(p.a_id, orjson.dumps(header), payload_bytes)
+    await p.svc_b._app_inbound_handler(p.a_id, nbjson.dumps(header), payload_bytes)
     assert inbound_calls == []
 
 
@@ -8604,12 +8604,12 @@ async def test_a_rowless_reader_gets_its_file_over_the_link_under_its_reply_key(
     header, sealed = p.cap.media
     assert header["reply_to"] == p.field["inbox"]
     assert header["identity_pk"] == p.a_kp.public_key.hex()
-    res = await p.svc_b.handle_inbound_media_frame(p.a_id, orjson.dumps(header), sealed)
+    res = await p.svc_b.handle_inbound_media_frame(p.a_id, nbjson.dumps(header), sealed)
     assert res == {"status": "ok"}
     assert [e.media_bytes for e in p.received] == [raw]
     # The same frame again is a replay (the persisted msg_id cache).
     with pytest.raises(ValueError, match="Replay"):
-        await p.svc_b.handle_inbound_media_frame(p.a_id, orjson.dumps(header), sealed)
+        await p.svc_b.handle_inbound_media_frame(p.a_id, nbjson.dumps(header), sealed)
     assert len(p.received) == 1
 
 
@@ -8666,7 +8666,7 @@ async def test_a_forged_reply_key_answer_opens_nothing(forge, monkeypatch):
         _priv, other = routed_crypto_mod.generate_ephemeral_keypair()
         header["reply_eph_pk"] = other
     with contextlib.suppress(Exception):
-        await p.svc_b.handle_inbound_media_frame(link, orjson.dumps(header), sealed)
+        await p.svc_b.handle_inbound_media_frame(link, nbjson.dumps(header), sealed)
     assert p.received == []
 
 
@@ -8738,7 +8738,7 @@ async def test_a_rowless_readers_web_address_proves_itself_then_gets_the_file():
     async def probe(*, instance, envelope_dict, web_address):
         p.cap.probes.append(web_address)
         answer = await p.svc_b.handle_inbound_envelope(
-            inbox, orjson.dumps(envelope_dict)
+            inbox, nbjson.dumps(envelope_dict)
         )
         return MediaPostResult(
             ok=True, status_code=200, receipt=answer.get(WEB_RECEIPT_FIELD)

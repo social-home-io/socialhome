@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain import relay_media_frame as rf
@@ -89,10 +89,10 @@ def test_a_sealed_length_off_the_buckets_is_refused(delta):
 
 
 def test_an_item_is_measured_as_its_json_on_the_wire():
-    """Every field counts, as orjson writes it: the separators between list
+    """Every field counts, as nbjson writes it: the separators between list
     entries, empty and falsy values, escapes and multi-byte characters."""
     item = {"attendees": [""] * 1000, "rrule": "", "n": 0, "s": "é\x00"}
-    assert rf.space_item_bytes(item) == len(orjson.dumps(item))
+    assert rf.space_item_bytes(item) == len(nbjson.dumps(item))
     # 1000 empty ids are ~3 kB, not nothing.
     assert rf.space_item_bytes({"attendees": [""] * 1000}) > 3000
 

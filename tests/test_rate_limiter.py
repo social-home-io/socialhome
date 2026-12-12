@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
@@ -511,7 +511,7 @@ async def test_every_429_carries_retry_after_from_the_sliding_window():
     assert refused.headers["Retry-After"] == "35"
     # The canonical body also carries it, for a client that can't read
     # headers through its API wrapper.
-    body = orjson.loads(refused.body)
+    body = nbjson.loads(refused.body)
     assert body["error"]["code"] == "RATE_LIMITED"
     assert body["error"]["retry_after"] == 35
 
@@ -520,4 +520,4 @@ async def test_every_429_carries_retry_after_from_the_sliding_window():
     default = await _response(mw, "/api/other/x", method="GET")
     assert default.status == 429
     assert default.headers["Retry-After"] == "60"
-    assert orjson.loads(default.body)["error"]["retry_after"] == 60
+    assert nbjson.loads(default.body)["error"]["retry_after"] == 60

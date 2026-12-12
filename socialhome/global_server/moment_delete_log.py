@@ -51,7 +51,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 
 from .envelope_relay import RELAY_SEEN_REFRESH_S
 from .public import SlidingWindowCounter, node_share
@@ -170,7 +170,7 @@ class MomentDeleteLog:
         kept = await self._repo.add(
             author_user_id=author_user_id,
             moment_id=str(cert["moment_id"]),
-            cert=orjson.dumps(cert, option=orjson.OPT_SORT_KEYS).decode(),
+            cert=nbjson.dumps(cert, option=nbjson.OPT_SORT_KEYS).decode(),
             now=now,
         )
         return "kept" if kept else "already"
@@ -241,7 +241,7 @@ class MomentDeleteLog:
                 chunk = owed[i : i + DELETE_CERTS_PER_FRAME]
                 frame = {
                     "type": FRAME_DELETE_CERTS,
-                    "certs": [orjson.loads(c.cert) for c in chunk],
+                    "certs": [nbjson.loads(c.cert) for c in chunk],
                 }
                 if not await self._ws_registry.send(instance_id, frame):
                     # Gone: what is left stays owed for the next connect.

@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..domain.federation import (
     FederationEventType,
@@ -581,7 +581,7 @@ class DmRoutingService(VisibilityMixin):
         if row is None:
             return None
         try:
-            path = orjson.loads(row["relay_path"])
+            path = nbjson.loads(row["relay_path"])
             via = str(path[0]) if path else ""
         except ValueError, IndexError, KeyError:
             return None

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -336,7 +336,7 @@ async def test_d10_a_muted_post_makes_no_rows_and_stays_muted_while_active(s):
     await _comment(s, anna, "c1")
     assert await _types(s, bob) == []
     assert s.push.to(bob) == []
-    stored = orjson.loads((await s.users.get("bob")).preferences_json)
+    stored = nbjson.loads((await s.users.get("bob")).preferences_json)
     moved = datetime.fromisoformat(stored["notif_muted_posts"]["post:p1"])
     assert datetime.now(UTC) - moved < timedelta(minutes=1)
     # Another post is not muted.

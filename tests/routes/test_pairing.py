@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-import orjson
+import nbjson
 
 from socialhome.app_keys import (
     auto_pair_coordinator_key,
@@ -1932,10 +1932,10 @@ async def test_unpair_sends_signed_unpair_before_deleting_the_row(client):
     # Encryption-first: nothing but the routing fields in plaintext.
     assert "payload" not in env
     plain = fed_svc._encoder.decrypt_payload(env["encrypted_payload"], session_key)
-    assert orjson.loads(plain) == {}
+    assert nbjson.loads(plain) == {}
     unsigned = {k: v for k, v in env.items() if k != "signatures"}
     assert fed_svc._encoder.verify_signatures_all(
-        orjson.dumps(unsigned),
+        nbjson.dumps(unsigned),
         suite=env["sig_suite"],
         signatures=env["signatures"],
         ed_public_key=fed_svc.own_identity_pk,
@@ -2304,7 +2304,7 @@ async def _issuer_half_pair(client) -> tuple[str, str, str, str]:
     )
     path = urlparse(qr["inbox_url"]).path
     r = await client.post(
-        path, data=orjson.dumps(body), headers={"Content-Type": "application/json"}
+        path, data=nbjson.dumps(body), headers={"Content-Type": "application/json"}
     )
     assert r.status == 200
     client._scanner = scanner  # for signing a late peer-confirm
@@ -2401,7 +2401,7 @@ async def test_cancelled_pairing_cannot_be_completed_late(client, monkeypatch):
     # The scanner retrying its peer-accept.
     r = await client.post(
         path,
-        data=orjson.dumps(client._peer_accept),
+        data=nbjson.dumps(client._peer_accept),
         headers={"Content-Type": "application/json"},
     )
     assert r.status == 404
@@ -2415,7 +2415,7 @@ async def test_cancelled_pairing_cannot_be_completed_late(client, monkeypatch):
         own_identity_seed=client._scanner.private_key,
     )
     r = await client.post(
-        path, data=orjson.dumps(confirm), headers={"Content-Type": "application/json"}
+        path, data=nbjson.dumps(confirm), headers={"Content-Type": "application/json"}
     )
     assert r.status == 404
 

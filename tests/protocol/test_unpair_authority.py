@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -127,16 +127,16 @@ def _unpair_envelope(
         "to_instance": to_instance,
         "timestamp": datetime.now(UTC).isoformat(),
         "encrypted_payload": signer.encrypt_payload(
-            orjson.dumps(payload).decode(), _SESSION_KEY
+            nbjson.dumps(payload).decode(), _SESSION_KEY
         ),
         "space_id": None,
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
     envelope["signatures"] = signer.sign_envelope_all(
-        orjson.dumps(envelope), suite="ed25519"
+        nbjson.dumps(envelope), suite="ed25519"
     )
-    return orjson.dumps(envelope)
+    return nbjson.dumps(envelope)
 
 
 async def test_unpair_signed_by_the_peer_removes_only_that_peer(env):

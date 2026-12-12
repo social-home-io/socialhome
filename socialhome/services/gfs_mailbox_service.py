@@ -60,7 +60,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import aiohttp
-import orjson
+import nbjson
 
 from ..crypto import b64url_decode, b64url_encode
 from ..domain.federation import GfsConnection
@@ -172,7 +172,7 @@ class _Claim:
 
 
 def pin_to_json(pin: TicketKeyPin) -> str:
-    return orjson.dumps(
+    return nbjson.dumps(
         {
             "key_id": b64url_encode(pin.key_id),
             "first_seen": pin.first_seen,
@@ -192,7 +192,7 @@ def pin_from_json(raw: str | None) -> TicketKeyPin | None:
     if not raw:
         return None
     try:
-        data = orjson.loads(raw)
+        data = nbjson.loads(raw)
         prev = data.get("previous_key_id")
         return TicketKeyPin(
             key_id=b64url_decode(str(data["key_id"])),
@@ -200,7 +200,7 @@ def pin_from_json(raw: str | None) -> TicketKeyPin | None:
             epoch_days=int(data["epoch_days"]),
             previous_key_id=b64url_decode(prev) if isinstance(prev, str) else None,
         )
-    except orjson.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError:
+    except nbjson.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError:
         log.warning("gfs.mailbox: a stored ticket-key pin is unreadable — re-pinning")
         return None
 
@@ -208,8 +208,8 @@ def pin_from_json(raw: str | None) -> TicketKeyPin | None:
 def _stored_proto(raw: str | None) -> int | None:
     """The protocol version the stored card ``rev`` was made under."""
     try:
-        data = orjson.loads(raw) if raw else None
-    except orjson.JSONDecodeError:
+        data = nbjson.loads(raw) if raw else None
+    except nbjson.JSONDecodeError:
         return None
     proto = data.get("proto") if isinstance(data, dict) else None
     return proto if isinstance(proto, int) else None
@@ -220,8 +220,8 @@ def _parse_boxes(raw: str | None) -> tuple[int, dict[str, OwnMailbox]]:
     if not raw:
         return 0, {}
     try:
-        data = orjson.loads(raw)
-    except orjson.JSONDecodeError:
+        data = nbjson.loads(raw)
+    except nbjson.JSONDecodeError:
         return 0, {}
     if not isinstance(data, dict):
         return 0, {}
@@ -248,8 +248,8 @@ def _parse_demoted(raw: str | None) -> dict[str, int]:
     """``{normalized GFS url: when it was demoted (wall ms)}`` from the
     stored document (:meth:`GfsMailboxService._note_down`)."""
     try:
-        data = orjson.loads(raw) if raw else None
-    except orjson.JSONDecodeError:
+        data = nbjson.loads(raw) if raw else None
+    except nbjson.JSONDecodeError:
         return {}
     demoted = data.get("demoted") if isinstance(data, dict) else None
     if not isinstance(demoted, dict):
@@ -517,7 +517,7 @@ class GfsMailboxService:
         }
         if self._demoted:
             doc["demoted"] = dict(sorted(self._demoted.items()))
-        await self._config.set(MAILBOXES_CONFIG_KEY, orjson.dumps(doc).decode())
+        await self._config.set(MAILBOXES_CONFIG_KEY, nbjson.dumps(doc).decode())
 
     async def _changed(self) -> None:
         if self._on_change is None:

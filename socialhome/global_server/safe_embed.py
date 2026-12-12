@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import orjson
+import nbjson
 
 _SCRIPT_UNSAFE = {
     "<": "\\u003c",
@@ -29,8 +29,8 @@ _SCRIPT_UNSAFE = {
 
 
 def script_json(obj: Any) -> str:
-    """``obj`` as JSON (orjson: compact, UTF-8) hardened for inlining in a ``<script>`` block."""
-    out = orjson.dumps(obj).decode()
+    """``obj`` as JSON (nbjson: compact, UTF-8) hardened for inlining in a ``<script>`` block."""
+    out = nbjson.dumps(obj).decode()
     for ch, esc in _SCRIPT_UNSAFE.items():
         out = out.replace(ch, esc)
     return out

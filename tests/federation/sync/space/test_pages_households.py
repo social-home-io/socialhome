@@ -14,7 +14,7 @@ from __future__ import annotations
 import base64
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import ed25519_public_key
@@ -141,7 +141,7 @@ class _Wire:
                 space_id=SPACE,
                 sync_id=sync_id,
                 provider=HOST,
-                records=orjson.loads(orjson.dumps(records)),
+                records=nbjson.loads(nbjson.dumps(records)),
             )
         await self.member_pages.listing_done(
             space_id=SPACE, sync_id=sync_id, provider=HOST

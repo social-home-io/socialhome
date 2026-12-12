@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -237,7 +237,7 @@ async def test_malformed_payload_rejected(empty_target):
     # error, never a bare KeyError/AttributeError. Seal a bogus payload.
     dst_dir, dst_db = empty_target
     bad = seal_kit(
-        orjson.dumps({"kek_salt": "not-b64!!", "tables": "nope"}),
+        nbjson.dumps({"kek_salt": "not-b64!!", "tables": "nope"}),
         PASS,
         instance_id="x" * 16,
         created_at="2026-06-14T00:00:00+00:00",
@@ -274,10 +274,10 @@ async def test_kek_self_test_failure_before_insert(populated, empty_target):
     # Mutate the payload's kek_salt to a different random 32 bytes and re-seal
     # so the runtime KEK can't decrypt the wrapped identity seed.
     header, payload = unseal_kit(kit, PASS)
-    data = orjson.loads(payload)
+    data = nbjson.loads(payload)
     data["kek_salt"] = b64url_encode(os.urandom(KeyManager.KEK_BYTES))
     tampered = seal_kit(
-        orjson.dumps(data),
+        nbjson.dumps(data),
         PASS,
         instance_id=header["instance_id"],
         created_at=header["created_at"],
@@ -299,10 +299,10 @@ async def test_bad_salt_length_rejected(populated, empty_target):
 
     kit = await RecoveryKitService(src_db, src_dir).build_kit(PASS)
     header, payload = unseal_kit(kit, PASS)
-    data = orjson.loads(payload)
+    data = nbjson.loads(payload)
     data["kek_salt"] = b64url_encode(os.urandom(16))  # wrong length
     tampered = seal_kit(
-        orjson.dumps(data),
+        nbjson.dumps(data),
         PASS,
         instance_id=header["instance_id"],
         created_at=header["created_at"],
@@ -339,7 +339,7 @@ async def test_build_missing_salt_raises(tmp_dir):
 async def _reseal_with_payload(kit, data):
     header, _ = unseal_kit(kit, PASS)
     return seal_kit(
-        orjson.dumps(data),
+        nbjson.dumps(data),
         PASS,
         instance_id=header["instance_id"],
         created_at=header["created_at"],
@@ -376,7 +376,7 @@ async def test_insert_failure_rolls_back(populated, empty_target):
     kit = await RecoveryKitService(src_db, src_dir).build_kit(PASS)
 
     _header, payload = unseal_kit(kit, PASS)
-    data = orjson.loads(payload)
+    data = nbjson.loads(payload)
     # Add a row referencing a column that does not exist → OperationalError,
     # which INSERT OR IGNORE does NOT swallow → rollback path.
     data["tables"]["space_keys"].append(
@@ -402,7 +402,7 @@ async def test_header_instance_id_fallback(populated, empty_target):
     kit = await RecoveryKitService(src_db, src_dir).build_kit(PASS)
 
     _header, payload = unseal_kit(kit, PASS)
-    data = orjson.loads(payload)
+    data = nbjson.loads(payload)
     # Drop instance_id from the self row but keep the (decryptable) seed so the
     # self-test still passes; the returned id falls back to the header.
     for r in data["tables"]["instance_identity"]:
@@ -420,7 +420,7 @@ async def test_no_self_row_rejected(populated, empty_target):
     kit = await RecoveryKitService(src_db, src_dir).build_kit(PASS)
 
     _header, payload = unseal_kit(kit, PASS)
-    data = orjson.loads(payload)
+    data = nbjson.loads(payload)
     data["tables"]["instance_identity"] = []  # no self row
     tampered = await _reseal_with_payload(kit, data)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -953,7 +953,7 @@ async def _stamps(env) -> dict:
     raw = await env.db.fetchval(
         "SELECT vote_stamps_json FROM space_polls WHERE post_id='post-1'", (), None
     )
-    return orjson.loads(raw) if raw else {}
+    return nbjson.loads(raw) if raw else {}
 
 
 async def _votes(env) -> set[tuple[str, str]]:
@@ -975,7 +975,7 @@ async def test_a_local_vote_is_stamped_and_never_older_than_the_one_before(env):
     ahead = stamp_to_db(datetime.now(UTC) + timedelta(seconds=120))
     await env.db.enqueue(
         "UPDATE space_polls SET vote_stamps_json=? WHERE post_id='post-1'",
-        (orjson.dumps({"u-x": [ahead, ["o-a"]]}).decode(),),
+        (nbjson.dumps({"u-x": [ahead, ["o-a"]]}).decode(),),
     )
     assert await env.repo.set_votes(
         post_id="post-1", voter_user_id="u-x", option_ids=["o-b", "o-b"]
@@ -1077,7 +1077,7 @@ async def test_the_stamp_map_is_bounded_and_drops_old_retractions(env, monkeypat
     old = stamp_to_db(datetime.now(UTC) - timedelta(days=31))
     await env.db.enqueue(
         "UPDATE space_polls SET vote_stamps_json=? WHERE post_id='post-1'",
-        (orjson.dumps({"u-old": [old, []], "broken": "x"}).decode(),),
+        (nbjson.dumps({"u-old": [old, []], "broken": "x"}).decode(),),
     )
     monkeypatch.setattr(space_poll_repo_mod, "MAX_VOTE_STAMP_VOTERS", 2)
     for n, voter in enumerate(("u-1", "u-2", "u-3")):

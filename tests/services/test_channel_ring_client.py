@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import ed25519_public_key
@@ -488,7 +488,7 @@ async def test_cursors_survive_a_restart(world):
     await world.client.on_frame(_heads(42), gfs_id=GFS)
     await world.client.flush()
     raw = world.config.data[CURSOR_KEY_PREFIX + GFS]
-    assert orjson.loads(raw) == {CH: [RID, 42]}
+    assert nbjson.loads(raw) == {CH: [RID, 42]}
     fresh = ChannelRingClient(
         spaces=world.spaces,
         channels=_Channels(),
@@ -502,7 +502,7 @@ async def test_cursors_survive_a_restart(world):
 
 @pytest.mark.parametrize(
     "blob",
-    ["not json", "[1]", "null", orjson.dumps({CH: [RID, 2**60]}).decode()],
+    ["not json", "[1]", "null", nbjson.dumps({CH: [RID, 2**60]}).decode()],
 )
 async def test_unreadable_cursors_are_reset(world, blob):
     world.config.data[CURSOR_KEY_PREFIX + GFS] = blob

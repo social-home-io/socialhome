@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os
 
-import orjson
+import nbjson
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -88,7 +88,7 @@ def seal_profile(
     nonce = os.urandom(12)
     ciphertext = AESGCM(_key(ephemeral, viewer_key)).encrypt(
         nonce,
-        orjson.dumps(profile),
+        nbjson.dumps(profile),
         highlight_id.encode(),
     )
     return (
@@ -123,7 +123,7 @@ def open_profile(
         ciphertext,
         highlight_id.encode(),
     )
-    out = orjson.loads(plaintext)
+    out = nbjson.loads(plaintext)
     if not isinstance(out, dict):
         raise TypeError("sealed profile is not an object")
     return out

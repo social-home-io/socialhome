@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-import orjson
+import nbjson
 
 import socialhome
 from socialhome.i18n import Catalog
@@ -131,7 +131,7 @@ def test_an_app_name_is_never_glued_into_a_compound():
     glued = [
         f"{path.stem}:{key}"
         for path in sorted(_MESSAGES.glob("*.json"))
-        for key, value in orjson.loads(path.read_bytes()).items()
+        for key, value in nbjson.loads(path.read_bytes()).items()
         if key.startswith("notification.app.")
         and re.search(r"\{(name|app)\}-\w", value)
     ]

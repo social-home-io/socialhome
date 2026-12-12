@@ -24,7 +24,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -185,12 +185,12 @@ async def _assert_record_crosses(resource: str, record: dict) -> None:
     """*record* is within the record bound, and its chunk — built by the
     real builder with a hybrid signature set, laid out raw — fits one
     frame."""
-    assert len(orjson.dumps(record)) <= RELAY_SYNC_RECORD_MAX_BYTES
+    assert len(nbjson.dumps(record)) <= RELAY_SYNC_RECORD_MAX_BYTES
     [payload] = await _chunk_events(
         resource, [record], max_record_bytes=RELAY_SYNC_RECORD_MAX_BYTES
     )
-    assert set(orjson.loads(payload["chunk"])["signatures"]) == {"ed25519", "mldsa65"}
-    suite, raw = pack_event_body(CHUNK, orjson.dumps(payload).decode())
+    assert set(nbjson.loads(payload["chunk"])["signatures"]) == {"ed25519", "mldsa65"}
+    suite, raw = pack_event_body(CHUNK, nbjson.dumps(payload).decode())
     assert suite == EVENT_BODY_SUITE_SYNC_CHUNK_RAW
     assert len(raw) <= RELAY_EVENT_FRAME_MAX_PAYLOAD_BYTES
     assert unpack_event_body(suite, raw, event_type=CHUNK) == payload
@@ -239,7 +239,7 @@ async def test_a_real_chunk_is_laid_out_raw_never_silently_as_json():
     suite: a silent fall-back to JSON would cost the third the bound is
     built on."""
     [payload] = await _chunk_events("pages", [{"id": "p", "content": "x" * 300_000}])
-    as_json = orjson.dumps(payload)
+    as_json = nbjson.dumps(payload)
     suite, raw = pack_event_body(CHUNK, as_json.decode())
     assert suite == EVENT_BODY_SUITE_SYNC_CHUNK_RAW
     assert len(raw) < len(as_json) * 0.76
@@ -389,7 +389,7 @@ async def test_a_page_at_its_limit_crosses_live_and_by_sync():
         )
     [(_type, payload, _kw)] = fed.sent
     payload = _with_files(payload, MAX_PAGE_DESCRIPTOR_ENTRIES)
-    assert len(orjson.dumps(payload)) <= RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
+    assert len(nbjson.dumps(payload)) <= RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
 
 
 # ── Calendar: the whole record; 500 RSVPs held out at their cap ───────────
@@ -401,7 +401,7 @@ class _Rsvp:
         self.status = "waitlist_requested"
         self.updated_at = "2027-03-01T10:00:00.000000+00:00"
         self.user_id = f"{n:032d}"
-        size = len(orjson.dumps(self._entry()))
+        size = len(nbjson.dumps(self._entry()))
         # Every entry at exactly its cap — or one byte past it.
         self.user_id += "u" * (RSVP_RECORD_MAX_BYTES - size + (1 if over else 0))
 
@@ -475,7 +475,7 @@ async def test_a_calendar_event_at_its_limit_crosses_with_500_rsvps():
     assert lists == {"attendees", "rsvps"}  # attendees: measured
     assert len(record["rsvps"]) == MAX_RSVPS_PER_EVENT
     assert all(
-        len(orjson.dumps(r)) == RSVP_RECORD_MAX_BYTES for r in record["rsvps"]
+        len(nbjson.dumps(r)) == RSVP_RECORD_MAX_BYTES for r in record["rsvps"]
     )  # the oversize ones were left out
     assert record["rsvps_partial"]
     await _assert_record_crosses("calendar", _with_files(record, 1))  # the cover
@@ -493,7 +493,7 @@ async def test_a_calendar_event_at_its_limit_crosses_with_500_rsvps():
         )
     [(_type, payload, _kw)] = fed.sent
     assert (
-        len(orjson.dumps(_with_files(payload, 1))) <= RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
+        len(nbjson.dumps(_with_files(payload, 1))) <= RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
     )
 
 
@@ -542,8 +542,8 @@ async def test_a_config_at_its_limit_fits_with_the_pictures_and_the_gfs_list():
         cover=False,
         icon=False,
     )
-    as_json = orjson.dumps(payload).decode()
-    assert as_json.count(orjson.dumps(description).decode()) == 2
+    as_json = nbjson.dumps(payload).decode()
+    assert as_json.count(nbjson.dumps(description).decode()) == 2
     # The relay variant's pictures at their caps, the owner's GFS list at
     # its cap, a cert and a statement with hybrid-size signatures.
     meta = payload["space_meta"]
@@ -578,7 +578,7 @@ async def test_a_config_at_its_limit_fits_with_the_pictures_and_the_gfs_list():
         "place_pin",
         "games",
     }, lists
-    assert len(orjson.dumps(payload)) <= RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
+    assert len(nbjson.dumps(payload)) <= RELAY_EVENT_MAX_LIVE_PAYLOAD_BYTES
 
 
 # ── One oversize record never makes a stream repeat for ever ──────────────
@@ -603,10 +603,10 @@ async def test_a_record_over_the_bound_is_left_out_and_the_stream_stays_whole(ca
     sent_ids: list[str] = []
     indexes: list[int] = []
     for payload in payloads:
-        envelope = orjson.loads(payload["chunk"])
+        envelope = nbjson.loads(payload["chunk"])
         _nonce, ciphertext = envelope["encrypted_payload"].split(":")
         padded = ciphertext + "=" * (-len(ciphertext) % 4)
-        body = orjson.loads(base64.urlsafe_b64decode(padded)[:-16])
+        body = nbjson.loads(base64.urlsafe_b64decode(padded)[:-16])
         sent_ids += [r["id"] for r in body["records"]]
         indexes.append(body["chunk_index"])
     assert sent_ids == ["p0", "p1", "p2", "p3"]

@@ -10,7 +10,7 @@ import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.canonical_json import canonical_str
@@ -89,7 +89,7 @@ def _space(**over) -> Space:
 
 
 def _order(row: StoredSyncPage) -> tuple[int, int, int]:
-    body = orjson.loads(row.page_json)
+    body = nbjson.loads(row.page_json)
     return (body.get("epoch", 0), body.get("issued_at", 0), body.get("seq", 0))
 
 
@@ -111,7 +111,7 @@ class _RowsView:
         return got
 
     def __setitem__(self, space_id, page):
-        signer = orjson.loads(page.page_json).get("signer", "")
+        signer = nbjson.loads(page.page_json).get("signer", "")
         self._repo.pages[(space_id, signer)] = page
 
     def __contains__(self, space_id):
@@ -292,7 +292,7 @@ class _Env:
 
     def held(self):
         row = self.repo.rows.get(SPACE)
-        return None if row is None else parse_page(orjson.loads(row.page_json))
+        return None if row is None else parse_page(nbjson.loads(row.page_json))
 
 
 V = FederationCapability.MIN_FOR_SYNC_PAGES
@@ -312,7 +312,7 @@ async def _sentinel(env: _Env, *, ref=None, version=V):
 
 def _open(env: _Env, sealed, sync_id=PAGE_PUSH_AAD) -> dict:
     blob = base64.b64decode(sealed["payload"])
-    return orjson.loads(blob[len(f"{SPACE}|{sync_id}|") :])
+    return nbjson.loads(blob[len(f"{SPACE}|{sync_id}|") :])
 
 
 def _signed(*, vector=None, seq=50, issued_at=T0, prev_root=None, signer=HOST, epoch=3):
@@ -343,7 +343,7 @@ async def _sealed_for_member(page, *, vector=None, delta=None, sync_id="s-1"):
             .rstrip("=")
         )
     epoch, ct = await _Crypto().encrypt_chunk(
-        space_id=SPACE, sync_id=sync_id, plaintext=orjson.dumps(body)
+        space_id=SPACE, sync_id=sync_id, plaintext=nbjson.dumps(body)
     )
     return {"epoch": epoch, "payload": ct, "seal_suite": PAGE_SEAL_SUITE_AESGCM_256}
 
@@ -567,7 +567,7 @@ async def test_a_forged_page_is_refused(caplog):
         "epoch": 7,
         "payload": (
             await _Crypto().encrypt_chunk(
-                space_id=SPACE, sync_id="s-1", plaintext=orjson.dumps(body)
+                space_id=SPACE, sync_id="s-1", plaintext=nbjson.dumps(body)
             )
         )[1],
     }
@@ -596,7 +596,7 @@ async def test_an_unknown_page_suite_is_refused():
     wire["page_suite"] = "sha256-b512-c1"
     body = {"page": wire, "vector": base64.urlsafe_b64encode(_vec(2)).decode()}
     _e, ct = await _Crypto().encrypt_chunk(
-        space_id=SPACE, sync_id="s-1", plaintext=orjson.dumps(body)
+        space_id=SPACE, sync_id="s-1", plaintext=nbjson.dumps(body)
     )
     ok = await env.svc.receive(
         space_id=SPACE, sync_id="s-1", provider=HOST, sealed={"epoch": 7, "payload": ct}
@@ -1564,8 +1564,8 @@ async def test_a_deliverers_answer_is_bounded_in_rows_bytes_and_record_size():
     listings, fetched = await fetch()
     assert [r["held"] for r in listings] == [True, True, True]
     assert len(fetched) <= MAX_FETCH_ROWS
-    assert sum(len(orjson.dumps(r)) for r in fetched) <= MAX_FETCH_BYTES
-    assert len(fetched) == MAX_FETCH_BYTES // len(orjson.dumps(fetched[0]))
+    assert sum(len(nbjson.dumps(r)) for r in fetched) <= MAX_FETCH_BYTES
+    assert len(fetched) == MAX_FETCH_BYTES // len(nbjson.dumps(fetched[0]))
     _listings, fetched = await fetch(max_record_bytes=1000)
     assert fetched == []  # every record over the requester's frame cap
     assert await fetch(requester_version=V - 1) == ([], [])
@@ -1617,7 +1617,7 @@ def _pushed_page(env: _Env, payload: dict):
     blob = base64.b64decode(payload["page_sealed"]["payload"])
     head = f"{SPACE}|{PAGE_PUSH_AAD}|".encode()
     assert blob.startswith(head)
-    body = orjson.loads(blob[len(head) :])
+    body = nbjson.loads(blob[len(head) :])
     return parse_page(body["page"]), vector_from_wire(body["vector"])
 
 

@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import struct
 
-import orjson
+import nbjson
 
 from ..crypto import b64url_decode, b64url_encode
 from ..domain.errors import WrongTypeError
@@ -123,7 +123,7 @@ def unpack_event_body(
     if suite == EVENT_BODY_SUITE_ROUTED_RAW:
         return _unpack_routed(raw)
     try:
-        payload = orjson.loads(raw)
+        payload = nbjson.loads(raw)
     except Exception as exc:
         raise ValueError("framed event payload is not JSON") from exc
     if not isinstance(payload, dict):
@@ -135,9 +135,9 @@ def _pack_sync_chunk(payload_json: str) -> bytes | None:
     """The raw layout of a sync chunk payload, or ``None`` when it is not
     the expected shape or would not come back byte-identical."""
     try:
-        payload = orjson.loads(payload_json)
+        payload = nbjson.loads(payload_json)
         chunk = payload.get(_CHUNK) if isinstance(payload, dict) else None
-        envelope = orjson.loads(chunk) if isinstance(chunk, str) else None
+        envelope = nbjson.loads(chunk) if isinstance(chunk, str) else None
         sealed = envelope.get(_SEALED) if isinstance(envelope, dict) else None
         if not isinstance(sealed, str) or not sealed:
             return None
@@ -151,7 +151,7 @@ def _pack_sync_chunk(payload_json: str) -> bytes | None:
         if _unpack_sync_chunk(packed) != payload:
             return None
     except ValueError, TypeError:
-        # Not serialisable the same way (orjson refuses nesting past 254
+        # Not serialisable the same way (nbjson refuses nesting past 254
         # levels with a TypeError): the JSON suite carries it as it is.
         return None
     return packed
@@ -167,7 +167,7 @@ def _read_layout(raw: bytes, *, max_parts: int) -> tuple[dict, list[bytes]]:
     if body_at > len(raw):
         raise ValueError("framed raw body meta length past the frame")
     try:
-        meta = orjson.loads(raw[_LEN.size : body_at])
+        meta = nbjson.loads(raw[_LEN.size : body_at])
     except Exception as exc:
         raise ValueError("framed raw body meta is not JSON") from exc
     sizes = meta.get("parts") if isinstance(meta, dict) else None
@@ -190,7 +190,7 @@ def _read_layout(raw: bytes, *, max_parts: int) -> tuple[dict, list[bytes]]:
 
 
 def _layout(payload: dict, parts: list[bytes]) -> bytes:
-    meta = orjson.dumps({"payload": payload, "parts": [len(p) for p in parts]})
+    meta = nbjson.dumps({"payload": payload, "parts": [len(p) for p in parts]})
     return _LEN.pack(len(meta)) + meta + b"".join(parts)
 
 
@@ -198,7 +198,7 @@ def _pack_routed(payload_json: str) -> bytes | None:
     """The raw layout of a routed wrapper, or ``None`` when it is not the
     expected shape or would not come back byte-identical."""
     try:
-        payload = orjson.loads(payload_json)
+        payload = nbjson.loads(payload_json)
         sealed = payload.get(_ROUTED_SEALED) if isinstance(payload, dict) else None
         if not isinstance(sealed, dict):
             return None
@@ -244,9 +244,9 @@ def _unpack_sync_chunk(raw: bytes) -> dict:
         raise WrongTypeError("framed sync chunk is malformed")
     parts = [b64url_encode(p) for p in raw_parts]
     try:
-        chunk = orjson.dumps({**envelope, _SEALED: ":".join(parts)}).decode()
+        chunk = nbjson.dumps({**envelope, _SEALED: ":".join(parts)}).decode()
     except TypeError as exc:
-        # orjson refuses nesting past 254 levels with a TypeError; a refusal
+        # nbjson refuses nesting past 254 levels with a TypeError; a refusal
         # here is a ValueError like every other (the relay's junk budget
         # counts those).
         raise ValueError("framed sync chunk cannot be re-serialised") from exc

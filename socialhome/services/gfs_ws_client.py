@@ -34,7 +34,7 @@ import time
 from collections.abc import Awaitable, Callable
 
 import aiohttp
-import orjson
+import nbjson
 
 from ..crypto import b64url_encode, sign_ed25519
 from ..domain.gfs_channel import (
@@ -299,7 +299,7 @@ class GfsWebSocketClient:
         if ws is None or ws.closed:
             return False
         try:
-            await ws.send_str(orjson.dumps(frame).decode())
+            await ws.send_str(nbjson.dumps(frame).decode())
         except (ConnectionError, RuntimeError, aiohttp.ClientError) as exc:
             log.info("gfs.ws.client: send to %s failed: %s", self._gfs_url, exc)
             return False
@@ -457,8 +457,8 @@ class GfsWebSocketClient:
 
     async def _on_text(self, raw: str) -> None:
         try:
-            frame = orjson.loads(raw)
-        except orjson.JSONDecodeError:
+            frame = nbjson.loads(raw)
+        except nbjson.JSONDecodeError:
             log.warning(
                 "gfs.ws.client: ignoring malformed JSON frame from %s",
                 self._gfs_url,

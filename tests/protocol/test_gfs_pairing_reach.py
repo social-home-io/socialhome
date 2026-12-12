@@ -23,7 +23,7 @@ import json
 import os
 from types import SimpleNamespace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.app import _build_gfs_route_resolver
@@ -142,7 +142,7 @@ class _Inboxes:
         federation = self.by_base.get(base)
         if federation is None:
             return 503
-        body = orjson.loads(data)
+        body = nbjson.loads(data)
         handler = {
             "pairing_peer_accept": federation.handle_peer_accept,
             "pairing_peer_confirm": federation.handle_peer_confirm,

@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain.apps import (
@@ -130,10 +130,10 @@ def _row_to_pending(row) -> AppPendingSession:
         session_id=str(row["session_id"]),
         from_instance=str(row["from_instance"]),
         from_user=row["from_user"],
-        payload=orjson.loads(row["payload_json"]),
+        payload=nbjson.loads(row["payload_json"]),
         created_at=str(row["created_at"]),
         state=str(row["state"]),
-        held=orjson.loads(row["held_json"]) if row["held_json"] else None,
+        held=nbjson.loads(row["held_json"]) if row["held_json"] else None,
         updated_at=row["updated_at"],
     )
 
@@ -149,7 +149,7 @@ def _row_to_app(row) -> InstalledApp:
         name=str(row["name"]),
         version=str(row["version"]),
         enabled=bool(row["enabled"]),
-        manifest=AppManifest.from_dict(orjson.loads(row["manifest_json"])),
+        manifest=AppManifest.from_dict(nbjson.loads(row["manifest_json"])),
         bundle_path=str(row["bundle_path"]),
         bundle_sha256=str(row["bundle_sha256"]),
         source_url=str(row["source_url"]),
@@ -191,7 +191,7 @@ class SqliteAppRepo:
                 app.name,
                 app.version,
                 1 if app.enabled else 0,
-                orjson.dumps(app.manifest.to_dict()).decode(),
+                nbjson.dumps(app.manifest.to_dict()).decode(),
                 app.bundle_path,
                 app.bundle_sha256,
                 app.source_url,
@@ -211,7 +211,7 @@ class SqliteAppRepo:
             (
                 app.name,
                 app.version,
-                orjson.dumps(app.manifest.to_dict()).decode(),
+                nbjson.dumps(app.manifest.to_dict()).decode(),
                 app.bundle_path,
                 app.bundle_sha256,
                 app.source_url,
@@ -322,7 +322,7 @@ class SqliteAppRepo:
                 s.session_id,
                 s.from_instance,
                 s.from_user,
-                orjson.dumps(s.payload).decode(),
+                nbjson.dumps(s.payload).decode(),
                 s.created_at,
             ),
         )
@@ -461,7 +461,7 @@ class SqliteAppRepo:
                 s.session_id,
                 s.from_instance,
                 s.from_user,
-                orjson.dumps(s.payload).decode(),
+                nbjson.dumps(s.payload).decode(),
                 s.created_at,
                 SESSION_ACTIVE,
                 s.last_change,
@@ -516,7 +516,7 @@ class SqliteAppRepo:
                  -- A group seat's mailbox is per sender seat (v_76 part II).
                  AND json_type(payload_json, '$.group') IS NULL""",
             (
-                orjson.dumps(held).decode(),
+                nbjson.dumps(held).decode(),
                 now,
                 app_id,
                 user_id,

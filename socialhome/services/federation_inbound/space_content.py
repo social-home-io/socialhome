@@ -44,7 +44,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ...domain.bazaar_thread import announced_end
 from ...domain.calendar import (
@@ -2089,7 +2089,7 @@ class SpaceContentInboundHandlers:
                 f"{event.event_type}:{parent_id}:{event.from_instance}:{event.msg_id}"
             ),
             sender=event.from_instance,
-            size=len(orjson.dumps(event.payload or {})),
+            size=len(nbjson.dumps(event.payload or {})),
             replay=functools.partial(
                 federation.replay_held, event, reason=f"{kind} {parent_id} landed"
             ),

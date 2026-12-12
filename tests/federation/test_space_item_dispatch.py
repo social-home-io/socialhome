@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -290,10 +290,10 @@ async def test_a_comment_needs_comment_scope():
 
 def test_parse_event_item_takes_only_v2_types():
     inner = {"x": 1}
-    raw = orjson.dumps({"item_type": "space_task_created", "inner": inner, "_pad": ""})
+    raw = nbjson.dumps({"item_type": "space_task_created", "inner": inner, "_pad": ""})
     assert parse_event_item(raw) == ("space_task_created", inner)
-    assert parse_event_item(orjson.dumps({"item_type": "post", "inner": {}})) is None
-    assert parse_event_item(orjson.dumps({"item_type": "space_task_created"})) is None
+    assert parse_event_item(nbjson.dumps({"item_type": "post", "inner": {}})) is None
+    assert parse_event_item(nbjson.dumps({"item_type": "space_task_created"})) is None
     assert parse_event_item(b"[1]") is None
     assert parse_event_item(b"not json") is None
 

@@ -46,7 +46,7 @@ import struct
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-import orjson
+import nbjson
 
 #: Maximum bytes per ``frame_chunk`` payload. Matches the chunk size
 #: used by :class:`MediaServeView` so the disk-read pacing is aligned
@@ -128,11 +128,11 @@ def encode(header: dict, payload: bytes = b"") -> bytes:
     if not isinstance(payload, (bytes, bytearray, memoryview)):
         raise FramingError("payload must be bytes")
     body = bytes(payload)
-    # Canonical: sorted keys, compact, UTF-8. ``orjson.dumps`` already
+    # Canonical: sorted keys, compact, UTF-8. ``nbjson.dumps`` already
     # returns UTF-8 bytes (no ``ensure_ascii`` escaping, always compact),
     # so ``OPT_SORT_KEYS`` reproduces the previous stdlib sorted-keys,
     # compact, ``ensure_ascii=False`` output byte-for-byte.
-    header_bytes = orjson.dumps(header, option=orjson.OPT_SORT_KEYS)
+    header_bytes = nbjson.dumps(header, option=nbjson.OPT_SORT_KEYS)
     return (
         struct.pack(">I", len(header_bytes))
         + header_bytes
@@ -169,8 +169,8 @@ def decode(buf: bytes) -> Frame:
         raise FramingError("buffer too short for header_json + payload_len")
     header_bytes = buf[4 : 4 + header_len]
     try:
-        header = orjson.loads(header_bytes)
-    except orjson.JSONDecodeError as exc:
+        header = nbjson.loads(header_bytes)
+    except nbjson.JSONDecodeError as exc:
         raise FramingError(f"invalid header JSON: {exc}") from exc
     if not isinstance(header, dict):
         raise FramingError("header must be a JSON object")

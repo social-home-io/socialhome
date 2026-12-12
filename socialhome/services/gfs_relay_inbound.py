@@ -93,7 +93,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-import orjson
+import nbjson
 
 from ..domain.errors import WrongTypeError
 from ..federation.gfs_mailbox import MailboxFlooded, MailboxKeys
@@ -457,7 +457,7 @@ class GfsRelayInbound:
         if not isinstance(from_instance, str) or not from_instance:
             raise ValueError("relayed federation envelope missing from_instance")
         return await self._dispatch_mailbox(
-            from_instance, orjson.dumps(inner), multi=multi
+            from_instance, nbjson.dumps(inner), multi=multi
         )
 
     async def _dispatch_mailbox(
@@ -487,7 +487,7 @@ class GfsRelayInbound:
             # The routing facts only — never the payload, never the mailbox.
             log.info(
                 "gfs_mailbox: rejected %r envelope from %s: %s",
-                orjson.loads(raw).get("event_type"),
+                nbjson.loads(raw).get("event_type"),
                 from_instance,
                 exc,
             )
@@ -649,7 +649,7 @@ class GfsRelayInbound:
         try:
             return await self._federation.handle_inbound_rtc(
                 from_instance,
-                orjson.dumps(inner),
+                nbjson.dumps(inner),
                 # These bytes may have sat in the relay's queue for up to
                 # its TTL before the socket came back, so the timestamp
                 # step judges them against the wider relay window.

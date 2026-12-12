@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -128,7 +128,7 @@ async def test_inbound_drops_retired_contact_request_types(fed, retired):
     contact-request names are gone. One from an old build is refused at
     the first step — before any instance lookup, row or notification —
     as the ordinary unknown type (the inbox answers 400)."""
-    body = orjson.dumps(
+    body = nbjson.dumps(
         {
             "msg_id": "x",
             "event_type": retired,
@@ -430,7 +430,7 @@ def _build_signed_envelope(
     # Build a signer encoder using the provided seed (independent of the
     # encoder used for verification on the receiver side).
     signer = FederationEncoder(signer_seed, sig_suite="ed25519")
-    payload_json = orjson.dumps(payload).decode("utf-8")
+    payload_json = nbjson.dumps(payload).decode("utf-8")
     encrypted_payload = signer.encrypt_payload(payload_json, session_key)
     envelope: dict = {
         "msg_id": msg_id,
@@ -443,13 +443,13 @@ def _build_signed_envelope(
         "proto_version": 1,
         "sig_suite": "ed25519",
     }
-    envelope_bytes = orjson.dumps(envelope)
+    envelope_bytes = nbjson.dumps(envelope)
     envelope["signatures"] = signer.sign_envelope_all(
         envelope_bytes,
         suite="ed25519",
     )
     # Re-serialise with signatures attached for the wire.
-    return orjson.dumps(envelope)
+    return nbjson.dumps(envelope)
 
 
 async def test_inbound_rejects_from_instance_mismatch_with_signer(fed):

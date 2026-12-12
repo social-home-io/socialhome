@@ -5,7 +5,7 @@ Golden vectors pin the exact encoding (non-ASCII, astral / emoji, lone
 surrogates, small and large floats, nested key order): a peer on either side
 of an upgrade recomputes these bytes from parsed JSON, so any drift breaks
 verification between households and GFSs. The tripwire keeps every signing
-or hashing function on these helpers instead of orjson.
+or hashing function on these helpers instead of nbjson.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import hashlib
 import json
 import pathlib
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome import authority_sig, moment_origin
@@ -35,7 +35,7 @@ from socialhome.services import space_public_author
 #: Every shape a signature or hash may meet: non-ASCII (Latin, CJK), an
 #: astral emoji (a surrogate pair under ``ensure_ascii``), a lone surrogate,
 #: control characters, the JS line separator, small / large floats (where
-#: orjson and stdlib disagree), negative zero and unsorted nested keys.
+#: nbjson and stdlib disagree), negative zero and unsorted nested keys.
 TRICKY: dict = {
     "text": 'Zoë 漢字 😀   <>&"\\\n\t\x00\x7f',
     "n": 5e-05,
@@ -106,9 +106,9 @@ def test_legacy_json_dumps_passes_arguments_through() -> None:
     "value",
     [{"n": 5e-05}, {"n": 1.5e-07}, {"s": "ü"}, {"s": "😀"}],
 )
-def test_orjson_differs_so_signing_must_not_use_it(value: dict) -> None:
-    """Why this module exists: orjson renders these differently."""
-    assert orjson.dumps(value, option=orjson.OPT_SORT_KEYS) != canonical_bytes(value)
+def test_nbjson_differs_so_signing_must_not_use_it(value: dict) -> None:
+    """Why this module exists: nbjson renders these differently."""
+    assert nbjson.dumps(value, option=nbjson.OPT_SORT_KEYS) != canonical_bytes(value)
 
 
 # ── Mixed-version vectors: bytes / signatures made by the code before the
@@ -201,22 +201,23 @@ _SIGNING_CALLS = frozenset(
     }
 )
 
-#: Functions that hash orjson bytes ON PURPOSE — shapes born orjson that
-#: never had a stdlib form: the §25.6 sync records digest (both sides have
-#: always computed it with orjson) and two wall-dashboard ETags (compared
-#: only against the same server's own answer). Adding one here needs the
+#: Functions that hash nbjson bytes ON PURPOSE — shapes born orjson (nbjson
+#: writes the same bytes) that never had a stdlib form: the §25.6 sync
+#: records digest (both sides have always computed it this way) and two
+#: wall-dashboard ETags (compared only against the same server's own
+#: answer). Adding one here needs the
 #: same review as a new crypto wire shape. (The federation envelope, the
-#: sync stream and pairing also sign orjson bytes, but build them in a
+#: sync stream and pairing also sign nbjson bytes, but build them in a
 #: helper apart from the signing call, so this scan does not see them.)
-_ORJSON_SIGNING_ALLOWED = frozenset(
+_NBJSON_SIGNING_ALLOWED = frozenset(
     {
         ("federation/sync/space/provider.py", "_records_digest"),
         ("dashboard/display_api.py", "json_answer"),
         ("dashboard/map_scene.py", "scene_key"),
         # The federation envelope header of a binary media frame (v_14
-        # channel, v_81 HTTPS body): the envelope's signed bytes are orjson
+        # channel, v_81 HTTPS body): the envelope's signed bytes are nbjson
         # by protocol — ``inbound_validator.make_verify_signature``
-        # rebuilds them with ``orjson.dumps`` — and the builder signs it
+        # rebuilds them with ``nbjson.dumps`` — and the builder signs it
         # in place. Its ``chunk_sha256`` hashes the raw chunk, not JSON.
         ("federation/media_envelope.py", "build_media_envelope"),
     }
@@ -232,13 +233,13 @@ def _call_name(node: ast.Call) -> str | None:
     return None
 
 
-def _is_orjson_dumps(node: ast.Call) -> bool:
+def _is_nbjson_dumps(node: ast.Call) -> bool:
     f = node.func
     return (
         isinstance(f, ast.Attribute)
         and f.attr == "dumps"
         and isinstance(f.value, ast.Name)
-        and f.value.id in {"orjson", "_orjson"}
+        and f.value.id in {"nbjson", "_nbjson"}
     )
 
 
@@ -254,24 +255,24 @@ def _offenders() -> set[tuple[str, str]]:
                 continue
             calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
             signs = any(_call_name(c) in _SIGNING_CALLS for c in calls)
-            if signs and any(_is_orjson_dumps(c) for c in calls):
+            if signs and any(_is_nbjson_dumps(c) for c in calls):
                 found.add((rel, fn.name))
     return found
 
 
-def test_no_function_signs_or_hashes_orjson_bytes() -> None:
+def test_no_function_signs_or_hashes_nbjson_bytes() -> None:
     """A function that signs, verifies or hashes must build its JSON with
-    :mod:`socialhome.canonical_json`, never orjson — unless it is one of the
-    born-orjson shapes listed above."""
-    unexpected = _offenders() - _ORJSON_SIGNING_ALLOWED
+    :mod:`socialhome.canonical_json`, never nbjson — unless it is one of the
+    born-nbjson shapes listed above."""
+    unexpected = _offenders() - _NBJSON_SIGNING_ALLOWED
     assert not unexpected, (
-        "these functions sign / hash orjson bytes; use socialhome.canonical_json "
+        "these functions sign / hash nbjson bytes; use socialhome.canonical_json "
         f"(or justify an allow-list entry): {sorted(unexpected)}"
     )
 
 
-def test_orjson_signing_allow_list_has_no_stale_entries() -> None:
-    stale = _ORJSON_SIGNING_ALLOWED - _offenders()
+def test_nbjson_signing_allow_list_has_no_stale_entries() -> None:
+    stale = _NBJSON_SIGNING_ALLOWED - _offenders()
     assert not stale, f"allow-list entries no longer match code: {sorted(stale)}"
 
 

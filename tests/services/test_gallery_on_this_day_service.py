@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.config import Config
@@ -201,14 +201,14 @@ async def test_settings_live_in_the_preferences_blob_beside_other_keys(env):
     )
     await env.svc.update("b-id", enabled=False, exclude_album_id=album.id)
     user = await env.users.get_by_user_id("b-id")
-    assert orjson.loads(user.preferences_json) == {
+    assert nbjson.loads(user.preferences_json) == {
         "locale": "de",
         GALLERY_ON_THIS_DAY_KEY: {"off": True, "excluded_albums": [album.id]},
     }
     # Back to the defaults stores an empty block.
     await env.svc.update("b-id", enabled=True, include_album_id=album.id)
     user = await env.users.get_by_user_id("b-id")
-    assert orjson.loads(user.preferences_json)[GALLERY_ON_THIS_DAY_KEY] == {}
+    assert nbjson.loads(user.preferences_json)[GALLERY_ON_THIS_DAY_KEY] == {}
 
 
 async def test_no_change_writes_nothing(env):

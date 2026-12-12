@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
-import orjson
+import nbjson
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -137,7 +137,7 @@ async def _gfs(tmp_dir, gid: str) -> _Gfs:
             GFS_ENVELOPE_PATH,
             ENVELOPE_MULTI_PATH,
         ):
-            gfs.uploads.append((request.path, orjson.loads(await request.read())))
+            gfs.uploads.append((request.path, nbjson.loads(await request.read())))
         return await handler(request)
 
     app.middlewares.append(record)

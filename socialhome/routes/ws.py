@@ -29,7 +29,7 @@ import asyncio
 import logging
 from urllib.parse import urlparse
 
-import orjson
+import nbjson
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from .. import app_keys as K
@@ -163,8 +163,8 @@ class WebSocketView(BaseView):
     async def _on_text(self, ctx, ws, data: str) -> None:
         """Handle an inbound text frame."""
         try:
-            payload = orjson.loads(data)
-        except orjson.JSONDecodeError:
+            payload = nbjson.loads(data)
+        except nbjson.JSONDecodeError:
             return
         if not isinstance(payload, dict):
             return

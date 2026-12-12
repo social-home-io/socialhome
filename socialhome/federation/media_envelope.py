@@ -36,7 +36,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..crypto import b64url_encode
 from ..domain.federation import (
@@ -105,7 +105,7 @@ def build_media_envelope(
     defaults to a fresh one; a framed event (v_87) passes its envelope's,
     so a retry from the outbox is the same message to the receiver's replay
     cache. The header's
-    signed bytes are ``orjson.dumps`` of the envelope without
+    signed bytes are ``nbjson.dumps`` of the envelope without
     ``signatures``, in the canonical order the inbound
     ``verify_signature`` step reconstructs.
     """
@@ -122,14 +122,14 @@ def build_media_envelope(
         "to_instance": to_instance,
         "timestamp": datetime.now(UTC).isoformat(),
         "encrypted_payload": encoder.encrypt_payload(
-            orjson.dumps(metadata).decode("utf-8"), session_key
+            nbjson.dumps(metadata).decode("utf-8"), session_key
         ),
         "space_id": space_id,
         "proto_version": 1,
         "sig_suite": sig_suite,
     }
     envelope["signatures"] = encoder.sign_envelope_all(
-        orjson.dumps(envelope), suite=sig_suite
+        nbjson.dumps(envelope), suite=sig_suite
     )
     return envelope, encoder.encrypt_bytes(raw_chunk, session_key)
 
@@ -138,4 +138,4 @@ def encode_media_body(header: dict, sealed_chunk: bytes) -> bytes:
     """The HTTPS inbox body for one chunk: magic, suite byte, then one
     ``fed-media-v1`` frame — the signed header JSON verbatim + the sealed
     chunk. (The DataChannel sends the bare frame.)"""
-    return media_framing.encode_body(orjson.dumps(header), sealed_chunk)
+    return media_framing.encode_body(nbjson.dumps(header), sealed_chunk)

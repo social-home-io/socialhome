@@ -62,7 +62,7 @@ Wire shapes (every one suite-tagged; receivers refuse unknown suites):
   totals say: the GFS can't tell one reaction from a million, or one emoji
   from eight.
 
-Pure and dependency-light (only ``cryptography``, ``orjson``,
+Pure and dependency-light (only ``cryptography``, ``nbjson``,
 :mod:`socialhome.crypto` and the pure padding helper of
 :mod:`socialhome.domain.space_item`, like :mod:`socialhome.authority_sig`),
 so the content-blind GFS process can import the wire shapes without the
@@ -74,7 +74,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-import orjson
+import nbjson
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -302,7 +302,7 @@ def seal_body(
     suite = MOMENT_SEAL_SUITE_AESGCM256
     nonce = os.urandom(_NONCE_BYTES)
     if pad_to is None:
-        plaintext = orjson.dumps(body, option=orjson.OPT_SORT_KEYS)
+        plaintext = nbjson.dumps(body, option=nbjson.OPT_SORT_KEYS)
     else:
         plaintext = pad_json_object(body, buckets=(pad_to,))
         if len(plaintext) != pad_to:
@@ -355,7 +355,7 @@ def open_with_item_key(*, key: bytes, envelope: dict[str, Any]) -> dict[str, Any
     plaintext = AESGCM(key).decrypt(
         nonce, ct, _aad(author, gen, step, moment_id, suite)
     )
-    body = orjson.loads(plaintext)
+    body = nbjson.loads(plaintext)
     if not isinstance(body, dict):
         raise TypeError("sealed body is not a JSON object")
     return body
@@ -374,7 +374,7 @@ def key_plaintext(
     *, author_user_id: str, key_gen: int, key_step: int, to: str, key: bytes
 ) -> bytes:
     """The bytes a key delivery seals to the follower's key-wrap key."""
-    return orjson.dumps(
+    return nbjson.dumps(
         {
             "author_user_id": author_user_id,
             "key_gen": key_gen,
@@ -383,7 +383,7 @@ def key_plaintext(
             "key_suite": KEY_SUITE_AESGCM_256,
             "key": b64url_encode(key),
         },
-        option=orjson.OPT_SORT_KEYS,
+        option=nbjson.OPT_SORT_KEYS,
     )
 
 
@@ -395,7 +395,7 @@ def parse_key_plaintext(
     blob can't be lifted into another one). Raises :class:`ValueError`,
     :class:`TypeError` (not a JSON object) or
     :class:`UnsupportedMomentSealSuite` otherwise."""
-    body = orjson.loads(raw)
+    body = nbjson.loads(raw)
     if not isinstance(body, dict):
         raise TypeError("sealed key is not a JSON object")
     require_known_key_suite(body.get("key_suite"))

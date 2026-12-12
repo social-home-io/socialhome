@@ -29,7 +29,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
-import orjson
+import nbjson
 
 from .emoji import is_single_emoji
 from .errors import CodedError, WrongTypeError
@@ -803,7 +803,7 @@ class SpaceFeatures:
             "allow_post_highlight_share": int(
                 "highlight_share" in self.allowed_post_types
             ),
-            "allowed_apps": orjson.dumps(list(self.allowed_apps)).decode(),
+            "allowed_apps": nbjson.dumps(list(self.allowed_apps)).decode(),
         }
 
     def to_wire_dict(self) -> dict:
@@ -937,8 +937,8 @@ def _allowed_apps_column(raw: object) -> tuple[str, ...]:
     if not isinstance(raw, str) or not raw:
         return ()
     try:
-        return normalize_allowed_apps(orjson.loads(raw))
-    except orjson.JSONDecodeError:
+        return normalize_allowed_apps(nbjson.loads(raw))
+    except nbjson.JSONDecodeError:
         return ()
 
 

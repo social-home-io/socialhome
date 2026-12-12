@@ -44,7 +44,7 @@ from pathlib import Path
 
 import aiofiles
 import aiofiles.os
-import orjson
+import nbjson
 
 from ..crypto import b64url_decode, b64url_encode
 from ..db import AsyncDatabase
@@ -119,7 +119,7 @@ class RecoveryKitService:
                 "without the KEK salt",
             )
 
-        payload = orjson.dumps(
+        payload = nbjson.dumps(
             {"kek_salt": b64url_encode(salt), "tables": tables},
         )
         created_at_now = datetime.now(UTC).isoformat()
@@ -300,8 +300,8 @@ class RecoveryKitService:
         domain error, never a bare ``KeyError`` / ``AttributeError``.
         """
         try:
-            data = orjson.loads(payload)
-        except orjson.JSONDecodeError as exc:
+            data = nbjson.loads(payload)
+        except nbjson.JSONDecodeError as exc:
             raise RecoveryRestoreError(
                 "recovery kit payload is not valid JSON"
             ) from exc

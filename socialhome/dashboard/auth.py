@@ -101,7 +101,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-import orjson
+import nbjson
 
 from ..canonical_json import legacy_json_dumps
 from ..rate_limiter import RateLimiter
@@ -306,7 +306,7 @@ def _b64decode(text: str) -> bytes | None:
 
 def _parse_payload(body: bytes) -> SessionClaims | None:
     try:
-        data = orjson.loads(body)
+        data = nbjson.loads(body)
     except ValueError:  # covers JSONDecodeError and UnicodeDecodeError
         return None
     if not isinstance(data, dict):

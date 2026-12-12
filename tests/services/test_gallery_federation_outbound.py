@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 from unittest.mock import AsyncMock
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.events import (
@@ -480,14 +480,14 @@ async def test_a_space_item_edit_stays_under_one_kilobyte(env):
             actor_user_id="a" * 64,
         )
     )
-    assert len(orjson.dumps(fed.sent[0][2])) < 1024
+    assert len(nbjson.dumps(fed.sent[0][2])) < 1024
     gallery.items["it-1"] = dataclasses.replace(
         gallery.items["it-1"], caption="\U0001f600" * 300
     )
     await bus.publish(
         GalleryItemUpdated(item_id="it-1", album_id="alb-space-A", space_id="sp-A")
     )
-    assert len(orjson.dumps(fed.sent[-1][2])) < 1536
+    assert len(nbjson.dumps(fed.sent[-1][2])) < 1536
 
 
 async def test_a_household_or_echoed_item_edit_is_not_federated(env):

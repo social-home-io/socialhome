@@ -43,7 +43,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
-import orjson
+import nbjson
 
 from ..domain.errors import NotFoundError
 from ..domain.events import (
@@ -235,7 +235,7 @@ def item_payload_snapshot(item: SpaceModerationItem) -> dict | None:
     if not item.current_snapshot:
         return None
     try:
-        value = orjson.loads(item.current_snapshot)
+        value = nbjson.loads(item.current_snapshot)
     except TypeError, ValueError:
         return None
     return value if isinstance(value, dict) else None
@@ -655,7 +655,7 @@ class SpaceModerationService(BusPublisherMixin):
             space_id = entry.space_id or ""
         else:
             try:
-                space_id = str(orjson.loads(entry.payload_json).get("space_id") or "")
+                space_id = str(nbjson.loads(entry.payload_json).get("space_id") or "")
             except TypeError, ValueError:
                 return False
         space = await self._spaces.get(space_id) if space_id else None

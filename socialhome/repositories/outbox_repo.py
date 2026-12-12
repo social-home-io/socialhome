@@ -26,7 +26,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, runtime_checkable
 
-import orjson
+import nbjson
 
 from ..db import AsyncDatabase
 from ..domain import federation_retention
@@ -121,7 +121,7 @@ _SPACE_CONTENT_TYPES: tuple[str, ...] = tuple(
 _ORDERED = _LIVE + f" AND {{t}}.attempts < {MAX_ATTEMPTS:d}"
 
 #: The event types the v_91 ordering gate holds (JSON for ``json_each``).
-_GATED_TYPES_JSON = orjson.dumps(sorted(t.value for t in MULTI_EVENT_TYPES)).decode()
+_GATED_TYPES_JSON = nbjson.dumps(sorted(t.value for t in MULTI_EVENT_TYPES)).decode()
 
 #: :meth:`SqliteOutboxRepo.list_due` (exported for the query-plan test).
 #: ``heads`` is each ``space_session`` seat's OLDEST pending, unexpired,
@@ -161,7 +161,7 @@ SELECT o.*, p.space_id AS payload_space_id,
 
 def list_due_params(limit: int, exclude: Collection[str]) -> tuple[str, str, int]:
     """The bind parameters of :data:`LIST_DUE_SQL`."""
-    return (orjson.dumps(sorted(exclude)).decode(), _GATED_TYPES_JSON, int(limit))
+    return (nbjson.dumps(sorted(exclude)).decode(), _GATED_TYPES_JSON, int(limit))
 
 
 @runtime_checkable
@@ -736,7 +736,7 @@ class SqliteOutboxRepo:
                     payload_enc=r["payload_enc"],
                     msg_id=r["msg_id"],
                 ),
-                frozenset(orjson.loads(r["households"])),
+                frozenset(nbjson.loads(r["households"])),
             )
             for r in rows
         ]
@@ -962,7 +962,7 @@ def _make_room_for(
     a create or totals row we only relay (:func:`is_droppable_relay_key`),
     those at the cap with no relayed row to evict (v_96, D: never one of our
     own)."""
-    ids = orjson.dumps(instance_ids).decode()
+    ids = nbjson.dumps(instance_ids).decode()
     if supersede_key is not None:
         conn.execute(
             "DELETE FROM federation_outbox WHERE status='pending'"
@@ -990,7 +990,7 @@ def _make_room_for(
                 " WHERE status='pending'"
                 " AND instance_id IN (SELECT value FROM json_each(?))"
                 f" AND {_EVICT_FIRST_MATCH}",
-                (orjson.dumps(full).decode(), *_EVICT_FIRST_PARAMS),
+                (nbjson.dumps(full).decode(), *_EVICT_FIRST_PARAMS),
             )
         }
         full = [iid for iid in full if iid not in refused]
@@ -1013,7 +1013,7 @@ def _make_room_for(
             ) WHERE rn = 1
         )
         """,
-        (*_EVICT_FIRST_PARAMS, orjson.dumps(full).decode(), *never),
+        (*_EVICT_FIRST_PARAMS, nbjson.dumps(full).decode(), *never),
     ).rowcount
     if evicted < len(full):
         log.warning(

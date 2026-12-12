@@ -11,7 +11,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.federation import GfsConnection
@@ -49,7 +49,7 @@ class _Session:
 
     def __init__(self, status=200, body=None, *, declared=None, delay=0.0):
         if body is None:
-            body = orjson.dumps({"server_name": "G", "invite_code": CODE})
+            body = nbjson.dumps({"server_name": "G", "invite_code": CODE})
         self._resp = _Resp(status, body, declared)
         self._delay = delay
         self.calls: list[tuple[str, dict]] = []
@@ -164,7 +164,7 @@ async def test_public_https_gfs_is_asked_over_a_pinned_session():
     assert opened == ["https://gfs.example.org"]
     url, kw = session.calls[0]
     assert url == "https://gfs.example.org/gfs/pages/invite"
-    assert orjson.loads(kw["data"]) == {"token": "tok"}
+    assert nbjson.loads(kw["data"]) == {"token": "tok"}
     assert kw["allow_redirects"] is False
     assert session.closed
 
@@ -183,7 +183,7 @@ async def test_dead_invite_raises_expired():
         (200, b"not json", None),
         (200, b'["socialhome://invite#x"]', None),
         (200, b'{"invite_code": "https://evil.example"}', None),
-        (200, orjson.dumps({"invite_code": "socialhome://invite#" + "A" * 9000}), None),
+        (200, nbjson.dumps({"invite_code": "socialhome://invite#" + "A" * 9000}), None),
         (200, b"{}", mod.MAX_ANSWER_BYTES + 1),
         (200, b"{" + b" " * (mod.MAX_ANSWER_BYTES + 10) + b"}", None),
     ],

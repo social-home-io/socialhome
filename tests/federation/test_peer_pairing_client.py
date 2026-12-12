@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from typing import Self
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.crypto import (
@@ -73,7 +73,7 @@ class _FakeClient:
 def test_canonical_body_omits_signature_and_sorts_keys():
     body = {"b": 2, "a": 1, "signature": "deadbeef"}
     canonical = _canonical_body_bytes(body)
-    decoded = orjson.loads(canonical)
+    decoded = nbjson.loads(canonical)
     assert "signature" not in decoded
     assert decoded == {"a": 1, "b": 2}
     # Order-independent: rebuilt body with keys in a different order
@@ -132,7 +132,7 @@ async def test_send_peer_accept_posts_to_inbox_url_with_event_type():
     # Posts directly to the peer's inbox URL — no path rewriting.
     assert url == inbox_url
     assert headers["Content-Type"] == "application/json"
-    signed = orjson.loads(data)
+    signed = nbjson.loads(data)
     assert signed["event_type"] == FederationEventType.PAIRING_PEER_ACCEPT.value
     assert signed["token"] == "abc"
     # Signature is appended and verifies over the body INCLUDING event_type.
@@ -167,7 +167,7 @@ async def test_send_peer_confirm_posts_to_inbox_url_with_event_type():
     assert result.ok is True
     url, data, _ = fake.calls[0]
     assert url == inbox_url
-    signed = orjson.loads(data)
+    signed = nbjson.loads(data)
     assert signed["event_type"] == FederationEventType.PAIRING_PEER_CONFIRM.value
 
 
@@ -331,8 +331,8 @@ def test_build_relay_envelope_seals_the_same_signed_body():
     # Identity-free outer shape: the recipient and the ciphertext only.
     assert set(envelope) == {"to_instance", "sealed"}
     assert envelope["to_instance"] == "r" * 32
-    assert token not in orjson.dumps(envelope).decode()
-    plain = orjson.loads(
+    assert token not in nbjson.dumps(envelope).decode()
+    plain = nbjson.loads(
         open_keywrap(
             sealed=envelope["sealed"],
             recipient_keywrap_priv=recipient.private_key,

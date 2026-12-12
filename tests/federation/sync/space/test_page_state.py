@@ -14,7 +14,7 @@ import hashlib
 from dataclasses import replace
 from datetime import timedelta
 
-import orjson
+import nbjson
 import pytest
 
 from socialhome.domain.calendar import CalendarEvent
@@ -77,7 +77,7 @@ async def _stream(host: Home, member: Home) -> None:
             continue
         records = await collect_batches(record_batches(exporter, SPACE))
         if records:
-            wire = orjson.loads(orjson.dumps(records))
+            wire = nbjson.loads(nbjson.dumps(records))
             await member.receiver._apply(resource, SPACE, wire, provider=HOST)
 
 
