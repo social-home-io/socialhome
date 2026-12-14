@@ -36,7 +36,7 @@ dependencies = [
     "av==19.0.2",
     "python-multipart==0.0.34",
     "jinja2==3.1.6",
-    "icalendar==7.3.2",
+    "icalendar==7.3.3",
     # WebRTC DataChannel transport (§4.2.3, §24.12). Primary SH-to-SH
     # transport — inbox is only the fallback for peers that can't
     # open a direct peer connection. Also mandatory for GFS relay
@@ -84,7 +84,7 @@ dependencies = [
     # (``socialhome/dashboard/advertiser.py``). LGPL-2.1-or-later, used as
     # an unmodified, dynamically imported library — compatible with
     # MPL-2.0. Pure ``asyncio`` API; cp314 wheels on every arch we ship.
-    "zeroconf==0.154.0",
+    "zeroconf==0.154.1",
     # Interface scan for the addresses the dashboard announces (also a
     # zeroconf dependency; declared because we import it directly). MIT.
     "ifaddr==0.2.0",
@@ -100,7 +100,7 @@ dev = [
     # via ``-n auto``. The default addopts in ``[tool.pytest.ini_options]``
     # opt in, so ``pytest tests/`` is parallel without extra flags —
     # CI and local runs share the same speed.
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "aiohttp[speedups]==3.14.5",
     "freezegun==1.5.5",
     # Validates the wall-panel API payloads against their published JSON
