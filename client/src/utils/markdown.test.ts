@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import DOMPurify from 'dompurify'
 import { renderMarkdown, extractHeadings } from './markdown'
 
 describe('renderMarkdown', () => {
@@ -383,6 +384,17 @@ describe('renderMarkdown (pages) — plain-text links', () => {
     ])
     for (const a of links) {
       expect(a.getAttribute('rel')).toBe('noopener noreferrer nofollow ugc')
+    }
+  })
+})
+
+describe('renderMarkdown — unparseable input', () => {
+  it('renders nothing when DOMPurify returns null instead of throwing', () => {
+    const spy = vi.spyOn(DOMPurify, 'sanitize').mockReturnValueOnce(null as unknown as string)
+    try {
+      expect(renderMarkdown('**bold**')).toBe('')
+    } finally {
+      spy.mockRestore()
     }
   })
 })
