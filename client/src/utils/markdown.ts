@@ -234,6 +234,9 @@ export function renderMarkdown(src: string): string {
     FORBID_ATTR:      ['style', 'onerror', 'onload', 'onclick'],
     RETURN_DOM_FRAGMENT: true,
   })
+  // DOMPurify returns null when the input can't be parsed: render
+  // nothing rather than throw (fail closed).
+  if (!frag) return ''
   _onlyTaskBoxes(frag)
   _onlyLocalImages(frag)
   const out = document.createElement('div')

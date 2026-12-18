@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { t } from '@/i18n/i18n'
 
 // Mock the API module before importing the page. Per-test mocks
@@ -51,6 +51,16 @@ vi.mock('@/features/timetable/TimetablePage', () => ({
 }))
 
 const VIS_KEY = 'sh-cal-visible:u1'
+
+// These tests run as on a phone: no Week view. jsdom (31.1+) implements
+// matchMedia against a 1024 px viewport, which would count as wide.
+beforeEach(() => {
+  vi.stubGlobal('matchMedia', (q: string) => ({
+    matches: false, media: q,
+    addEventListener() {}, removeEventListener() {},
+  }))
+})
+afterEach(() => { vi.unstubAllGlobals() })
 
 describe('CalendarPage', () => {
   beforeEach(() => {
@@ -531,7 +541,7 @@ describe('CalendarPage', () => {
     const utils = render(<mod.default />)
     const views = await utils.findByRole('group', { name: 'Calendar view' })
     const buttons = [...views.querySelectorAll('button')]
-    // jsdom has no wide screen: Week stays out, as on a phone.
+    // A narrow screen (stubbed above): Week stays out, as on a phone.
     expect(buttons.map(b => b.textContent)).toEqual(['Upcoming', 'Month'])
     expect(buttons.map(b => b.getAttribute('aria-pressed'))).toEqual(['true', 'false'])
     expect(utils.container.querySelector('.sh-calendar [role="tablist"]')).toBeNull()

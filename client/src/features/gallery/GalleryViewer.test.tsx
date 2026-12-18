@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, fireEvent, cleanup, waitFor } from '@testing-library/preact'
 import { GalleryViewer, type GalleryViewerProps, type ViewerItem } from './GalleryViewer'
 
@@ -29,7 +29,14 @@ function viewer(over: Partial<GalleryViewerProps> = {}) {
   return { props, view: render(<GalleryViewer {...props} />) }
 }
 
-afterEach(() => { cleanup() })
+// jsdom (31.1+) implements setPointerCapture, which throws for a pointer
+// that isn't active — and fireEvent's synthetic pointers never are. In a
+// browser the pointer of a pointerdown is always active, so capture is a
+// no-op here rather than an error.
+beforeEach(() => {
+  vi.spyOn(Element.prototype, 'setPointerCapture').mockImplementation(() => {})
+})
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe('GalleryViewer', () => {
   it('is a named dialog with the position, the day taken and the album', () => {
