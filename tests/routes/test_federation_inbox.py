@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import UTC
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -22,6 +23,15 @@ from socialhome.domain.federation import (
     RemoteInstance,
 )
 from socialhome.federation.inbox_reply import inbox_holds_envelope
+from tests.http_fakes import FakeResponse
+
+
+async def _buffered(resp: Any) -> FakeResponse:
+    """The aiohttp test-client answer as the wirehawk-shaped response the
+    production reader takes."""
+    return FakeResponse(
+        resp.status, content=await resp.read(), headers=dict(resp.headers)
+    )
 
 
 def _build_envelope(
@@ -183,7 +193,7 @@ async def test_inbound_old_timestamp_410(client, env):
     assert await r.json() == {"error": "gone"}
     again = await client.post("/federation/inbox/wh-test", data=body)
     assert again.status == 410
-    assert not await inbox_holds_envelope(again)
+    assert not await inbox_holds_envelope(await _buffered(again))
 
 
 async def test_inbound_bad_signature_403(client, env):
@@ -223,8 +233,8 @@ async def test_inbound_replay_410(client, env):
     # Both ends of the wire shape: the sender's own reading of this answer
     # (a fresh response — it reads the body off the socket itself).
     r3 = await client.post("/federation/inbox/wh-test", data=body)
-    assert await inbox_holds_envelope(r3)
-    assert not await inbox_holds_envelope(r1)
+    assert await inbox_holds_envelope(await _buffered(r3))
+    assert not await inbox_holds_envelope(await _buffered(r1))
 
 
 async def test_a_seen_msg_id_without_a_valid_signature_gets_no_duplicate_code(
@@ -280,7 +290,7 @@ async def test_a_retry_after_an_internal_error_is_taken_not_called_a_duplicate(
     assert r2.status == 200
     # …and from then on it is held.
     r3 = await client.post("/federation/inbox/wh-test", data=body)
-    assert await inbox_holds_envelope(r3)
+    assert await inbox_holds_envelope(await _buffered(r3))
 
 
 async def test_inbound_replay_logs_info_for_ephemeral_event(client, env, caplog):

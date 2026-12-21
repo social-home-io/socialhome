@@ -26,10 +26,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import aiohttp
 import aiolibdatachannel as rtc
 import nbjson
 from aiohttp import web
+from wirehawk.client import AsyncClient, Limits
 
 from . import __version__
 from . import app_keys as K
@@ -148,6 +148,7 @@ from .hardening import (
     build_cors_deny_middleware,
     install_security_headers,
 )
+from .http_client import new_client, total_timeout
 from .i18n import Catalog
 from .identity_bootstrap import IdentityMaterial, ensure_instance_identity
 from .infrastructure import (
@@ -204,14 +205,13 @@ from .infrastructure.task_deadline_scheduler import TaskDeadlineScheduler
 from .infrastructure.task_recurrence_scheduler import TaskRecurrenceScheduler
 from .infrastructure.user_identity import ensure_user_identities
 from .infrastructure.user_status_expiry_scheduler import UserStatusExpiryScheduler
-from .json_text import dumps_str
 from .login_throttle import LoginThrottle
 from .media.image_processor import ImageProcessor
 from .media.profile_picture import PublicPictureCache
 from .media.video_processor import VideoProcessor
 from .media_signer import MediaUrlSigner, derive_signing_key
 from .outbound_fetch import OutboundFetcher
-from .peer_http import post_to_peer
+from .peer_http import post_to_peer, read_head
 from .pinned_viewer import load_pinned_viewer
 from .platform import build_platform_adapter
 from .platform.adapter import Capability, PlatformAdapter
@@ -791,15 +791,15 @@ async def _redeliver_envelope(
         async with post_to_peer(
             client,
             instance.remote_inbox_url,
-            data=body,
+            content=body,
             headers={"Content-Type": "application/json"},
-            timeout=_aiohttp_timeout(10),
+            timeout=total_timeout(10),
         ) as resp:
-            https_status = resp.status
-            if 200 <= resp.status < 300:
+            https_status = resp.status_code
+            if 200 <= resp.status_code < 300:
                 await federation_repo.mark_reachable(entry.instance_id)
                 return DeliveryOutcome.SUCCESS
-            if 400 <= resp.status < 500:
+            if 400 <= resp.status_code < 500:
                 # 4xx still proves reachability: the peer received the
                 # HTTP request, ran our envelope through their §24.11
                 # pipeline, and returned a deliberate refusal. The most
@@ -811,7 +811,7 @@ async def _redeliver_envelope(
                 # online indicator never goes green even though every
                 # outbox tick is succeeding from the receiver's view.
                 await federation_repo.mark_reachable(entry.instance_id)
-                if resp.status == 429:
+                if resp.status_code == 429:
                     return _throttled_outcome(entry, resp)
                 if await inbox_holds_envelope(resp):
                     # Our earlier POST reached the peer and timed out on
@@ -833,7 +833,7 @@ async def _redeliver_envelope(
                 # catches up. Other 4xx (a 410 without the duplicate code,
                 # 422 ``Malformed`` etc.) stay PERMANENT —
                 # those are genuinely "the peer will never accept this".
-                if resp.status == 404:
+                if resp.status_code == 404:
                     # WHO produced this 404 matters, and the status alone
                     # can't say. Our own inbox answers a rejected inbox id
                     # with ``{"error": "unknown_inbox"}``
@@ -849,7 +849,9 @@ async def _redeliver_envelope(
                     # change at all (an HA restart is enough).
                     peer_rejected = False
                     try:
-                        body_text = (await resp.text())[:200]
+                        body_text = (await read_head(resp, 200)).decode(
+                            "utf-8", "replace"
+                        )
                         peer_rejected = "unknown_inbox" in body_text
                     except Exception:  # pragma: no cover — diagnostics only
                         log.debug(
@@ -918,14 +920,14 @@ async def _redeliver_envelope(
                 log.warning(
                     "outbox: %s returned terminal HTTP %d for %s — dropping",
                     entry.instance_id,
-                    resp.status,
+                    resp.status_code,
                     entry.id,
                 )
                 return DeliveryOutcome.PERMANENT
             log.warning(
                 "outbox: %s returned HTTP %d for %s",
                 entry.instance_id,
-                resp.status,
+                resp.status_code,
                 entry.id,
             )
     except Exception as exc:
@@ -1126,11 +1128,7 @@ def _build_gfs_mailboxes(
     # keep-alive: no pooled connection carries mailbox traffic next to the
     # identified one, and no cookie of the identified session reaches a
     # mailbox. Closed by stop().
-    mailbox_session = aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(force_close=True),
-        cookie_jar=aiohttp.DummyCookieJar(),
-        json_serialize=dumps_str,
-    )
+    mailbox_session = new_client(cookie_jar=False, limits=Limits(keepalive=False))
     gfs_envelope_sender.attach_mailbox_session(mailbox_session)
     mailboxes = GfsMailboxService(
         mailbox_session=mailbox_session,
@@ -1504,11 +1502,6 @@ def _default_ice_servers(
     )
 
 
-def _aiohttp_timeout(seconds: float):
-    """Return an :class:`aiohttp.ClientTimeout`."""
-    return aiohttp.ClientTimeout(total=seconds)
-
-
 def _build_repos(db: AsyncDatabase):
     """Instantiate every repository for the given database.
 
@@ -1594,7 +1587,7 @@ def _wire_federation_stack(
     config: Config,
     db: AsyncDatabase,
     bus: EventBus,
-    http_session: aiohttp.ClientSession,
+    http_session: AsyncClient,
     key_manager: KeyManager,
     identity,
     federation_repo,
@@ -4341,7 +4334,7 @@ def create_app(config: Config | None = None) -> web.Application:
     )
     highlight_retention_scheduler = HighlightRetentionScheduler(highlight_service)
     # Public-publish service. ``attach_session`` + ``attach_identity``
-    # are called from the startup hook once the shared aiohttp client
+    # are called from the startup hook once the shared HTTP client
     # and federation signing key are available — same lifecycle as
     # ``ReportService``.
     highlight_publication_service = HighlightPublicationService(
@@ -4941,23 +4934,17 @@ def create_app(config: Config | None = None) -> web.Application:
         # Notification fan-out runs here from now on, off the publisher.
         await notification_delivery.start()
 
-        # Shared aiohttp client session — every HTTP caller in the app
-        # (HA adapter, Supervisor client, federation, GFS, standalone
-        # push) reuses its connection pool. Closed in _on_cleanup.
-        http_session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=30),
-            json_serialize=dumps_str,
-        )
+        # Shared HTTP client — every HTTP caller in the app (HA adapter,
+        # Supervisor client, federation, GFS, standalone push) reuses its
+        # connection pool. Closed in _on_cleanup.
+        http_session = new_client(timeout=total_timeout(30))
         app[K.http_session_key] = http_session
         gfs_connection_service.attach_session(http_session)
         # Anonymous publishes ride their own cookie-less session, so no
         # cookie from the household's authenticated GFS calls can link an
         # anonymous publish back to it. Closed in _on_cleanup.
         gfs_connection_service.attach_publish_session(
-            aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=30),
-                cookie_jar=aiohttp.DummyCookieJar(),
-            )
+            new_client(timeout=total_timeout(30), cookie_jar=False)
         )
         public_space_discovery.attach_session(http_session)
         map_tile_service.attach_session(http_session)
@@ -5058,7 +5045,7 @@ def create_app(config: Config | None = None) -> web.Application:
         )
         # Same identity binding for the public-highlight publish service —
         # needs the signing key for the GFS publish/revoke envelopes
-        # plus the shared aiohttp client for the round-trip itself.
+        # plus the shared HTTP client for the round-trip itself.
         highlight_publication_service.attach_session(http_session)
         highlight_publication_service.attach_identity(
             own_instance_id=real_instance_id,
@@ -7011,7 +6998,7 @@ def create_app(config: Config | None = None) -> web.Application:
         if gfs_publish_session is not None:
             await gfs_publish_session.close()
         # Wind down any in-flight public-viewer sessions before
-        # closing the shared aiohttp client below.
+        # closing the shared HTTP client below.
         await highlight_signaling_handler.stop()
         if replay_cache_scheduler is not None:
             await replay_cache_scheduler.stop()

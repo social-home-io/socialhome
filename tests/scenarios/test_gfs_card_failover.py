@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 
-import aiohttp
 import pytest
 from aiohttp.test_utils import TestServer
 
@@ -22,6 +21,7 @@ from socialhome.global_server.app_keys import gfs_fed_repo_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.services import gfs_mailbox_service as gms
 from socialhome.services.gfs_envelope_sender import normalize_gfs_base
@@ -74,8 +74,8 @@ async def _gfs_server(tmp_path, gfs_id: str) -> TestServer:
 
 async def _connection(session, server: TestServer, gfs_id: str) -> GfsConnection:
     url = str(server.make_url("")).rstrip("/")
-    async with session.get(url + "/gfs/info") as resp:
-        pk = (await resp.json())["public_key"]
+    resp = await session.get(url + "/gfs/info")
+    pk = (resp.json())["public_key"]
     return GfsConnection(
         id=f"conn-{gfs_id}",
         gfs_instance_id=gfs_id,
@@ -97,7 +97,7 @@ async def _until(check, *, timeout: float = 10.0) -> None:
 async def two_gfs(tmp_path):
     a = await _gfs_server(tmp_path, "gfs-node-a")
     b = await _gfs_server(tmp_path, "gfs-node-b")
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session, a, b
     for server in (a, b):
         await server.close()
@@ -224,11 +224,11 @@ async def test_a_member_on_two_gfss_still_receives_after_its_cards_gfs_goes_down
     assert moved.mailbox_id != first.mailbox_id
 
     # ── A space post addressed the way the host addresses it now ──
-    async with session.post(
+    resp = await session.post(
         moved.gfs_url + "/gfs/envelope",
         json={"to_instance": moved.mailbox_id, "sealed": SEALED},
-    ) as resp:
-        assert resp.status == 202
+    )
+    assert resp.status_code == 202
     await _until(lambda: bool(received))
     assert received[0]["mailbox_id"] == moved.mailbox_id
     assert received[0]["frame"]["sealed"] == SEALED

@@ -21,7 +21,6 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import aiohttp
 import nbjson
 import pytest
 from aiohttp.test_utils import TestServer
@@ -56,6 +55,7 @@ from socialhome.federation.invite_bootstrap import (
     sign_bootstrap_body,
 )
 from socialhome.federation.join_contact_pin import candidate_from_listing, merge_pin
+from socialhome.http_client import new_client
 from socialhome.rate_limiter import RateLimiter
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.public_space_repo import (
@@ -129,7 +129,7 @@ async def gfs():
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 

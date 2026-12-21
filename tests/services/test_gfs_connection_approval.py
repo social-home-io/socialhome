@@ -16,7 +16,6 @@ import logging
 import time
 from dataclasses import replace
 
-import aiohttp
 import pytest
 from aiohttp import web
 
@@ -31,6 +30,7 @@ from socialhome.gfs_client_status import (
     verify_status_request,
 )
 from socialhome.gfs_proof import PROOF_ROUTE
+from socialhome.http_client import new_client
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services import gfs_connection_service as svc_mod
 from socialhome.services.gfs_connection_service import GfsConnectionService
@@ -50,7 +50,7 @@ async def repo(tmp_dir):
 
 @pytest.fixture
 async def session():
-    async with aiohttp.ClientSession() as s:
+    async with new_client() as s:
         yield s
 
 

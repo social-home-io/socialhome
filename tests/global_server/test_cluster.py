@@ -52,6 +52,7 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClusterNode
 from socialhome.global_server.repositories import SqliteClusterRepo
 from socialhome.global_server.server import create_gfs_app
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 # ``cluster_nodes.added_at`` is SQLite's naive ``datetime('now')`` default
 # shape — UTC, no ``T``, no zone designator. ``last_seen`` must match it.
@@ -575,22 +576,17 @@ async def test_unverified_sync_budget_gates_the_address_read_only(gfs_db):
 # ─── Frame wire shape: nonce + sig_suite ─────────────────────────────
 
 
-class _FakeResp:
-    status = 200
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
+class _FakeResp(FakeResponse):
+    def __init__(self) -> None:
+        super().__init__(200)
 
 
-class _FakeSession:
+class _FakeSession(StreamFromVerbs):
     def __init__(self) -> None:
         self.posts: list[tuple[str, bytes, dict]] = []
 
-    def post(self, url, *, data, headers, **_kw):
-        self.posts.append((url, data, headers))
+    def post(self, url, *, content, headers, **_kw):
+        self.posts.append((url, content, headers))
         return _FakeResp()
 
 

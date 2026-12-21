@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import asyncio
-import socket
+import ipaddress
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from wirehawk import AddressBlockedError, ConnectError
 
 from socialhome.federation import web_address as mod
 from socialhome.federation.web_address import (
@@ -120,29 +123,16 @@ def test_is_public_ip(ip, public):
 class _Inner:
     def __init__(self, hosts):
         self.hosts = hosts
-        self.closed = False
+        self.calls: list[str] = []
 
-    async def resolve(self, host, port=0, family=socket.AF_INET):
-        return [
-            {
-                "hostname": host,
-                "host": h,
-                "port": port,
-                "family": socket.AF_INET,
-                "proto": 0,
-                "flags": 0,
-            }
-            for h in self.hosts
-        ]
-
-    async def close(self):
-        self.closed = True
+    async def __call__(self, host, port):
+        self.calls.append(host)
+        return list(self.hosts)
 
 
 async def test_the_resolver_hands_out_public_addresses_only():
     resolver = PublicOnlyResolver(_Inner(["93.184.216.34"]))
-    got = await resolver.resolve("home.example.org", 443)
-    assert [r["host"] for r in got] == ["93.184.216.34"]
+    assert await resolver("home.example.org", 443) == ["93.184.216.34"]
 
 
 @pytest.mark.parametrize(
@@ -154,13 +144,7 @@ async def test_the_resolver_refuses_a_name_with_any_private_answer(hosts):
     link-local, multicast or reserved address is refused whole — at every
     connection (redirects included), not only when it was announced."""
     with pytest.raises(OSError):
-        await PublicOnlyResolver(_Inner(hosts)).resolve("evil.example", 443)
-
-
-async def test_the_resolver_closes_its_inner_resolver():
-    inner = _Inner(["93.184.216.34"])
-    await PublicOnlyResolver(inner).close()
-    assert inner.closed
+        await PublicOnlyResolver(_Inner(hosts))("evil.example", 443)
 
 
 # ── The store: only what that household announced, bounded, rate-limited ──
@@ -246,69 +230,114 @@ def test_an_idna_name_is_taken():
 
 
 @pytest.mark.parametrize(
-    "sockaddr",
-    [
-        ("127.0.0.1", 443),
-        ("10.0.0.1", 443),
-        ("169.254.169.254", 443),
-        ("::1", 443, 0, 0),
-        ("::ffff:127.0.0.1", 443, 0, 0),
-    ],
+    "addr",
+    ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "::ffff:127.0.0.1"],
 )
-def test_the_socket_factory_refuses_a_non_public_address(sockaddr):
+def test_the_address_filter_refuses_a_non_public_address(addr):
     """The last line: whatever the URL parser or the resolver did, the
-    socket is never opened towards a non-public address."""
-    family = socket.AF_INET6 if len(sockaddr) == 4 else socket.AF_INET
-    with pytest.raises(OSError):
-        mod.public_socket((family, socket.SOCK_STREAM, 6, "", sockaddr))
+    client never dials a non-public address."""
+    ip = ipaddress.ip_address(addr)
+    assert mod.public_address_filter("h.example", ip, 443) is False
 
 
-def test_the_socket_factory_opens_a_public_one():
-    sock = mod.public_socket(
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
-    )
-    try:
-        assert sock.family == socket.AF_INET
-    finally:
-        sock.close()
+def test_the_address_filter_admits_a_public_one():
+    ip = ipaddress.ip_address("93.184.216.34")
+    assert mod.public_address_filter("h.example", ip, 443) is True
 
 
 async def test_the_session_never_skips_the_guards():
-    """An IP literal skips aiohttp's resolver; the connector's socket
-    factory still refuses it."""
+    """An IP literal skips the resolver; the client's address filter still
+    judges it. No proxy, no cookie jar."""
     holder = mod.WebAddressSession()
     try:
-        session = await holder.get()
-        connector = session.connector
-        assert isinstance(connector._resolver, PublicOnlyResolver)
-        assert connector._socket_factory is mod.public_socket
-        assert session.trust_env is False  # no proxy from the environment
+        client = await holder.get()
+        assert isinstance(client.config.resolver, PublicOnlyResolver)
+        assert client.config.address_filter is mod.public_address_filter
+        assert client.config.trust_env is False  # no proxy from the environment
+        assert client.config.cookie_jar is False
+        assert await holder.get() is client
     finally:
         await holder.close()
+    assert client.is_closed
 
 
-async def test_a_post_to_loopback_through_the_session_never_connects():
-    """A listener on loopback sees no connection at all."""
+async def _listener(host: str) -> tuple[asyncio.Server, int, list[int]]:
     seen: list[int] = []
 
     async def _accept(reader, writer):
         seen.append(1)
         writer.close()
 
-    server = await asyncio.start_server(_accept, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
+    server = await asyncio.start_server(_accept, host, 0)
+    return server, server.sockets[0].getsockname()[1], seen
+
+
+async def test_a_post_to_loopback_through_the_session_never_connects():
+    """A listener on loopback sees no connection at all."""
+    server, port, seen = await _listener("127.0.0.1")
     holder = mod.WebAddressSession()
     try:
-        session = await holder.get()
-        with pytest.raises(OSError):
-            async with session.post(f"https://127.0.0.1:{port}/x", data=b"x"):
-                pass
+        client = await holder.get()
+        with pytest.raises(AddressBlockedError):
+            await client.post(f"https://127.0.0.1:{port}/x", content=b"x")
+        with pytest.raises(AddressBlockedError):
+            await client.post("https://10.1.2.3/x", content=b"x")
         await asyncio.sleep(0.05)
         assert seen == []
     finally:
         await holder.close()
         server.close()
         await server.wait_closed()
+
+
+async def test_a_name_resolving_to_loopback_never_connects():
+    """``localhost`` resolves to a loopback address: the whole name is
+    refused before any socket opens."""
+    server, port, seen = await _listener("127.0.0.1")
+    holder = mod.WebAddressSession()
+    try:
+        client = await holder.get()
+        with pytest.raises(ConnectError):
+            await client.post(f"http://localhost:{port}/x", content=b"x")
+        await asyncio.sleep(0.05)
+        assert seen == []
+    finally:
+        await holder.close()
+        server.close()
+        await server.wait_closed()
+
+
+async def test_a_redirect_to_a_private_address_never_connects(monkeypatch):
+    """Every hop is filtered: with 127.0.0.1 treated as public, a redirect
+    from it onto 127.0.0.2 (private) is refused and never dialled."""
+    monkeypatch.setattr(mod, "is_public_ip", lambda value: value == "127.0.0.1")
+    private, port2, seen = await _listener("127.0.0.2")
+
+    async def hop(request: web.Request) -> web.Response:
+        return web.Response(
+            status=307, headers={"Location": f"http://127.0.0.2:{port2}/x"}
+        )
+
+    app = web.Application()
+    app.router.add_post("/x", hop)
+    origin = TestServer(app, host="127.0.0.1")
+    await origin.start_server()
+    holder = mod.WebAddressSession()
+    try:
+        client = await holder.get()
+        with pytest.raises(AddressBlockedError):
+            await client.post(
+                f"http://127.0.0.1:{origin.port}/x",
+                content=b"x",
+                follow_redirects=True,
+            )
+        await asyncio.sleep(0.05)
+        assert seen == []
+    finally:
+        await holder.close()
+        await origin.close()
+        private.close()
+        await private.wait_closed()
 
 
 def test_forget_drops_an_address():

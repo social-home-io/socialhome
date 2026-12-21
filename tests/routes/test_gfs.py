@@ -7,8 +7,8 @@ import json
 import time
 from dataclasses import replace
 
-import aiohttp
 import pytest
+from wirehawk import ConnectError
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
@@ -27,40 +27,17 @@ from socialhome.infrastructure import gfs_reconcile_retry as reconcile_retry_mod
 from socialhome.pinned_viewer import load_pinned_viewer
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from tests.app_overrides import REMOVE
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 from .conftest import _auth
 
 
-class _StubContent:
-    """``resp.content`` — what ``_remote_detail`` reads an error body from."""
-
-    def __init__(self, body: dict):
-        self._raw = json.dumps(body).encode()
-
-    async def read(self, n: int = -1) -> bytes:
-        return self._raw if n < 0 else self._raw[:n]
-
-
-class _StubResp:
+class _StubResp(FakeResponse):
     def __init__(self, status: int, body: dict | None = None):
-        self.status = status
-        self._body = body or {}
-        self.content = _StubContent(self._body)
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def json(self):
-        return self._body
-
-    async def text(self):
-        return ""
+        super().__init__(status, json=body or {})
 
 
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     """Minimal aiohttp-session stub for the publish round-trip.
 
     ``get_body`` answers ``GET`` (the ``/gfs/info`` descriptor at pair
@@ -399,7 +376,7 @@ async def _pair(client, session: _StubSession, *, gfs_url="https://gfs.example.c
 async def test_pair_answers_502_gfs_unreachable_when_the_gfs_never_answers(
     client,
 ):
-    session = _StubSession(get_error=aiohttp.ClientConnectionError("refused"))
+    session = _StubSession(get_error=ConnectError("refused"))
     r = await _pair(client, session)
     assert r.status == 502, await r.text()
     assert (await r.json())["error"]["code"] == "GFS_UNREACHABLE"

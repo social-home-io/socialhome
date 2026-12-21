@@ -26,11 +26,11 @@ import socket
 from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock
 
-import aiohttp
 import nbjson
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from wirehawk.client import AsyncClient
 
 from socialhome.app import _redeliver_envelope
 from socialhome.domain.federation import (
@@ -49,6 +49,7 @@ from socialhome.federation.gfs_relay_transport import GfsRelayTransport, Mailbox
 from socialhome.federation.transport import FederationTransport
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.outbox_processor import OutboxProcessor
 from socialhome.services.gfs_connection_service import GfsConnectionService
 from socialhome.services.gfs_envelope_sender import GFS_ENVELOPE_PATH, GfsEnvelopeSender
@@ -59,6 +60,7 @@ from tests.federation.test_federation_service import (
     _make_remote_instance,
     _make_service,
 )
+from tests.http_fakes import StreamFromVerbs
 from tests.services.test_gfs_relay_inbound import _SPACE, _MultiHousehold
 
 try:
@@ -158,7 +160,7 @@ class _NoConnections:
         return []
 
 
-class _SharedSession:
+class _SharedSession(StreamFromVerbs):
     """The shared mailbox session — only for a GFS we are registered on."""
 
     def post(self, *_a, **_kw):  # pragma: no cover - the assertion is the point
@@ -185,7 +187,7 @@ class _Author:
 
     def __init__(
         self,
-        http: aiohttp.ClientSession,
+        http: AsyncClient,
         listed: list[_Gfs],
         *,
         member_servers: Callable[[str], Awaitable[tuple[GfsServer, ...] | None]]
@@ -201,11 +203,11 @@ class _Author:
         self.opened: list[str] = []
         repo = _NoConnections()
 
-        async def _listing(url: str) -> aiohttp.ClientSession:
+        async def _listing(url: str) -> AsyncClient:
             # Production pins a vetted public address; the GFSs here are on
             # loopback, so the test hands a plain cookie-less session.
             self.opened.append(url)
-            return aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+            return new_client(cookie_jar=False)
 
         self.gfs = GfsConnectionService(
             repo,  # type: ignore[arg-type]
@@ -314,7 +316,7 @@ async def world(tmp_dir):
     a = await _gfs(tmp_dir, "gfs-a")
     b = await _gfs(tmp_dir, "gfs-b")
     c = await _gfs(tmp_dir, "gfs-c")  # on nobody's list
-    http = aiohttp.ClientSession()
+    http = new_client()
     yield a, b, c, http
     await http.close()
     for g in (a, b, c):

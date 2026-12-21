@@ -4,9 +4,9 @@ import asyncio
 import json
 from typing import Any, Self
 
-import aiohttp
 import pytest
 from aiohttp import web
+from wirehawk import ConnectError
 
 from socialhome.domain.apps import (
     MAX_CATALOG_BYTES,
@@ -25,52 +25,35 @@ from socialhome.services.app_catalog_service import (
     download_bundle,
     release_session,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
+
+#: How the fake responses hand out a body (a stream's chunk).
+_CHUNK = 8192
 
 
-class _FakeContent:
-    """The streamed body of a fake response (``resp.content``)."""
-
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-        self.chunks_read = 0
-
-    async def iter_chunked(self, n: int):
-        for i in range(0, len(self._data), n):
-            self.chunks_read += 1
-            yield self._data[i : i + n]
-
-
-class _FakeResp:
-    """Fake aiohttp response for testing."""
+class _FakeResp(FakeResponse):
+    """A fake catalog answer; counts the body chunks actually pulled."""
 
     content_length: int | None = None
 
     def __init__(self, payload: dict[str, Any], status: int = 200) -> None:
+        super().__init__(status)
         self._payload = payload
-        self.status = status
-        self._content: _FakeContent | None = None
-
-    @property
-    def content(self) -> _FakeContent:
-        if self._content is None:
-            self._content = _FakeContent(self._raw().encode())
-        return self._content
+        self.chunks_read = 0
+        if self.content_length is not None:
+            self.headers["Content-Length"] = str(self.content_length)
 
     def _raw(self) -> str:
         return json.dumps(self._payload)
 
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *a: object) -> bool:
-        return False
-
-    def raise_for_status(self) -> None:
-        if self.status >= 400:
-            raise RuntimeError(f"HTTP {self.status}")
+    async def iter_bytes(self):
+        data = self._raw().encode()
+        for i in range(0, len(data), _CHUNK):
+            self.chunks_read += 1
+            yield data[i : i + _CHUNK]
 
 
-class _CountingSession:
+class _CountingSession(StreamFromVerbs):
     """Fake aiohttp ClientSession that counts how many times .get() is called."""
 
     def __init__(self, payload: dict[str, Any]) -> None:
@@ -88,7 +71,7 @@ class _CountingSession:
         return _FakeResp(self._payload)
 
 
-class _FakeSession:
+class _FakeSession(StreamFromVerbs):
     """Fake aiohttp ClientSession for testing."""
 
     def __init__(self, payload: dict[str, Any]) -> None:
@@ -294,19 +277,31 @@ async def test_a_release_host_header_over_8190_bytes_is_read(long_header_server)
     assert await svc.fetch_catalog() == []
 
 
-async def test_the_default_session_limit_is_what_broke(long_header_server):
-    """The regression this guards: aiohttp's default refuses the header."""
-    url = str(long_header_server.make_url("/catalog.json"))
-    svc = AppCatalogService(session_factory=aiohttp.ClientSession, catalog_url=url)
-    with pytest.raises(AppCatalogUnreachableError) as info:
+@pytest.fixture
+async def oversized_header_server(aiohttp_server):
+    async def handler(request: web.Request) -> web.Response:
+        return web.json_response(
+            {"apps": []},
+            headers={"Content-Security-Policy": "x" * (RELEASE_MAX_FIELD_SIZE + 1)},
+        )
+
+    app = web.Application(handler_args={"max_field_size": 4 * RELEASE_MAX_FIELD_SIZE})
+    app.router.add_get("/catalog.json", handler)
+    return await aiohttp_server(app)
+
+
+async def test_a_header_block_over_the_cap_is_refused(oversized_header_server):
+    """Still bounded: a header block past the cap fails the fetch."""
+    url = str(oversized_header_server.make_url("/catalog.json"))
+    svc = AppCatalogService(session_factory=release_session, catalog_url=url)
+    with pytest.raises(AppCatalogUnreachableError):
         await svc.fetch_catalog()
-    assert isinstance(info.value.__cause__, aiohttp.ClientResponseError)
 
 
 async def test_release_session_bounds_the_header_size():
     assert RELEASE_MAX_FIELD_SIZE >= 32 * 1024
     async with release_session() as session:
-        assert session._max_field_size == RELEASE_MAX_FIELD_SIZE
+        assert session.config.limits.max_header_size == RELEASE_MAX_FIELD_SIZE
 
 
 # ─── Bundle download: size cap + explicit timeout ────────────────────────────
@@ -315,7 +310,7 @@ async def test_release_session_bounds_the_header_size():
 async def test_release_session_has_an_explicit_timeout():
     """The Install button never spins for aiohttp's 5-minute default."""
     async with release_session() as session:
-        assert session.timeout.total == RELEASE_TIMEOUT_S
+        assert session.config.timeout.total == RELEASE_TIMEOUT_S
     assert RELEASE_TIMEOUT_S <= 120
 
 
@@ -390,7 +385,7 @@ async def test_download_bundle_http_error_is_a_download_failure(bundle_server):
 # ─── Unreachable catalog: serve the last good answer, say it's stale ─────────
 
 
-class _FlakySession:
+class _FlakySession(StreamFromVerbs):
     """A session whose .get() answers with *payload* or fails with *error*,
     switchable between calls; counts the calls."""
 
@@ -453,7 +448,7 @@ async def test_a_good_fetch_records_when_the_catalog_answered():
 @pytest.mark.parametrize(
     "error",
     [
-        aiohttp.ClientConnectionError("down"),
+        ConnectError("down"),
         TimeoutError(),
     ],
 )
@@ -482,7 +477,7 @@ async def test_a_body_that_is_not_a_catalog_is_unreachable_not_a_crash():
 
 async def test_unreachable_with_nothing_held_raises_a_coded_error():
     svc, session = _flaky_service()
-    session.error = aiohttp.ClientConnectionError("down")
+    session.error = ConnectError("down")
     with pytest.raises(AppCatalogUnreachableError) as info:
         await svc.fetch_catalog()
     assert info.value.status == 503
@@ -498,7 +493,7 @@ async def test_after_a_failure_reads_answer_at_once_until_the_retry_window():
     await svc.fetch_catalog()
     # Expire the TTL so a plain read would go to the network.
     svc._cache_ts = svc._cache_ts - CATALOG_TTL_S - 1  # type: ignore[operator]
-    session.error = aiohttp.ClientConnectionError("down")
+    session.error = ConnectError("down")
     await svc.fetch_catalog()
     assert session.calls == 2
     await svc.fetch_catalog()  # inside the retry window: no network
@@ -513,7 +508,7 @@ async def test_after_a_failure_reads_answer_at_once_until_the_retry_window():
 
 async def test_inside_the_retry_window_with_nothing_held_raises_without_network():
     svc, session = _flaky_service()
-    session.error = aiohttp.ClientConnectionError("down")
+    session.error = ConnectError("down")
     with pytest.raises(AppCatalogUnreachableError):
         await svc.fetch_catalog()
     with pytest.raises(AppCatalogUnreachableError):
@@ -524,7 +519,7 @@ async def test_inside_the_retry_window_with_nothing_held_raises_without_network(
 async def test_the_catalog_answering_again_clears_stale():
     svc, session = _flaky_service()
     await svc.fetch_catalog()
-    session.error = aiohttp.ClientConnectionError("down")
+    session.error = ConnectError("down")
     await svc.fetch_catalog(force=True)
     assert svc.status.stale is True
     session.error = None
@@ -552,11 +547,11 @@ async def test_a_declared_length_over_the_cap_is_refused_before_reading():
     class _Big(_FakeResp):
         content_length = MAX_CATALOG_BYTES + 1
 
-        @property
-        def content(self) -> _FakeContent:  # pragma: no cover - must not be read
+        async def iter_bytes(self):  # pragma: no cover - must not be read
             raise AssertionError("read a body declared too large")
+            yield b""
 
-    class _Session(_FlakySession):
+    class _Session(_FlakySession, StreamFromVerbs):
         def get(self, url: str, **kw: Any) -> Any:
             return _Big({})
 
@@ -572,9 +567,9 @@ async def test_an_undeclared_body_is_streamed_and_abandoned_at_the_cap():
     never held whole before the size check (the #1238 review)."""
     huge = '{"apps": [], "pad": "' + "x" * (MAX_CATALOG_BYTES * 4) + '"}'
     resp = _RawResp(huge)
-    assert resp.content_length is None
+    assert "Content-Length" not in resp.headers
 
-    class _Session(_FlakySession):
+    class _Session(_FlakySession, StreamFromVerbs):
         def get(self, url: str, **kw: Any) -> Any:
             return resp
 
@@ -583,10 +578,9 @@ async def test_an_undeclared_body_is_streamed_and_abandoned_at_the_cap():
     )
     with pytest.raises(AppCatalogUnreachableError):
         await svc.fetch_catalog()
-    chunk = catalog_mod._DOWNLOAD_CHUNK_BYTES
     # Stopped one chunk past the cap, not after reading all of it.
-    assert resp.content.chunks_read == MAX_CATALOG_BYTES // chunk + 1
-    assert resp.content.chunks_read * chunk < len(huge)
+    assert resp.chunks_read == MAX_CATALOG_BYTES // _CHUNK + 1
+    assert resp.chunks_read * _CHUNK < len(huge)
 
 
 @pytest.mark.parametrize(

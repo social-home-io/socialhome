@@ -93,6 +93,7 @@ from socialhome.services.moment_reaction_counts import (
     MESH_SENDS_PER_TICK,
     NEW_REVS_PER_ORIGIN_PER_MIN,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
@@ -992,20 +993,12 @@ async def test_follower_refuses_forged_or_malformed_gfs_totals(follower, frame):
 # ═══ Author → GFS: the bare envelope, only to a GFS that proved it ════════
 
 
-class _Resp:
-    status = 202
-
-    def __init__(self) -> None:
-        self.headers: dict[str, str] = {}
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+class _Resp(FakeResponse):
+    def __init__(self, status: int = 202) -> None:
+        super().__init__(status)
 
 
-class _Session:
+class _Session(StreamFromVerbs):
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict]] = []
         #: host → HTTP status to answer (202 otherwise).
@@ -1013,9 +1006,7 @@ class _Session:
 
     def post(self, url, *, json=None, **_kw):
         self.posts.append((url, json))
-        resp = _Resp()
-        resp.status = self.status_for.get(url.split("/gfs")[0], 202)
-        return resp
+        return _Resp(self.status_for.get(url.split("/gfs")[0], 202))
 
 
 async def test_author_posts_sealed_totals_only_to_a_gfs_that_proved_it(

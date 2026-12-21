@@ -30,18 +30,21 @@ from socialhome.repositories.moment_repo import SqliteMomentRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services.moment_public_inbound import MomentPublicInbound
 from socialhome.services.moment_public_service import MomentPublicService
+from tests.http_fakes import StreamFromVerbs, via_aiohttp
 from tests.moment_public_wire import StubMomentKeys, encrypted_envelope, now_iso
 
 
-class _ToTestClient:
-    """The ``aiohttp.ClientSession`` surface the service uses, routed into
-    the GFS ``TestClient`` (absolute URLs → paths)."""
+class _ToTestClient(StreamFromVerbs):
+    """The HTTP client surface the service uses, routed into the GFS
+    ``TestClient`` (absolute URLs → paths)."""
 
     def __init__(self, tc: TestClient) -> None:
         self._tc = tc
 
     def post(self, url, *, json=None, **_kw):
-        return self._tc.post(url.removeprefix("https://gfs.test"), json=json)
+        return via_aiohttp(
+            self._tc.post(url.removeprefix("https://gfs.test"), json=json)
+        )
 
 
 def _sign(kp, body: dict) -> dict:

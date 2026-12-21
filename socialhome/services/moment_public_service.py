@@ -17,9 +17,10 @@ import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-import aiohttp
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..canonical_json import canonical_bytes
 from ..crypto import b64url_encode, sign_ed25519
@@ -35,6 +36,7 @@ from ..domain.moment_public import (
     public_picture_digest,
     shown_follower_count,
 )
+from ..http_client import response_json, total_timeout
 from ..repositories.federation_repo import AbstractFederationRepo
 from ..repositories.gfs_connection_repo import AbstractGfsConnectionRepo
 from ..repositories.moment_public_repo import (
@@ -102,7 +104,7 @@ class MomentPublicService(ProtectionGateMixin):
         gfs_repo: AbstractGfsConnectionRepo,
         *,
         profile_picture_repo: AbstractProfilePictureRepo | None = None,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
         federation_repo: AbstractFederationRepo | None = None,
     ) -> None:
         self._regs = registration_repo
@@ -162,16 +164,16 @@ class MomentPublicService(ProtectionGateMixin):
         try:
             conn = await self._require_active_gfs(gfs_id)
             signed = self._sign_body({"instance_id": self._require_instance_id()})
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/moments/users/{user_id}/follower_stats",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=5),
-            ) as resp:
-                if resp.status >= 300:
-                    return None
-                body = await resp.json()
-        except (MomentPublicError, aiohttp.ClientError, ValueError) as exc:
+                timeout=total_timeout(5),
+            )
+            if resp.status_code >= 300:
+                return None
+            body = response_json(resp)
+        except (MomentPublicError, WirehawkError, ValueError) as exc:
             log.info("moment_public follower stats from %s: %s", gfs_id, exc)
             return None
         unable = body.get("households_unable") if isinstance(body, dict) else None
@@ -204,20 +206,20 @@ class MomentPublicService(ProtectionGateMixin):
             }
         )
         try:
-            async with self._http_client.post(
+            resp = await self._http_client.post(
                 f"{conn.inbox_url}/gfs/moments/suites",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300:
-                    log.warning(
-                        "moment_public: GFS %s refused our moment suites — HTTP %d",
-                        gfs_id,
-                        resp.status,
-                    )
-                    return False
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(10),
+            )
+            if resp.status_code >= 300:
+                log.warning(
+                    "moment_public: GFS %s refused our moment suites — HTTP %d",
+                    gfs_id,
+                    resp.status_code,
+                )
+                return False
+        except WirehawkError as exc:
             log.warning("moment_public: declaring suites to %s failed: %s", gfs_id, exc)
             return False
         self._suites_declared.add(declared)
@@ -229,7 +231,7 @@ class MomentPublicService(ProtectionGateMixin):
     def attach_key_inbound(self, key_inbound: MomentPublicKeyInbound) -> None:
         self._key_inbound = key_inbound
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -269,17 +271,17 @@ class MomentPublicService(ProtectionGateMixin):
         }
         signed = self._sign_body(body)
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/moments/users/register",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300:
-                    raise MomentPublicError(
-                        f"GFS rejected register: HTTP {resp.status}"
-                    )
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(10),
+            )
+            if resp.status_code >= 300:
+                raise MomentPublicError(
+                    f"GFS rejected register: HTTP {resp.status_code}"
+                )
+        except WirehawkError as exc:
             raise MomentPublicError(f"GFS register failed: {exc}") from exc
         if default_share is None:
             existing = await self._regs.get(user_id=user_id, gfs_id=gfs_id)
@@ -311,17 +313,17 @@ class MomentPublicService(ProtectionGateMixin):
         body = {"user_id": user_id, "instance_id": self._require_instance_id()}
         signed = self._sign_body(body)
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/moments/users/{user_id}/deregister",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300 and resp.status != 404:
-                    raise MomentPublicError(
-                        f"GFS rejected deregister: HTTP {resp.status}"
-                    )
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(10),
+            )
+            if resp.status_code >= 300 and resp.status_code != 404:
+                raise MomentPublicError(
+                    f"GFS rejected deregister: HTTP {resp.status_code}"
+                )
+        except WirehawkError as exc:
             log.warning("moment_public deregister: %s", exc)
         finally:
             await self._regs.delete(user_id=user_id, gfs_id=gfs_id)
@@ -383,18 +385,18 @@ class MomentPublicService(ProtectionGateMixin):
         }
         signed = self._sign_body(body)
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/moments/users/{followed_user_id}/follow",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                payload = await resp.json()
-                if resp.status >= 300:
-                    raise MomentPublicError(
-                        f"GFS rejected follow: HTTP {resp.status} {payload}"
-                    )
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(10),
+            )
+            payload = response_json(resp)
+            if resp.status_code >= 300:
+                raise MomentPublicError(
+                    f"GFS rejected follow: HTTP {resp.status_code} {payload}"
+                )
+        except WirehawkError as exc:
             raise MomentPublicError(f"GFS follow failed: {exc}") from exc
 
         directory = payload.get("user") or {}
@@ -433,17 +435,17 @@ class MomentPublicService(ProtectionGateMixin):
         }
         signed = self._sign_body(body)
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/moments/users/{followed_user_id}/unfollow",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300 and resp.status != 404:
-                    raise MomentPublicError(
-                        f"GFS rejected unfollow: HTTP {resp.status}"
-                    )
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(10),
+            )
+            if resp.status_code >= 300 and resp.status_code != 404:
+                raise MomentPublicError(
+                    f"GFS rejected unfollow: HTTP {resp.status_code}"
+                )
+        except WirehawkError as exc:
             log.warning("moment_public unfollow: %s", exc)
         finally:
             await self._follows.delete(
@@ -515,18 +517,18 @@ class MomentPublicService(ProtectionGateMixin):
             )
         conn = await self._require_active_gfs(gfs_id)
         try:
-            async with self._client().get(
+            resp = await self._client().get(
                 f"{conn.inbox_url}/gfs/moments/users",
                 params={k: v for k, v in (("q", q), ("sort", sort)) if v} or None,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 300:
-                    raise MomentPublicError(
-                        f"GFS directory fetch failed: HTTP {resp.status}"
-                    )
-                payload = await resp.json()
-        except (aiohttp.ClientError, ValueError) as exc:
+                follow_redirects=False,
+                timeout=total_timeout(10),
+            )
+            if resp.status_code >= 300:
+                raise MomentPublicError(
+                    f"GFS directory fetch failed: HTTP {resp.status_code}"
+                )
+            payload = response_json(resp)
+        except (WirehawkError, ValueError) as exc:
             # ValueError: a body that isn't JSON — the GFS's fault (502),
             # not a bad request of ours.
             raise MomentPublicError(f"GFS directory request failed: {exc}") from exc
@@ -607,21 +609,21 @@ class MomentPublicService(ProtectionGateMixin):
         """
         conn = await self._require_active_gfs(gfs_id)
         try:
-            async with self._client().get(
+            resp = await self._client().get(
                 f"{conn.inbox_url}/gfs/moments/users/{user_id}/picture",
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status == 404:
-                    return None
-                if resp.status >= 300:
-                    raise MomentPublicError(
-                        f"GFS picture fetch failed: HTTP {resp.status}"
-                    )
-                raw = await resp.read()
-                mime = resp.headers.get("Content-Type", "application/octet-stream")
-                etag = resp.headers.get("ETag", '""').strip('"')
-        except aiohttp.ClientError as exc:
+                follow_redirects=False,
+                timeout=total_timeout(15),
+            )
+            if resp.status_code == 404:
+                return None
+            if resp.status_code >= 300:
+                raise MomentPublicError(
+                    f"GFS picture fetch failed: HTTP {resp.status_code}"
+                )
+            raw = resp.content
+            mime = resp.headers.get("Content-Type", "application/octet-stream")
+            etag = resp.headers.get("ETag", '""').strip('"')
+        except WirehawkError as exc:
             raise MomentPublicError(f"GFS picture request failed: {exc}") from exc
         return raw, mime, etag
 
@@ -642,15 +644,15 @@ class MomentPublicService(ProtectionGateMixin):
         }
         signed = self._sign_body(body)
         try:
-            async with self._client().post(
+            resp = await self._client().post(
                 f"{conn.inbox_url}/gfs/moments/users/{user_id}/picture",
-                allow_redirects=False,
+                follow_redirects=False,
                 json=signed,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status >= 300:
-                    raise MomentPublicError(f"GFS picture upload: HTTP {resp.status}")
-        except aiohttp.ClientError as exc:
+                timeout=total_timeout(15),
+            )
+            if resp.status_code >= 300:
+                raise MomentPublicError(f"GFS picture upload: HTTP {resp.status_code}")
+        except WirehawkError as exc:
             raise MomentPublicError(f"GFS picture request failed: {exc}") from exc
         await self._regs.set_last_picture_digest(
             user_id=user_id, gfs_id=gfs_id, digest=picture_hash
@@ -674,7 +676,7 @@ class MomentPublicService(ProtectionGateMixin):
             raise MomentPublicError("MomentPublicService used before attach_identity")
         return self._signing_key
 
-    def _client(self) -> aiohttp.ClientSession:
+    def _client(self) -> AsyncClient:
         if self._http_client is None:
             raise MomentPublicError("MomentPublicService used before attach_session")
         return self._http_client

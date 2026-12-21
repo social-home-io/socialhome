@@ -24,11 +24,12 @@ from socialhome.federation.federation_service import FederationService
 from socialhome.federation.sync_manager import SyncSessionManager
 from socialhome.infrastructure import EventBus, IdempotencyCache, KeyManager
 from socialhome.repositories import SqliteFederationRepo, SqliteOutboxRepo
+from tests.http_fakes import StreamFromVerbs
 
 # ─── Test environment ────────────────────────────────────────────────────
 
 
-class _CapturingClient:
+class _CapturingClient(StreamFromVerbs):
     def __init__(self):
         self.bodies: list[dict] = []
 

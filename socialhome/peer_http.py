@@ -3,8 +3,8 @@
 Every federation inbox URL we POST to came from outside (a pairing QR, a
 ``PAIRING_PEER_ACCEPT`` body, a ``URL_UPDATED`` envelope, a household
 registering with a connection server) and passed
-:func:`~socialhome.peer_url.validate_peer_url` when it arrived. aiohttp's
-default ``allow_redirects=True`` would undo that: a ``3xx`` from the peer
+:func:`~socialhome.peer_url.validate_peer_url` when it arrived. The HTTP
+client's default ``follow_redirects=True`` would undo that: a ``3xx`` from the peer
 (or anything answering at its address) re-sends the request to any
 ``Location`` at all — another host, a downgraded scheme, a loopback
 service — with no validation, up to ten times.
@@ -25,7 +25,7 @@ logged at WARNING with **host names only** — inbox paths and query strings
 carry inbox ids / tokens and never reach the log.
 
 Top level beside :mod:`socialhome.peer_url` (same discipline): standard
-library + aiohttp only, so the connection-server process can use it for its
+library + the HTTP client only, so the connection-server process can use it for its
 own fan-out to household inboxes without importing the household's
 federation stack.
 """
@@ -37,6 +37,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urljoin, urlsplit
+
+from wirehawk.client import AsyncClient, AsyncResponse
 
 from .peer_url import InvalidPeerUrlError, validate_peer_url
 
@@ -89,17 +91,23 @@ def safe_redirect_target(origin_url: str, location: str | None) -> str | None:
 
 
 @asynccontextmanager
-async def post_to_peer(client: Any, url: str, **kwargs: Any) -> AsyncIterator[Any]:
-    """``client.post(url, **kwargs)`` with the redirect policy above.
+async def post_to_peer(
+    client: AsyncClient, url: str, **kwargs: Any
+) -> AsyncIterator[AsyncResponse]:
+    """``client.stream("POST", url, **kwargs)`` with the redirect policy
+    above.
 
     Yields the final response — the original one unless a single safe hop
-    was followed. ``allow_redirects`` is always forced off, on both hops.
+    was followed — *streamed*: the caller reads as much of the body as it
+    needs (a peer's answer is never buffered whole). ``follow_redirects``
+    is always forced off, on both hops.
     """
-    kwargs["allow_redirects"] = False
+    kwargs["follow_redirects"] = False
     target: str | None = None
-    async with client.post(url, **kwargs) as resp:
-        if 300 <= resp.status < 400:
-            if resp.status in FOLLOWABLE_REDIRECTS:
+    async with client.stream("POST", url, **kwargs) as resp:
+        status = resp.status_code
+        if 300 <= status < 400:
+            if status in FOLLOWABLE_REDIRECTS:
                 target = safe_redirect_target(url, resp.headers.get("Location"))
             if target is None:
                 log.warning(
@@ -107,7 +115,7 @@ async def post_to_peer(client: Any, url: str, **kwargs: Any) -> AsyncIterator[An
                     "only one same-host hop (or an http→https upgrade) is "
                     "followed",
                     _host(url),
-                    resp.status,
+                    status,
                     _host(urljoin(url, resp.headers.get("Location") or "")),
                 )
                 yield resp
@@ -115,19 +123,31 @@ async def post_to_peer(client: Any, url: str, **kwargs: Any) -> AsyncIterator[An
         else:
             yield resp
             return
-    async with client.post(target, **kwargs) as resp:
-        if 300 <= resp.status < 400:
+    async with client.stream("POST", target, **kwargs) as resp:
+        if 300 <= resp.status_code < 400:
             log.warning(
                 "peer POST to %s: refusing a second redirect (HTTP %d) — "
                 "at most one hop is followed",
                 _host(target),
-                resp.status,
+                resp.status_code,
             )
         yield resp
+
+
+async def read_head(resp: AsyncResponse, limit: int) -> bytes:
+    """At most the first *limit* bytes of a streamed *resp*'s body — the
+    rest is never pulled off the socket, whatever answered."""
+    head = bytearray()
+    async for chunk in resp.iter_bytes():
+        head += chunk
+        if len(head) >= limit:
+            break
+    return bytes(head[:limit])
 
 
 __all__ = [
     "FOLLOWABLE_REDIRECTS",
     "post_to_peer",
+    "read_head",
     "safe_redirect_target",
 ]

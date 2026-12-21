@@ -44,13 +44,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-import aiohttp
 import nbjson
+from wirehawk.client import AsyncResponse
 
 from ..crypto import sign_ed25519
 from ..domain.errors import WrongTypeError
 from ..domain.federation import FederationEventType
 from ..domain.space_item import pad_json_object
+from ..http_client import total_timeout
+from ..peer_http import read_head
 from ..peer_url import InvalidPeerUrlError, validate_peer_url
 from .gfs_relay_transport import RELAY_SIZE_BUCKETS
 from .keywrap_seal import seal_to_keywrap
@@ -150,7 +152,7 @@ class PeerPairingClient:
     * ``own_identity_seed`` — 32-byte Ed25519 private-key seed used to
       sign outbound bodies.
     * ``client_factory`` — async zero-arg factory yielding a shared
-      :class:`aiohttp.ClientSession`. Matches the transport pattern in
+      :class:`AsyncClient`. Matches the transport pattern in
       :class:`socialhome.federation.transport.HttpsInboxTransport` so
       the SSL context / DNS cache / keep-alive pool are all shared
       across outbound federation traffic.
@@ -276,14 +278,15 @@ class PeerPairingClient:
         )
         try:
             client = await self._client_once()
-            async with client.post(
+            async with client.stream(
+                "POST",
                 peer_inbox_url,
-                data=nbjson.dumps(signed),
+                content=nbjson.dumps(signed),
                 headers={"Content-Type": "application/json"},
-                timeout=aiohttp.ClientTimeout(total=self._timeout_s),
-                allow_redirects=False,
+                timeout=total_timeout(self._timeout_s),
+                follow_redirects=False,
             ) as resp:
-                status = resp.status
+                status = resp.status_code
                 ok = 200 <= status < 300
                 if not ok:
                     detail = await _read_brief(resp)
@@ -306,10 +309,10 @@ class PeerPairingClient:
             return PeerPairingResult(ok=False, status_code=None, error=str(exc))
 
 
-async def _read_brief(resp: Any) -> str:
+async def _read_brief(resp: AsyncResponse) -> str:
     """Read up to 256 bytes of a failure response, for logging only."""
     try:
-        raw = await resp.content.read(256)
+        raw = await read_head(resp, 256)
     except Exception:
         log.debug("_read_brief: fail-soft error ignored", exc_info=True)
         return ""

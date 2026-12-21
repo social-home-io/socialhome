@@ -7,7 +7,9 @@ import logging
 import pytest
 from aiohttp import web
 
+from socialhome.http_client import new_client
 from socialhome.platform.ha.client import HaClient, build_ha_client
+from tests.http_fakes import FakeResponse
 
 # pytest-homeassistant-custom-component (transitive when the venv is
 # shared with ha-integration) blocks sockets; aiohttp_server needs a
@@ -143,9 +145,8 @@ async def ha_server(aiohttp_server):
 
 @pytest.fixture
 async def session():
-    import aiohttp
 
-    async with aiohttp.ClientSession() as s:
+    async with new_client() as s:
         yield s
 
 
@@ -504,21 +505,9 @@ async def test_call_service_url_encodes_path_segments():
 
     captured: dict = {}
 
-    class _FakeResp:
-        status = 200
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def json(self, content_type=None):
-            return {}
-
-    def _post(url, headers=None, json=None):
+    async def _post(url, headers=None, json=None, **_kw):
         captured["url"] = url
-        return _FakeResp()
+        return FakeResponse(200, json={})
 
     session = MagicMock()
     session.post = _post

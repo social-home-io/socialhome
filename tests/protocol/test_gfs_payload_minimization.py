@@ -36,6 +36,7 @@ from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.services.gfs_connection_service import GfsConnectionService
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
@@ -54,19 +55,12 @@ AUTHOR_USERNAME = "aurelia-distinctive-author"
 # ─── Recording doubles ───────────────────────────────────────────────────
 
 
-class _RecordingResp:
-    def __init__(self) -> None:
-        self.status = 200
-        self.headers: dict[str, str] = {}
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
+class _RecordingResp(FakeResponse):
+    def __init__(self, body: dict | None = None) -> None:
+        super().__init__(200, json=body if body is not None else {})
 
 
-class _RecordingSession:
+class _RecordingSession(StreamFromVerbs):
     """Records the exact JSON body the household POSTs."""
 
     def __init__(self) -> None:
@@ -180,29 +174,19 @@ async def test_publish_after_rotation_carries_only_the_cert_facts(tmp_dir):
         caps = {"anonymous_publish": True, "authority_rotation": True}
         caps_sig, caps_suite = sign_capabilities(gfs_kp.private_key, "gfs", caps)
 
-        class _Session(_RecordingSession):
+        class _Session(_RecordingSession, StreamFromVerbs):
             def get(self, url, **_kw):
-                resp = _RecordingResp()
-
-                async def _json():
-                    return {
+                return _RecordingResp(
+                    {
                         "capabilities": caps,
                         "capabilities_sig": caps_sig,
                         "capabilities_sig_suite": caps_suite,
                     }
-
-                resp.json = _json  # type: ignore[attr-defined]
-                return resp
+                )
 
             def post(self, url, *, json=None, **_kw):
                 self.posts.append((url, json or {}))
-                resp = _RecordingResp()
-
-                async def _json():
-                    return {"status": "active"}
-
-                resp.json = _json  # type: ignore[attr-defined]
-                return resp
+                return _RecordingResp({"status": "active"})
 
         session = _Session()
         svc = GfsConnectionService(conns, http_client=session)

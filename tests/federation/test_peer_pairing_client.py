@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import secrets
-from typing import Self
 
 import nbjson
 import pytest
@@ -24,34 +23,15 @@ from socialhome.federation.peer_pairing_client import (
     pairing_body_from_relay,
     sign_peer_body,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 
-class _FakeResponse:
-    """Async-context-manager stand-in for ``aiohttp.ClientResponse``."""
-
+class _FakeResponse(FakeResponse):
     def __init__(self, status: int = 204, body: bytes = b"") -> None:
-        self.status = status
-        self._body = body
-
-    class _Content:
-        def __init__(self, body: bytes) -> None:
-            self._body = body
-
-        async def read(self, n: int = -1) -> bytes:
-            return self._body[:n] if n > 0 else self._body
-
-    @property
-    def content(self) -> _FakeResponse._Content:
-        return _FakeResponse._Content(self._body)
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *exc) -> None:
-        return None
+        super().__init__(status, content=body)
 
 
-class _FakeClient:
+class _FakeClient(StreamFromVerbs):
     """Records POST calls; returns queued ``_FakeResponse`` per call."""
 
     def __init__(self, *, responses: list[_FakeResponse] | None = None) -> None:
@@ -59,8 +39,8 @@ class _FakeClient:
         self.kwargs: list[dict] = []
         self._responses = list(responses or [])
 
-    def post(self, url, *, data, headers, timeout, **kwargs):
-        self.calls.append((url, data, dict(headers)))
+    def post(self, url, *, content, headers, timeout, **kwargs):
+        self.calls.append((url, content, dict(headers)))
         self.kwargs.append(kwargs)
         if self._responses:
             return self._responses.pop(0)
@@ -193,7 +173,7 @@ async def test_send_reports_non_2xx_as_failure():
 async def test_send_reports_network_error_as_failure():
     kp = generate_identity_keypair()
 
-    class _ErrorClient:
+    class _ErrorClient(StreamFromVerbs):
         def post(self, *args, **kwargs):
             raise RuntimeError("boom")
 
@@ -296,7 +276,7 @@ async def test_send_does_not_follow_redirects():
         peer_inbox_url="https://peer.example/federation/inbox/wh",
         body={"t": "x"},
     )
-    assert fake.kwargs[0].get("allow_redirects") is False
+    assert fake.kwargs[0].get("follow_redirects") is False
     # A 3xx is not success.
     assert result.ok is False
     assert result.status_code == 307

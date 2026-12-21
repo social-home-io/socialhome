@@ -61,6 +61,7 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.services.gfs_channel_service import GfsChannelService
 from socialhome.services.gfs_member_publish_service import GfsMemberPublishService
@@ -130,7 +131,7 @@ async def world(tmp_dir, caplog):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with TestClient(TestServer(app)) as tc, new_client() as http:
         owner_h, a_h, b_h = pc._Household(), pc._Household(), pc._Household()
         fed = app[gfs_fed_repo_key]
         for h in (owner_h, a_h, b_h):
@@ -154,7 +155,7 @@ async def world(tmp_dir, caplog):
         )
         requests: list = []
         common = {
-            "session": pc._Session(tc.session, requests),
+            "session": pc._Session(http, requests),
             "conn": conn,
             "peers": {a_h.instance_id: a_h.pk, b_h.instance_id: b_h.pk},
             "seats": {a_h.instance_id, b_h.instance_id},

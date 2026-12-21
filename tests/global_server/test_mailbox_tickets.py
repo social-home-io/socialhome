@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import logging
 
-import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -44,6 +43,7 @@ from socialhome.global_server.repositories import (
     SqliteGfsMailboxTicketRepo,
 )
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from tests.federation.test_gfs_mailbox import (
     HOME_ID,
     HOME_SEED,
@@ -91,7 +91,7 @@ async def gfs(tmp_dir):
 async def _issue(tc, count: int = 1, **override):
     """POST a signed ticket request; ``(response, body, pending)``."""
     url = str(tc.make_url("")).rstrip("/")
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         issuer = await _issuer(session, url)
     body, pending = build_ticket_request(
         issuer, count, instance_id=HOME_ID, signing_key=HOME_SEED
@@ -472,11 +472,11 @@ async def test_a_ticket_issued_on_node_a_is_redeemed_on_node_b_once(nodes):  # n
     keys = derive_mailbox_keys(ROOT, "gfs-shared", 800830)
     assert await register_mailbox(session, url_b, keys, "gfs-shared", tickets=tickets)
     other = derive_mailbox_keys(ROOT, "gfs-shared", 748850)
-    async with session.post(
+    resp = await session.post(
         url_a + "/gfs/mailbox/register",
         json=build_register_body(other, "gfs-shared", ticket=ticket),
-    ) as resp:
-        assert (resp.status, (await resp.json())["error"]) == (409, "ticket_spent")
+    )
+    assert (resp.status_code, (resp.json())["error"]) == (409, "ticket_spent")
 
 
 async def test_a_spent_nonce_outlives_its_key_by_a_day(gfs_db):

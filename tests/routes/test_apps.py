@@ -6,9 +6,8 @@ import dataclasses
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
-import aiohttp
-import nbjson
 import pytest
+from wirehawk import ConnectError
 
 from socialhome.app_keys import (
     app_federation_service_key,
@@ -44,6 +43,7 @@ from socialhome.repositories.app_repo import SqliteAppRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services.app_federation_service import AppFederationService
 from socialhome.services.app_service import AppService
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 from .conftest import _auth, client_with_stubs
 
@@ -1674,30 +1674,12 @@ async def test_updates_admin_no_refresh_uses_cache(client, monkeypatch):
     mock.assert_awaited_once_with(force=False)
 
 
-class _CatalogResp:
+class _CatalogResp(FakeResponse):
     def __init__(self, payload: dict) -> None:
-        self._payload = payload
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    def raise_for_status(self) -> None:
-        return None
-
-    content_length = None
-
-    @property
-    def content(self):
-        return self
-
-    async def iter_chunked(self, n: int):
-        yield nbjson.dumps(self._payload)
+        super().__init__(200, json=payload)
 
 
-class _CatalogHost:
+class _CatalogHost(StreamFromVerbs):
     """A catalog host that answers until ``down`` is set."""
 
     def __init__(self) -> None:
@@ -1714,7 +1696,7 @@ class _CatalogHost:
 
     def get(self, url, **kw):
         if self.down:
-            raise aiohttp.ClientConnectionError("catalog host down")
+            raise ConnectError("catalog host down")
         return _CatalogResp(
             {
                 "apps": [

@@ -259,7 +259,7 @@ async def test_startup_steps_protected_accounts_out_after_every_gate(
 
 
 async def test_shared_http_session_lifecycle(tmp_dir):
-    """A single aiohttp.ClientSession is created at startup and closed on cleanup."""
+    """A single shared HTTP client is created at startup and closed on cleanup."""
     from socialhome.app_keys import http_session_key
 
     cfg = Config(
@@ -274,10 +274,11 @@ async def test_shared_http_session_lifecycle(tmp_dir):
         await tc.get("/healthz")
         session = app[http_session_key]
         assert session is not None
-        assert session.closed is False
+        assert session.is_closed is False
+        assert session.config.trust_env is False
 
     # After the TestClient context exits, cleanup hooks have run.
-    assert session.closed is True
+    assert session.is_closed is True
 
 
 async def test_cleanup_stops_the_routed_handler(tmp_dir):
@@ -899,9 +900,9 @@ async def test_gfs_publishes_ride_a_cookie_less_session(tmp_dir):
         publish = app[gfs_connection_service_key].publish_client()
         assert publish is not None
         assert publish is not app[http_session_key]
-        assert isinstance(publish.cookie_jar, aiohttp.DummyCookieJar)
-        assert publish.closed is False
-    assert publish.closed is True
+        assert publish.config.cookie_jar is False
+        assert publish.is_closed is False
+    assert publish.is_closed is True
 
 
 async def test_gfs_sends_reach_every_server_on_the_owners_list(tmp_dir):

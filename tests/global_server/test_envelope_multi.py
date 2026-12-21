@@ -760,10 +760,8 @@ async def test_multi_posted_on_a_reaches_claims_on_b(nodes):  # noqa: F811
         )
     body = {"to": _entries([live.mailbox_id, later.mailbox_id]), "body": BODY}
     async with MailboxClaim(session, _cluster_url(b), live, CLUSTER_GFS_ID) as claim:
-        async with session.post(
-            _cluster_url(a) + ENVELOPE_MULTI_PATH, json=body
-        ) as resp:
-            assert resp.status == 202
+        resp = await session.post(_cluster_url(a) + ENVELOPE_MULTI_PATH, json=body)
+        assert resp.status_code == 202
         assert await claim.receive(timeout=5) == _expected(live.mailbox_id)
     queue = a.app[gfs_envelope_queue_repo_key]
     assert await queue.count_for(later.mailbox_id) == 1

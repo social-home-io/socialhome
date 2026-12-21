@@ -31,7 +31,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import aiohttp
 from aiohttp import web
 from cryptography.hazmat.primitives import serialization as _ser
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -39,7 +38,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from ..access_log import RedactingAccessLogger
 from ..db import AsyncDatabase
 from ..hardening import install_security_headers
-from ..json_text import dumps_str
+from ..http_client import new_client
 from ..pinned_viewer import load_pinned_viewer
 from . import app_keys as K
 from .addressee import GfsAddressee
@@ -735,7 +734,7 @@ class GfsApp:
             self.config.base_url,
         )
         await self.db.startup()
-        http_session = aiohttp.ClientSession(json_serialize=dumps_str)
+        http_session = new_client()
         app[K.gfs_http_session_key] = http_session
 
         # Mirror TOML's admin_password_hash into the DB on first run.

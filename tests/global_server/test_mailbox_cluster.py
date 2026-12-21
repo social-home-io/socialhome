@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 
-import aiohttp
 import pytest
 from aiohttp.test_utils import TestServer
 
@@ -30,6 +29,7 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClusterNode
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from tests.federation.test_gfs_mailbox import _ticket_cache
 
 GFS_ID = "gfs-shared"
@@ -68,7 +68,7 @@ async def nodes(tmp_path_factory, monkeypatch):
                 status="online",
             )
         )
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         try:
             yield a, b, session
         finally:
@@ -86,8 +86,15 @@ def _media(to: str, fill: int) -> bytes:
 
 
 async def _post(session, server, *, json=None, data=None) -> None:
-    async with session.post(_url(server) + "/gfs/envelope", json=json, data=data) as r:
-        assert r.status == 202
+    if data is None:
+        r = await session.post(_url(server) + "/gfs/envelope", json=json)
+    else:
+        r = await session.post(
+            _url(server) + "/gfs/envelope",
+            content=data,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+    assert r.status_code == 202
 
 
 async def _wait(predicate, timeout: float = 5.0) -> None:

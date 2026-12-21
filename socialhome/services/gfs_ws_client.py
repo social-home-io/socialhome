@@ -18,7 +18,7 @@ Lifecycle:
   inbound ``{type:"relay", ...}`` frame to the injected ``on_relay``
   callable.
 
-Heartbeat is WebSocket-protocol-level (aiohttp ``heartbeat=30``). After
+Heartbeat is WebSocket-protocol-level (``WebSocketConfig(ping_interval=30)``). After
 the hello the SH sends only the v_97 channel-ring frames (``channel_watch``
 / ``channel_fetch``, :meth:`GfsWebSocketClient.send_frame`) to a GFS that
 proved ``channel_ring``; the ring's answers and the position of every relay
@@ -32,9 +32,19 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable
+from typing import cast
 
-import aiohttp
 import nbjson
+from wirehawk import (
+    ConnectError,
+    ConnectionClosedError,
+    TimeoutException,
+    TLSError,
+    WebSocketConfig,
+    WirehawkError,
+    WSMsgType,
+)
+from wirehawk.client import AsyncClient, AsyncWebSocket
 
 from ..crypto import b64url_encode, sign_ed25519
 from ..domain.gfs_channel import (
@@ -49,6 +59,17 @@ from ..domain.ws_binary_frame import InvalidBinaryFrame, decode_binary_frame
 from ..federation.inbound_validator import LoggedRefusal
 
 log = logging.getLogger(__name__)
+
+#: Errors that mean "the GFS is down or unreachable" (aiohttp's
+#: ``ClientConnectionError`` family): logged as one line, no traceback.
+_GFS_UNREACHABLE: tuple[type[BaseException], ...] = (
+    ConnectError,
+    ConnectionClosedError,
+    TimeoutException,
+    TLSError,
+    OSError,
+    TimeoutError,
+)
 
 #: The in-process frame type a binary relay media frame (v_87) is handed to
 #: the envelope handler under. Never on a wire: the GFS sends the raw bytes.
@@ -146,7 +167,7 @@ class GfsWebSocketClient:
         gfs_url: str,
         instance_id: str,
         signing_key: bytes,
-        session_factory: Callable[[], aiohttp.ClientSession],
+        session_factory: Callable[[], AsyncClient],
         on_relay: Callable[[dict], Awaitable[bool | None]],
         on_highlight_signal: Callable[[dict], Awaitable[None]] | None = None,
         on_moment_public: Callable[[dict], Awaitable[None]] | None = None,
@@ -183,7 +204,7 @@ class GfsWebSocketClient:
         # the receive loop wakes up at once — without this, a connected
         # client sat in ``ws.receive()`` (which never looks at ``_stop``)
         # until ``stop()``'s 5 s wait ran out and it cancelled the task.
-        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._ws: AsyncWebSocket | None = None
         # Last GFS-supplied reason for an auth-related close (e.g.
         # "auth-failed"; GFS builds before the oracle fix sent the split
         # "unknown-instance" / "bad-signature"). ``None`` while the link is
@@ -204,7 +225,7 @@ class GfsWebSocketClient:
 
         The :class:`HighlightSignalingHandler` is constructed after the WS
         client (it depends on the federation signing key + an
-        ``aiohttp`` session that come online during ``app._on_startup``);
+        HTTP client that come online during ``app._on_startup``);
         this lets startup attach the handler without re-creating the
         client.
         """
@@ -299,8 +320,8 @@ class GfsWebSocketClient:
         if ws is None or ws.closed:
             return False
         try:
-            await ws.send_str(nbjson.dumps(frame).decode())
-        except (ConnectionError, RuntimeError, aiohttp.ClientError) as exc:
+            await ws.send_text(nbjson.dumps(frame).decode())
+        except (ConnectionError, RuntimeError, WirehawkError) as exc:
             log.info("gfs.ws.client: send to %s failed: %s", self._gfs_url, exc)
             return False
         return True
@@ -343,9 +364,11 @@ class GfsWebSocketClient:
                     self._gfs_url,
                     self.last_auth_error,
                 )
-            except (aiohttp.ClientConnectionError, OSError, TimeoutError) as exc:
+            except _GFS_UNREACHABLE as exc:
                 # A GFS that is down or unreachable is an expected state —
-                # one line, no traceback (the loop retries with backoff).
+                # one line, no traceback (the loop retries with backoff). A
+                # refused upgrade (wirehawk's ``ProtocolError``) is not: it
+                # keeps its traceback below.
                 log.info(
                     "gfs.ws.client: connection to %s failed: %s: %s",
                     self._gfs_url,
@@ -375,11 +398,13 @@ class GfsWebSocketClient:
     async def _run_once(self, ws_url: str) -> None:
         """One connect-attempt cycle. Returns on clean disconnect; raises on error."""
         session = self._session_factory()
-        async with session.ws_connect(
+        ws = await session.websocket(
             ws_url,
-            heartbeat=30.0,
-            max_msg_size=4 * 1024 * 1024,
-        ) as ws:
+            config=WebSocketConfig(
+                ping_interval=30.0, max_message_size=4 * 1024 * 1024
+            ),
+        )
+        async with ws:
             self._ws = ws
             await ws.send_json(self._build_hello())
             self._connected_event.set()
@@ -399,7 +424,7 @@ class GfsWebSocketClient:
             # server-initiated close ends ``async for`` WITHOUT yielding a
             # CLOSE message, so the auth-close code was never observed and the
             # loop reconnected at the floor delay forever. ``receive()`` yields
-            # the CLOSE/CLOSING/CLOSED frame whose ``.extra`` carries the GFS's
+            # the CLOSE/CLOSING/CLOSED frame whose ``.reason`` carries the GFS's
             # reason string and whose ``ws.close_code`` is the auth code.
             try:
                 auth_window_open = self.last_auth_error is not None
@@ -411,40 +436,39 @@ class GfsWebSocketClient:
                         # reason. This avoids depending on the GFS proactively
                         # sending a frame (it may stay quiet on a healthy link).
                         try:
-                            msg = await asyncio.wait_for(ws.receive(), timeout=0.5)
+                            msg = await ws.receive(timeout=0.5)
                         except TimeoutError:
                             self.last_auth_error = None
                             auth_window_open = False
                             continue
                     else:
                         msg = await ws.receive()
-                    if msg.type == aiohttp.WSMsgType.TEXT:
+                    if msg.type == WSMsgType.TEXT:
                         # A real frame proves the GFS accepted the hello — the
                         # auth window is closed, so clear any stale reason.
                         self.last_auth_error = None
                         auth_window_open = False
-                        await self._on_text(msg.data)
-                    elif msg.type == aiohttp.WSMsgType.BINARY:
+                        await self._on_text(cast(str, msg.data))
+                    elif msg.type == WSMsgType.BINARY:
                         self.last_auth_error = None
                         auth_window_open = False
-                        await self._on_binary(msg.data)
+                        await self._on_binary(cast(bytes, msg.data))
                     elif msg.type in (
-                        aiohttp.WSMsgType.CLOSE,
-                        aiohttp.WSMsgType.CLOSING,
-                        aiohttp.WSMsgType.CLOSED,
+                        WSMsgType.CLOSE,
+                        WSMsgType.CLOSING,
+                        WSMsgType.CLOSED,
                     ):
                         code = ws.close_code
                         if code in _AUTH_CLOSE_CODES:
-                            extra = getattr(msg, "extra", None)
                             reason = _sanitize_close_reason(
-                                extra if isinstance(extra, str) else None
+                                msg.reason if isinstance(msg.reason, str) else None
                             )
                             raise _GfsWsAuthFailure(code, reason)
                         # Clean / normal close → let the caller reset backoff
                         # and reconnect promptly.
                         self.last_auth_error = None
                         break
-                    elif msg.type == aiohttp.WSMsgType.ERROR:
+                    elif msg.type == WSMsgType.ERROR:
                         log.warning(
                             "gfs.ws.client: socket error on %s: %s",
                             self._gfs_url,

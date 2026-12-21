@@ -39,8 +39,10 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
-import aiohttp
 import nbjson as _nbjson
+from wirehawk.client import AsyncClient
+
+from ..http_client import total_timeout
 
 if TYPE_CHECKING:
     from .host_hop import HostHop
@@ -600,7 +602,7 @@ class FederationService:
     own_identity_pk:
         32-byte Ed25519 public key corresponding to ``own_identity_seed``.
     http_client:
-        Optional aiohttp ``ClientSession``-compatible object. When ``None``
+        Optional HTTP client (wirehawk ``AsyncClient``). When ``None``
         the service creates a session on first use. Injectable for testing.
     """
 
@@ -2535,8 +2537,8 @@ class FederationService:
 
     # ─── HTTP client helper ───────────────────────────────────────────────
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
-        """Provide the shared aiohttp session after construction.
+    def attach_session(self, session: AsyncClient) -> None:
+        """Provide the shared HTTP client after construction.
 
         Called from ``app._on_startup`` once the app-wide session has
         been created. Tests may inject a session via the ``http_client``
@@ -2546,15 +2548,14 @@ class FederationService:
             self._http_client = session
 
     async def _get_http_client(self):
-        """Return the wired aiohttp session.
+        """Return the wired HTTP client.
 
         Retained as a callable so the ``FederationTransport`` inbox
         strategy can defer client resolution to delivery time.
         """
         if self._http_client is None:
             raise RuntimeError(
-                "FederationService used before attach_session — "
-                "no aiohttp client wired",
+                "FederationService used before attach_session — no HTTP client wired",
             )
         return self._http_client
 
@@ -2826,9 +2827,9 @@ class FederationService:
                     client,
                     instance.remote_inbox_url,
                     json=envelope_dict,
-                    timeout=_aiohttp_timeout(10),
+                    timeout=total_timeout(10),
                 ) as resp:
-                    status_code = resp.status
+                    status_code = resp.status_code
                     if 200 <= status_code < 300:
                         await self._federation_repo.mark_reachable(to_instance_id)
                         if was_unreachable:
@@ -3259,9 +3260,9 @@ class FederationService:
                 client,
                 instance.remote_inbox_url,
                 json=envelope_dict,
-                timeout=_aiohttp_timeout(10),
+                timeout=total_timeout(10),
             ) as resp:
-                status_code = resp.status
+                status_code = resp.status_code
         except Exception as exc:
             log.warning(
                 "send_event_once: transport error to %s: %s",
@@ -8309,8 +8310,3 @@ async def _lookup_by_inbox_id(
         include_unpairing=True,
     )
     return _InboxInstance(inst) if inst is not None else None
-
-
-def _aiohttp_timeout(seconds: float):
-    """Return an ``aiohttp.ClientTimeout``."""
-    return aiohttp.ClientTimeout(total=seconds)

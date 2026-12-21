@@ -58,6 +58,7 @@ from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.outbox_repo import SqliteOutboxRepo
 from socialhome.services.gfs_relay_inbound import GfsRelayInbound
 from socialhome.services.gfs_route_discovery_service import GfsRouteDiscoveryService
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
@@ -65,7 +66,7 @@ URL_G = "https://gfs-g.example.org"
 URL_H = "https://gfs-h.example.org"
 
 
-class _Gfs:
+class _Gfs(StreamFromVerbs):
     """One connection server: stores every body, pushes to connected sockets."""
 
     def __init__(self, url: str, tasks: set[asyncio.Task]) -> None:
@@ -103,15 +104,9 @@ class _Sender:
         return True
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int) -> None:
-        self.status = status
-
-        class _Content:
-            async def read(self, _n: int) -> bytes:
-                return b""
-
-        self.content = _Content()
+        super().__init__(status)
 
 
 class _Ctx:
@@ -125,7 +120,7 @@ class _Ctx:
         return False
 
 
-class _Inboxes:
+class _Inboxes(StreamFromVerbs):
     """In-process HTTPS: a POST to a household's inbox URL runs the pairing
     dispatch ``routes/federation.py`` runs, nothing else."""
 
@@ -133,9 +128,9 @@ class _Inboxes:
         self.by_base: dict[str, FederationService] = {}
         self.posts: list[str] = []
 
-    def post(self, url, *, data, headers, timeout, allow_redirects):
+    def post(self, url, *, content, headers, timeout, follow_redirects):
         self.posts.append(url)
-        return _Ctx(self._dispatch(url, data))
+        return _Ctx(self._dispatch(url, content))
 
     async def _dispatch(self, url: str, data: bytes) -> int:
         base, _, inbox_id = url.rpartition("/")

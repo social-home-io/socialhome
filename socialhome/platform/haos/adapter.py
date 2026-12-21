@@ -119,7 +119,7 @@ class HaosAdapter(PlatformAdapter):
 
     Constructed upfront in the app factory; the actual :class:`HaClient`
     and :class:`SupervisorClient` are built in :meth:`on_startup` once
-    the shared aiohttp session is available. Tests can inject pre-built
+    the shared HTTP client is available. Tests can inject pre-built
     clients via the ``ha_client`` / ``supervisor_client`` kwargs.
     """
 
@@ -603,7 +603,7 @@ class HaosAdapter(PlatformAdapter):
 
     async def on_cleanup(self, app: web.Application) -> None:
         """Stop the daily ICE-server sync. The HaClient session is
-        owned by the app's shared aiohttp ClientSession and torn
+        owned by the app's shared HTTP client and torn
         down by its own cleanup hook."""
         if self._ice_sync is not None:
             await self._ice_sync.stop()

@@ -22,7 +22,6 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime
 
-import aiohttp
 import pytest
 
 from socialhome.crypto import derive_instance_id, ed25519_public_key
@@ -31,6 +30,7 @@ from socialhome.domain.federation import FederationEventType
 from socialhome.domain.gfs_server import GfsServer
 from socialhome.domain.space import JoinMode, Space, SpaceFeatures, SpaceType
 from socialhome.gfs_server_list_sig import sign_gfs_server_list
+from socialhome.http_client import new_client
 from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.services.space_service import apply_gfs_servers_from_metadata
 from tests.federation.test_multi_listed_gfs_e2e import (
@@ -93,7 +93,7 @@ async def world(tmp_dir):
             join_mode=JoinMode.OPEN,
         )
     )
-    http = aiohttp.ClientSession()
+    http = new_client()
     routes = {g.server().route for g in (honest, evil)}
 
     async def _member_servers(space_id: str):

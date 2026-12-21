@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 import aiolibdatachannel as rtc
 import nbjson
-from aiohttp import ClientError, ClientTimeout
+from wirehawk import WirehawkError
 
 from ..domain.events import PeerTransportChanged
 from ..domain.federation import (
@@ -55,6 +55,7 @@ from ..domain.federation import (
     RemoteInstance,
 )
 from ..exception_text import describe_exception
+from ..http_client import total_timeout
 from ..peer_http import post_to_peer
 from ..services.gfs_http import read_body_capped
 from ..webrtc_ice import rtc_configuration
@@ -131,10 +132,10 @@ RTC_CLOSE_FLUSH_TIMEOUT_S: float = 2.0
 #: What an HTTPS-inbox POST raises when the PEER is the problem — refused,
 #: reset, DNS, TLS, timed out. Logged as one line with no traceback: an
 #: offline household is ordinary operation, retried by the outbox.
-#: (``aiohttp.ClientError`` covers the connector / payload / timeout family;
+#: (``WirehawkError`` covers the connect / TLS / protocol / timeout family;
 #: ``OSError`` and ``TimeoutError`` the bare socket-level shapes.)
 _PEER_UNREACHABLE_ERRORS: tuple[type[BaseException], ...] = (
-    ClientError,
+    WirehawkError,
     OSError,
     TimeoutError,
 )
@@ -146,7 +147,7 @@ _PEER_UNREACHABLE_ERRORS: tuple[type[BaseException], ...] = (
 class HttpsInboxTransport:
     """HTTPS POST transport — always available, used as fallback.
 
-    Thin wrapper around an aiohttp client session. Keeping it a class
+    Thin wrapper around an HTTP client (wirehawk ``AsyncClient``). Keeping it a class
     (rather than a bare function) lets tests swap it out without
     patching module-level state.
     """
@@ -207,7 +208,7 @@ class HttpsInboxTransport:
         ok, status, retry_after, receipt = await self._post(
             instance,
             want_receipt=want_receipt,
-            data=body,
+            content=body,
             headers={"Content-Type": MEDIA_HTTPS_CONTENT_TYPE},
         )
         return MediaPostResult(
@@ -248,10 +249,10 @@ class HttpsInboxTransport:
             async with post_to_peer(
                 client,
                 instance.remote_inbox_url,
-                timeout=ClientTimeout(total=self._timeout_s),
+                timeout=total_timeout(self._timeout_s),
                 **kwargs,
             ) as resp:
-                status = resp.status
+                status = resp.status_code
                 retry_after = resp.headers.get("Retry-After") if status == 429 else None
                 ok = 200 <= status < 300 or (
                     held_is_ok and await inbox_holds_envelope(resp)
@@ -271,11 +272,11 @@ class HttpsInboxTransport:
             # for a household that is offline: the caller marks it
             # unreachable and the outbox retries on its backoff ladder.
             # One line naming the peer and the cause says everything; the
-            # traceback (two chained ~25-frame aiohttp stacks) said nothing
+            # traceback (two chained ~25-frame client stacks) said nothing
             # more, once per attempt, for as long as the peer stayed away.
             # ``describe_exception``, not ``exc``: the common failures here
-            # (ClientOSError, ClientConnectionError, ServerTimeoutError) all
-            # render as an empty string.
+            # (connection resets, bare timeouts) may render as an empty
+            # string.
             log.warning(
                 "HTTPS-inbox send to %s failed: %s",
                 instance.id,

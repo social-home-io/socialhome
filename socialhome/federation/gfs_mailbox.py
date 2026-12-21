@@ -54,15 +54,16 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Self
+from typing import Self, cast
 
-import aiohttp
 import nbjson
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from wirehawk import ConnectError, WebSocketConfig, WirehawkError, WSMsgType
+from wirehawk.client import AsyncClient, AsyncWebSocket, Response
 
 from .. import privacy_pass as pp
 from ..canonical_json import canonical_bytes
@@ -89,6 +90,7 @@ from ..domain.gfs_mailbox import (
     register_signed_bytes,
     unregister_signed_bytes,
 )
+from ..http_client import total_timeout
 
 log = logging.getLogger(__name__)
 
@@ -142,7 +144,7 @@ async def _jittered_loop(
             await step()
         except MailboxTicketError as exc:
             log.warning("gfs.mailbox.tickets: %s failed (%s)", what, exc.error)
-        except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+        except (WirehawkError, TimeoutError, OSError) as exc:
             # A network fault the fetch did not wrap: keep going.
             log.warning("gfs.mailbox.tickets: %s failed (%s)", what, type(exc).__name__)
 
@@ -309,7 +311,7 @@ class TicketIssuer:
 
 
 async def read_ticket_issuer(
-    session: aiohttp.ClientSession, gfs_url: str, *, gfs_public_key: str
+    session: AsyncClient, gfs_url: str, *, gfs_public_key: str
 ) -> TicketIssuer:
     """Read the ticket issuer from *gfs_url*'s ``/gfs/info``: the GFS key
     must be the one the household pinned (*gfs_public_key*) and the
@@ -317,13 +319,13 @@ async def read_ticket_issuer(
     usual session and once over the anonymous one (:class:`TicketKeyGuard`).
     Raises :class:`MailboxTicketError`."""
     try:
-        async with session.get(
+        resp = await session.get(
             gfs_url.rstrip("/") + "/gfs/info",
-            timeout=aiohttp.ClientTimeout(total=MAILBOX_REGISTER_TIMEOUT_S),
-        ) as resp:
-            info = await _json_body(resp)
-            status = resp.status
-    except (aiohttp.ClientError, TimeoutError) as exc:
+            timeout=total_timeout(MAILBOX_REGISTER_TIMEOUT_S),
+        )
+        info = await _json_body(resp)
+        status = resp.status_code
+    except (WirehawkError, TimeoutError) as exc:
         raise MailboxTicketError(0, "gfs_info_unreachable") from exc
     caps = info.get("capabilities")
     gfs_id = info.get("gfs_instance_id")
@@ -509,7 +511,7 @@ def build_ticket_request(
 
 
 async def fetch_tickets(
-    session: aiohttp.ClientSession,
+    session: AsyncClient,
     gfs_url: str,
     issuer: TicketIssuer,
     count: int,
@@ -531,14 +533,14 @@ async def fetch_tickets(
         signing_key=signing_key,
     )
     try:
-        async with session.post(
+        resp = await session.post(
             gfs_url.rstrip("/") + MAILBOX_TICKETS_ROUTE,
             json=body,
-            timeout=aiohttp.ClientTimeout(total=MAILBOX_REGISTER_TIMEOUT_S),
-        ) as resp:
-            data = await _json_body(resp)
-            status = resp.status
-    except (aiohttp.ClientError, TimeoutError) as exc:
+            timeout=total_timeout(MAILBOX_REGISTER_TIMEOUT_S),
+        )
+        data = await _json_body(resp)
+        status = resp.status_code
+    except (WirehawkError, TimeoutError) as exc:
         raise MailboxTicketError(0, "gfs_unreachable") from exc
     if status != 200:
         raise MailboxTicketError(status, str(data.get("error") or "unexpected"))
@@ -714,8 +716,8 @@ def build_register_body(
     return body
 
 
-async def _json_body(resp: aiohttp.ClientResponse) -> dict:
-    raw = await resp.read()
+async def _json_body(resp: Response) -> dict:
+    raw = resp.content
     try:
         body = nbjson.loads(raw) if raw else {}
     except nbjson.JSONDecodeError:
@@ -724,18 +726,18 @@ async def _json_body(resp: aiohttp.ClientResponse) -> dict:
 
 
 async def _post_register(
-    session: aiohttp.ClientSession, url: str, body: dict
+    session: AsyncClient, url: str, body: dict
 ) -> tuple[int, dict]:
-    async with session.post(
+    resp = await session.post(
         url,
         json=body,
-        timeout=aiohttp.ClientTimeout(total=MAILBOX_REGISTER_TIMEOUT_S),
-    ) as resp:
-        return resp.status, await _json_body(resp)
+        timeout=total_timeout(MAILBOX_REGISTER_TIMEOUT_S),
+    )
+    return resp.status_code, await _json_body(resp)
 
 
 async def register_mailbox(
-    session: aiohttp.ClientSession,
+    session: AsyncClient,
     gfs_url: str,
     keys: MailboxKeys,
     gfs_instance_id: str,
@@ -785,7 +787,7 @@ async def register_mailbox(
                     url,
                     build_register_body(keys, gfs_instance_id, ticket=ticket),
                 )
-            except aiohttp.ClientConnectorError:
+            except ConnectError:
                 tickets.put_back(ticket)  # never reached the GFS
                 raise
             if status == 200:
@@ -826,7 +828,7 @@ def build_unregister_body(
 
 
 async def unregister_mailbox(
-    session: aiohttp.ClientSession,
+    session: AsyncClient,
     gfs_url: str,
     keys: MailboxKeys,
     gfs_instance_id: str,
@@ -839,7 +841,7 @@ async def unregister_mailbox(
         status, _body = await _post_register(
             session, url, build_unregister_body(keys, gfs_instance_id)
         )
-    except (aiohttp.ClientError, TimeoutError) as exc:
+    except (WirehawkError, TimeoutError) as exc:
         log.warning("gfs.mailbox: unregister did not reach the GFS: %r", exc)
         return False
     if status != 200:
@@ -888,7 +890,7 @@ class MailboxClaim:
 
     def __init__(
         self,
-        session: aiohttp.ClientSession,
+        session: AsyncClient,
         gfs_url: str,
         keys: MailboxKeys,
         gfs_instance_id: str,
@@ -904,13 +906,15 @@ class MailboxClaim:
         self._keys = keys
         self._gfs_instance_id = gfs_instance_id
         self._accepts = accepts
-        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._ws: AsyncWebSocket | None = None
 
     async def __aenter__(self) -> Self:
-        ws = await self._session.ws_connect(
+        ws = await self._session.websocket(
             self._gfs_url + MAILBOX_WS_ROUTE,
-            heartbeat=self._heartbeat,
-            max_msg_size=MAILBOX_CLIENT_MAX_MSG_BYTES,
+            config=WebSocketConfig(
+                ping_interval=self._heartbeat,
+                max_message_size=MAILBOX_CLIENT_MAX_MSG_BYTES,
+            ),
         )
         self._ws = ws
         try:
@@ -934,7 +938,7 @@ class MailboxClaim:
         claim entered by hand (e.g. retried until the GFS accepts it)."""
         await self.close()
 
-    async def _handshake(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+    async def _handshake(self, ws: AsyncWebSocket) -> None:
         challenge = await self._json(ws)
         if challenge.get("type") != FRAME_MAILBOX_CHALLENGE:
             raise MailboxClaimError("no challenge")
@@ -956,18 +960,18 @@ class MailboxClaim:
             raise MailboxClaimError("claim not acknowledged")
 
     @staticmethod
-    async def _json(ws: aiohttp.ClientWebSocketResponse) -> dict:
+    async def _json(ws: AsyncWebSocket) -> dict:
         try:
             msg = await ws.receive(timeout=MAILBOX_CLAIM_TIMEOUT_S)
         except TimeoutError as exc:
             raise MailboxClaimError("claim timed out") from exc
-        if msg.type != aiohttp.WSMsgType.TEXT:
+        if msg.type != WSMsgType.TEXT:
             raise MailboxClaimError(
-                f"claim refused (close {ws.close_code}: {msg.extra or ''})",
+                f"claim refused (close {ws.close_code}: {msg.reason or ''})",
                 close_code=ws.close_code,
             )
         try:
-            body = nbjson.loads(msg.data)
+            body = nbjson.loads(cast(str, msg.data))
         except nbjson.JSONDecodeError as exc:
             raise MailboxClaimError("claim frame is not JSON") from exc
         if not isinstance(body, dict):
@@ -982,11 +986,11 @@ class MailboxClaim:
             return None
         while True:
             msg = await ws.receive(timeout=timeout)
-            if msg.type == aiohttp.WSMsgType.BINARY:
-                return bytes(msg.data)
-            if msg.type == aiohttp.WSMsgType.TEXT:
+            if msg.type == WSMsgType.BINARY:
+                return bytes(cast(bytes, msg.data))
+            if msg.type == WSMsgType.TEXT:
                 try:
-                    body = nbjson.loads(msg.data)
+                    body = nbjson.loads(cast(str, msg.data))
                 except nbjson.JSONDecodeError:
                     log.debug("gfs.mailbox.client: skipped a non-JSON frame")
                     continue

@@ -16,7 +16,6 @@ from __future__ import annotations
 import socket
 from dataclasses import replace
 
-import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -27,6 +26,7 @@ from socialhome.gfs_proof import PROOF_ROUTE
 from socialhome.global_server.app_keys import gfs_fed_repo_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services.gfs_connection_service import (
     GfsConnectionService,
@@ -90,7 +90,7 @@ async def test_relaying_impostor_cannot_pass_for_the_real_gfs(
     await db.startup()
     try:
         repo = SqliteGfsConnectionRepo(db)
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             svc = GfsConnectionService(repo, http_client=session)
             with pytest.raises(GfsSignupError) as exc:
                 await svc.pair(
@@ -144,7 +144,7 @@ async def test_a_seat_rebind_needs_a_proof_at_the_new_address(
     db = AsyncDatabase(tmp_path / "household2.db", batch_timeout_ms=10)
     await db.startup()
     try:
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             svc = GfsConnectionService(SqliteGfsConnectionRepo(db), http_client=session)
             genuine = replace(pinned, inbox_url=str(real_gfs.make_url("")).rstrip("/"))
             fake = replace(pinned, inbox_url=str(impostor.make_url("")).rstrip("/"))

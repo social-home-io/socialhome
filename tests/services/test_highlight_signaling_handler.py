@@ -40,8 +40,10 @@ from socialhome.services.highlight_signaling_handler import (
     HighlightSignalingHandler,
     _AiolibAnswererPeer,
     _default_peer_factory,
+    _new_relay_session,
 )
 from socialhome.webrtc_ice import build_ice_servers
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 #: The share token the viewer opened, and its ephemeral key (sent as ``vk``).
 TOKEN = "tok-1"
@@ -115,25 +117,31 @@ class _StubPeer:
         self.closed = True
 
 
-class _StubResp:
+class _StubResp(FakeResponse):
     def __init__(self, status: int = 200, body: dict | None = None):
-        self.status = status
-        self._body = body or {}
+        super().__init__(status, json=body or {})
+
+    @property
+    def status(self) -> int:
+        """The relay upload rides aiohttp, which says ``status``."""
+        return self.status_code
+
+
+class _RelaySession:
+    """The relay upload's client (an aiohttp session in production): here
+    whatever stub the test put on ``handler._http_client``."""
+
+    def __init__(self, handler) -> None:
+        self._handler = handler
 
     async def __aenter__(self):
-        return self
+        return self._handler._http_client
 
     async def __aexit__(self, *a):
         return False
 
-    async def json(self):
-        return self._body
 
-    async def text(self):
-        return ""
-
-
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     def __init__(self):
         self.posts: list[tuple[str, dict]] = []
 
@@ -163,7 +171,7 @@ class _RecordingRelayPost:
         return False
 
 
-class _RecordingSession:
+class _RecordingSession(StreamFromVerbs):
     """Captures the relay streaming POST (url, headers, drained body)."""
 
     def __init__(self):
@@ -257,6 +265,7 @@ def _make_handler(repos, *, peer_factory=None):
         peer_factory=peer_factory or _factory,
     )
     handler.attach_session(_StubSession())
+    handler._relay_session_factory = lambda: _RelaySession(handler)
     handler.attach_identity(own_instance_id="inst-self", signing_key=b"\x00" * 32)
     handler.attach_ice_servers([{"urls": ["stun:stun.example"]}])
     return handler, last_peer
@@ -506,7 +515,7 @@ async def test_stop_cancels_in_flight_relay_tasks(repos, published_highlight):
     started = asyncio.Event()
     release = asyncio.Event()
 
-    class _BlockingSession:
+    class _BlockingSession(StreamFromVerbs):
         def post(self, url, *, data=None, headers=None, **_kw):
             return _BlockingPost(data)
 
@@ -793,7 +802,7 @@ async def test_post_answer_logs_on_http_error(repos, published_highlight):
     """A 500 from the GFS is logged but doesn't crash the serve task."""
     highlight_id, *_ = published_highlight
 
-    class _ErrSession(_StubSession):
+    class _ErrSession(_StubSession, StreamFromVerbs):
         def post(self, url, *, json=None, **_kw):
             self.posts.append((url, json or {}))
             return _StubResp(500, {"error": "down"})
@@ -1471,3 +1480,14 @@ async def test_aiolib_answerer_peer_send_goes_out_once_the_viewer_drains():
     await asyncio.wait_for(nxt, timeout=1.0)
     assert ch.sent == [b"f0", b"f1"]
     await peer.close()
+
+
+async def test_the_relay_upload_client_ignores_the_proxy_environment():
+    """The streamed relay upload rides its own aiohttp client (wirehawk has
+    no streamed request body): like every client here, no proxy from the
+    environment."""
+    session = _new_relay_session()
+    try:
+        assert session.trust_env is False
+    finally:
+        await session.close()

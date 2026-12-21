@@ -59,8 +59,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 
-import aiohttp
 import nbjson
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..crypto import b64url_decode, b64url_encode
 from ..domain.federation import GfsConnection
@@ -82,6 +83,7 @@ from ..federation.gfs_mailbox import (
     register_mailbox,
     unregister_mailbox,
 )
+from ..http_client import total_timeout
 from ..infrastructure.key_manager import KeyManager
 from ..repositories.gfs_connection_repo import AbstractGfsConnectionRepo
 from ..repositories.instance_config_repo import AbstractInstanceConfigRepo
@@ -314,7 +316,7 @@ class GfsMailboxService:
         gfs_service: GfsConnectionService,
         instance_id: str,
         identity_seed: bytes,
-        mailbox_session: aiohttp.ClientSession | None = None,
+        mailbox_session: AsyncClient | None = None,
         rng: random.Random | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
@@ -370,9 +372,7 @@ class GfsMailboxService:
         self._connecting: set[str] = set()
 
     @contextlib.asynccontextmanager
-    async def _anon(
-        self, conn: GfsConnection
-    ) -> AsyncIterator[aiohttp.ClientSession | None]:
+    async def _anon(self, conn: GfsConnection) -> AsyncIterator[AsyncClient | None]:
         if self._session is not None:
             yield self._session
             return
@@ -559,7 +559,7 @@ class GfsMailboxService:
             await tickets.cache.refill()
         except MailboxTicketError as exc:
             log.info("gfs.mailbox: no tickets on connect (%s)", exc.error)
-        except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+        except (WirehawkError, TimeoutError, OSError) as exc:
             log.info("gfs.mailbox: no tickets on connect (%s)", type(exc).__name__)
         finally:
             await self._save_pin(conn)
@@ -775,7 +775,7 @@ class GfsMailboxService:
                 exc.error,
             )
             return REGISTER_NO_TICKET
-        except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+        except (WirehawkError, TimeoutError, OSError) as exc:
             log.warning(
                 "gfs.mailbox: could not reach %r to register a mailbox (%s)",
                 conn.display_name,
@@ -961,7 +961,7 @@ class GfsMailboxService:
                     and await self._recover(conn, claim)
                 ):
                     return  # replaced by a fresh generation
-            except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+            except (WirehawkError, TimeoutError, OSError) as exc:
                 log.info("gfs.mailbox: claim socket down (%s)", type(exc).__name__)
             except Exception:
                 log.warning("gfs.mailbox: claim loop failed", exc_info=True)
@@ -1050,12 +1050,12 @@ class GfsMailboxService:
             async with self._anon(conn) as session:
                 if session is None:
                     return False
-                async with session.get(
+                resp = await session.get(
                     conn.inbox_url.rstrip("/") + "/gfs/info",
-                    timeout=aiohttp.ClientTimeout(total=PROBE_TIMEOUT_S),
-                ) as resp:
-                    return resp.status == 200
-        except aiohttp.ClientError, TimeoutError, OSError:
+                    timeout=total_timeout(PROBE_TIMEOUT_S),
+                )
+                return resp.status_code == 200
+        except WirehawkError, TimeoutError, OSError:
             return False
 
     def _daily_row(self, gfs_id: str) -> list[int]:

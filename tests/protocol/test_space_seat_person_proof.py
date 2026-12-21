@@ -17,7 +17,6 @@ the §D2b invite-link bootstrap: ``a`` (a squatter), ``b`` (the host), ``c``
 
 from __future__ import annotations
 
-import aiohttp
 import pytest
 from aiohttp.test_utils import TestServer
 
@@ -26,6 +25,7 @@ from socialhome.domain.space import JoinMode, SpacePermissionError, SpaceRole, S
 from socialhome.domain.user import User
 from socialhome.federation.invite_bootstrap import InviteBootstrapHint
 from socialhome.federation.invite_token_redeem import BOOTSTRAP_DENY_CLIENT_MESSAGE
+from socialhome.http_client import new_client
 from socialhome.repositories.user_repo import SqliteUserRepo
 from tests.federation.test_invite_bootstrap_gfs_e2e import _FakeGfs, _household
 
@@ -58,7 +58,7 @@ async def gfs():
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 

@@ -11,7 +11,6 @@ import nbjson
 import pytest
 
 from socialhome.app import (
-    _aiohttp_timeout,
     _deliver_outbox_entry,
     _redeliver_envelope,
 )
@@ -53,15 +52,6 @@ from socialhome.repositories.space_media_outbox_repo import (
     SqliteSpaceMediaOutboxRepo,
 )
 from socialhome.services.peer_unpair_service import PeerUnpairService
-
-# ─── _aiohttp_timeout ────────────────────────────────────────────────────
-
-
-def test_aiohttp_timeout_returns_object():
-    t = _aiohttp_timeout(10)
-    # aiohttp installed → real ClientTimeout. Either way, no raise.
-    assert t is not None or t is None
-
 
 # ─── _redeliver_envelope ─────────────────────────────────────────────────
 
@@ -180,7 +170,7 @@ async def test_redeliver_corrupt_payload_is_permanent_not_infinite_retry(env):
     await fed_repo.save_instance(peer)
 
     class _BoomClient:
-        def post(self, url, **kw):  # pragma: no cover - must not be called
+        def stream(self, method, url, **kw):  # pragma: no cover - must not be called
             raise AssertionError("HTTP client reached for an undecodable entry")
 
     svc._http_client = _BoomClient()
@@ -218,7 +208,7 @@ async def test_redeliver_2xx_is_success(env):
 
     class _Resp:
         def __init__(self):
-            self.status = 204
+            self.status_code = 204
 
         async def __aenter__(self):
             return self
@@ -227,7 +217,7 @@ async def test_redeliver_2xx_is_success(env):
             return False
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             return _Resp()
 
     svc._http_client = _Client()
@@ -259,7 +249,7 @@ async def test_redeliver_5xx_is_transient(env):
 
     class _Resp:
         def __init__(self):
-            self.status = 503
+            self.status_code = 503
 
         async def __aenter__(self):
             return self
@@ -268,7 +258,7 @@ async def test_redeliver_5xx_is_transient(env):
             return False
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             return _Resp()
 
     svc._http_client = _Client()
@@ -305,14 +295,14 @@ async def test_redeliver_4xx_is_permanent(env):
 
     class _Resp:
         def __init__(self, status, body='{"error": "unknown_inbox"}'):
-            self.status = status
+            self.status_code = status
             self._body = body
 
-        async def text(self):
+        async def iter_bytes(self):
             #: The 404 path reads the body to tell the peer's own Social
             #: Home ("unknown_inbox") from an intermediary that answered
             #: instead — e.g. the HA integration's forwarder view missing.
-            return self._body
+            yield (self._body).encode()
 
         async def __aenter__(self):
             return self
@@ -324,7 +314,7 @@ async def test_redeliver_4xx_is_permanent(env):
         def __init__(self, status):
             self._status = status
 
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             return _Resp(self._status)
 
     for status in (400, 403, 410, 422):
@@ -423,14 +413,14 @@ async def test_redeliver_404_is_transient(env):
 
     class _Resp:
         def __init__(self, status, body='{"error": "unknown_inbox"}'):
-            self.status = status
+            self.status_code = status
             self._body = body
 
-        async def text(self):
+        async def iter_bytes(self):
             #: The 404 path reads the body to tell the peer's own Social
             #: Home ("unknown_inbox") from an intermediary that answered
             #: instead — e.g. the HA integration's forwarder view missing.
-            return self._body
+            yield (self._body).encode()
 
         async def __aenter__(self):
             return self
@@ -439,7 +429,7 @@ async def test_redeliver_404_is_transient(env):
             return False
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             return _Resp(404)
 
     svc._http_client = _Client()
@@ -484,7 +474,7 @@ async def test_redeliver_4xx_marks_peer_reachable(env):
 
     class _Resp:
         def __init__(self):
-            self.status = 410
+            self.status_code = 410
 
         async def __aenter__(self):
             return self
@@ -493,7 +483,7 @@ async def test_redeliver_4xx_marks_peer_reachable(env):
             return False
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             return _Resp()
 
     svc._http_client = _Client()
@@ -530,7 +520,7 @@ async def test_redeliver_transport_error_is_transient(env):
     await fed_repo.save_instance(peer)
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             raise ConnectionError("boom")
 
     svc._http_client = _Client()
@@ -589,7 +579,7 @@ async def test_redeliver_re_signs_with_fresh_timestamp(env):
     captured = {}
 
     class _Resp:
-        status = 204
+        status_code = 204
 
         async def __aenter__(self):
             return self
@@ -598,8 +588,8 @@ async def test_redeliver_re_signs_with_fresh_timestamp(env):
             return False
 
     class _Client:
-        def post(self, url, **kw):
-            captured["body"] = kw.get("data")
+        def stream(self, method, url, **kw):
+            captured["body"] = kw.get("content")
             return _Resp()
 
     svc._http_client = _Client()
@@ -651,14 +641,14 @@ async def test_redeliver_404_becomes_permanent_after_the_pair_window(env):
 
     class _Resp:
         def __init__(self, status, body='{"error": "unknown_inbox"}'):
-            self.status = status
+            self.status_code = status
             self._body = body
 
-        async def text(self):
+        async def iter_bytes(self):
             #: The 404 path reads the body to tell the peer's own Social
             #: Home ("unknown_inbox") from an intermediary that answered
             #: instead — e.g. the HA integration's forwarder view missing.
-            return self._body
+            yield (self._body).encode()
 
         async def __aenter__(self):
             return self
@@ -667,7 +657,7 @@ async def test_redeliver_404_becomes_permanent_after_the_pair_window(env):
             return False
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             return _Resp(404)
 
     svc._http_client = _Client()
@@ -719,14 +709,14 @@ async def test_redeliver_404_give_up_says_what_to_check(env, caplog):
 
     class _Resp:
         def __init__(self, status, body='{"error": "unknown_inbox"}'):
-            self.status = status
+            self.status_code = status
             self._body = body
 
-        async def text(self):
+        async def iter_bytes(self):
             #: The 404 path reads the body to tell the peer's own Social
             #: Home ("unknown_inbox") from an intermediary that answered
             #: instead — e.g. the HA integration's forwarder view missing.
-            return self._body
+            yield (self._body).encode()
 
         async def __aenter__(self):
             return self
@@ -735,7 +725,7 @@ async def test_redeliver_404_give_up_says_what_to_check(env, caplog):
             return False
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             return _Resp(404)
 
     svc._http_client = _Client()
@@ -785,10 +775,10 @@ async def test_redeliver_404_without_our_marker_blames_the_intermediary(env, cap
     await fed_repo.save_instance(peer)
 
     class _Resp:
-        status = 404
+        status_code = 404
 
-        async def text(self):
-            return "404: Not Found"
+        async def iter_bytes(self):
+            yield (b"404: Not Found")
 
         async def __aenter__(self):
             return self
@@ -797,7 +787,7 @@ async def test_redeliver_404_without_our_marker_blames_the_intermediary(env, cap
             return False
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             return _Resp()
 
     svc._http_client = _Client()
@@ -962,12 +952,12 @@ async def _seat_paired_peer(fed_repo, kek, *, inbox="https://x/wh", gfs_relay=Tr
 
 class _StatusResp:
     def __init__(self, status, body='{"error": "unknown_inbox"}'):
-        self.status = status
+        self.status_code = status
         self._body = body
         self.headers: dict = {}
 
-    async def text(self):
-        return self._body
+    async def iter_bytes(self):
+        yield (self._body).encode()
 
     async def __aenter__(self):
         return self
@@ -982,7 +972,7 @@ class _StatusClient:
         self._body = body
         self.posts = 0
 
-    def post(self, url, **kw):
+    def stream(self, method, url, **kw):
         self.posts += 1
         if self._status is None:
             raise ConnectionError("boom")
@@ -1193,7 +1183,7 @@ async def test_redeliver_does_not_follow_a_redirect_to_another_host(env):
     await fed_repo.save_instance(peer)
 
     class _Redirect:
-        status = 308
+        status_code = 308
         headers: ClassVar[dict[str, str]] = {"Location": "https://elsewhere.example/wh"}
 
         async def __aenter__(self):
@@ -1205,7 +1195,7 @@ async def test_redeliver_does_not_follow_a_redirect_to_another_host(env):
     calls: list[tuple[str, dict]] = []
 
     class _Client:
-        def post(self, url, **kw):
+        def stream(self, method, url, **kw):
             calls.append((url, kw))
             return _Redirect()
 
@@ -1218,29 +1208,20 @@ async def test_redeliver_does_not_follow_a_redirect_to_another_host(env):
     outcome = await _redeliver_envelope(svc, fed_repo, entry)
     assert outcome is DeliveryOutcome.TRANSIENT
     assert [u for u, _ in calls] == ["https://x/wh"]
-    assert calls[0][1]["allow_redirects"] is False
+    assert calls[0][1]["follow_redirects"] is False
 
 
 # ─── Unpair tombstone ────────────────────────────────────────────────────
 
 
-class _StatusBody:
-    def __init__(self, body: str) -> None:
-        self._body = body.encode()
-
-    async def read(self, n: int = -1) -> bytes:
-        return self._body if n < 0 else self._body[:n]
-
-
 class _StatusResp:
     def __init__(self, status, body='{"error": "unknown_inbox"}', headers=None):
-        self.status = status
+        self.status_code = status
         self.body = body
         self.headers = headers or {}
-        self.content = _StatusBody(body)
 
-    async def text(self):
-        return self.body
+    async def iter_bytes(self):
+        yield (self.body).encode()
 
     async def __aenter__(self):
         return self
@@ -1256,7 +1237,7 @@ class _CountingClient:
         self.headers = headers
         self.posts: list[str] = []
 
-    def post(self, url, **kw):
+    def stream(self, method, url, **kw):
         self.posts.append(url)
         return _StatusResp(self.status, self.body, self.headers)
 
@@ -1502,8 +1483,8 @@ class _BodyClient:
         self.status = status
         self.bodies: list[str] = []
 
-    def post(self, url, **kw):
-        self.bodies.append(kw.get("data"))
+    def stream(self, method, url, **kw):
+        self.bodies.append(kw.get("content"))
         return _StatusResp(self.status, "", None)
 
 

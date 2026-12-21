@@ -62,7 +62,7 @@ class HaAdapter(PlatformAdapter):
 
     Constructed upfront in the app factory with raw connection settings;
     the actual :class:`HaClient` is built in :meth:`on_startup` once the
-    shared ``aiohttp.ClientSession`` is available on the app. Tests can
+    shared HTTP client is available on the app. Tests can
     bypass that by injecting a pre-built ``ha_client`` kwarg.
     """
 

@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import UTC, datetime, timedelta
 
-import aiohttp
 import pytest
+from wirehawk import ConnectError
 
 from socialhome.crypto import (
     b64url_encode,
@@ -33,6 +32,7 @@ from socialhome.services.public_space_discovery_service import (
     PublicSpaceDiscoveryService,
 )
 from socialhome.space_join_contact import sign_join_contact
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 # ─── DB fixture ──────────────────────────────────────────────────────────
 
@@ -162,38 +162,18 @@ async def test_purge_older_than(env):
 # ─── Service ─────────────────────────────────────────────────────────────
 
 
-class _Content:
-    """Minimal stand-in for ``aiohttp``'s streaming body reader."""
-
-    def __init__(self, raw: bytes):
-        self._raw = raw
-
-    async def read(self, n: int = -1) -> bytes:
-        # Consumes, like aiohttp's StreamReader (the reader loops to EOF).
-        size = len(self._raw) if n < 0 else n
-        out, self._raw = self._raw[:size], self._raw[size:]
-        return out
-
-
-class _StubResp:
+class _StubResp(FakeResponse):
     def __init__(self, status: int, body, *, raw: bytes | None = None):
-        self.status = status
-        self._body = body
-        payload = json.dumps(body).encode() if raw is None else raw
-        self.content = _Content(payload)
-        self.content_length = len(payload)
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def json(self):
-        return self._body
+        if raw is None:
+            super().__init__(status, json=body)
+        else:
+            super().__init__(
+                status, content=raw, headers={"Content-Type": "application/json"}
+            )
+        self.headers["Content-Length"] = str(len(self.content))
 
 
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     def __init__(self, *, status: int = 200, body=None, raw: bytes | None = None):
         self._status = status
         self._body = body
@@ -782,7 +762,7 @@ async def test_fetch_directory_logs_non_200_above_debug(env, caplog):
     assert "https://gfs.example.com/gfs/spaces" in joined
 
 
-class _RaisingSession:
+class _RaisingSession(StreamFromVerbs):
     """A session whose GET fails the way a down/slow GFS does."""
 
     def __init__(self, exc: BaseException):
@@ -794,7 +774,7 @@ class _RaisingSession:
 
 @pytest.mark.parametrize(
     "exc",
-    [aiohttp.ClientConnectionError("connection refused"), TimeoutError()],
+    [ConnectError("connection refused"), TimeoutError()],
 )
 async def test_fetch_directory_network_failure_logs_without_traceback(env, caplog, exc):
     """REGRESSION: a down or slow GFS is expected now and then — one line
@@ -913,7 +893,7 @@ def _contact_item(space_kp, host_ident, keywrap) -> dict:
     }
 
 
-class _PerUrlSession(_StubSession):
+class _PerUrlSession(_StubSession, StreamFromVerbs):
     def __init__(self, bodies: dict[str, dict]):
         super().__init__()
         self._bodies = bodies
@@ -1095,7 +1075,7 @@ async def test_a_listing_that_takes_no_followers_caches_no_follower_count(env):
 # ─── v_97: which of our GFSs list a space ───────────────────────────────
 
 
-class _DirsByUrl:
+class _DirsByUrl(StreamFromVerbs):
     """A directory per GFS URL; a URL mapped to ``None`` does not answer."""
 
     def __init__(self, by_url: dict[str, list[str] | None]) -> None:

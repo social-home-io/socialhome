@@ -8,6 +8,7 @@ import base64
 from types import SimpleNamespace
 
 import pytest
+from wirehawk import WirehawkError
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
@@ -21,55 +22,24 @@ from socialhome.services.gfs_connection_service import (
     GfsConnectionError,
     GfsConnectionService,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 # ─── stubs (same shape as test_gfs_connection_service) ──────────────────
 
 
-class _Content:
-    """Minimal stand-in for ``aiohttp``'s streaming body reader."""
-
-    __slots__ = ("_raw",)
-
-    def __init__(self, raw: bytes):
-        self._raw = raw
-
-    async def read(self, n: int = -1) -> bytes:
-        # Consumes, like aiohttp's StreamReader (the reader loops to EOF).
-        size = len(self._raw) if n < 0 else n
-        out, self._raw = self._raw[:size], self._raw[size:]
-        return out
-
-
-class _StubResp:
-    __slots__ = ("_body", "_text", "content", "content_length", "status")
-
+class _StubResp(FakeResponse):
     def __init__(self, status: int, body: dict | None = None, text: str = ""):
-        self.status = status
-        self._body = body or {}
-        self._text = text
-        self.content = _Content(text.encode())
-        self.content_length = len(text.encode())
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def json(self):
-        return self._body
-
-    async def text(self):
-        return self._text
+        if text:
+            super().__init__(status, text=text)
+        else:
+            super().__init__(status, json=body or {})
 
 
-class _RaisingSession:
+class _RaisingSession(StreamFromVerbs):
     """Session whose methods raise aiohttp.ClientError."""
 
     def __init__(self) -> None:
-        import aiohttp
-
-        self.exc = aiohttp.ClientError("boom")
+        self.exc = WirehawkError("boom")
 
     def get(self, *a, **kw):
         raise self.exc
@@ -81,7 +51,7 @@ class _RaisingSession:
         raise self.exc
 
 
-class _StubSession:
+class _StubSession(StreamFromVerbs):
     def __init__(
         self,
         *,

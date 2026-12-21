@@ -23,30 +23,25 @@ from socialhome.services.moment_public_media_outbound import (
     MEDIA_KEEP_SHORT_S,
     MomentPublicMediaOutbound,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 KP = generate_identity_keypair()
 ITEM = os.urandom(32)
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int) -> None:
-        self.status = status
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+        super().__init__(status)
 
 
-class _Session:
+class _Session(StreamFromVerbs):
     def __init__(self, status: int = 201) -> None:
         self.status = status
         self.puts: list[tuple[str, bytes, dict]] = []
         self.posts: list[tuple[str, dict]] = []
 
-    def put(self, url, *, data=None, headers=None, **_kw):
-        self.puts.append((url, data, headers or {}))
+    def put(self, url, *, content=None, headers=None, **_kw):
+        self.puts.append((url, content, headers or {}))
         return _Resp(self.status)
 
     def post(self, url, *, json=None, **_kw):
@@ -232,12 +227,12 @@ async def test_withdraw_deletes_what_was_uploaded(env):
     assert await env["svc"].withdraw("u-noor", "m1") == 0
 
 
-class _OldNodeSession(_Session):
+class _OldNodeSession(_Session, StreamFromVerbs):
     """A cluster mid-upgrade: this node predates ``moment_media_30d`` and
     refuses an expiry past 8 days with 422, though the server advertised it."""
 
-    def put(self, url, *, data=None, headers=None, **_kw):
-        self.puts.append((url, data, headers or {}))
+    def put(self, url, *, content=None, headers=None, **_kw):
+        self.puts.append((url, content, headers or {}))
         expires = int((headers or {}).get("X-SH-Expires", "0"))
         return _Resp(422 if expires > time.time() + 8 * 86_400 else 201)
 

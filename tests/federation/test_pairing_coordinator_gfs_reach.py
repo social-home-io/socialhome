@@ -39,28 +39,17 @@ from socialhome.federation.peer_pairing_client import (
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.repositories.federation_repo import SqliteFederationRepo
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 URL_G = "https://gfs-g.example.org"
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int) -> None:
-        self.status = status
-
-        class _C:
-            async def read(self, _n):
-                return b""
-
-        self.content = _C()
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_):
-        return False
+        super().__init__(status)
 
 
-class _Http:
+class _Http(StreamFromVerbs):
     def __init__(self, status: int = 200) -> None:
         self.status = status
         self.posts: list[str] = []

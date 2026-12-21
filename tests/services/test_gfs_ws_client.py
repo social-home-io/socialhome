@@ -7,14 +7,13 @@ import json
 import logging
 import os
 import time
-from types import SimpleNamespace
 
-import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from wirehawk import ConnectError, ConnectionClosedError, ProtocolError
 
 from socialhome.crypto import b64url_decode, b64url_encode, verify_ed25519
 from socialhome.domain.ws_binary_frame import encode_binary_frame
@@ -22,6 +21,7 @@ from socialhome.federation.inbound_validator import (
     NoMemberCardError,
     UnpairedPeerRefusedError,
 )
+from socialhome.http_client import new_client
 from socialhome.services.gfs_ws_client import (
     ENVELOPE_MEDIA_FRAME,
     RING_CONNECTED_FRAME,
@@ -90,7 +90,7 @@ def _make_idle_client() -> GfsWebSocketClient:
         gfs_url="http://gfs.invalid",
         instance_id="sh-1",
         signing_key=b"\x00" * 32,
-        session_factory=aiohttp.ClientSession,
+        session_factory=new_client,
         on_relay=_noop,
     )
 
@@ -209,7 +209,7 @@ async def fake_gfs():
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 
@@ -1499,7 +1499,8 @@ async def _loop_once_with(
 @pytest.mark.parametrize(
     "exc",
     [
-        aiohttp.ClientConnectionError("cannot connect"),
+        ConnectError("cannot connect"),
+        ConnectionClosedError("server closed"),
         ConnectionRefusedError("refused"),
         TimeoutError(),
     ],
@@ -1556,12 +1557,7 @@ async def test_a_down_gfs_names_the_error_type(caplog, monkeypatch):
 
 async def test_a_rejected_handshake_keeps_its_traceback(caplog, monkeypatch):
     """A 4xx/5xx on the WebSocket upgrade is not a transport error: it keeps
-    its traceback (pins aiohttp's hierarchy against an upgrade)."""
-    exc = aiohttp.WSServerHandshakeError(
-        request_info=SimpleNamespace(real_url="https://gfs.test/gfs/ws"),
-        history=(),
-        status=403,
-        message="forbidden",
-    )
+    its traceback (wirehawk raises a ``ProtocolError`` for it)."""
+    exc = ProtocolError("websocket handshake rejected with status 403")
     (record,) = await _loop_once_with(exc, caplog, monkeypatch)
     assert record.exc_info is not None

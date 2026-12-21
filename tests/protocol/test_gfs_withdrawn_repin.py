@@ -13,7 +13,6 @@ Marked ``@pytest.mark.security``.
 
 from __future__ import annotations
 
-import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -24,10 +23,12 @@ from socialhome.domain.space import JoinMode, Space, SpaceFeatures, SpaceType
 from socialhome.global_server import create_gfs_app
 from socialhome.global_server.app_keys import gfs_fed_repo_key
 from socialhome.global_server.domain import ClientInstance
+from socialhome.http_client import new_client
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.services.gfs_connection_service import GfsConnectionService
+from tests.http_fakes import StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
@@ -85,7 +86,7 @@ async def world(tmp_path):
             )
         )
         await space_repo.set_space_seed(_SPACE, k1.private_key)
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             svc = GfsConnectionService(
                 conn_repo, http_client=session, publish_client=session
             )
@@ -212,7 +213,7 @@ async def test_one_gfs_cannot_replay_the_pin_only_publish_to_another(tmp_path):
         await space_repo.set_space_seed(_SPACE, k1.private_key)
         sent: list[tuple[str, dict]] = []
 
-        class _Recording:
+        class _Recording(StreamFromVerbs):
             def __init__(self, session):
                 self._session = session
 
@@ -223,7 +224,7 @@ async def test_one_gfs_cannot_replay_the_pin_only_publish_to_another(tmp_path):
             def __getattr__(self, name):
                 return getattr(self._session, name)
 
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             rec = _Recording(session)
             svc = GfsConnectionService(conn_repo, http_client=rec, publish_client=rec)
             svc.attach_publish_context(
@@ -323,7 +324,7 @@ async def test_one_gfs_cannot_replay_a_listing_publish_to_another(tmp_path):
         await space_repo.set_space_seed(_SPACE, k1.private_key)
         sent: list[tuple[str, dict]] = []
 
-        class _Recording:
+        class _Recording(StreamFromVerbs):
             def __init__(self, session):
                 self._session = session
 
@@ -334,7 +335,7 @@ async def test_one_gfs_cannot_replay_a_listing_publish_to_another(tmp_path):
             def __getattr__(self, name):
                 return getattr(self._session, name)
 
-        async with aiohttp.ClientSession() as session:
+        async with new_client() as session:
             rec = _Recording(session)
             svc = GfsConnectionService(conn_repo, http_client=rec, publish_client=rec)
             svc.attach_publish_context(

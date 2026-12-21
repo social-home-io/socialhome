@@ -48,33 +48,17 @@ from socialhome.services.gfs_server_selection_service import (
 )
 from socialhome.services.space_service import SpaceService
 from socialhome.services.user_service import UserService
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int, body: dict) -> None:
-        self.status = status
-        self._body = body
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def json(self):
-        return self._body
-
-    @property
-    def content(self):
-        return self
-
-    async def read(self, n: int = -1) -> bytes:
-        return b"{}"
+        super().__init__(status, json=body)
 
 
-class _RecordingSession:
+class _RecordingSession(StreamFromVerbs):
     """Every request the household makes, by host."""
 
     def __init__(self) -> None:

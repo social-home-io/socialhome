@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import aiohttp
 import pytest
 from aiohttp import web
 
+from socialhome.http_client import new_client
 from socialhome.platform.haos.supervisor import (
     AddonInfo,
     SupervisorClient,
@@ -74,10 +74,9 @@ async def sv_server(aiohttp_server):
 
 @pytest.fixture
 async def client(sv_server):
-    import aiohttp
 
     server, _ = sv_server
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield SupervisorClient(
             session, str(server.make_url("")).rstrip("/"), "sv-token"
         )
@@ -138,9 +137,8 @@ async def test_get_self_info_returns_none_when_response_missing_fields(
 
 async def test_get_self_info_returns_none_when_supervisor_unreachable():
     """A bad URL surfaces as ``None`` (no exception escapes)."""
-    import aiohttp
 
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         # Port 1 is reserved and refused on every sane host; the
         # client wraps the connection error into a warning + ``None``.
         sv = SupervisorClient(session, "http://127.0.0.1:1", "sv-token")
@@ -428,7 +426,7 @@ async def test_get_network_info_none_without_a_data_object(
 
 
 async def test_get_network_info_none_when_supervisor_unreachable(caplog):
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         sv = SupervisorClient(session, "http://127.0.0.1:1", "sv-token")
         with caplog.at_level("WARNING"):
             assert await sv.get_network_info() is None

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import aiohttp
 from aiohttp.web import AppKey
+from wirehawk.client import AsyncClient
 
 from .config import Config
 from .db import AsyncDatabase
@@ -26,10 +26,10 @@ db_key: AppKey[AsyncDatabase] = AppKey("db")
 instance_config_repo_key: AppKey[AbstractInstanceConfigRepo] = AppKey(
     "instance_config_repo"
 )
-#: Shared aiohttp.ClientSession used by every HTTP caller in the app
+#: Shared HTTP client (wirehawk ``AsyncClient``) used by every HTTP caller in the app
 #: (HA adapter, Supervisor client, federation, GFS, standalone push).
 #: Created during app startup, closed on cleanup.
-http_session_key: AppKey[aiohttp.ClientSession] = AppKey("http_session")
+http_session_key: AppKey[AsyncClient] = AppKey("http_session")
 
 # ── Federation infrastructure ────────────────────────────────────────────
 key_manager_key: AppKey = AppKey("key_manager")

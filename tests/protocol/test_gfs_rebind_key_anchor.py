@@ -19,7 +19,6 @@ import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-import aiohttp
 import pytest
 from aiohttp.test_utils import TestServer
 
@@ -29,6 +28,7 @@ from socialhome.domain.federation import GfsConnection
 from socialhome.global_server.app_keys import gfs_cluster_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services.gfs_connection_service import GfsConnectionService
 
@@ -90,7 +90,7 @@ async def _refresh(
     """A reconnect's metadata refresh, then a capability check on the row as
     it stands. Returns the service and whether ``private_channels`` was
     trusted."""
-    async with aiohttp.ClientSession() as http:
+    async with new_client() as http:
         svc = GfsConnectionService(repo, http_client=http, publish_client=http)
         await svc.refresh_connection_metadata("conn-1")
         conn = await repo.get("conn-1")

@@ -24,7 +24,6 @@ import random
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-import aiohttp
 import nbjson
 import pytest
 from aiohttp import web
@@ -85,6 +84,7 @@ from socialhome.global_server.envelope_relay import (
     ENVELOPE_MAX_BODY_BYTES,
     KeyedLocks,
 )
+from socialhome.http_client import new_client
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.rate_limiter import RateLimiter
@@ -553,7 +553,7 @@ async def _household(
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 

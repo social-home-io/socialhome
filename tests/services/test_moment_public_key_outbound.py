@@ -37,22 +37,17 @@ from socialhome.services.moment_public_key_outbound import (
     ROTATE_AT_MOST_EVERY_S,
     MomentPublicKeyOutbound,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 AUTHOR_KP = generate_identity_keypair()
 
 
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int) -> None:
-        self.status = status
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
+        super().__init__(status)
 
 
-class _Session:
+class _Session(StreamFromVerbs):
     def __init__(self, status: int = 200) -> None:
         self.status = status
         self.posts: list[tuple[str, dict]] = []

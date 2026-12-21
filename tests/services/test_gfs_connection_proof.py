@@ -22,7 +22,6 @@ import logging
 import socket
 from dataclasses import replace
 
-import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -35,6 +34,7 @@ from socialhome.gfs_proof import PROOF_CAPABILITY, PROOF_ROUTE, sign_possession_
 from socialhome.global_server.app_keys import gfs_fed_repo_key, gfs_token_service_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services import gfs_connection_service as svc_mod
 from socialhome.services.gfs_connection_service import (
@@ -86,7 +86,7 @@ async def gfs(tmp_dir):
 
 @pytest.fixture
 async def session():
-    async with aiohttp.ClientSession() as s:
+    async with new_client() as s:
         yield s
 
 

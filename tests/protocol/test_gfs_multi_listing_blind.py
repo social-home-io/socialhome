@@ -40,10 +40,10 @@ import socket
 import time
 from datetime import UTC, datetime
 
-import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from wirehawk.client import AsyncClient
 
 from socialhome.crypto import (
     b64url_encode,
@@ -62,6 +62,7 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.server import create_gfs_app
+from socialhome.http_client import new_client
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.outbound_fetch import OutboundFetchRefused
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
@@ -72,6 +73,7 @@ from socialhome.services.gfs_server_selection_service import (
     GfsServerSelectionService,
 )
 from socialhome.services.gfs_server_targets import listing_target_id
+from tests.http_fakes import StreamFromVerbs
 
 pytestmark = pytest.mark.security
 
@@ -139,10 +141,10 @@ async def _gfs(tmp_dir, gid: str, seen: list) -> TestClient:
     return tc
 
 
-class _Session:
+class _Session(StreamFromVerbs):
     """Wraps a session; records every request it makes."""
 
-    def __init__(self, session: aiohttp.ClientSession, log: list, name: str):
+    def __init__(self, session: AsyncClient, log: list, name: str):
         self._s = session
         self._log = log
         self._name = name
@@ -226,16 +228,16 @@ async def world(tmp_dir):
     sent: list = []
     # Cookie-carrying shared session (a sticky cookie for every host), the
     # cookie-less publish session, and the listing session factory.
-    identified_raw = aiohttp.ClientSession()
-    identified_raw.cookie_jar.update_cookies(
-        {"sticky": "household-session"}, response_url=a.make_url("/")
+    identified_raw = new_client()
+    identified_raw.cookies.set(
+        "sticky", "household-session", domain=a.make_url("/").host
     )
-    anon_raw = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+    anon_raw = new_client(cookie_jar=False)
     listing_opened: list[str] = []
 
     async def _listing(url: str):
         listing_opened.append(url)
-        raw = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+        raw = new_client(cookie_jar=False)
         wrapped = _Session(raw, sent, "listing")
 
         async def _close():
@@ -319,12 +321,11 @@ async def _send_anon(world) -> list:
             async with gfs.anon_session(conn) as client:
                 if client is None:
                     continue
-                async with client.post(
+                await client.post(
                     f"{conn.inbox_url}{CHANNEL_PUBLISH_ANON_ROUTE}",
                     json=_PUBLISH_BODY,
-                    allow_redirects=False,
-                ):
-                    pass
+                    follow_redirects=False,
+                )
         except OutboundFetchRefused:
             continue
     return targets

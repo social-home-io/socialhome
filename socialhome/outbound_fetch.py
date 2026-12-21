@@ -26,8 +26,11 @@ was parsed:
 * **Pinning.** The connection is made to the vetted address through a
   resolver that knows only that answer (:class:`_PinnedResolver`), so a DNS
   server that answers "public" to the check and "private" to the connect
-  (DNS rebinding) never gets the second question. TLS still verifies the
-  certificate against the host name.
+  (DNS rebinding) never gets the second question. The client's
+  ``address_filter`` (:meth:`_PinnedResolver.allows`) then admits only a
+  pinned, public address for every connect — an IP-literal URL, which no
+  resolver is asked about, included. TLS still verifies the certificate
+  against the host name.
 * **Redirects** are followed by hand, at most :data:`MAX_REDIRECTS`, and
   every hop is put through the same scheme / port / resolve / vet / pin
   steps as the first.
@@ -44,7 +47,7 @@ Failures raise :class:`OutboundFetchRefused` with a short machine-readable
 carry the host name only — never the path or query, which may hold tokens.
 
 Top level beside :mod:`socialhome.peer_http` (same discipline: standard
-library + aiohttp only).
+library + the HTTP client only).
 """
 
 from __future__ import annotations
@@ -53,14 +56,14 @@ import asyncio
 import ipaddress
 import logging
 import socket
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-import aiohttp
-import yarl
-from aiohttp.abc import AbstractResolver, ResolveResult
+from wirehawk import URL, WirehawkError
+from wirehawk.client import AsyncClient, Limits, Response, Timeout
+
+from .http_client import new_client
 
 log = logging.getLogger(__name__)
 
@@ -83,9 +86,6 @@ CONNECT_TIMEOUT_S: float = 3.0
 
 #: Longest gap allowed between two reads of the response.
 READ_TIMEOUT_S: float = 3.0
-
-#: Size of one body read.
-CHUNK_BYTES: int = 16 * 1024
 
 #: A User-Agent that names the software class, not the household.
 USER_AGENT: str = "Mozilla/5.0 (compatible; SocialHomeLinkPreview/1.0)"
@@ -196,43 +196,83 @@ async def system_resolve(host: str, port: int) -> list[str]:
     return [str(info[4][0]) for info in infos]
 
 
-class _PinnedResolver(AbstractResolver):
+class _PinnedResolver:
     """Answers only the one host it was built for, with the addresses that
-    were already vetted — the connection never asks DNS again."""
+    were already vetted — the connection never asks DNS again.
+
+    :meth:`allows` is the client's ``address_filter``: only a pinned address
+    that is (still) public is ever dialled."""
+
+    __slots__ = ("_addresses", "_host", "_pinned")
 
     def __init__(self, host: str, addresses: list[str]) -> None:
         self._host = host.lower()
-        self._addresses = addresses
+        self._addresses = list(addresses)
+        self._pinned = frozenset(ipaddress.ip_address(a) for a in addresses)
 
-    async def resolve(
-        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
-    ) -> list[ResolveResult]:
+    async def __call__(self, host: str, port: int) -> list[str]:
         if host.lower() != self._host:
             raise OSError(f"unpinned host {host!r}")
-        out: list[ResolveResult] = []
-        for addr in self._addresses:
-            fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
-            out.append(
-                ResolveResult(
-                    hostname=host,
-                    host=addr,
-                    port=port,
-                    family=fam,
-                    proto=0,
-                    flags=socket.AI_NUMERICHOST,
-                )
-            )
-        return out
+        return list(self._addresses)
 
-    async def close(self) -> None:
+    def allows(
+        self,
+        host: str,
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+        port: int,
+    ) -> bool:
+        return address in self._pinned and is_public_address(address)
+
+
+def _pinned_client(target: _Target, **options: object) -> AsyncClient:
+    """A client that can only reach *target*'s vetted addresses, sends no
+    cookie and takes no proxy from the environment."""
+    pin = _PinnedResolver(target.host, target.addresses)
+    return new_client(
+        resolver=pin,
+        address_filter=pin.allows,
+        cookie_jar=False,
+        trust_env=False,
+        dns_cache_ttl=None,
+        **options,
+    )
+
+
+def _media_type(response: Response) -> tuple[str, str | None]:
+    """``(media type, charset)`` of *response*'s ``Content-Type`` — the
+    media type lower-cased without parameters
+    (``application/octet-stream`` when the header is absent, as HTTP says),
+    the charset ``None`` when not given."""
+    raw = response.headers.get("Content-Type")
+    if not raw:
+        return "application/octet-stream", None
+    mime, *params = raw.split(";")
+    charset: str | None = None
+    for param in params:
+        name, _, value = param.partition("=")
+        if name.strip().lower() == "charset":
+            charset = value.strip().strip('"') or None
+    return mime.strip().lower(), charset
+
+
+def declared_length(response: Response) -> int | None:
+    """*response*'s ``Content-Length`` as a number, or ``None`` when it has
+    none (or an unreadable one) — attacker-supplied, so only an early out
+    before a capped read."""
+    raw = response.headers.get("Content-Length")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
         return None
 
 
 @dataclass(slots=True, frozen=True)
 class _Target:
-    #: The URL exactly as aiohttp will request it (already IDNA-encoded).
-    url: yarl.URL
-    #: ``url.raw_host`` — the host aiohttp connects to and asks the
+    #: The URL exactly as the client will request it (already IDNA-encoded).
+    url: URL
+    #: ``url.host`` — the host the client connects to and asks the
     #: resolver for, never the Unicode spelling ``urlsplit`` returns.
     host: str
     port: int
@@ -277,28 +317,29 @@ async def _vet_target(
     """Check *url*'s shape, resolve its host HERE and refuse it unless every
     address is public (see the module docstring)."""
     _scheme, _host, port = check_url_shape(url, allowed_ports=allowed_ports)
-    # Vet the host aiohttp will actually use. ``urlsplit`` keeps a
-    # Unicode host while yarl applies UTS46 mapping, and the two can
-    # disagree: exotic digits such as U+1FBF1 map to ASCII ``1`` under
-    # UTS46 only, so ``🯱🯲🯷.0.0.1`` would be vetted as a DNS name and
-    # then *connected to* as the IP literal 127.0.0.1, skipping the
-    # pinned resolver. Everything below works on ``raw_host``.
+    # Vet the host the client will actually use. ``urlsplit`` keeps a
+    # Unicode host while the client's WHATWG parser applies UTS46 mapping
+    # and IPv4 shorthand rules, and the two can disagree: exotic digits
+    # such as U+1FBF1 map to ASCII ``1`` under UTS46 only, so
+    # ``🯱🯲🯷.0.0.1`` would be vetted as a DNS name and then *connected
+    # to* as the IP literal 127.0.0.1, skipping the pinned resolver.
+    # Everything below works on the parsed ``host``.
     try:
-        yurl = yarl.URL(url)
-        host = yurl.raw_host or ""
+        parsed = URL.parse(url)
+        host = parsed.host or ""
     except (ValueError, UnicodeError) as exc:
         raise OutboundFetchRefused("malformed") from exc
     if not host:
         raise OutboundFetchRefused("malformed", "no host")
     literal = parse_ip_literal(host)
     if literal is None and (":" in host or host.replace(".", "").isdigit()):
-        # aiohttp's own "is this an IP" heuristic would bypass the
-        # resolver for this host, so it MUST be a parseable address.
+        # The client skips the resolver for anything it reads as an IP,
+        # so it MUST be a parseable address.
         raise OutboundFetchRefused("malformed", "ambiguous address")
     if literal is not None:
         if not is_public_address(literal):
             raise OutboundFetchRefused("private_address", host)
-        return _Target(url=yurl, host=host, port=port, addresses=[str(literal)])
+        return _Target(url=parsed, host=host, port=port, addresses=[str(literal)])
     try:
         raw = await resolve(host, port)
     except (OSError, UnicodeError, ValueError) as exc:
@@ -316,24 +357,24 @@ async def _vet_target(
         if not is_public_address(ip):
             raise OutboundFetchRefused("private_address", host)
         addresses.append(str(ip))
-    return _Target(url=yurl, host=host, port=port, addresses=addresses)
+    return _Target(url=parsed, host=host, port=port, addresses=addresses)
 
 
 class OutboundFetcher:
     """Guarded GET for user-supplied URLs (see the module docstring)."""
 
-    __slots__ = ("_resolve", "_ssl", "_total_timeout")
+    __slots__ = ("_resolve", "_total_timeout", "_verify")
 
     def __init__(
         self,
         *,
         resolver: HostResolver = system_resolve,
         total_timeout_s: float = TOTAL_TIMEOUT_S,
-        ssl: Any = True,
+        verify: bool = True,
     ) -> None:
         self._resolve = resolver
         self._total_timeout = total_timeout_s
-        self._ssl = ssl
+        self._verify = verify
 
     async def _vet(self, url: str) -> _Target:
         return await _vet_target(url, self._resolve, allowed_ports=ALLOWED_PORTS)
@@ -420,53 +461,42 @@ class OutboundFetcher:
         stop_after: bytes | None,
     ) -> FetchResult | str:
         """One request. Returns the result, or the ``Location`` to follow."""
-        connector = aiohttp.TCPConnector(
-            resolver=_PinnedResolver(target.host, target.addresses),
-            use_dns_cache=False,
-            force_close=True,
-            ssl=self._ssl,
-        )
-        timeout = aiohttp.ClientTimeout(
-            total=None,
-            connect=CONNECT_TIMEOUT_S,
-            sock_connect=CONNECT_TIMEOUT_S,
-            sock_read=READ_TIMEOUT_S,
-        )
         headers = {
             "User-Agent": USER_AGENT,
             "Accept": ", ".join(sorted(accept)) + ", */*;q=0.1",
             "Accept-Language": "en",
         }
+        client = _pinned_client(
+            target,
+            timeout=Timeout(
+                connect=CONNECT_TIMEOUT_S,
+                read=READ_TIMEOUT_S,
+                write=READ_TIMEOUT_S,
+                pool=CONNECT_TIMEOUT_S,
+            ),
+            limits=Limits(keepalive=False),
+            follow_redirects=False,
+            headers=headers,
+            user_agent=USER_AGENT,
+            verify=self._verify,
+        )
         try:
-            async with (
-                aiohttp.ClientSession(
-                    connector=connector,
-                    timeout=timeout,
-                    cookie_jar=aiohttp.DummyCookieJar(),
-                    trust_env=False,
-                    headers=headers,
-                ) as session,
-                session.get(
-                    target.url,
-                    allow_redirects=False,
-                    max_redirects=0,
-                ) as resp,
-            ):
-                if resp.status in _REDIRECT_STATUSES:
+            async with client.stream("GET", target.url) as resp:
+                if resp.status_code in _REDIRECT_STATUSES:
                     location = resp.headers.get("Location")
                     if not location:
                         raise OutboundFetchRefused("bad_redirect")
                     return location
-                if resp.status != 200:
-                    raise OutboundFetchRefused("status", str(resp.status))
-                ctype = (resp.content_type or "").lower()
+                if resp.status_code != 200:
+                    raise OutboundFetchRefused("status", str(resp.status_code))
+                ctype, charset = _media_type(resp)
                 if ctype not in accept:
                     raise OutboundFetchRefused("content_type", ctype)
-                declared = resp.content_length
+                declared = declared_length(resp)
                 if declared is not None and declared > max_bytes and not truncate:
                     raise OutboundFetchRefused("too_large")
                 body, cut = await read_capped(
-                    resp.content,
+                    resp.iter_bytes(),
                     max_bytes=max_bytes,
                     truncate=truncate,
                     stop_after=stop_after,
@@ -474,19 +504,21 @@ class OutboundFetcher:
                 return FetchResult(
                     url=str(resp.url),
                     content_type=ctype,
-                    charset=resp.charset,
+                    charset=charset,
                     body=body,
                     truncated=cut,
                 )
         except OutboundFetchRefused:
             raise
-        except (aiohttp.ClientError, OSError, ValueError) as exc:
+        except (WirehawkError, OSError, ValueError) as exc:
             log.info(
                 "link fetch failed (host=%s): %s",
                 target.host,
                 type(exc).__name__,
             )
             raise OutboundFetchRefused("network", type(exc).__name__) from exc
+        finally:
+            await client.close()
 
 
 #: The ``User-Agent`` of a :func:`open_pinned_session` request: the software
@@ -494,8 +526,8 @@ class OutboundFetcher:
 PINNED_SESSION_USER_AGENT: str = "SocialHome"
 
 #: Default budget of a :func:`open_pinned_session` request.
-PINNED_SESSION_TIMEOUT = aiohttp.ClientTimeout(
-    total=15, connect=CONNECT_TIMEOUT_S, sock_connect=CONNECT_TIMEOUT_S
+PINNED_SESSION_TIMEOUT = Timeout(
+    connect=CONNECT_TIMEOUT_S, read=None, write=None, pool=None, total=15
 )
 
 
@@ -503,9 +535,9 @@ async def open_pinned_session(
     url: str,
     *,
     resolver: HostResolver = system_resolve,
-    ssl: Any = True,
-    timeout: aiohttp.ClientTimeout = PINNED_SESSION_TIMEOUT,
-) -> aiohttp.ClientSession:
+    verify: bool = True,
+    timeout: Timeout = PINNED_SESSION_TIMEOUT,
+) -> AsyncClient:
     """A session for requests to the origin of *url* — an address ANOTHER
     household handed us (a connection server on a space owner's signed list,
     v_57) — that can only ever reach what *url*'s host resolves to right now,
@@ -514,8 +546,9 @@ async def open_pinned_session(
     The same scheme / user-info / resolve / vet / pin rules as
     :meth:`OutboundFetcher.fetch`, minus the port allow-list (a GFS may
     listen on a port of its own) and minus redirect-following: the caller
-    sends with ``allow_redirects=False``, and a request to any other host
-    fails in the pinned resolver. Anonymous like every request here — no
+    sends with ``follow_redirects=False``, a request to any other host
+    fails in the pinned resolver, and the client's address filter dials
+    nothing but a vetted public address. Anonymous like every request here — no
     cookie jar, no proxy from the environment, and a neutral ``User-Agent``
     (:data:`PINNED_SESSION_USER_AGENT`). The caller closes it.
 
@@ -525,36 +558,31 @@ async def open_pinned_session(
     for a bad URL).
     """
     target = await _vet_target(url, resolver, allowed_ports=None)
-    connector = aiohttp.TCPConnector(
-        resolver=_PinnedResolver(target.host, target.addresses),
-        use_dns_cache=False,
-        ssl=ssl,
-    )
-    return aiohttp.ClientSession(
-        connector=connector,
+    return _pinned_client(
+        target,
         timeout=timeout,
-        cookie_jar=aiohttp.DummyCookieJar(),
-        trust_env=False,
-        headers={"User-Agent": PINNED_SESSION_USER_AGENT},
+        user_agent=PINNED_SESSION_USER_AGENT,
+        verify=verify,
     )
 
 
 async def read_capped(
-    stream: aiohttp.StreamReader,
+    chunks: AsyncIterable[bytes],
     *,
     max_bytes: int,
     truncate: bool,
     stop_after: bytes | None = None,
 ) -> tuple[bytes, bool]:
-    """Read *stream* up to ``max_bytes``; never buffer more than one chunk
-    past the cap. With ``stop_after`` (lower-case), stop right after the
-    first case-insensitive occurrence of it — searched only in the new
-    chunk plus a marker-long overlap, so the scan stays linear."""
+    """Read the body *chunks* (``response.iter_bytes()`` of a streamed
+    response) up to ``max_bytes``; never buffer more than one chunk past
+    the cap, and stop pulling as soon as the answer is known. With
+    ``stop_after`` (lower-case), stop right after the first
+    case-insensitive occurrence of it — searched only in the new chunk plus
+    a marker-long overlap, so the scan stays linear."""
     buf = bytearray()
-    while True:
-        chunk = await stream.read(CHUNK_BYTES)
+    async for chunk in chunks:
         if not chunk:
-            return bytes(buf), False
+            continue
         start = max(0, len(buf) - len(stop_after) + 1) if stop_after else 0
         buf.extend(chunk)
         if stop_after:
@@ -567,3 +595,4 @@ async def read_capped(
             if truncate:
                 return bytes(buf[:max_bytes]), True
             raise OutboundFetchRefused("too_large")
+    return bytes(buf), False

@@ -16,25 +16,10 @@ from socialhome.services.gfs_http import (
 )
 
 
-class _Content:
-    """A stream: ``read(n)`` consumes, at most ``chunk`` bytes per call —
-    like aiohttp's ``StreamReader``, which returns what has arrived."""
-
-    def __init__(self, raw: bytes, *, chunk: int | None = None):
-        self._raw = raw
-        self._chunk = chunk
-        self.reads = 0
-
-    async def read(self, n: int = -1) -> bytes:
-        self.reads += 1
-        size = len(self._raw) if n < 0 else n
-        if self._chunk is not None:
-            size = min(size, self._chunk)
-        out, self._raw = self._raw[:size], self._raw[size:]
-        return out
-
-
 class _Resp:
+    """A streamed answer: ``iter_bytes()`` hands the body out in ``chunk``-
+    byte pieces (all at once without one), and counts what it handed out."""
+
     def __init__(
         self,
         raw: bytes,
@@ -42,8 +27,28 @@ class _Resp:
         content_length: int | None = None,
         chunk: int | None = None,
     ):
-        self.content = _Content(raw, chunk=chunk)
+        self._raw = raw
+        self._chunk = chunk or max(len(raw), 1)
+        self.reads = 0
+        self.headers: dict[str, str] = {}
         self.content_length = len(raw) if content_length is None else content_length
+
+    @property
+    def content_length(self) -> int | None:
+        raw = self.headers.get("Content-Length")
+        return None if raw is None else int(raw)
+
+    @content_length.setter
+    def content_length(self, value: int | None) -> None:
+        if value is None:
+            self.headers.pop("Content-Length", None)
+        else:
+            self.headers["Content-Length"] = str(value)
+
+    async def iter_bytes(self):
+        for i in range(0, len(self._raw), self._chunk):
+            self.reads += 1
+            yield self._raw[i : i + self._chunk]
 
 
 async def test_a_body_split_over_many_chunks_is_read_whole():
@@ -52,7 +57,7 @@ async def test_a_body_split_over_many_chunks_is_read_whole():
     body = json.dumps({"spaces": [{"icon": "x" * 5000}] * 3}).encode()
     resp = _Resp(body, chunk=1024)
     assert await read_json_capped(resp, url="u", limit=1 << 20) == json.loads(body)
-    assert resp.content.reads > 1
+    assert resp.reads > 1
 
 
 async def test_a_chunked_body_over_the_cap_is_refused():

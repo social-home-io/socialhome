@@ -30,10 +30,12 @@ from typing import TYPE_CHECKING
 
 import aiofiles
 import aiofiles.os
-import aiohttp
+from wirehawk import WirehawkError
+from wirehawk.client import AsyncClient
 
 from ..domain.media_constraints import local_media_ref
 from ..domain.moment import Moment
+from ..http_client import total_timeout
 from ..moment_public_media import (
     CONTENT_TYPE_BY_EXT,
     MAX_MEDIA_BYTES,
@@ -97,7 +99,7 @@ class MomentPublicMediaOutbound:
         gfs_repo: AbstractGfsConnectionRepo,
         gfs_service: GfsConnectionService,
         media_dir: pathlib.Path,
-        http_client: aiohttp.ClientSession | None = None,
+        http_client: AsyncClient | None = None,
     ) -> None:
         self._gfs_repo = gfs_repo
         self._gfs = gfs_service
@@ -108,7 +110,7 @@ class MomentPublicMediaOutbound:
         #: ``(author, moment)`` → ``[(gfs_id, blob_id)]`` uploaded.
         self._sent: dict[tuple[str, str], list[tuple[str, str]]] = {}
 
-    def attach_session(self, session: aiohttp.ClientSession) -> None:
+    def attach_session(self, session: AsyncClient) -> None:
         if self._http_client is None:
             self._http_client = session
 
@@ -281,15 +283,15 @@ class MomentPublicMediaOutbound:
             "Content-Type": "application/octet-stream",
         }
         try:
-            async with self._http_client.put(
+            resp = await self._http_client.put(
                 f"{inbox_url}/gfs/moments/media/{bid}",
-                data=blob,
+                content=blob,
                 headers=headers,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=120),
-            ) as resp:
-                return int(resp.status)
-        except (aiohttp.ClientError, TimeoutError) as exc:
+                follow_redirects=False,
+                timeout=total_timeout(120),
+            )
+            return int(resp.status_code)
+        except (WirehawkError, TimeoutError) as exc:
             log.warning("moment_public.media: upload to %s failed: %s", inbox_url, exc)
             return None
 
@@ -322,15 +324,15 @@ class MomentPublicMediaOutbound:
                 },
             )
             try:
-                async with self._http_client.post(
+                resp = await self._http_client.post(
                     f"{conn.inbox_url}/gfs/moments/media/{bid}/delete",
                     json=body,
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=10),
-                ) as resp:
-                    if resp.status < 300:
-                        done += 1
-            except (aiohttp.ClientError, TimeoutError) as exc:
+                    follow_redirects=False,
+                    timeout=total_timeout(10),
+                )
+                if resp.status_code < 300:
+                    done += 1
+            except (WirehawkError, TimeoutError) as exc:
                 log.warning(
                     "moment_public.media: withdraw from %s failed: %s", gfs_id, exc
                 )

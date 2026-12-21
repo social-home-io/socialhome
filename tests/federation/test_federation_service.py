@@ -104,6 +104,7 @@ from socialhome.hardening import DEFAULT_JSON_MAX_BYTES
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
 from socialhome.json_text import dumps_str
+from tests.http_fakes import StreamFromVerbs
 from tests.pairing_fakes import SavesPendingMixin
 
 # ─── Shared fixtures & stubs ──────────────────────────────────────────────
@@ -124,6 +125,11 @@ except ImportError:
 
     def _loads(s):
         return _json_lib.loads(s)
+
+
+class _MockHttp(StreamFromVerbs, MagicMock):
+    """A ``MagicMock`` HTTP client whose ``stream("POST", url, ...)`` is its
+    scripted ``post(url, ...)`` — the tests script and inspect ``post``."""
 
 
 def _make_kek_manager() -> KeyManager:
@@ -653,12 +659,12 @@ async def test_send_event_to_peer():
 
     # Mock HTTP client.
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
 
     mock_post = MagicMock(return_value=mock_resp)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = mock_post
 
     svc, _own_kp = _make_service(
@@ -697,7 +703,7 @@ async def test_send_event_to_peer():
     # event_type is stored as a string on the wire
     assert posted_json["event_type"] == FederationEventType.USER_UPDATED.value
     # Never follow a peer's redirect blindly (see socialhome/peer_http.py).
-    assert call_kwargs.kwargs["allow_redirects"] is False
+    assert call_kwargs.kwargs["follow_redirects"] is False
 
 
 @pytest.mark.asyncio
@@ -714,7 +720,7 @@ async def test_send_event_failure_enqueues_outbox():
     await fed_repo.save_instance(inst)
 
     # Simulate HTTP error.
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(side_effect=Exception("connection refused"))
 
     bus = EventBus()
@@ -748,17 +754,17 @@ async def test_send_event_failure_enqueues_outbox():
 
 
 def _failing_http() -> MagicMock:
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(side_effect=Exception("connection refused"))
     return mock_http
 
 
 def _ok_http() -> MagicMock:
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
     return mock_http
 
@@ -925,7 +931,7 @@ async def test_a_delivered_state_drops_the_older_queued_one():
     assert outbox_repo.enqueued == []
 
 
-class _GatedHttp:
+class _GatedHttp(StreamFromVerbs):
     """An HTTP client whose POSTs complete in the order the test releases
     them — each with the status (or failure) it was given."""
 
@@ -943,7 +949,7 @@ class _GatedHttp:
                 if outcome[0] is None:
                     raise OSError("connection refused")
                 resp = MagicMock()
-                resp.status = outcome[0]
+                resp.status_code = outcome[0]
                 return resp
 
             async def __aexit__(self_inner, *exc):
@@ -1039,7 +1045,7 @@ async def test_queue_event_seals_for_a_tombstone_and_only_queues():
     await fed_repo.save_instance(
         dataclasses.replace(inst, status=PairingStatus.UNPAIRING)
     )
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(side_effect=AssertionError("no delivery attempt"))
     svc, _own_kp = _make_service(
         federation_repo=fed_repo,
@@ -1188,7 +1194,7 @@ async def test_send_event_failure_when_already_unreachable_no_duplicate_event():
     # Already unreachable → no edge transition on this failure.
     await fed_repo.save_instance(replace(inst, unreachable_since="2026-05-01"))
 
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(side_effect=Exception("still down"))
 
     bus = EventBus()
@@ -1237,7 +1243,7 @@ async def test_send_event_prefers_attached_transport():
     await fed_repo.save_instance(inst)
 
     # Legacy HTTP path would raise if consulted.
-    failing_http = MagicMock()
+    failing_http = _MockHttp()
     failing_http.post = MagicMock(side_effect=Exception("must-not-be-called"))
 
     svc, _ = _make_service(
@@ -1731,11 +1737,11 @@ async def test_broadcast_to_peers():
 
     # Mock HTTP client — both succeed.
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
 
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
 
     svc, _ = _make_service(
@@ -1778,7 +1784,7 @@ async def test_broadcast_to_peers_partial_failure():
 
     class _Resp:
         def __init__(self, status):
-            self.status = status
+            self.status_code = status
 
         async def __aenter__(self):
             return self
@@ -1794,7 +1800,7 @@ async def test_broadcast_to_peers_partial_failure():
             return _Resp(200)
         raise TimeoutError("timeout")
 
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = _post
 
     svc, _ = _make_service(
@@ -1830,11 +1836,11 @@ async def test_broadcast_to_all_confirmed_when_no_ids():
         await fed_repo.save_instance(inst)
 
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
 
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
 
     svc, _ = _make_service(
@@ -1872,10 +1878,10 @@ async def test_broadcast_default_targets_social_peers_only():
     await fed_repo.save_instance(link)
 
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
 
     svc, _ = _make_service(
@@ -1919,10 +1925,10 @@ async def test_broadcast_to_space_members_filters_non_members():
     fed_repo.add_space_member(space_id, member_inst.id)
 
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
 
     svc, _ = _make_service(
@@ -1965,10 +1971,10 @@ async def test_a_real_broadcast_splits_into_one_item_and_the_legacy_event():
     fed_repo.add_space_member("sp", new_inst.id)
     fed_repo.add_space_member("sp", old_inst.id)
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
     svc, _ = _make_service(
         federation_repo=fed_repo,
@@ -2027,10 +2033,10 @@ async def test_broadcast_to_space_members_skips_banned():
     fed_repo.ban(space_id, banned_inst.id)
 
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
 
     svc, _ = _make_service(
@@ -2151,10 +2157,10 @@ async def test_send_with_mesh_fallback_uses_direct_for_confirmed_peer():
     await fed_repo.save_instance(inst)
 
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
 
     svc, _ = _make_service(
@@ -2614,10 +2620,10 @@ async def test_broadcast_to_space_members_uses_mesh_fallback(monkeypatch):
     monkeypatch.setattr(fed_repo, "list_member_instance_ids", _list_member_ids)
 
     mock_resp = AsyncMock()
-    mock_resp.status = 200
+    mock_resp.status_code = 200
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(return_value=mock_resp)
 
     svc, _ = _make_service(
@@ -6969,10 +6975,10 @@ async def test_broadcast_to_space_members_only_instances_narrows_never_widens(
 
 def _ok_http(status: int = 200):
     resp = AsyncMock()
-    resp.status = status
+    resp.status_code = status
     resp.__aenter__ = AsyncMock(return_value=resp)
     resp.__aexit__ = AsyncMock(return_value=False)
-    http = MagicMock()
+    http = _MockHttp()
     http.post = MagicMock(return_value=resp)
     return http
 
@@ -7021,7 +7027,7 @@ async def test_send_event_once_failure_is_never_queued(failure):
     if failure == "status":
         http = _ok_http(503)
     else:
-        http = MagicMock()
+        http = _MockHttp()
         http.post = MagicMock(side_effect=Exception("connection refused"))
     svc, _ = _make_service(
         federation_repo=fed_repo,
@@ -8536,7 +8542,7 @@ async def test_n2_a_failed_ice_candidate_is_dropped_never_queued_or_held_against
     outbox_repo = InMemoryOutboxRepo()
     inst, _session_key = _make_remote_instance(km, peer_kp=generate_identity_keypair())
     await fed_repo.save_instance(inst)
-    mock_http = MagicMock()
+    mock_http = _MockHttp()
     mock_http.post = MagicMock(side_effect=Exception("connection refused"))
     svc, _ = _make_service(
         federation_repo=fed_repo,
@@ -8973,7 +8979,7 @@ async def test_a_relay_legs_row_key_takes_no_part_in_latest_only_state():
     svc, outbox_repo, inst = await _offline_peer_service(_ok_http())
     outbox_repo.drop_superseded = AsyncMock(side_effect=AssertionError("no"))
     assert (await _routed_leg(svc, inst)).ok
-    cancelled = MagicMock()
+    cancelled = _MockHttp()
     cancelled.post = MagicMock(side_effect=asyncio.CancelledError())
     with pytest.raises(asyncio.CancelledError):
         await _routed_leg(svc, inst, http=cancelled)

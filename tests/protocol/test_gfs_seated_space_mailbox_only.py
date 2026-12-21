@@ -18,13 +18,13 @@ is the harness's recording fake.
 
 from __future__ import annotations
 
-import aiohttp
 import pytest
 from aiohttp.test_utils import TestServer
 
 from socialhome.domain.federation import FederationEventType
 from socialhome.domain.space import JoinMode, SpaceType
 from socialhome.federation import gfs_relay_transport as grt
+from socialhome.http_client import new_client
 from tests.federation.test_invite_bootstrap_gfs_e2e import (
     POST_MARKER,
     _FakeGfs,
@@ -76,7 +76,7 @@ async def seated(tmp_path, instance_addressed):
     await server.start_server()
     gfs.url = str(server.make_url("")).rstrip("/")
     gfs.mailboxes_on = True
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         a = await _household(tmp_path, "pa", gfs, session, mailboxes=True)
         b = await _household(tmp_path, "pb", gfs, session, mailboxes=True)
         for h in (a, b):  # the direct §D2 redeem over the existing seat

@@ -2,10 +2,9 @@
 
 ``log.warning("… failed: %s", exc)`` is the idiom throughout the codebase,
 and it works right up until the exception carries no message. Several
-aiohttp connection errors are exactly that: ``ClientOSError``,
-``ClientConnectionError``, ``ClientPayloadError`` and
-``ServerTimeoutError`` all render as ``""``, as do bare ``OSError`` /
-``TimeoutError`` / ``ConnectionResetError``. So the operator gets:
+HTTP-client and socket errors are exactly that: bare ``OSError`` /
+``TimeoutError`` / ``ConnectionResetError`` (and some transport errors)
+render as ``""``. So the operator gets:
 
     WARNING federation.transport: HTTPS-inbox send to <peer> failed:
 
@@ -28,8 +27,7 @@ def describe_exception(exc: BaseException) -> str:
 
     Prefers ``str(exc)`` — that is what the author of the call site meant
     to show. Falls back to the qualified class name when the message is
-    empty or whitespace, which is the case for several aiohttp connection
-    errors.
+    empty or whitespace, which is the case for several connection errors.
 
     The type is included alongside a present-but-terse message too, since
     ``"Cannot connect to host x:443 ssl:default [None]"`` reads very

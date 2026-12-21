@@ -24,27 +24,22 @@ from socialhome.services.invite_link_service import (
     InviteLinkUnreachableError,
     parse_invite_link,
 )
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 CODE = "socialhome://invite#eyJ0b2tlbiI6ICJhYmMifQ"
 
 
-class _Stream:
-    def __init__(self, body: bytes) -> None:
-        self._body = body
-
-    async def read(self, n: int = -1) -> bytes:
-        chunk, self._body = self._body[:n], self._body[n:]
-        return chunk
-
-
-class _Resp:
+class _Resp(FakeResponse):
     def __init__(self, status: int, body: bytes, declared: int | None) -> None:
-        self.status = status
-        self.content = _Stream(body)
-        self.content_length = declared
+        super().__init__(
+            status,
+            content=body,
+            headers={} if declared is None else {"Content-Length": str(declared)},
+            chunk_size=1024,
+        )
 
 
-class _Session:
+class _Session(StreamFromVerbs):
     """Answers every POST with one canned response; records the calls."""
 
     def __init__(self, status=200, body=None, *, declared=None, delay=0.0):
@@ -164,8 +159,8 @@ async def test_public_https_gfs_is_asked_over_a_pinned_session():
     assert opened == ["https://gfs.example.org"]
     url, kw = session.calls[0]
     assert url == "https://gfs.example.org/gfs/pages/invite"
-    assert nbjson.loads(kw["data"]) == {"token": "tok"}
-    assert kw["allow_redirects"] is False
+    assert nbjson.loads(kw["content"]) == {"token": "tok"}
+    assert kw["follow_redirects"] is False
     assert session.closed
 
 

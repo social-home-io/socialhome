@@ -33,6 +33,7 @@ from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.routes.spaces import _features_from_body
 from socialhome.services.gfs_connection_service import GfsConnectionService
 from socialhome.services.space_service import SpaceService
+from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 #: The space icon "Home Assistant" as the SPA stores it in ``emoji``
 #: (client/src/features/spaces/spaceGlyph.ts ``HA_SPACE_SYMBOL``).
@@ -4197,21 +4198,12 @@ async def test_archived_space_chat_reads_and_deletes_but_refuses_writes(client):
 # ── Global spaces: listed on the GFSs the owner picks ─────────────────────
 
 
-class _GfsResp:
+class _GfsResp(FakeResponse):
     def __init__(self, status: int = 200) -> None:
-        self.status = status
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def json(self):
-        return {"status": "active"}
+        super().__init__(status, json={"status": "active"})
 
 
-class _GfsSession:
+class _GfsSession(StreamFromVerbs):
     def __init__(self) -> None:
         self.urls: list[str] = []
 
