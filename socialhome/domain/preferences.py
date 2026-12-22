@@ -96,7 +96,7 @@ POST_TYPE_ALLOW: dict[str, str] = {
 class FeatureDisabledError(Exception):
     """Raised when a household admin has disabled a section / post type.
 
-    The route layer maps this to HTTP 403 via ``BaseView._iter`` (see
+    The route layer maps this to HTTP 403 via ``BaseView.dispatch`` (see
     ``routes/base.py``). The ``section`` attribute lets clients render
     a targeted "Feature disabled by your household admin" message.
     """

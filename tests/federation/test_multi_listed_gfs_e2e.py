@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import nbjson
 import pytest
-from aiohttp import web
+from wirehawk import web
 from wirehawk.client import AsyncClient
 
 from socialhome.app import _redeliver_envelope
@@ -129,8 +129,7 @@ async def _gfs(tmp_dir, gid: str) -> _Gfs:
     )
     holder: list[_Gfs] = []
 
-    @web.middleware
-    async def record(request: web.Request, handler):
+    async def record(request: web.AsyncRequest, handler):
         if not holder:  # the fixture's own /gfs/info read
             return await handler(request)
         gfs = holder[0]

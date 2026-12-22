@@ -46,6 +46,7 @@ from ..domain.gfs_space_media import (
     SpaceMediaUploadAuth,
     media_delete_payload,
 )
+from ..http_server import routed_path
 from .federation import (
     TIMING_UNIFORM_DUMMY_KEY_HEX,
     TIMING_UNIFORM_DUMMY_SIG,
@@ -55,7 +56,6 @@ from .public import (
     ClientIpResolver,
     SlidingWindowCounter,
     node_share,
-    routed_path,
 )
 
 if TYPE_CHECKING:
@@ -236,7 +236,7 @@ def _burn_verifies(n: int) -> None:
 
 
 #: The routed writes, by route path (parameters without their patterns,
-#: :func:`~.public.routed_path`) → method. One scope-free
+#: :func:`~socialhome.http_server.routed_path`) → method. One scope-free
 #: path: the scope rides only inside the signed claim / delete body, never
 #: in a URL an access log or a proxy keeps.
 SPACE_MEDIA_WRITE_ROUTES: dict[str, str] = {

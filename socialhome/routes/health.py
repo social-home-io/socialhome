@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from .base import BaseView
@@ -34,7 +34,7 @@ class HealthView(BaseView):
         overall_ok = True
 
         # ── DB probe ────────────────────────────────────────────────────
-        db = self.request.app.get(K.db_key)
+        db = self.request.app.state.get(K.db_key)
         if db is not None:
             try:
                 row = await db.fetchone("SELECT 1 AS one")
@@ -49,7 +49,7 @@ class HealthView(BaseView):
             body["subsystems"]["db"] = "uninitialised"
 
         # ── WS-manager probe ────────────────────────────────────────────
-        ws_mgr = self.request.app.get(K.ws_manager_key)
+        ws_mgr = self.request.app.state.get(K.ws_manager_key)
         if ws_mgr is not None:
             try:
                 count = ws_mgr.connection_count()
@@ -62,7 +62,7 @@ class HealthView(BaseView):
             body["subsystems"]["ws_clients"] = "uninitialised"
 
         # ── Outbox depth (informational) ────────────────────────────────
-        outbox = self.request.app.get(K.outbox_repo_key)
+        outbox = self.request.app.state.get(K.outbox_repo_key)
         if outbox is not None:
             try:
                 depth = await outbox.queue_depth()

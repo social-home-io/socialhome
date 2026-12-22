@@ -213,7 +213,7 @@ class _FakeWS:
         self.closed = closed
         self.sent = []
 
-    async def send_str(self, msg):
+    async def send_text(self, msg):
         if self.fail:
             raise ConnectionResetError()
         self.sent.append(msg)
@@ -1888,5 +1888,5 @@ async def test_deprovisioning_closes_the_persons_open_sockets(env):
 
 
 class _ClosingWS(_FakeWS):
-    async def close(self, *, code: int = 1000, message: bytes = b"") -> None:
+    async def close(self, *, code: int = 1000, reason: str = "") -> None:
         self.closed = True

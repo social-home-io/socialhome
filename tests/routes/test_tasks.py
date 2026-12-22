@@ -644,20 +644,20 @@ async def test_space_reorder_duplicates_are_422(client):
     assert r.status_code == 422
 
 
-async def test_patch_position_infinity_or_huge_is_422(client):
-    """M3: used to raise OverflowError (500)."""
+async def test_patch_position_infinity_or_huge_is_refused(client):
+    """M3: used to raise OverflowError (500). ``Infinity`` is no JSON."""
     lid = await _household_list(client)
     r = await client.post(
         f"/api/tasks/lists/{lid}/tasks", json={"title": "T"}, headers=_auth(client._tok)
     )
     tid = r.json()["id"]
-    for raw in ('{"position": Infinity}', '{"position": 1e30}'):
+    for raw, status in (('{"position": Infinity}', 400), ('{"position": 1e30}', 422)):
         r = await client.patch(
             f"/api/tasks/{tid}",
             content=raw,
             headers={**_auth(client._tok), "Content-Type": "application/json"},
         )
-        assert r.status_code == 422, raw
+        assert r.status_code == status, raw
 
 
 async def test_overlong_or_invisible_text_is_422(client):

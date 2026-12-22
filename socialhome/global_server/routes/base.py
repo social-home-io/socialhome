@@ -18,6 +18,7 @@ from wirehawk import web
 
 from ...domain.errors import PayloadTooLargeError
 from ...hardening import read_body_capped
+from ...http_server import StrictMethodView
 from .. import app_keys as K
 
 log = logging.getLogger(__name__)
@@ -29,23 +30,17 @@ log = logging.getLogger(__name__)
 SIGNED_JSON_MAX_BYTES: int = 16 * 1024
 
 
-class GfsBaseView(web.AsyncView):
+class GfsBaseView(StrictMethodView):
     """Shared base for every GFS route view.
 
     Subclasses define ``async def get/post/patch/delete/put(self)``
     methods. wirehawk dispatches by HTTP method automatically.
 
-    ``HEAD`` answers 405 unless the view defines ``head``: wirehawk would
-    serve it with ``get``, and a ``get`` here may do real work for nothing
-    (a highlight relay or on-demand media fetch makes the author upload).
+    ``HEAD`` answers 405 unless the view defines ``head``
+    (:class:`~socialhome.http_server.StrictMethodView`): a ``get`` here may
+    do real work for nothing (a highlight relay or on-demand media fetch
+    makes the author upload).
     """
-
-    async def dispatch(self) -> web.StreamResponse | None:
-        if self.request.method == "HEAD" and "HEAD" not in self.allowed_methods:
-            raise web.HTTPMethodNotAllowed(
-                "HEAD", self.allowed_methods | self.request.match_info.allowed
-            )
-        return await super().dispatch()
 
     def svc(self, key: web.AppKey) -> Any:
         """Fetch a service / repo from the app container by typed key."""

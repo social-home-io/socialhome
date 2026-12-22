@@ -7,7 +7,7 @@ CONFIRMED peer households. Populated by the inbound
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..domain.federation import PairingStatus

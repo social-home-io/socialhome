@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
-from wirehawk import Headers
+from wirehawk import Headers, web
 
 from tests.http_fakes import FakeResponse, via_test_client
 from tests.http_harness import AsyncTestClient
@@ -23,11 +22,11 @@ def test_a_json_body_sets_its_type_unless_given() -> None:
 
 
 async def test_via_test_client_is_awaitable_and_a_context_manager() -> None:
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.json_response(await request.json())
 
     app = web.Application()
-    app.router.add_post("/echo", echo)
+    app.router.add_route("POST", "/echo", echo)
     async with AsyncTestClient(app) as tc:
         resp = await via_test_client(tc.post("/echo", json={"n": 1}))
         assert resp.status_code == 200 and resp.json() == {"n": 1}

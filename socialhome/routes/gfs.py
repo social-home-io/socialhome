@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..domain.errors import GfsSelectionInvalidError
@@ -180,7 +180,7 @@ class GfsConnectionCollectionView(BaseView):
             return error_response(401, "UNAUTHENTICATED", "Authentication required.")
         svc = self.svc(K.gfs_connection_service_key)
         connections = await svc.list_connections()
-        supervisor = self.request.app.get(K.gfs_ws_supervisor_key)
+        supervisor = self.request.app.state.get(K.gfs_ws_supervisor_key)
         return web.json_response(
             [
                 _conn_dict(
@@ -319,7 +319,7 @@ class GfsConnectionDetailView(BaseView):
         conn = await repo.get(gfs_id)
         if conn is None:
             return error_response(404, "NOT_FOUND", "GFS connection not found.")
-        supervisor = self.request.app.get(K.gfs_ws_supervisor_key)
+        supervisor = self.request.app.state.get(K.gfs_ws_supervisor_key)
         health = (
             supervisor.connection_health(gfs_id) if supervisor is not None else None
         )

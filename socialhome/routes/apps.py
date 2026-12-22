@@ -41,7 +41,7 @@ from __future__ import annotations
 import re
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     app_federation_service_key,
@@ -156,7 +156,7 @@ class AppPermissionView(BaseView):
         """The ``{app_id}`` app must be installed, enabled, allowed for the
         caller (age gate) and granted *permission* — else the domain error
         (404 / 403 ``APP_NOT_ENABLED`` / ``APP_AGE_RESTRICTED`` /
-        ``APP_PERMISSION_DENIED``), mapped by ``BaseView._iter``."""
+        ``APP_PERMISSION_DENIED``), mapped by ``BaseView.dispatch``."""
         await self.svc(app_service_key).require_app_permission(
             self.match("app_id"), self.user.user_id, permission
         )
@@ -321,7 +321,7 @@ class AppDetailView(BaseView):
                     400, "UNPROCESSABLE", "min_age must be an integer."
                 )
             # Delegate validation (allowed set + not found) to the service;
-            # ValueError maps to 422 via BaseView._iter.
+            # ValueError maps to 422 via BaseView.dispatch.
             app = await svc.set_min_age(
                 app_id, min_age=raw_min_age, actor_is_admin=True
             )
@@ -446,7 +446,7 @@ class AppUpdateView(BaseView):
     (D7). Raises :class:`~socialhome.domain.apps.AppNotFoundError` if the
     app is not installed; :class:`~socialhome.domain.apps.AppIntegrityError`
     on bundle-integrity failure (all mapped centrally by
-    :meth:`~socialhome.routes.base.BaseView._iter`).
+    :meth:`~socialhome.routes.base.BaseView.dispatch`).
     """
 
     async def post(self) -> web.Response:
@@ -693,7 +693,7 @@ class AppHeldView(AppPermissionView):
             if only != "group"
             else []
         )
-        groups = self.request.app.get(app_group_service_key)
+        groups = self.request.app.state.get(app_group_service_key)
         group_held = (
             await groups.take_held(
                 app_id=self.match("app_id"), actor_user_id=self.user.user_id

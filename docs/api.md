@@ -40,10 +40,10 @@ any route.
 API tokens appear in access logs (because of the WebSocket `?token=`
 fallback) and browser history. **Operators must redact tokens from
 log aggregation.** Code must never log the full query string of
-`/api/ws`. The household server runs aiohttp with
-`RedactingAccessLogger` and the GFS runs wirehawk with
-`redacting_access_log_formatter` (both `socialhome/access_log.py`; the
-GFS line logs no query string and no `Referer` at all), which write
+`/api/ws`. The household, the wall dashboard and the GFS run wirehawk
+with `redacting_access_log_formatter` (`socialhome/access_log.py`): the
+line logs no query string and no `Referer` at all, and what it does log
+goes through `redact_secrets`, which writes
 `token` / `api_key` / `access_token` / `password` query values, the
 household dashboard's `/enter?t=` setup token and the `sig` of a signed
 media / map-tile / app-bundle URL (a bearer credential for its TTL; `exp`
@@ -53,10 +53,9 @@ stays readable) — and the bearer token segment of the GFS's
 `/gfs/spaces/{space_id}/invite/{gfs_token}` paths and of the household's
 `/api/invite-links/{token}/code`, `/api/remote_invites/{token}/{decision}`,
 `/api/spaces/{id}/invite-tokens/{token}` and
-`/api/highlights/{id}/publish/{token}` paths — as `***`, in the request
-line and the `Referer` alike, in any percent-encoded spelling the router
-accepts (`/%6aoin/…`) and with a trailing slash. On the GFS the same
-redaction covers wirehawk's error log (`Error handling METHOD <path>` and
+`/api/highlights/{id}/publish/{token}` paths — as `***`, in any
+percent-encoded spelling the router accepts (`/%6aoin/…`) and with a
+trailing slash. The same redaction covers wirehawk's error log (`Error handling METHOD <path>` and
 its traceback, `SECRETS_LOG_FILTER`). A reverse proxy in front keeps its
 own log and needs the same treatment.
 

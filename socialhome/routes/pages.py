@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     event_bus_key,
@@ -63,13 +63,13 @@ def _title_too_long(value: object) -> bool:
     return len(str(value or "").strip()) > MAX_PAGE_TITLE_LENGTH
 
 
-def _signed_page_dict(request: web.Request, page) -> dict:
+def _signed_page_dict(request: web.AsyncRequest, page) -> dict:
     """:func:`_page_dict` with the request's media-URL signer applied.
 
     Convenience wrapper for the route handlers — keeps the signer
     plumbing in one place.
     """
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     return _page_dict(page, signer=signer)
 
 
@@ -117,14 +117,14 @@ def _page_dict(page, *, signer: MediaUrlSigner | None = None) -> dict:
 
 
 def _conflict_dict(
-    request: web.Request, page, sides: list[PageConflictSide]
+    request: web.AsyncRequest, page, sides: list[PageConflictSide]
 ) -> dict | None:
     """An open conflict as the SPA shows it: every side (signed media,
     author, when it was recorded) and the hash of the displayed body —
     ``None`` without one."""
     if not sides:
         return None
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
 
     def _signed(content: str) -> str:
         if signer is None or not content:

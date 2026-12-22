@@ -29,7 +29,7 @@ from datetime import datetime, tzinfo
 from typing import cast
 from urllib.parse import quote, urlsplit
 
-from aiohttp import web
+from wirehawk import web
 
 from ..domain.household_dashboard import (
     HERE_SHOWN,
@@ -39,6 +39,7 @@ from ..domain.household_dashboard import (
     PersonSnapshot,
     in_night_window,
 )
+from ..http_server import StrictMethodView
 from ..rate_limiter import client_bucket
 from ..services.dashboard_settings_service import DashboardSettingsService
 from ..services.map_tile_service import (
@@ -68,6 +69,7 @@ from .clock import household_clock, resolve_zone
 from .keys import (
     AUTH_KEY,
     CLAIMS_KEY,
+    COOKIE_SET_KEY,
     HOUSEHOLD_NAME_KEY,
     HOUSEHOLD_THEME_KEY,
     HOUSEHOLD_TZ_KEY,
@@ -198,7 +200,7 @@ def redirect(location: str, *, status: int = 303) -> web.Response:
     return web.Response(status=status, headers={"Location": location})
 
 
-async def cookie_secure(request: web.Request) -> bool:
+async def cookie_secure(request: web.AsyncRequest) -> bool:
     """Mark the cookie ``Secure``? Yes over TLS — and also for a request
     to the admin-set ``https://`` address: behind a TLS-terminating reverse
     proxy (which keeps ``Host``) the request reaches us as plain HTTP, but
@@ -223,9 +225,10 @@ def _hostname(netloc: str) -> str:
 
 
 async def set_session_cookie(
-    response: web.StreamResponse, request: web.Request, value: str, *, keep: bool
+    response: web.StreamResponse, request: web.AsyncRequest, value: str, *, keep: bool
 ) -> None:
     """Attach the session cookie: persistent (one year) only when ``keep``."""
+    request[COOKIE_SET_KEY] = True
     response.set_cookie(
         COOKIE_NAME,
         value,
@@ -238,8 +241,9 @@ async def set_session_cookie(
 
 
 async def clear_session_cookie(
-    response: web.StreamResponse, request: web.Request
+    response: web.StreamResponse, request: web.AsyncRequest
 ) -> None:
+    request[COOKIE_SET_KEY] = True
     response.del_cookie(
         COOKIE_NAME,
         path="/",
@@ -310,7 +314,7 @@ def pin_tries_note(t: Callable[..., str], remaining: int) -> str:
     return t("dashboard.lock.tries_left", n=remaining)
 
 
-async def render_lock_screen(request: web.Request) -> web.Response:
+async def render_lock_screen(request: web.AsyncRequest) -> web.Response:
     """The privacy lock screen: household name, clock, date, PIN form.
 
     Takes nothing about any person — so nothing about one can leak. The
@@ -365,7 +369,7 @@ async def render_lock_screen(request: web.Request) -> web.Response:
     return html_response(text, status=status, headers=headers or None)
 
 
-class _DashboardView(web.View):
+class _DashboardView(StrictMethodView):
     @property
     def auth(self) -> DashboardAuth:
         return self.request.app[AUTH_KEY]
@@ -381,7 +385,7 @@ class _DashboardView(web.View):
     @property
     def client_key(self) -> str:
         # The socket peer only — never X-Forwarded-For, which anyone can set.
-        return client_bucket(self.request.remote)
+        return client_bucket(self.request.remote_address.host)
 
     async def render(
         self, template: str, *, locale: str, status: int = 200, **ctx: object
@@ -605,7 +609,7 @@ class _Board:
 
 
 async def _board(
-    request: web.Request,
+    request: web.AsyncRequest,
     *,
     snapshot: HomeSnapshot | PersonSnapshot,
     people: tuple[DashboardPerson, ...],
@@ -704,7 +708,9 @@ _HOME_TEMPLATES = {
 }
 
 
-async def _home_board(request: web.Request, tab: str = TAB_OVERVIEW) -> _Board | None:
+async def _home_board(
+    request: web.AsyncRequest, tab: str = TAB_OVERVIEW
+) -> _Board | None:
     """Home on ``tab`` — ``None`` when that tab doesn't show (:mod:`.tabs`);
     the content is :func:`~.boards.home_board`'s."""
     snap = await request.app[SNAPSHOTS_KEY].home()
@@ -741,7 +747,7 @@ async def _home_board(request: web.Request, tab: str = TAB_OVERVIEW) -> _Board |
     return board
 
 
-async def _person_board(request: web.Request) -> _Board | None:
+async def _person_board(request: web.AsyncRequest) -> _Board | None:
     user_id = request.match_info["user_id"]
     page = await request.app[SNAPSHOTS_KEY].person(user_id)
     if page is None:
@@ -792,7 +798,7 @@ class _BoardView(_DashboardView):
 
 class _PageView(_BoardView):
     """A board page: ``HEAD`` is the ``GET`` (same status, headers and
-    cookie renewal) — aiohttp sends it without the body."""
+    cookie renewal) — the server sends it without the body."""
 
     async def head(self) -> web.Response:
         return await self.get()  # type: ignore[attr-defined]
@@ -882,7 +888,7 @@ class TileView(_DashboardView):
     nothing is cached — the tablet keeps the empty square."""
 
     async def get(self) -> web.Response:
-        tiles = self.request.app.get(TILES_KEY)
+        tiles = self.request.app.state.get(TILES_KEY)
         if tiles is None:
             raise web.HTTPNotFound()
         wait = self.auth.begin_tile(self.request[CLAIMS_KEY])
@@ -1007,7 +1013,7 @@ class PhotoView(_DashboardView):
         return web.Response(body=body, content_type=image_type(body), headers=headers)
 
 
-async def _signed_out_response(request: web.Request) -> web.Response:
+async def _signed_out_response(request: web.AsyncRequest) -> web.Response:
     """Off to the login form with the "signed out" note, cookie cleared."""
     response = redirect(SIGNED_OUT_PATH)
     await clear_session_cookie(response, request)
@@ -1184,7 +1190,7 @@ class AckView(_GoHomeOnGet):
         return redirect(f"/p/{quote(person_id, safe='')}")
 
 
-class HealthView(web.View):
+class HealthView(StrictMethodView):
     async def get(self) -> web.Response:
         return web.Response(text="ok")
 
@@ -1208,7 +1214,7 @@ class StaticView(_DashboardView):
         )
 
     async def head(self) -> web.Response:
-        # aiohttp sends the GET response's headers without its body.
+        # The server sends the GET response's headers without its body.
         return await self.get()
 
 

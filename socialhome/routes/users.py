@@ -23,8 +23,7 @@ import dataclasses
 import logging
 from datetime import UTC, datetime
 
-from aiohttp import web
-from aiohttp.multipart import BodyPartReader
+from wirehawk import web
 
 from ..app_keys import (
     auth_audit_log_repo_key,
@@ -43,6 +42,7 @@ from ..domain.child_protection import name_only
 from ..domain.errors import ImageTooLargeError
 from ..domain.media_constraints import PROFILE_PICTURE_MAX_UPLOAD_BYTES
 from ..domain.user import User, UserStatus, _picture_url
+from ..hardening import open_multipart
 from ..media_signer import sign_media_urls_in
 from ..platform.adapter import Capability
 from ..rate_limiter import client_bucket
@@ -82,25 +82,25 @@ def _user_to_dict(user) -> dict:
     return sanitise_for_api(raw)
 
 
-def _user_to_dict_signed(request: web.Request, user) -> dict:
+def _user_to_dict_signed(request: web.AsyncRequest, user) -> dict:
     """:func:`_user_to_dict` + sign ``picture_url`` for the SPA."""
     payload = _user_to_dict(user)
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
 
 
-async def _read_multipart_image(request: web.Request) -> bytes:
+async def _read_multipart_image(request: web.AsyncRequest) -> bytes:
     """Read a single ``file=...`` multipart field and return its bytes.
 
     Raises :class:`ValueError` with a 4xx-friendly message on failure.
     """
     if not request.content_type.startswith("multipart/"):
         raise ValueError("Expected multipart/form-data.")
-    reader = await request.multipart()
+    reader = await open_multipart(request, PROFILE_PICTURE_MAX_UPLOAD_BYTES)
     field = await reader.next()
-    if field is None or not isinstance(field, BodyPartReader):
+    if field is None:
         raise ValueError("No file part in upload.")
     chunks: list[bytes] = []
     total = 0
@@ -698,7 +698,7 @@ class IssuePasswordResetView(BaseView):
         await audit.record(
             "reset_issue",
             username=username,
-            ip_address=self.request.remote,
+            ip_address=self.request.remote_address.host,
             metadata={"issued_by": ctx.user_id},
         )
         log.info(
@@ -756,7 +756,7 @@ class RedeemPasswordResetView(BaseView):
         # link is a single-use 256-bit token, so the client address is the
         # only bucket that means anything.
         throttle = self.svc(login_throttle_key)
-        client = client_bucket(self.request.remote)
+        client = client_bucket(self.request.remote_address.host)
         wait = throttle.begin_reset(client)
         if wait:
             return _too_many_attempts(wait, "Too many attempts — wait a few minutes.")
@@ -766,7 +766,7 @@ class RedeemPasswordResetView(BaseView):
         if username is None:
             await audit.record(
                 "reset_redeem_failure",
-                ip_address=self.request.remote,
+                ip_address=self.request.remote_address.host,
             )
             return error_response(
                 410,
@@ -778,7 +778,7 @@ class RedeemPasswordResetView(BaseView):
         await audit.record(
             "reset_redeem_success",
             username=username,
-            ip_address=self.request.remote,
+            ip_address=self.request.remote_address.host,
         )
         log.info("password reset redeemed for %s", username)
         return web.Response(status=204)
@@ -833,7 +833,7 @@ class AuthTokenView(BaseView):
         # on success. The username bucket never depends on whether the
         # user exists, so neither does the answer.
         throttle = self.svc(login_throttle_key)
-        client = client_bucket(self.request.remote)
+        client = client_bucket(self.request.remote_address.host)
         wait = throttle.begin_login(client, username)
         if wait:
             return _too_many_attempts(
@@ -845,13 +845,13 @@ class AuthTokenView(BaseView):
             await audit.record(
                 "login_failure",
                 username=username,
-                ip_address=self.request.remote,
+                ip_address=self.request.remote_address.host,
             )
             return error_response(401, "UNAUTHENTICATED", "Invalid credentials.")
         throttle.login_succeeded(client, username)
         await audit.record(
             "login_success",
             username=username,
-            ip_address=self.request.remote,
+            ip_address=self.request.remote_address.host,
         )
         return web.json_response({"token": token})

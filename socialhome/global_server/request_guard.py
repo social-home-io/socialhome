@@ -18,19 +18,12 @@ Two things every request goes through before any other middleware:
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable
 
 from wirehawk import web
 from wirehawk.exceptions import ConnectionClosedError
 
-#: ``%2F`` (``/``) or ``%5C`` (``\\``), any case.
-_ENCODED_SEPARATOR = re.compile(r"%(?:2f|5c)", re.IGNORECASE)
-
-
-def has_encoded_separator(raw_path: str) -> bool:
-    """Whether the path part of *raw_path* (before ``?``) encodes ``/`` or ``\\``."""
-    return _ENCODED_SEPARATOR.search(raw_path.partition("?")[0]) is not None
+from ..http_server import has_encoded_separator
 
 
 async def request_guard(

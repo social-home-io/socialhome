@@ -137,9 +137,8 @@ _SEEDED_PEER = "peer-trust-boundary"
 
 def _trust_mutations(app) -> list[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
-    for route in app.router.routes():
-        info = route.resource.get_info() if route.resource is not None else {}
-        path = info.get("path") or info.get("formatter") or ""
+    for route in app.router:
+        path = route.path
         if not path.startswith(_TRUST_PREFIXES):
             continue
         for meth in _WRITE_METHODS:
@@ -210,7 +209,7 @@ async def test_every_trust_mutation_refuses_anonymous_and_non_admin(
     # was seeded and land in the spy as if a refused call had reached the
     # federation layer. Let it finish first (root cause of the intermittent
     # failure; it never came from a refused call).
-    announcer = app.get(startup_announcer_key)
+    announcer = app.state.get(startup_announcer_key)
     # Must be there: a rewiring must fail loudly here, never turn this wait
     # into a silent no-op.
     assert announcer is not None, "the startup announcer is not wired"

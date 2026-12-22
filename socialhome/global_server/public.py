@@ -30,7 +30,6 @@ import io
 import ipaddress
 import logging
 import math
-import re
 import secrets
 import time
 from collections.abc import Callable, Iterable
@@ -512,25 +511,6 @@ def build_window_limiter(
         return await handler(request)
 
     return _rate_limit
-
-
-#: A ``{name:regex}`` route parameter (the regex may hold one ``{m,n}``).
-_ROUTE_PARAM_RE = re.compile(
-    r"\{([A-Za-z_][A-Za-z0-9_]*):[^{}]*(?:\{[^{}]*\}[^{}]*)*\}"
-)
-
-
-def routed_path(request: web.Request) -> str | None:
-    """The route *request* resolved to, its parameters without their
-    patterns (``/gfs/media/{blob_id}``), or ``None`` when no route matched.
-
-    A limiter that must catch every spelling of a path (an encoded slash, a
-    doubled one) matches on this, never on the raw path.
-    """
-    route = request.match_info.route
-    if route is None:
-        return None
-    return _ROUTE_PARAM_RE.sub(r"{\1}", route.path)
 
 
 def _is_public_page(path: str) -> bool:

@@ -71,7 +71,7 @@ class SpaceBot:
 class SpaceBotError(Exception):
     """Base class for bot-bridge domain errors.
 
-    Maps to HTTP 422 by default via :class:`BaseView._iter`. Subclasses
+    Maps to HTTP 422 by default via :class:`BaseView.dispatch`. Subclasses
     carry richer semantics where the HTTP status differs.
     """
 

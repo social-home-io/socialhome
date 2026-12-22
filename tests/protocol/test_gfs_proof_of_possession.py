@@ -17,7 +17,7 @@ import socket
 from dataclasses import replace
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.db.database import AsyncDatabase
 from socialhome.domain.federation import GfsConnection
@@ -65,12 +65,12 @@ async def real_gfs(tmp_path):
 
 
 async def test_relaying_impostor_cannot_pass_for_the_real_gfs(
-    real_gfs, aiohttp_server, tmp_path
+    real_gfs, app_client, tmp_path
 ):
     info = (await real_gfs.get("/gfs/info")).json()
     received: list[tuple[str, object]] = []
 
-    async def impostor(request: web.Request) -> web.Response:
+    async def impostor(request: web.AsyncRequest) -> web.Response:
         body = await request.json() if request.can_read_body else None
         received.append((request.path, body))
         if request.path == "/gfs/info":
@@ -83,8 +83,8 @@ async def test_relaying_impostor_cannot_pass_for_the_real_gfs(
 
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", impostor)
-    server = await aiohttp_server(app)
-    impostor_url = str(server.make_url("")).rstrip("/")
+    server = await app_client(app)
+    impostor_url = str(server.server.base_url).rstrip("/")
 
     db = AsyncDatabase(tmp_path / "household.db", batch_timeout_ms=10)
     await db.startup()
@@ -113,7 +113,7 @@ async def test_relaying_impostor_cannot_pass_for_the_real_gfs(
 
 
 async def test_a_seat_rebind_needs_a_proof_at_the_new_address(
-    real_gfs, aiohttp_server, tmp_path
+    real_gfs, app_client, tmp_path
 ):
     """The follow-seat rebind hook (``verify_gfs_possession`` with the
     candidate address): the real server at its own address proves the pinned
@@ -122,7 +122,7 @@ async def test_a_seat_rebind_needs_a_proof_at_the_new_address(
     impostor's "move"."""
     info = (await real_gfs.get("/gfs/info")).json()
 
-    async def relay(request: web.Request) -> web.Response:
+    async def relay(request: web.AsyncRequest) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(info)
         resp = await real_gfs.post(request.path, json=await request.json())
@@ -130,7 +130,7 @@ async def test_a_seat_rebind_needs_a_proof_at_the_new_address(
 
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", relay)
-    impostor = await aiohttp_server(app)
+    impostor = await app_client(app)
 
     pinned = GfsConnection(
         id="c1",
@@ -147,7 +147,7 @@ async def test_a_seat_rebind_needs_a_proof_at_the_new_address(
         async with new_client() as session:
             svc = GfsConnectionService(SqliteGfsConnectionRepo(db), http_client=session)
             genuine = replace(pinned, inbox_url=real_gfs.server.base_url)
-            fake = replace(pinned, inbox_url=str(impostor.make_url("")).rstrip("/"))
+            fake = replace(pinned, inbox_url=str(impostor.server.base_url).rstrip("/"))
             assert await svc.verify_gfs_possession(genuine) is True
             assert await svc.verify_gfs_possession(fake) is False
     finally:

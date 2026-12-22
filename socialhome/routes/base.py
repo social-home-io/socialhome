@@ -5,7 +5,7 @@ group handlers by REST resource.  ``BaseView`` provides:
 
 * **Centralised error mapping** — domain exceptions raised inside
   ``get()`` / ``post()`` / ``patch()`` / ``delete()`` are caught by
-  :meth:`_iter` and converted into the canonical
+  :meth:`dispatch` and converted into the canonical
   ``{"error": {"code": ..., "detail": ...}}`` JSON envelope. Individual
   handlers never need their own try/except.
 * **Typed service access** — ``self.svc(key)`` shortcut.
@@ -21,7 +21,8 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from aiohttp import web
+from wirehawk import web
+from wirehawk.exceptions import ConnectionClosedError
 
 from ..app_keys import (
     child_protection_service_key,
@@ -79,7 +80,7 @@ from ..domain.timetable import (
     TimetableValidationError,
 )
 from ..domain.user import PersonSummary
-from ..json_text import dumps_str
+from ..http_server import StrictMethodView, client_hung_up
 from ..media_signer import sign_media_urls_in
 from ..peer_url import InvalidPeerUrlError
 from ..repositories.page_repo import PageLockError, PageNotFoundError
@@ -124,11 +125,12 @@ from ..services.storage_quota_service import StorageQuotaExceeded
 log = logging.getLogger(__name__)
 
 
-class BaseView(web.View):
+class BaseView(StrictMethodView):
     """Shared base for every route view in Social Home.
 
     Subclasses define ``async def get/post/patch/delete(self)`` methods.
-    aiohttp dispatches by HTTP method automatically.
+    Dispatched by HTTP method; ``HEAD`` answers 405 unless a view defines
+    ``head`` (:class:`~socialhome.http_server.StrictMethodView`).
     """
 
     # ── Convenience accessors ────────────────────────────────────────────
@@ -161,7 +163,7 @@ class BaseView(web.View):
         rather than through a service layer — the service-layer check
         stays the authoritative gate for everything else (§18).
         """
-        svc = self.request.app.get(preferences_service_key)
+        svc = self.request.app.state.get(preferences_service_key)
         if svc is not None:
             await svc.require_enabled(section)
 
@@ -179,7 +181,7 @@ class BaseView(web.View):
         the space row doesn't exist; the caller's membership check
         owns the 403 in that case.
         """
-        space_repo = self.request.app.get(space_repo_key)
+        space_repo = self.request.app.state.get(space_repo_key)
         if space_repo is None:
             return
         space = await space_repo.get(space_id)
@@ -196,7 +198,7 @@ class BaseView(web.View):
         Empty for a signed media URL: that is a capability for one file,
         not a person, so there is no caller to separate.
         """
-        cp = self.request.app.get(child_protection_service_key)
+        cp = self.request.app.state.get(child_protection_service_key)
         ctx = self.user
         if cp is None or ctx is None or not ctx.user_id:
             return frozenset()
@@ -246,7 +248,7 @@ class BaseView(web.View):
 
     def sign_media(self, payload: Any) -> Any:
         """Sign every media URL in ``payload`` in place (no-op unsigned)."""
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return payload
@@ -255,6 +257,8 @@ class BaseView(web.View):
         """Parse JSON request body; returns 400 on bad input."""
         try:
             return await self.request.json()
+        except web.HTTPRequestEntityTooLarge:
+            raise  # the server already answered 413
         except Exception as exc:
             raise web.HTTPBadRequest(
                 text=error_response(400, "BAD_REQUEST", "Invalid JSON body.").text,
@@ -276,7 +280,7 @@ class BaseView(web.View):
             sanitised = sanitise_for_api(data)
         else:
             sanitised = data
-        return web.json_response(sanitised, status=status, dumps=dumps_str)
+        return web.json_response(sanitised, status=status)
 
     def _queued(self, item: SpaceModerationItem) -> web.Response:
         """202 for a write that went to the space moderation queue (§4.3
@@ -297,17 +301,20 @@ class BaseView(web.View):
 
     # ── Dispatch with centralised error mapping ──────────────────────────
 
-    async def _iter(self) -> web.StreamResponse:
-        """Override aiohttp's dispatch to wrap with error mapping.
+    async def dispatch(self) -> web.StreamResponse | None:
+        """Wrap the method dispatch with the error mapping.
 
         Domain exceptions raised by any handler method are caught here
         and converted into the canonical error envelope.  Individual
         handlers never need their own try/except blocks.
         """
         try:
-            return await super()._iter()
+            return await super().dispatch()
+        except web.MultipartError:
+            # A ValueError too, but one that would answer a plain-text 400.
+            return error_response(422, "UNPROCESSABLE", "Malformed multipart body.")
         except web.HTTPException:
-            raise  # aiohttp errors pass through
+            raise  # HTTP errors pass through
         except ContentQueuedForReview as queued:
             # Not an error: the write waits for a moderator (202).
             return self._queued(queued.item)
@@ -669,6 +676,8 @@ class BaseView(web.View):
                 "UNPROCESSABLE",
                 "Request could not be processed.",
             )
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, ConnectionClosedError) and client_hung_up(exc):
+                raise  # nobody left to answer (``drop_closed_exchange``)
             log.exception("Unhandled error in %s", type(self).__name__)
             return error_response(500, "INTERNAL_ERROR")

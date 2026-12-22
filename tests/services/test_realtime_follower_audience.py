@@ -52,7 +52,7 @@ class _FakeWS:
         self.sent: list[str] = []
         self.closed = False
 
-    async def send_str(self, msg):
+    async def send_text(self, msg):
         self.sent.append(msg)
 
 

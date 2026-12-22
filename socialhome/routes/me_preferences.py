@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import preferences_service_key
 from ..security import error_response

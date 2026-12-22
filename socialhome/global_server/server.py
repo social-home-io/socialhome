@@ -31,11 +31,9 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import nbjson
 from cryptography.hazmat.primitives import serialization as _ser
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from wirehawk import web
-from wirehawk.json import JSONCodec
 from wirehawk.tls import TLSConfig, TLSVersion
 
 from ..access_log import SECRETS_LOG_FILTER, redacting_access_log_formatter
@@ -46,6 +44,7 @@ from ..hardening import (
     install_security_headers,
 )
 from ..http_client import new_client
+from ..http_server import JSON_CODEC
 from ..pinned_viewer import load_pinned_viewer
 from . import app_keys as K
 from .addressee import GfsAddressee
@@ -321,7 +320,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
         execution=web.ExecutionConfig(
             io_threads=http.io_threads, file_threads=http.file_threads
         ),
-        json=JSONCodec(option=nbjson.OPT_NON_STR_KEYS),
+        json=JSON_CODEC,
         access_log=web.AccessLogConfig(
             enabled=http.access_log, formatter=redacting_access_log_formatter
         ),

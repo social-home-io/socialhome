@@ -44,17 +44,16 @@ def _space_routes(app) -> list[tuple[str, str]]:
     """Every ``(METHOD, canonical)`` under ``/api/spaces/{id|space_id}``
     that a view implements."""
     out: set[tuple[str, str]] = set()
-    for resource in app.router.resources():
-        canonical = resource.canonical
+    for route in app.router:
+        canonical = route.path
         if not re.match(r"^/api/spaces/\{(id|space_id)\}", canonical):
             continue
-        for route in resource:
-            view = route.handler
-            for method in ("get", "post", "put", "patch", "delete"):
-                if any(method in vars(c) for c in getattr(view, "__mro__", ())[:-1]):
-                    if method == "get" and canonical.endswith("export.ics"):
-                        continue  # token-authorized public path
-                    out.add((method.upper(), canonical))
+        view = route.handler
+        for method in ("get", "post", "put", "patch", "delete"):
+            if any(method in vars(c) for c in getattr(view, "__mro__", ())[:-1]):
+                if method == "get" and canonical.endswith("export.ics"):
+                    continue  # token-authorized public path
+                out.add((method.upper(), canonical))
     return sorted(out)
 
 

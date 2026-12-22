@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from .base import BaseView

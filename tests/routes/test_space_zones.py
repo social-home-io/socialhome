@@ -116,18 +116,21 @@ async def test_create_zone_hostile_name_or_color_422(client, over):
 
 
 @pytest.mark.parametrize(
-    "over",
+    ("over", "status"),
     [
-        {"latitude": True},
-        {"latitude": 10**400},
-        {"longitude": float("inf")},
-        {"radius_m": float("inf")},
-        {"radius_m": 10**400},
+        ({"latitude": True}, 422),
+        ({"longitude": 1e300}, 422),
+        ({"radius_m": 1e300}, 422),
+        # No number the JSON parser takes.
+        ({"latitude": 10**400}, 400),
+        ({"longitude": float("inf")}, 400),
+        ({"radius_m": float("inf")}, 400),
+        ({"radius_m": 10**400}, 400),
     ],
 )
-async def test_create_zone_bad_number_422_not_500(client, over):
+async def test_create_zone_bad_number_is_refused(client, over, status):
     """The route hands raw values to the domain validators: a bool is not a
-    coordinate, and a huge or infinite number is a 422, never a 500."""
+    coordinate, and a huge or infinite number is a 4xx, never a 500."""
     space_id = await _create_space(client)
     body = {
         "name": "Office",
@@ -142,14 +145,19 @@ async def test_create_zone_bad_number_422_not_500(client, over):
         content=json.dumps(body),
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status_code == 422, r.text
+    assert r.status_code == status, r.text
 
 
 @pytest.mark.parametrize(
-    "over",
-    [{"latitude": True}, {"latitude": 10**400}, {"radius_m": float("inf")}],
+    ("over", "status"),
+    [
+        ({"latitude": True}, 422),
+        ({"radius_m": 1e300}, 422),
+        ({"latitude": 10**400}, 400),
+        ({"radius_m": float("inf")}, 400),
+    ],
 )
-async def test_patch_zone_bad_number_422_not_500(client, over):
+async def test_patch_zone_bad_number_is_refused(client, over, status):
     space_id = await _create_space(client)
     r = await client.post(
         f"/api/spaces/{space_id}/zones",
@@ -162,7 +170,7 @@ async def test_patch_zone_bad_number_422_not_500(client, over):
         content=json.dumps(over),
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status_code == 422, r.text
+    assert r.status_code == status, r.text
 
 
 async def test_create_zone_duplicate_name_409(client):

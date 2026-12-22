@@ -1,4 +1,4 @@
-"""Tests for the dashboard aiohttp app: session guard, CSRF, headers."""
+"""Tests for the dashboard app: session guard, CSRF, headers."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from socialhome.dashboard.auth import COOKIE_NAME, RENEW_AFTER_S, DashboardAuth
 from socialhome.dashboard.render import DashboardRenderer
 from socialhome.i18n import Catalog
 from socialhome.services.dashboard_display_service import DashboardDisplayService
-from tests.http_harness import response_cookies
+from tests.test_http_server import raw_exchange
 
 from .conftest import PASSWORD, default_theme
 from .factories import FakeDashboardService
@@ -136,12 +136,12 @@ async def test_old_cookie_is_renewed(client, auth, clock):
     clock.advance(RENEW_AFTER_S + 1)
     resp = await client.get("/", headers=headers, follow_redirects=False)
     assert resp.status_code == 200
-    morsel = response_cookies(resp)[COOKIE_NAME]
+    morsel = resp.cookies[COOKIE_NAME]
     claims = await auth.verify(morsel.value)
     assert claims is not None
     assert claims.issued_at == int(clock.now)
     assert claims.keep is True
-    assert morsel["max-age"] == str(365 * 86400)
+    assert morsel.max_age == 365 * 86400
 
 
 async def test_renewed_cookie_secure_behind_https_address(
@@ -156,7 +156,7 @@ async def test_renewed_cookie_secure_behind_https_address(
         "/", headers={**headers, "Host": "dash.example.lan"}, follow_redirects=False
     )
     assert resp.status_code == 200
-    assert response_cookies(resp)[COOKIE_NAME]["secure"] is True
+    assert resp.cookies[COOKIE_NAME].secure is True
 
 
 async def test_not_found_person_page_never_renews(client, auth, clock):
@@ -166,14 +166,14 @@ async def test_not_found_person_page_never_renews(client, auth, clock):
     clock.advance(RENEW_AFTER_S + 1)
     resp = await client.get("/p/nobody", headers=headers, follow_redirects=False)
     assert resp.status_code == 404
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 async def test_fresh_cookie_not_renewed(client, auth, clock):
     headers = await _cookie(auth, keep=True)
     clock.advance(RENEW_AFTER_S)
     resp = await client.get("/", headers=headers, follow_redirects=False)
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 async def test_public_paths(client):
@@ -349,6 +349,20 @@ async def test_oversized_body_is_413(client):
         follow_redirects=False,
     )
     assert resp.status_code == 413
+
+
+async def test_the_servers_own_errors_carry_the_page_headers(client):
+    """A malformed request never reaches the app, its answer still has what
+    every other dashboard error has."""
+    got = await raw_exchange(
+        client, b"GET / HTTP/1.1\r\nHost: localhost\r\nbroken\r\n\r\n", wait=1.0
+    )
+    assert got.startswith(b"HTTP/1.1 400 ")
+    head = got.partition(b"\r\n\r\n")[0].decode().lower()
+    assert "x-frame-options: deny" in head
+    assert "x-content-type-options: nosniff" in head
+    assert "cache-control: no-store" in head
+    assert f"content-security-policy: {build_dashboard_csp()}".lower() in head
 
 
 async def test_redirects_are_not_cacheable(client):

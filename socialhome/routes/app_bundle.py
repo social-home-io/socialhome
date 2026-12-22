@@ -39,7 +39,7 @@ import pathlib
 import urllib.parse
 
 import aiofiles.os
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     app_engine_registry_key,
@@ -113,7 +113,7 @@ class AppRuntimeView(BaseView):
             )
 
         # Age gate — a protected minor must not receive the signed entry URL.
-        # Raises AppAgeRestrictedError → 403 APP_AGE_RESTRICTED via BaseView._iter.
+        # Raises AppAgeRestrictedError → 403 APP_AGE_RESTRICTED via BaseView.dispatch.
         await svc.assert_age_allowed(app, user.user_id)
 
         prefix = f"/api/apps/{app_id}/bundle/"
@@ -262,7 +262,7 @@ class AppBundleView(BaseView):
         # ── Response with explicit security headers ───────────────────────
         # ``hardening.install_security_headers`` uses ``setdefault`` so
         # any header set EXPLICITLY here on the response wins.
-        response = web.StreamResponse(status=200)
+        response = web.AsyncStreamResponse(status=200)
         response.content_type = content_type
         response.headers["Content-Security-Policy"] = APP_CSP
         response.headers["X-Frame-Options"] = "SAMEORIGIN"

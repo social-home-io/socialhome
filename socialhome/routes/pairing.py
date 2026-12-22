@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     auto_pair_coordinator_key,
@@ -451,7 +451,7 @@ class PairingConnectionCollectionView(BaseView):
         instances.extend(staged.values())
         # A seat with no pending pairing in its place is not a connection.
         instances = [inst for inst in instances if not is_space_seat(inst)]
-        transport = self.request.app.get(federation_transport_key)
+        transport = self.request.app.state.get(federation_transport_key)
         outbox = self.svc(outbox_repo_key)
         rows = []
         for inst in instances:

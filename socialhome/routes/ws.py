@@ -30,12 +30,17 @@ import logging
 from urllib.parse import urlparse
 
 import nbjson
-from aiohttp import WSCloseCode, WSMsgType, web
+from wirehawk import WebSocketClosed, web
+from wirehawk.web import WebSocketConfig, WSMsgType
+from wirehawk.websocket import CloseCode
 
 from .. import app_keys as K
 from .base import BaseView
 
 log = logging.getLogger(__name__)
+
+#: A ping every 30 s; a tab whose pong is 15 s late is dropped.
+WS_CONFIG = WebSocketConfig(ping_interval=30.0, ping_timeout=15.0)
 
 
 # NOTE: the audit also called out "Origin missing → reject" but doing
@@ -44,7 +49,7 @@ log = logging.getLogger(__name__)
 # missing Origin (treat it as a non-browser client) and *strictly*
 # reject any present-but-disallowed Origin — that's the actual CSRF
 # vector a malicious page tries to exploit.
-def _origin_allowed(request: web.Request) -> bool:
+def _origin_allowed(request: web.AsyncRequest) -> bool:
     """Return ``True`` iff the request's ``Origin`` header is permitted
     for a WebSocket upgrade.
 
@@ -64,7 +69,7 @@ def _origin_allowed(request: web.Request) -> bool:
     origin = request.headers.get("Origin")
     if origin is None or origin == "":
         return True
-    config = request.app.get(K.config_key)
+    config = request.app.state.get(K.config_key)
     allowlist: frozenset[str] = frozenset(
         getattr(config, "cors_allowed_origins", ()) or ()
     )
@@ -87,7 +92,7 @@ def _origin_allowed(request: web.Request) -> bool:
 class WebSocketView(BaseView):
     """``GET /api/ws`` — upgrade to WebSocket for realtime push."""
 
-    async def get(self) -> web.StreamResponse:
+    async def get(self) -> web.StreamResponse | None:
         ctx = self.user
         if ctx is None or ctx.user_id is None:
             return web.json_response({"error": "unauthenticated"}, status=401)
@@ -104,8 +109,7 @@ class WebSocketView(BaseView):
             )
             return web.json_response({"error": "forbidden_origin"}, status=403)
 
-        ws = web.WebSocketResponse(heartbeat=30.0)
-        await ws.prepare(self.request)
+        ws = await self.request.websocket(config=WS_CONFIG)
         manager = self.svc(K.ws_manager_key)
         await manager.register(ctx.user_id, ws)
         # A deprovision that landed between the handshake's auth and the
@@ -114,13 +118,13 @@ class WebSocketView(BaseView):
         person = await self.svc(K.user_repo_key).get_by_user_id(ctx.user_id)
         if person is None or not person.is_active():
             await manager.unregister(ctx.user_id, ws)
-            await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b"signed out")
-            return ws
+            await ws.close(code=CloseCode.POLICY_VIOLATION, reason="signed out")
+            return None
         ws_id = id(ws)
         # Online-status side-channel: tells the OnlineStatusService a
         # session is open so it can fire UserCameOnline / publish the
         # green dot to other household members.
-        online_svc = self.request.app.get(K.online_status_service_key)
+        online_svc = self.request.app.state.get(K.online_status_service_key)
         if online_svc is not None:
             await online_svc.user_session_opened(ctx.user_id, ws_id)
         log.info(
@@ -138,14 +142,26 @@ class WebSocketView(BaseView):
                     if online_svc is not None:
                         await online_svc.touch(ctx.user_id, ws_id)
                     if msg.data == "ping":
-                        await ws.send_str("pong")
+                        await ws.send_text("pong")
                     else:
-                        await self._on_text(ctx, ws, msg.data)
-                elif msg.type == WSMsgType.ERROR:
-                    log.warning("ws error from %s: %s", ctx.user_id, ws.exception())
-                    break
+                        await self._on_text(ctx, ws, msg.data or "")
+            # The loop ends on CLOSE and on ERROR alike. A tab that vanished
+            # without a close frame (1006: a closed laptop, a lost network)
+            # is routine; only a protocol error is worth a warning.
+            if ws.exception() is not None:
+                log.log(
+                    logging.DEBUG
+                    if ws.close_code == CloseCode.ABNORMAL
+                    else logging.WARNING,
+                    "ws error from %s: code=%s %s",
+                    ctx.user_id,
+                    ws.close_code,
+                    ws.exception(),
+                )
         except asyncio.CancelledError:
             raise
+        except WebSocketClosed:
+            log.debug("ws: %s left mid-answer", ctx.user_id)
         except Exception as exc:
             log.warning("ws loop error for %s: %s", ctx.user_id, exc, exc_info=True)
         finally:
@@ -158,9 +174,9 @@ class WebSocketView(BaseView):
                 manager.connection_count(),
             )
 
-        return ws
+        return None
 
-    async def _on_text(self, ctx, ws, data: str) -> None:
+    async def _on_text(self, ctx, ws, data: str | bytes) -> None:
         """Handle an inbound text frame."""
         try:
             payload = nbjson.loads(data)
@@ -187,7 +203,7 @@ class WebSocketView(BaseView):
             # user is a member of; anything else is ignored.
             body = payload.get("data") or {}
             space_id = body.get("space_id") if isinstance(body, dict) else None
-            ring = self.request.app.get(K.channel_ring_client_key)
+            ring = self.request.app.state.get(K.channel_ring_client_key)
             if not isinstance(space_id, str) or not space_id or ring is None:
                 return
             member = await self.svc(K.space_repo_key).get_member(space_id, ctx.user_id)
@@ -199,7 +215,7 @@ class WebSocketView(BaseView):
                 log.warning("space.viewing failed: %s", exc, exc_info=True)
             return
         if cmd == "typing":
-            typing_svc = self.request.app.get(K.typing_service_key)
+            typing_svc = self.request.app.state.get(K.typing_service_key)
             if typing_svc is None:
                 return
             # The SPA's :class:`WsManager.send` wraps every outbound

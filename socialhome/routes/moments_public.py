@@ -29,7 +29,7 @@ Routes:
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import media_signer_key, moment_public_service_key
 from ..csp import media_response_headers
@@ -204,7 +204,7 @@ class GfsUserDirectoryProxyView(BaseView):
         # ``sort``: the order the GFS used, when it said so — a label only.
         payload = {"users": users, "sort": page.sort}
         # ``<img src>`` carries no bearer — sign so the avatar loads.
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return self._json(payload)

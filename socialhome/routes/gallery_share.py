@@ -11,7 +11,7 @@ the target's own service — see :mod:`socialhome.services.gallery_share_service
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..domain.gallery_share import LongVideo, ShareTarget

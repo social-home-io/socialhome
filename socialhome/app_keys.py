@@ -1,6 +1,6 @@
-"""Typed application keys for the aiohttp app dict.
+"""Typed application keys for the application's state.
 
-Using :class:`aiohttp.web.AppKey` instead of bare string keys eliminates
+Using :class:`wirehawk.web.AppKey` instead of bare string keys eliminates
 ``NotAppKeyWarning`` and gives type checkers visibility into the app dict.
 """
 
@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from aiohttp.web import AppKey
 from wirehawk.client import AsyncClient
+from wirehawk.web import AppKey
 
 from .config import Config
 from .db import AsyncDatabase

@@ -27,7 +27,7 @@ the host filesystem and can use ``sqlite3`` / ``rsync`` directly.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..auth import require_admin
@@ -42,8 +42,8 @@ from .base import BaseView
 #: Cap on an uploaded archive. Equals the non-JSON ``Content-Length`` cap of
 #: ``build_body_size_middleware`` so the two never disagree;
 #: ``restore_from_bytes`` buffers the archive in memory anyway. Enforced
-#: while streaming — ``request.read()`` would stop at aiohttp's 1 MiB
-#: ``client_max_size``, which no real archive (DB + media) fits in.
+#: while streaming — ``request.read()`` would stop at the server's 1 MiB
+#: ceiling, which no real archive (DB + media) fits in.
 BACKUP_IMPORT_MAX_BYTES: int = DEFAULT_MEDIA_MAX_BYTES
 
 

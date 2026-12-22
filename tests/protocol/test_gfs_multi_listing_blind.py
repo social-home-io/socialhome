@@ -41,7 +41,7 @@ import time
 from datetime import UTC, datetime
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 from wirehawk.client import AsyncClient
 
 from socialhome.crypto import (
@@ -98,8 +98,7 @@ def _recorder(seen: list):
     """What a GFS saw arrive: method, path, headers (the body is recorded on
     the sending side — reading it here would consume the stream)."""
 
-    @web.middleware
-    async def record(request: web.Request, handler):
+    async def record(request: web.AsyncRequest, handler):
         seen.append(
             {
                 "method": request.method,

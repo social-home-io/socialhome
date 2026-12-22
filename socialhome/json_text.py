@@ -1,4 +1,4 @@
-"""nbjson as a ``str`` — for aiohttp hooks that want text.
+"""nbjson as a ``str`` — for hooks that want text.
 
 aiohttp's ``web.json_response(dumps=…)`` defaults to the stdlib :mod:`json`; Social Home
 hands them :func:`dumps_str` instead (compact, UTF-8, no ``ensure_ascii``

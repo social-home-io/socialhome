@@ -62,7 +62,7 @@ from typing import (
 from .federation_base import public_base_from_federation_base
 
 if TYPE_CHECKING:
-    from aiohttp import web
+    from wirehawk import web
 
     from ..domain.household_dashboard import ExternalDisplayPanel
     from ..domain.household_zone import ExternalHouseholdZone
@@ -203,7 +203,7 @@ class AuthProvider(Protocol):
 
     async def authenticate(
         self,
-        request: web.Request,
+        request: web.AsyncRequest,
     ) -> ExternalUser | None: ...
 
 
@@ -517,7 +517,7 @@ class PlatformAdapter(abc.ABC):
 
     async def authenticate(
         self,
-        request: web.Request,
+        request: web.AsyncRequest,
     ) -> ExternalUser | None:
         """Delegate to :attr:`auth`. Kept on the adapter so existing
         call sites don't need to migrate to ``adapter.auth.authenticate``
@@ -718,7 +718,7 @@ _PLATFORM_SECTION: dict[str, str] = {
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
-def _extract_bearer(request: web.Request) -> str | None:
+def _extract_bearer(request: web.AsyncRequest) -> str | None:
     """Extract a raw bearer token from a request.
 
     Checks, in order:

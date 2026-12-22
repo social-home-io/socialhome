@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     capabilities_outbound_key,

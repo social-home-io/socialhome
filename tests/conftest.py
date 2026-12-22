@@ -369,7 +369,6 @@ import functools
 import inspect
 
 import pytest
-from wirehawk import web as wh_web
 
 from socialhome.app_keys import startup_announcer_key
 from socialhome.config import Config
@@ -525,11 +524,7 @@ async def app_client() -> AsyncIterator[Callable[..., Awaitable[AsyncTestClient]
         client = AsyncTestClient(app_or_server, **kwargs)
         await client.start()
         clients.append(client)
-        app = client.app
-        if isinstance(app, wh_web.Application):
-            announcer = app.state.get(startup_announcer_key)
-        else:  # aiohttp branch — removed once no server is aiohttp any more
-            announcer = app.get(startup_announcer_key) if app is not None else None
+        announcer = client.app.state.get(startup_announcer_key)
         if announcer is not None:
             await announcer.wait()
         return client

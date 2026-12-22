@@ -5,7 +5,7 @@ from __future__ import annotations
 import socket
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectError
 
@@ -25,11 +25,11 @@ def _free_port() -> int:
 
 
 def _build() -> web.Application:
-    async def hello(_request: web.Request) -> web.Response:
+    async def hello(_request: web.AsyncRequest) -> web.Response:
         return web.Response(text="hi")
 
     app = web.Application()
-    app.router.add_get("/", hello)
+    app.router.add_route("GET", "/", hello)
     return app
 
 
@@ -85,11 +85,11 @@ async def test_apply_transitions(server):
 
     await server.apply(DashboardSettings(enabled=True, port=p1))
     assert server.running_port == p1
-    runner = server._runner
+    listener = server._server
 
-    # Same port → no-op (the runner is untouched).
+    # Same port → no-op (the listener is untouched).
     await server.apply(DashboardSettings(enabled=True, port=p1))
-    assert server._runner is runner
+    assert server._server is listener
 
     await server.apply(DashboardSettings(enabled=True, port=p2))
     assert server.running_port == p2
@@ -113,7 +113,7 @@ async def test_start_while_running_restarts(server):
 async def test_failed_port_change_keeps_the_old_port(server):
     p1 = _free_port()
     await server.apply(DashboardSettings(enabled=True, port=p1))
-    runner = server._runner
+    listener = server._server
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
         blocker.bind((HOST, 0))
         blocker.listen()
@@ -122,7 +122,7 @@ async def test_failed_port_change_keeps_the_old_port(server):
             await server.apply(DashboardSettings(enabled=True, port=taken))
     assert exc.value.params == {"port": taken}
     assert server.running_port == p1
-    assert server._runner is runner
+    assert server._server is listener
     assert await _get(p1) == "hi"
 
 
@@ -141,10 +141,10 @@ async def test_failed_start_while_running_keeps_the_old_port(server):
 async def test_start_on_the_running_port_restarts(server):
     p1 = _free_port()
     await server.start(p1)
-    runner = server._runner
+    listener = server._server
     await server.start(p1)
     assert server.running_port == p1
-    assert server._runner is not runner
+    assert server._server is not listener
     assert await _get(p1) == "hi"
 
 

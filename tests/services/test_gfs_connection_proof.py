@@ -9,7 +9,7 @@ proof sets a persisted ratchet (``proof_required_at``): from then on the
 connection's reconnect reconcile runs only after a fresh proof. An older GFS
 without the capability still pairs, logged at INFO, unproven.
 
-Runs against the REAL GFS app (real SQLite, real aiohttp) listening on a port
+Runs against the REAL GFS app (real SQLite, real server) listening on a port
 chosen up front, so its configured ``base_url`` is the address the household
 actually uses — and, for the cluster cases, behind a round-robin balancer in
 front of several nodes that share the seed and base_url.
@@ -23,8 +23,7 @@ import socket
 from dataclasses import replace
 
 import pytest
-from aiohttp import web
-from wirehawk import testing as wh_testing
+from wirehawk import web
 
 from socialhome.capabilities_sig import sign_capabilities
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -91,12 +90,9 @@ async def session():
         yield s
 
 
-def _url(server) -> str:
-    """The real GFS (a wirehawk test client) or a stub (an aiohttp test
-    server)."""
-    if isinstance(server, wh_testing.AsyncTestClient):
-        return str(server.server.base_url).rstrip("/")
-    return str(server.make_url("")).rstrip("/")
+def _url(client: AsyncTestClient) -> str:
+    """Where the real GFS or a stub listens."""
+    return str(client.server.base_url).rstrip("/")
 
 
 async def _token(tc: AsyncTestClient) -> str:
@@ -117,13 +113,13 @@ def _signed_info(kp, gfs_id: str, caps: dict) -> dict:
     }
 
 
-async def _stub(aiohttp_server, handler):
+async def _stub(app_client, handler):
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", handler)
-    return await aiohttp_server(app)
+    return await app_client(app)
 
 
-async def _impostor(aiohttp_server, real: AsyncTestClient, *, forward_proof: bool):
+async def _impostor(app_client, real: AsyncTestClient, *, forward_proof: bool):
     """A host at ANOTHER address replaying the real GFS's ``/gfs/info``.
 
     With *forward_proof* it also relays ``POST /gfs/proof`` to the real GFS
@@ -134,7 +130,7 @@ async def _impostor(aiohttp_server, real: AsyncTestClient, *, forward_proof: boo
     seen: list[str] = []
     own_kp = generate_identity_keypair()
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         seen.append(f"{request.method} {request.path}")
         if request.path == "/gfs/info":
             return web.json_response(info)
@@ -147,7 +143,7 @@ async def _impostor(aiohttp_server, real: AsyncTestClient, *, forward_proof: boo
             return web.json_response({"proof_sig": sig, "proof_sig_suite": suite})
         return web.json_response({"status": "registered"})
 
-    return await _stub(aiohttp_server, handler), seen
+    return await _stub(app_client, handler), seen
 
 
 # ── Pairing ─────────────────────────────────────────────────────────────
@@ -165,9 +161,9 @@ async def test_pairing_with_a_real_gfs_is_proven_and_ratchets(gfs, repo, session
 
 @pytest.mark.parametrize("forward_proof", [True, False])
 async def test_impostor_replaying_info_at_another_url_is_refused(
-    gfs, repo, session, aiohttp_server, forward_proof
+    gfs, repo, session, app_client, forward_proof
 ):
-    server, seen = await _impostor(aiohttp_server, gfs, forward_proof=forward_proof)
+    server, seen = await _impostor(app_client, gfs, forward_proof=forward_proof)
     svc = GfsConnectionService(repo, http_client=session)
     with pytest.raises(GfsSignupError) as exc:
         await svc.pair({"gfs_url": _url(server), "token": "t"}, **OWN)
@@ -178,17 +174,17 @@ async def test_impostor_replaying_info_at_another_url_is_refused(
     assert await gfs.server.app[gfs_fed_repo_key].get_instance(ALPHA_ID) is None
 
 
-async def test_unknown_proof_suite_is_refused(gfs, repo, session, aiohttp_server):
+async def test_unknown_proof_suite_is_refused(gfs, repo, session, app_client):
     info = (await gfs.get("/gfs/info")).json()
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(info)
         body = await request.json()
         resp = (await gfs.post(PROOF_ROUTE, json=body)).json()
         return web.json_response({**resp, "proof_sig_suite": "rsa-pss"})
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     svc = GfsConnectionService(repo, http_client=session)
     with pytest.raises(GfsSignupError) as exc:
         await svc.pair({"gfs_url": _url(server), "token": "t"}, **OWN)
@@ -216,17 +212,17 @@ async def test_unknown_proof_suite_is_refused(gfs, repo, session, aiohttp_server
     ],
 )
 async def test_a_gfs_that_offers_proof_but_cannot_give_one_is_refused(
-    repo, session, aiohttp_server, status, body, reason
+    repo, session, app_client, status, body, reason
 ):
     kp = generate_identity_keypair()
     info = _signed_info(kp, "gfs-x", {PROOF_CAPABILITY: True})
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(info)
         return web.json_response(body, status=status)
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     svc = GfsConnectionService(repo, http_client=session)
     with pytest.raises(GfsSignupError) as exc:
         await svc.pair({"gfs_url": _url(server), "token": "t"}, **OWN)
@@ -234,18 +230,18 @@ async def test_a_gfs_that_offers_proof_but_cannot_give_one_is_refused(
     assert await repo.list_all() == []
 
 
-async def test_unreachable_proof_endpoint_is_unreachable(repo, session, aiohttp_server):
+async def test_unreachable_proof_endpoint_is_unreachable(repo, session, app_client):
     """The connection drops mid-challenge: retryable, not an identity verdict."""
     kp = generate_identity_keypair()
     info = _signed_info(kp, "gfs-x", {PROOF_CAPABILITY: True})
 
-    async def handler(request: web.Request) -> web.StreamResponse:
+    async def handler(request: web.AsyncRequest) -> web.StreamResponse:
         if request.path == "/gfs/info":
             return web.json_response(info)
-        request.transport.close()  # type: ignore[union-attr]
+        request.abort(connection=True)
         return web.Response()
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     svc = GfsConnectionService(repo, http_client=session)
     with pytest.raises(GfsSignupError) as exc:
         await svc.pair({"gfs_url": _url(server), "token": "t"}, **OWN)
@@ -253,19 +249,19 @@ async def test_unreachable_proof_endpoint_is_unreachable(repo, session, aiohttp_
 
 
 async def test_older_gfs_without_the_capability_pairs_unproven(
-    repo, session, aiohttp_server, caplog
+    repo, session, app_client, caplog
 ):
     kp = generate_identity_keypair()
     info = _signed_info(kp, "gfs-old", {"anonymous_publish": True})
     seen: list[str] = []
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         seen.append(request.path)
         if request.path == "/gfs/info":
             return web.json_response(info)
         return web.json_response({"status": "registered"})
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     svc = GfsConnectionService(repo, http_client=session)
     with caplog.at_level(logging.INFO, logger=svc_mod.__name__):
         conn = await svc.pair({"gfs_url": _url(server), "token": "t"}, **OWN)
@@ -281,7 +277,7 @@ async def test_older_gfs_without_the_capability_pairs_unproven(
 
 
 async def test_pairing_under_a_ratcheted_key_requires_the_proof(
-    repo, session, aiohttp_server
+    repo, session, app_client
 ):
     """A key this household already holds a proven connection for can't be
     paired again from a descriptor without the proof (a replayed pre-proof
@@ -301,12 +297,12 @@ async def test_pairing_under_a_ratcheted_key_requires_the_proof(
     )
     info = _signed_info(kp, "gfs-k2", {"anonymous_publish": True})
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(info)
         return web.json_response({"status": "registered"})
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     svc = GfsConnectionService(repo, http_client=session)
     with pytest.raises(GfsSignupError) as exc:
         await svc.pair({"gfs_url": _url(server), "token": "t"}, **OWN)
@@ -317,7 +313,7 @@ async def test_pairing_under_a_ratcheted_key_requires_the_proof(
 # ── A load-balanced cluster ─────────────────────────────────────────────
 
 
-async def _cluster(tmp_dir, aiohttp_server, ids: tuple[str, ...]):
+async def _cluster(tmp_dir, app_client, ids: tuple[str, ...]):
     """Nodes sharing the seed and base_url behind a round-robin balancer that
     sends every request to the NEXT node — so ``/gfs/info``, ``/gfs/proof``
     and ``/gfs/register`` of one pairing land on different nodes."""
@@ -339,7 +335,7 @@ async def _cluster(tmp_dir, aiohttp_server, ids: tuple[str, ...]):
         nodes.append(tc)
     turn = itertools.cycle(range(len(nodes)))
 
-    async def balance(request: web.Request) -> web.Response:
+    async def balance(request: web.AsyncRequest) -> web.Response:
         node = nodes[next(turn)]
         body = await request.read()
         headers = {}
@@ -356,7 +352,7 @@ async def _cluster(tmp_dir, aiohttp_server, ids: tuple[str, ...]):
 
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", balance)
-    lb = await aiohttp_server(app, port=port)
+    lb = await app_client(AsyncTestServer(app, host="127.0.0.1", port=port))
     return lb, nodes, turn
 
 
@@ -365,9 +361,9 @@ async def _cluster(tmp_dir, aiohttp_server, ids: tuple[str, ...]):
 )
 @pytest.mark.parametrize("offset", [0, 1])
 async def test_pairing_succeeds_on_any_node_pair_of_a_cluster(
-    tmp_dir, repo, session, aiohttp_server, ids, offset
+    tmp_dir, repo, session, app_client, ids, offset
 ):
-    lb, nodes, turn = await _cluster(tmp_dir, aiohttp_server, ids)
+    lb, nodes, turn = await _cluster(tmp_dir, app_client, ids)
     try:
         for _ in range(offset):
             next(turn)
@@ -476,7 +472,7 @@ async def test_gate_refuses_a_ratcheted_connection_that_fails(
 
 
 async def test_ratchet_survives_restart_and_refuses_a_downgrade(
-    repo, session, aiohttp_server, caplog
+    repo, session, app_client, caplog
 ):
     """Proven once, the connection requires the proof — also in a NEW
     process (fresh service, same DB). A server that then serves a descriptor
@@ -487,7 +483,7 @@ async def test_ratchet_survives_restart_and_refuses_a_downgrade(
     state = {"caps": {PROOF_CAPABILITY: True}, "proof": True}
     url_box: dict[str, str] = {}
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(_signed_info(kp, "gfs-dg", state["caps"]))
         if request.path == PROOF_ROUTE:
@@ -498,7 +494,7 @@ async def test_ratchet_survives_restart_and_refuses_a_downgrade(
             return web.json_response({"proof_sig": sig, "proof_sig_suite": suite})
         return web.json_response({"status": "registered"})
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     url_box["url"] = _url(server)
     svc = GfsConnectionService(repo, http_client=session)
     conn = await svc.pair({"gfs_url": _url(server), "token": "t"}, **OWN)
@@ -532,19 +528,17 @@ async def test_gate_sets_the_ratchet_when_an_upgraded_gfs_first_proves(
     assert (await repo.get(conn.id)).proof_required_at is not None
 
 
-async def test_gate_passes_an_older_gfs_without_a_ratchet(
-    repo, session, aiohttp_server
-):
+async def test_gate_passes_an_older_gfs_without_a_ratchet(repo, session, app_client):
     kp = generate_identity_keypair()
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(
                 _signed_info(kp, "gfs-real", {"anonymous_publish": True})
             )
         return web.json_response({}, status=404)
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     conn = await _saved_conn(repo, _url(server), public_key=kp.public_key.hex())
     svc = GfsConnectionService(repo, http_client=session)
     await svc.refresh_connection_metadata(conn.id)
@@ -553,20 +547,20 @@ async def test_gate_passes_an_older_gfs_without_a_ratchet(
 
 
 async def test_gate_without_ratchet_tolerates_a_transient_failure(
-    repo, session, aiohttp_server
+    repo, session, app_client
 ):
     """Offered but busy / rolling (429 / 404) on a never-proven connection:
     nothing to enforce yet, so the reconcile is not blocked."""
     kp = generate_identity_keypair()
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(
                 _signed_info(kp, "gfs-real", {PROOF_CAPABILITY: True})
             )
         return web.json_response({"error": "rate_limited"}, status=429)
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     conn = await _saved_conn(repo, _url(server), public_key=kp.public_key.hex())
     svc = GfsConnectionService(repo, http_client=session)
     await svc.refresh_connection_metadata(conn.id)
@@ -583,20 +577,20 @@ async def test_gate_for_unknown_connection_passes(repo, session):
     "status", [404, 405, 503, 429, 403, 400, 302], ids=lambda s: f"http{s}"
 )
 async def test_ratcheted_connection_with_a_retryable_answer_retries(
-    repo, session, aiohttp_server, status
+    repo, session, app_client, status
 ):
     """A rolling deploy's 404, a balancer's 503, a 429, a WAF's 403: no
     verdict about the key — the reconcile is held for a retry, never dropped."""
     kp = generate_identity_keypair()
 
-    async def handler(request: web.Request) -> web.Response:
+    async def handler(request: web.AsyncRequest) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(
                 _signed_info(kp, "gfs-real", {PROOF_CAPABILITY: True})
             )
         return web.json_response({"error": "x"}, status=status)
 
-    server = await _stub(aiohttp_server, handler)
+    server = await _stub(app_client, handler)
     conn = await _saved_conn(
         repo,
         _url(server),
@@ -669,9 +663,9 @@ async def test_a_candidate_check_never_touches_the_connections_own_entry(
 
 
 async def test_failed_proof_warning_names_what_the_server_reported(
-    gfs, repo, session, aiohttp_server, caplog
+    gfs, repo, session, app_client, caplog
 ):
-    server, _ = await _impostor(aiohttp_server, gfs, forward_proof=True)
+    server, _ = await _impostor(app_client, gfs, forward_proof=True)
     svc = GfsConnectionService(repo, http_client=session)
     with (
         caplog.at_level(logging.WARNING, logger=svc_mod.__name__),

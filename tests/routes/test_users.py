@@ -201,7 +201,7 @@ class _Sock:
     def __init__(self):
         self.sent: list[dict] = []
 
-    async def send_str(self, msg):
+    async def send_text(self, msg):
         self.sent.append(json.loads(msg))
 
 

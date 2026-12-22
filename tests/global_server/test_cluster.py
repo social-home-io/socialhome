@@ -8,8 +8,7 @@ import json
 import re
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import web
 
 from socialhome.capabilities_sig import (
     CAPS_SIG_SUITE_ED25519,
@@ -53,7 +52,7 @@ from socialhome.global_server.domain import ClusterNode
 from socialhome.global_server.repositories import SqliteClusterRepo
 from socialhome.global_server.server import create_gfs_app
 from tests.http_fakes import FakeResponse, StreamFromVerbs
-from tests.http_harness import AsyncTestClient
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 # ``cluster_nodes.added_at`` is SQLite's naive ``datetime('now')`` default
 # shape — UTC, no ``T``, no zone designator. ``last_seen`` must match it.
@@ -2140,18 +2139,17 @@ async def test_a_drain_hint_reply_is_read_only_when_it_is_a_small_object(
         return web.Response(body=body, content_type="application/json")
 
     app = web.Application()
-    app.router.add_post("/cluster/sync", _answer)
-    server = TestServer(app)
-    await server.start_server()
+    app.router.add_route("POST", "/cluster/sync", _answer)
+    server = AsyncTestServer(app)
+    await server.start()
     try:
         svc = _drain_cluster(gfs_db)
         reply = await svc._post_to_peer(
-            str(server.make_url("")), NODE_DRAIN_HINT, {}, read_reply=True
+            str(server.base_url), NODE_DRAIN_HINT, {}, read_reply=True
         )
         assert reply == want
         assert (
-            await svc._post_to_peer(str(server.make_url("")), NODE_DRAIN_HINT, {})
-            is None
+            await svc._post_to_peer(str(server.base_url), NODE_DRAIN_HINT, {}) is None
         )
     finally:
         await server.close()

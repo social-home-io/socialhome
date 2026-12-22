@@ -13,7 +13,7 @@ HOME_LOCATION_FROM_PLATFORM``. :class:`HomeLocationService` holds the rules.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import home_location_service_key
 from ..domain.home_location import HomeLocation

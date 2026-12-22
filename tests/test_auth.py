@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from socialhome.auth import (
@@ -13,7 +15,7 @@ from socialhome.auth import (
 
 
 class _FakeRequest:
-    """Minimal stand-in for aiohttp.web.Request used by auth strategies."""
+    """Minimal stand-in for a request, as used by auth strategies."""
 
     def __init__(self, headers: dict | None = None, query: dict | None = None):
         self.headers = headers or {}
@@ -241,8 +243,6 @@ def test_current_user_raises_without_context():
 
     req = MagicMock()
     req.get.return_value = None
-    import pytest
-
     with pytest.raises(RuntimeError, match="auth middleware"):
         current_user(req)
 
@@ -265,7 +265,7 @@ def test_require_admin_non_admin_raises():
     """require_admin raises HTTPForbidden for non-admin user."""
     from unittest.mock import MagicMock
 
-    from aiohttp import web
+    from wirehawk import web
 
     from socialhome.auth import AuthContext, require_admin
     from socialhome.domain.user import User
@@ -308,7 +308,7 @@ def test_auth_context_from_user():
 class _FakeSignedRequest:
     """Minimal request for :class:`SignedMediaStrategy` (path + query + app)."""
 
-    def __init__(self, path: str, query: dict, app: dict):
+    def __init__(self, path: str, query: dict, app: SimpleNamespace):
         self.path = path
         self.query = query
         self.app = app
@@ -325,7 +325,7 @@ def _signed_env(path: str, *, ttl: int = 3600):
     query = dict(
         pair.split("=", 1) for pair in signed.split("?", 1)[1].split("&") if "=" in pair
     )
-    app = {media_signer_key: signer}
+    app = SimpleNamespace(state={media_signer_key: signer})
     return SignedMediaStrategy(), _FakeSignedRequest(path, query, app)
 
 

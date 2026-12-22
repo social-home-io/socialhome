@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..domain.federation import InstanceSource, PairingStatus
@@ -135,7 +135,7 @@ class PublicSpaceJoinRequestView(BaseView):
         space_id = self.match("space_id")
         try:
             body = await self.request.json()
-        except ValueError:
+        except web.HTTPBadRequest:
             body = {}
         host_instance_id = body.get("host_instance_id")
         if not host_instance_id:
@@ -206,7 +206,7 @@ async def _unconnected_default_gfs(app: web.Application) -> str:
     url = str(app[K.config_key].gfs_default_url or "").rstrip("/")
     if not url:
         return ""
-    gfs = app.get(K.gfs_connection_service_key)
+    gfs = app.state.get(K.gfs_connection_service_key)
     if gfs is not None:
         for conn in await gfs.list_connections():
             if conn.inbox_url.rstrip("/") == url:
@@ -282,7 +282,7 @@ class PublicSpaceBlockInstanceView(BaseView):
         instance_id = self.match("instance_id")
         try:
             data = await self.request.json()
-        except ValueError:
+        except web.HTTPBadRequest:
             data = {}
         discovery = self.svc(K.public_space_discovery_key)
         await discovery._repo.block_instance(

@@ -9,7 +9,7 @@ a sha256 digest (``token_hash`` in :class:`SpaceBot`, sanitised out by
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import space_bot_service_key
 from ..domain.space_bot import BotScope, SpaceBot

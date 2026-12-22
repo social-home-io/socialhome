@@ -9,13 +9,13 @@ carries a username (:meth:`AppGroupService.view`).
 Every route needs the app's ``people`` permission (and ``federation`` once
 anyone of another household is involved — checked by the service, which
 knows where people live). Refusals are coded domain errors
-(``APP_GROUP_*``) mapped by ``BaseView._iter``.
+(``APP_GROUP_*``) mapped by ``BaseView.dispatch``.
 """
 
 from __future__ import annotations
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import app_group_service_key
 from ..domain.app_group import GROUP_MESSAGE_MAX_BYTES

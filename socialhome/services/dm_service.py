@@ -134,7 +134,7 @@ class RecipientBlockedError(CodedError, PermissionError):
     """Raised when a DM cannot be sent because of a personal block.
 
     Symmetric: rejects both "I blocked them, why am I DMing them?" and
-    "they blocked me, they don't want this." :class:`BaseView._iter`
+    "they blocked me, they don't want this." :class:`BaseView.dispatch`
     answers 403 with the code matching the detail (``_BLOCK_CODES``).
     """
 
@@ -154,7 +154,7 @@ class MediaRequiresDirectPairingError(ValueError):
     only peers) rejects media so a low-trust acquaintance can't pull
     bytes through a third-party relay.
 
-    Mapped to HTTP 422 by :class:`BaseView._iter` with the
+    Mapped to HTTP 422 by :class:`BaseView.dispatch` with the
     ``MEDIA_REQUIRES_DIRECT_PAIRING`` error code so the SPA can render
     a clear "this peer needs to be in your trusted households to
     share pictures" message.
@@ -1791,7 +1791,7 @@ class DmService(MediaRefGuardedMixin, VisibilityMixin, ProtectionGateMixin):
 
         Symmetric — the sender can't reach a user who blocked them, and
         the sender can't message a user they themselves blocked. Raise
-        :class:`RecipientBlockedError` so :class:`BaseView._iter` maps
+        :class:`RecipientBlockedError` so :class:`BaseView.dispatch` maps
         it to 403.
         """
         if await self._guardian_blocked(sender_id, recipient_id):

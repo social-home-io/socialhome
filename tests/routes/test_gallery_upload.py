@@ -29,7 +29,7 @@ def _png_bytes() -> bytes:
 
 @functools.cache
 def _big_jpeg_bytes() -> bytes:
-    """A real JPEG well over aiohttp's 1 MiB default ``client_max_size``.
+    """A real JPEG well over the server's 1 MiB body ceiling.
 
     Random noise does not compress, so a modest canvas lands at a few MiB
     — the size of an ordinary phone photo."""
@@ -126,14 +126,12 @@ async def test_upload_multipart_creates_item(client):
     assert r.status_code == 201
 
 
-async def test_upload_multipart_jpeg_over_aiohttp_1mib_client_max_size_is_201(
+async def test_upload_multipart_jpeg_over_the_1mib_ceiling_is_201(
     client,
 ):
-    """Regression: aiohttp >= 3.13.3 (aio-libs/aiohttp#11889) makes
-    ``BodyPartReader.read()`` 413 once a part exceeds the app's
-    ``client_max_size`` (1 MiB default), so every phone photo failed with
-    ``Maximum request body size 1048576 exceeded``. The route streams the
-    part under its own 100 MiB cap instead."""
+    """Regression: a part read under the server's own 1 MiB ceiling made
+    every phone photo fail with a 413. The route raises the ceiling and
+    streams the part under its own 100 MiB cap instead."""
     aid = await _make_album(client)
     data = _big_jpeg_bytes()
     assert len(data) > DEFAULT_JSON_MAX_BYTES == 1_048_576
@@ -154,7 +152,7 @@ async def test_upload_chunked_multipart_without_content_length_over_1mib_is_201(
 ):
     """Home Assistant ingress forwards uploads chunked — HA Core strips
     ``Content-Length`` — so the cap must hold while streaming, and a
-    multi-MiB part must still pass aiohttp's 1 MiB ``client_max_size``."""
+    multi-MiB part must still pass the server's 1 MiB ceiling."""
     aid = await _make_album(client)
     data = _big_jpeg_bytes()
     body, ctype = _manual_multipart(data, content_type="image/jpeg")

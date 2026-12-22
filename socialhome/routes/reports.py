@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import report_service_key
 from ..domain.report import (
@@ -116,7 +116,7 @@ class AdminReportResolveView(BaseView):
             body = await self.request.json()
             if isinstance(body, dict):
                 dismissed = bool(body.get("dismissed"))
-        except ValueError:
+        except web.HTTPBadRequest:
             # No body / not JSON: a plain resolve.
             pass
         await svc.resolve(

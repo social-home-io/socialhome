@@ -306,7 +306,7 @@ class GallerySettings:
 #: Largest photo upload, and largest video upload to a *space* album (a
 #: space keeps the protocol's 60 s, which fits). Enforced while
 #: streaming, so it holds for chunked bodies too and is independent of
-#: aiohttp's 1 MiB ``client_max_size``.
+#: the server's 1 MiB body ceiling.
 GALLERY_MAX_UPLOAD_BYTES: int = 100 * 1024 * 1024
 
 

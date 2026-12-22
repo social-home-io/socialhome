@@ -252,7 +252,7 @@ async def test_get_base_requires_admin(client):
 
 async def test_outbound_service_wired_on_app(client):
     """The UrlUpdateOutbound service is registered under url_update_outbound_key."""
-    assert client.app.get(url_update_outbound_key) is not None
+    assert client.app.state.get(url_update_outbound_key) is not None
 
 
 async def test_put_base_when_the_base_fails_to_resolve_after_the_write(

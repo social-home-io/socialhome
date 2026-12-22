@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from aiohttp.web_request import BaseRequest
+from wirehawk import web
+from wirehawk.http import Address
 
 from socialhome.login_throttle import (
     LOGIN_IP_MAX_FAILURES,
@@ -104,9 +105,11 @@ def test_verify_password_rejects_non_scrypt_stored():
 def _peer_from_header(monkeypatch) -> None:
     """Let a test pick the socket peer per request (``X-Test-Peer``)."""
     monkeypatch.setattr(
-        BaseRequest,
-        "remote",
-        property(lambda self: self.headers.get("X-Test-Peer", "127.0.0.1")),
+        web.AsyncRequest,
+        "remote_address",
+        property(
+            lambda self: Address(self.headers.get("X-Test-Peer", "127.0.0.1"), 1234)
+        ),
     )
 
 

@@ -106,7 +106,7 @@ async def test_runtime_returns_signed_entry_url(client):
     config = client.app[media_signer_key]  # just checking the signer exists
     assert config is not None
 
-    apps_path = client.app.get(
+    apps_path = client.app.state.get(
         __import__("socialhome.app_keys", fromlist=["config_key"]).config_key
     ).apps_path
     _write_bundle(apps_path)

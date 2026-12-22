@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     bot_bridge_service_key,
@@ -26,11 +26,12 @@ from ..app_keys import (
 )
 from ..domain.space import AccessAdminOnlyError, SpacePermissionError
 from ..domain.space_bot import BotPostsReviewedError, SpaceBotDisabledError
+from ..http_server import StrictMethodView
 from ..security import error_response
 from .base import BaseView
 
 
-def _extract_bearer(request: web.Request) -> str | None:
+def _extract_bearer(request: web.AsyncRequest) -> str | None:
     """Return the raw Bearer token from the Authorization header, or None."""
     header = request.headers.get("Authorization", "")
     if not header.startswith("Bearer "):
@@ -39,7 +40,7 @@ def _extract_bearer(request: web.Request) -> str | None:
     return token or None
 
 
-def _reject_ingress_user(request: web.Request) -> None:
+def _reject_ingress_user(request: web.AsyncRequest) -> None:
     """The bot-bridge endpoints are for automations, not UI users.
 
     ``X-Hass-Source: core.ingress`` is set by HA Core unconditionally
@@ -54,7 +55,7 @@ def _reject_ingress_user(request: web.Request) -> None:
         )
 
 
-class BotBridgeSpacePostView(web.View):
+class BotBridgeSpacePostView(StrictMethodView):
     """``POST /api/bot-bridge/spaces/{id}`` — post as a SpaceBot.
 
     This view does NOT extend :class:`BaseView` because it is listed as
@@ -78,7 +79,7 @@ class BotBridgeSpacePostView(web.View):
             return error_response(401, "UNAUTHORIZED", "Invalid bot token.")
         try:
             body = await self.request.json()
-        except ValueError:
+        except web.HTTPBadRequest:
             return error_response(400, "BAD_REQUEST", "Invalid JSON body.")
         svc = self.request.app[bot_bridge_service_key]
         try:

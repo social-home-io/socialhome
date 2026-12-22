@@ -1,38 +1,30 @@
-"""Custom aiohttp access logger that redacts sensitive query parameters.
+"""Keeps secrets out of the access log and the server's error log.
 
 Prevents secrets from leaking into operator log files, log shippers, or
 log-aggregation services. The WebSocket endpoint uses ``?token=<raw>``
-for browser auth (aiohttp can't set custom headers on WS), so the
-default aiohttp access log would write that token verbatim. We strip
-``token``, ``api_key``, ``access_token``, ``password``, the household
-dashboard's setup token ``t`` and a signed media URL's ``sig`` from every
-formatted access-log field — the request line (``%r``), request headers
-such as ``%{Referer}i``, and the matching ``extra`` attributes aiohttp
-attaches to the log record. Bearer tokens that ride in the URL *path* —
+for browser auth (a browser can't set custom headers on a WebSocket).
+:func:`redact_secrets` strips ``token``, ``api_key``, ``access_token``,
+``password``, the household dashboard's setup token ``t`` and a signed media
+URL's ``sig`` from any log text. Bearer tokens that ride in the URL *path* —
 the GFS's ``/join/{token}`` invite links and ``/highlight/…/{token}``
 share links, and the household's ``/api/invite-links/{token}/code``,
 ``/api/remote_invites/{token}/…``, ``/api/spaces/{id}/invite-tokens/{token}``
 and ``/api/highlights/{id}/publish/{token}`` — are redacted too, in any
-percent-encoded spelling (:func:`redact_secrets`).
-:data:`SECRETS_LOG_FILTER` applies the same redaction to other log records
-(wirehawk's ``Error handling METHOD <path>`` and its traceback).
+percent-encoded spelling.
 
-Wired in via ``web.run_app(..., access_log_class=RedactingAccessLogger)``
-in :mod:`socialhome.__main__` and :mod:`socialhome.app` (aiohttp). The GFS
-serves with wirehawk: its ``ServerConfig`` names
-:func:`redacting_access_log_formatter` as the access-log formatter
-(:func:`socialhome.global_server.server.gfs_server_config`).
+Every server names :func:`redacting_access_log_formatter` in its
+``ServerConfig`` (:func:`socialhome.http_server.household_server_config`,
+:func:`socialhome.global_server.server.gfs_server_config`) and puts
+:data:`SECRETS_LOG_FILTER` on the ``wirehawk.web`` logger, whose ``Error
+handling METHOD <path>`` lines and tracebacks may hold the same secrets.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
-from typing import Any
 from urllib.parse import unquote_plus
 
-from aiohttp.web_log import AccessLogger
 from wirehawk.web import Request, StreamResponse, format_access_log
 
 #: Query-param names whose values must be replaced with ``***`` before
@@ -175,27 +167,6 @@ def redact_secrets(line: str) -> str:
     for pattern in _PATH_TOKEN_RES:
         line = pattern.sub(_redact_path_match, line)
     return redact_query_string(line)
-
-
-class RedactingAccessLogger(AccessLogger):
-    """AccessLogger that redacts secrets from every formatted field.
-
-    aiohttp's :meth:`AccessLogger.compile_format` binds the per-atom
-    ``_format_*`` helpers from the *base* class
-    (``getattr(AccessLogger, ...)``), so overriding e.g. ``_format_r`` on
-    a subclass is silently ignored. :meth:`_format_line` is the instance
-    method :meth:`AccessLogger.log` calls to build both the message
-    values and the ``extra`` dict, so redacting there covers the
-    formatted message and every record attribute at once.
-    """
-
-    def _format_line(
-        self, request: Any, response: Any, time: float
-    ) -> Iterable[tuple[str | tuple[str, str], str]]:
-        return [
-            (key, redact_secrets(value) if isinstance(value, str) else value)
-            for key, value in super()._format_line(request, response, time)
-        ]
 
 
 class SecretsLogFilter(logging.Filter):

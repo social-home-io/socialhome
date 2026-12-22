@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import logging
 
-import aiohttp
 import pytest
-from aiohttp import web
-from wirehawk import web as wh_web
+from wirehawk import web
 from wirehawk.client import AsyncClient
 from wirehawk.testing import make_mocked_async_request
 
 from socialhome.access_log import (
     SECRETS_LOG_FILTER,
-    RedactingAccessLogger,
     redact_query_string,
     redact_secrets,
     redacting_access_log_formatter,
 )
+from socialhome.http_server import household_server_config
+from tests.http_harness import AsyncTestClient
 
 
 def test_redact_strips_token_value():
@@ -193,41 +192,32 @@ def test_redact_path_and_query_together():
 
 
 async def test_running_server_never_logs_secrets(caplog):
-    """Real aiohttp server + ``access_log_class`` — mirrors ``run_app``.
+    """A real server with the household's settings.
 
     Asserts neither the query-string token nor the Referer token reaches
-    the formatted message or any attribute aiohttp attaches via ``extra``.
+    the message or any attribute of the log record.
     """
-    app = web.Application()
-    runner = web.AppRunner(app, access_log_class=RedactingAccessLogger)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = runner.addresses[0][1]
-    caplog.set_level(logging.INFO, logger="aiohttp.access")
-    try:
-        async with aiohttp.ClientSession() as session:
-            for path in (
-                "/api/ws?token=SECRET123",
-                "/api/ws?space_id=sp-1&%74oken=SECRET456",
-            ):
-                async with session.get(
-                    f"http://127.0.0.1:{port}{path}",
-                    headers={"Referer": "http://x/?token=SECRETREF"},
-                ) as resp:
-                    assert resp.status == 404
-    finally:
-        await runner.cleanup()
+    caplog.set_level(logging.INFO, logger="wirehawk.access")
+    app = web.Application(
+        config=household_server_config(max_body_size=1024, error_headers={})
+    )
+    async with AsyncTestClient(app) as client:
+        for path in (
+            "/api/ws?token=SECRET123",
+            "/api/ws?space_id=sp-1&%74oken=SECRET456",
+        ):
+            resp = await client.get(
+                path, headers={"Referer": "http://x/?token=SECRETREF"}
+            )
+            assert resp.status_code == 404
 
-    records = [r for r in caplog.records if r.name == "aiohttp.access"]
+    records = [r for r in caplog.records if r.name == "wirehawk.access"]
     assert len(records) == 2
     for record in records:
         blob = record.getMessage() + repr(vars(record))
         for secret in ("SECRET123", "SECRET456", "SECRETREF"):
             assert secret not in blob
-        assert "/api/ws?" in record.getMessage()
-        assert record.first_request_line.startswith("GET /api/ws?")
-        assert record.request_header["Referer"] == "http://x/?token=***"
+        assert '"GET /api/ws HTTP/1.1" 404' in record.getMessage()
 
 
 def test_redact_dashboard_setup_token_param():
@@ -330,30 +320,24 @@ def test_redact_signed_media_sig_param():
 
 async def test_running_server_never_logs_household_path_tokens(caplog):
     """Path-carried household tokens + ``sig`` never reach the access log."""
-    app = web.Application()
-    runner = web.AppRunner(app, access_log_class=RedactingAccessLogger)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = runner.addresses[0][1]
-    caplog.set_level(logging.INFO, logger="aiohttp.access")
-    try:
-        async with aiohttp.ClientSession() as session:
-            for path in (
-                "/api/invite-links/SECRETPATH1/code",
-                "/api/media/a.webp?exp=1&sig=SECRETSIG",
-            ):
-                async with session.get(
-                    f"http://127.0.0.1:{port}{path}",
-                    headers={
-                        "Referer": "http://h/api/remote_invites/SECRETREF2/accept",
-                    },
-                ) as resp:
-                    assert resp.status == 404
-    finally:
-        await runner.cleanup()
+    caplog.set_level(logging.INFO, logger="wirehawk.access")
+    app = web.Application(
+        config=household_server_config(max_body_size=1024, error_headers={})
+    )
+    async with AsyncTestClient(app) as client:
+        for path in (
+            "/api/invite-links/SECRETPATH1/code",
+            "/api/media/a.webp?exp=1&sig=SECRETSIG",
+        ):
+            resp = await client.get(
+                path,
+                headers={
+                    "Referer": "http://h/api/remote_invites/SECRETREF2/accept",
+                },
+            )
+            assert resp.status_code == 404
 
-    records = [r for r in caplog.records if r.name == "aiohttp.access"]
+    records = [r for r in caplog.records if r.name == "wirehawk.access"]
     assert len(records) == 2
     for record in records:
         blob = record.getMessage() + repr(vars(record))
@@ -361,7 +345,7 @@ async def test_running_server_never_logs_household_path_tokens(caplog):
             assert secret not in blob
 
 
-# ─── wirehawk: the access-log formatter (the GFS) ─────────────────────────
+# ─── wirehawk: the access-log formatter ─────────────────────────
 
 
 def test_wirehawk_formatter_redacts_path_tokens():
@@ -370,7 +354,7 @@ def test_wirehawk_formatter_redacts_path_tokens():
     request = make_mocked_async_request(
         "GET", "/join/SECRETJOIN?token=SECRETQUERY", remote=("10.0.0.7", 5555)
     )
-    line = redacting_access_log_formatter(request, wh_web.Response(status=200), 0.0015)
+    line = redacting_access_log_formatter(request, web.Response(status=200), 0.0015)
     assert line is not None
     assert "SECRETJOIN" not in line
     assert "SECRETQUERY" not in line
@@ -389,16 +373,16 @@ def test_wirehawk_formatter_logs_a_websocket_session():
 async def test_wirehawk_server_never_logs_secrets(caplog):
     """A real wirehawk server with the formatter: no secret reaches the
     ``wirehawk.access`` record."""
-    app = wh_web.Application(
-        config=wh_web.ServerConfig(
-            access_log=wh_web.AccessLogConfig(
+    app = web.Application(
+        config=web.ServerConfig(
+            access_log=web.AccessLogConfig(
                 enabled=True, formatter=redacting_access_log_formatter
             )
         )
     )
     server = app.make_async_server(
-        wh_web.ServerConfig(
-            listen=[wh_web.ListenConfig(host="127.0.0.1", port=0)],
+        web.ServerConfig(
+            listen=[web.ListenConfig(host="127.0.0.1", port=0)],
             access_log=app.config.access_log,
         )
     )

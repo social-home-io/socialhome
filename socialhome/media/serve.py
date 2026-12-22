@@ -1,4 +1,4 @@
-"""aiohttp media serving + upload handler.
+"""Media serving + upload handler.
 
 The View classes live in :mod:`socialhome.routes.media` (to avoid
 circular imports). This module re-exports them for backwards

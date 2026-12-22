@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import time
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..domain.call import CallQualitySample

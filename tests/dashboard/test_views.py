@@ -13,7 +13,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 import socialhome.i18n as i18n_pkg
 from socialhome.dashboard.app import build_dashboard_app, build_dashboard_csp
@@ -53,7 +53,7 @@ from socialhome.services.map_tile_service import (
     Tile,
     TileUnavailableError,
 )
-from tests.http_harness import mime, response_cookies
+from tests.http_harness import mime
 
 from .conftest import PASSWORD, default_theme
 from .factories import (
@@ -263,12 +263,12 @@ async def test_login_ok_keep(client, auth):
     resp = await _login(client, next_path="/people?x=1")
     assert resp.status_code == 303
     assert resp.headers["Location"] == "/people?x=1"
-    morsel = response_cookies(resp)[COOKIE_NAME]
-    assert morsel["httponly"] is True
-    assert morsel["samesite"] == "Strict"
-    assert morsel["path"] == "/"
-    assert morsel["max-age"] == str(365 * 86400)
-    assert not morsel["secure"]
+    morsel = resp.cookies[COOKIE_NAME]
+    assert morsel.http_only is True
+    assert morsel.same_site == "Strict"
+    assert morsel.path == "/"
+    assert morsel.max_age == 365 * 86400
+    assert not morsel.secure
     claims = await auth.verify(morsel.value)
     assert claims is not None and claims.keep is True
 
@@ -276,9 +276,9 @@ async def test_login_ok_keep(client, auth):
 async def test_login_ok_session_cookie(client, auth):
     resp = await _login(client, keep=False)
     assert resp.headers["Location"] == "/"
-    morsel = response_cookies(resp)[COOKIE_NAME]
-    assert morsel["max-age"] == ""
-    assert morsel["expires"] == ""
+    morsel = resp.cookies[COOKIE_NAME]
+    assert morsel.max_age is None
+    assert morsel.expires is None
     claims = await auth.verify(morsel.value)
     assert claims is not None and claims.keep is False
 
@@ -292,7 +292,7 @@ async def test_login_open_redirect_blocked(client):
 async def test_login_wrong_password(client):
     resp = await _login(client, "nope", keep=False, next_path="/people")
     assert resp.status_code == 401
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
     html = resp.text
     assert "That&#39;s not the password." in html
     assert 'name="next" value="/people"' in html
@@ -312,7 +312,7 @@ async def test_login_throttled_after_five_failures(client, clock):
     resp = await _login(client)  # even the right password is refused now
     assert resp.status_code == 429
     assert resp.headers["Retry-After"] == str(THROTTLE_WINDOW_S)
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
     assert "Too many tries — try again in 15 min" in resp.text
 
     clock.advance(THROTTLE_WINDOW_S)
@@ -332,7 +332,7 @@ async def test_login_password_not_set(bare_client):
     resp = await _login(bare_client)
     assert resp.status_code == 503
     assert "The dashboard isn&#39;t set up yet." in resp.text
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 # ─── /enter ──────────────────────────────────────────────────────────────
@@ -354,7 +354,7 @@ async def test_enter_get_only_shows_a_confirm_page(client, settings_service):
     for _ in range(3):
         resp = await client.get(f"/enter?t={token}", follow_redirects=False)
         assert resp.status_code == 200
-        assert COOKIE_NAME not in response_cookies(resp)
+        assert COOKIE_NAME not in resp.cookies
     html = resp.text
     assert 'method="post" action="/enter"' in html
     assert f'name="t" value="{token}"' in html
@@ -389,15 +389,15 @@ async def test_enter_post_valid_token_then_reuse(client, settings_service, auth)
     resp = await _enter(client, token)
     assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
-    morsel = response_cookies(resp)[COOKIE_NAME]
-    assert morsel["max-age"] == str(365 * 86400)
+    morsel = resp.cookies[COOKIE_NAME]
+    assert morsel.max_age == 365 * 86400
     claims = await auth.verify(morsel.value)
     assert claims is not None and claims.keep is True
 
     again = await _enter(client, token)
     assert again.status_code == 303
     assert again.headers["Location"] == "/login"
-    assert COOKIE_NAME not in response_cookies(again)
+    assert COOKIE_NAME not in again.cookies
 
 
 async def test_enter_post_without_token_is_not_a_failure(client, auth):
@@ -427,7 +427,7 @@ async def test_enter_failures_share_the_login_throttle(client, settings_service)
     resp = await _enter(client, token)
     assert resp.status_code == 429
     assert resp.headers["Retry-After"] == str(THROTTLE_WINDOW_S)
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
     assert "Too many tries — try again in 15 min" in resp.text
     # The throttled attempt didn't spend the token.
     assert await settings_service.consume_setup_token(token) is True
@@ -443,7 +443,7 @@ async def test_global_brake_holds_back_every_client(client, auth):
     resp = await _login(client)
     assert resp.status_code == 429
     assert int(resp.headers["Retry-After"]) > 0
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 async def test_global_brake_spares_signed_in_tablets(client, auth):
@@ -473,7 +473,7 @@ async def test_global_brake_does_not_block_a_valid_setup_link(
     resp = await _enter(client, token)
     assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
-    assert COOKIE_NAME in response_cookies(resp)
+    assert COOKIE_NAME in resp.cookies
 
 
 async def test_login_reads_settings_once(client):
@@ -498,9 +498,9 @@ async def test_logout_clears_cookie(client, auth):
     resp = await client.post("/logout", headers=headers, follow_redirects=False)
     assert resp.status_code == 303
     assert resp.headers["Location"] == "/login"
-    morsel = response_cookies(resp)[COOKIE_NAME]
+    morsel = resp.cookies[COOKIE_NAME]
     assert morsel.value == ""
-    assert morsel["max-age"] == "0"
+    assert morsel.max_age == 0
 
 
 async def test_logout_without_session_still_clears(client):
@@ -558,7 +558,7 @@ async def test_login_cookie_secure_behind_https_address(client, settings_service
         follow_redirects=False,
     )
     assert resp.status_code == 303
-    assert response_cookies(resp)[COOKIE_NAME]["secure"] is True
+    assert resp.cookies[COOKIE_NAME].secure is True
 
 
 async def test_https_address_lan_login_cookie_not_secure(client, settings_service):
@@ -567,7 +567,7 @@ async def test_https_address_lan_login_cookie_not_secure(client, settings_servic
     await _https_address(settings_service)
     resp = await _login(client)
     assert resp.status_code == 303
-    assert not response_cookies(resp)[COOKIE_NAME]["secure"]
+    assert not resp.cookies[COOKIE_NAME].secure
 
 
 async def test_enter_cookie_secure_behind_https_address(client, settings_service):
@@ -579,7 +579,7 @@ async def test_enter_cookie_secure_behind_https_address(client, settings_service
         headers={**_PROXIED, "Referer": "https://dash.example.lan/enter"},
         follow_redirects=False,
     )
-    assert response_cookies(resp)[COOKIE_NAME]["secure"] is True
+    assert resp.cookies[COOKIE_NAME].secure is True
 
 
 async def test_logout_clears_the_secure_cookie(client, settings_service, auth):
@@ -590,7 +590,7 @@ async def test_logout_clears_the_secure_cookie(client, settings_service, auth):
         "Referer": "https://dash.example.lan/",
     }
     resp = await client.post("/logout", headers=headers, follow_redirects=False)
-    assert response_cookies(resp)[COOKIE_NAME]["secure"] is True
+    assert resp.cookies[COOKIE_NAME].secure is True
 
 
 async def test_tls_request_cookie_always_secure():
@@ -617,7 +617,7 @@ async def test_http_address_keeps_cookie_not_secure(client, settings_service):
         actor_is_admin=True, patch={"address": "http://dash.example.lan"}
     )
     resp = await _login(client)
-    assert not response_cookies(resp)[COOKIE_NAME]["secure"]
+    assert not resp.cookies[COOKIE_NAME].secure
 
 
 # ─── Page polish ─────────────────────────────────────────────────────────
@@ -661,7 +661,7 @@ async def _locked(auth) -> dict[str, str]:
 
 
 def _jar(resp) -> dict[str, str]:
-    return {"Cookie": f"{COOKIE_NAME}={response_cookies(resp)[COOKIE_NAME].value}"}
+    return {"Cookie": f"{COOKIE_NAME}={resp.cookies[COOKIE_NAME].value}"}
 
 
 async def _unlock(client, headers, pin=PIN):
@@ -682,7 +682,7 @@ async def _lock(client, headers):
 
 
 async def _claims(auth, resp):
-    return await auth.verify(response_cookies(resp)[COOKIE_NAME].value)
+    return await auth.verify(resp.cookies[COOKIE_NAME].value)
 
 
 def _assert_strict_csp(resp, html: str) -> None:
@@ -717,7 +717,7 @@ async def test_home_has_the_lock_button_with_a_pin(pin_client, auth):
 async def test_lock_without_a_pin_is_409(client, auth):
     resp = await _lock(client, await _cookie(auth))
     assert resp.status_code == 409
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 async def test_lock_without_a_session_is_401(pin_client):
@@ -755,9 +755,9 @@ async def test_lock_reissues_a_locked_cookie(pin_client, auth, keep):
     assert resp.headers["Location"] == "/"
     claims = await _claims(auth, resp)
     assert claims is not None and claims.locked is True and claims.keep is keep
-    morsel = response_cookies(resp)[COOKIE_NAME]
-    assert morsel["httponly"] is True and morsel["samesite"] == "Strict"
-    assert morsel["max-age"] == ("31536000" if keep else "")
+    morsel = resp.cookies[COOKIE_NAME]
+    assert morsel.http_only is True and morsel.same_site == "Strict"
+    assert morsel.max_age == (31536000 if keep else None)
 
 
 async def test_lock_on_a_locked_session_changes_nothing(pin_client, auth):
@@ -766,7 +766,7 @@ async def test_lock_on_a_locked_session_changes_nothing(pin_client, auth):
     resp = await _lock(pin_client, await _locked(auth))
     assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
     assert auth.revoked_count == 0
 
 
@@ -807,7 +807,7 @@ async def test_chaining_lock_cannot_reset_the_pin_budget(pin_client, auth):
     for guess in range(THROTTLE_MAX_FAILURES * 3):
         if guess and guess % (THROTTLE_MAX_FAILURES - 1) == 0:
             lock = await _lock(pin_client, current)
-            if COOKIE_NAME in response_cookies(lock):
+            if COOKIE_NAME in lock.cookies:
                 current = _jar(lock)
         resp = await _unlock(pin_client, current, pin=f"{guess:06d}")
         if resp.status_code == 401 or "signed_out" in resp.headers.get("Location", ""):
@@ -823,7 +823,7 @@ async def test_a_locked_session_cannot_grow_the_maps(pin_client, auth):
     headers = await _locked(auth)
     for _ in range(20):
         lock = await _lock(pin_client, headers)
-        if COOKIE_NAME in response_cookies(lock):  # follow whatever it hands back
+        if COOKIE_NAME in lock.cookies:  # follow whatever it hands back
             headers = _jar(lock)
     for _ in range(THROTTLE_MAX_FAILURES + 3):
         await _unlock(pin_client, headers, pin="000000")
@@ -913,7 +913,7 @@ async def test_no_renewal_on_a_fragment(pin_client, auth, clock):
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 1)
     resp = await pin_client.get("/fragment/x", headers=headers)
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 async def test_no_renewal_on_a_post(client, auth, clock):
@@ -921,7 +921,7 @@ async def test_no_renewal_on_a_post(client, auth, clock):
     clock.advance(RENEW_AFTER_S + 1)
     resp = await _lock(client, headers)  # no PIN → 409, handled, no cookie
     assert resp.status_code == 409
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 @pytest.fixture
@@ -957,8 +957,7 @@ async def race_client(app_client, settings_service, auth):
         snapshots=snaps,
     )
 
-    @web.middleware
-    async def remember(request: web.Request, handler):
+    async def remember(request: web.AsyncRequest, handler):
         snaps.request = request
         return await handler(request)
 
@@ -985,7 +984,7 @@ async def test_renewal_after_a_racing_sign_out_issues_nothing(race_client, auth,
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 1)
     resp = await client.get("/", headers=headers)
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 # The lock page.
@@ -1244,7 +1243,7 @@ async def test_wrong_pin_redirects_to_the_lock_screen_with_a_flag(pin_client, au
     resp = await _unlock(pin_client, headers, pin="000000")
     assert resp.status_code == 303
     assert resp.headers["Location"] == WRONG
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
     page = await pin_client.get(WRONG, headers=headers)
     assert page.status_code == 200
     html = page.text
@@ -1453,8 +1452,8 @@ async def test_five_wrong_pins_then_the_tablet_is_signed_out(pin_client, auth):
     resp = await _unlock(pin_client, headers, pin="000000")  # the fifth
     assert resp.status_code == 303
     assert resp.headers["Location"] == "/login?signed_out=1"
-    morsel = response_cookies(resp)[COOKIE_NAME]
-    assert morsel.value == "" and morsel["max-age"] == "0"
+    morsel = resp.cookies[COOKIE_NAME]
+    assert morsel.value == "" and morsel.max_age == 0
     login = await pin_client.get("/login?signed_out=1")
     html = login.text
     assert "Signed out after too many wrong PINs" in html
@@ -1583,7 +1582,7 @@ async def test_full_throttle_table_holds_back_but_never_signs_out(tiny_client, c
     assert resp.status_code == 303
     assert resp.headers["Location"] == WAIT
     assert int(resp.headers["Retry-After"]) > 0
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
     page = await client.get(WAIT, headers=headers)
     assert page.status_code == 429
     assert int(page.headers["Retry-After"]) > 0
@@ -1657,7 +1656,7 @@ async def test_unlock_an_unlocked_session_redirects_home(pin_client, auth):
     resp = await _unlock(pin_client, await _cookie(auth), pin="000000")
     assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
     # …and is not a PIN guess.
     assert auth.throttle_key_count == 0
 
@@ -1684,7 +1683,7 @@ async def test_unlock_from_a_foreign_origin_is_403(pin_client, auth):
         follow_redirects=False,
     )
     assert resp.status_code == 403
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 async def test_deleted_pin_treats_locked_tablets_as_unlocked(
@@ -2681,7 +2680,7 @@ async def test_only_page_routes_renew_the_cookie(
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 60)
     resp = await pin_client.get(path, headers=headers, follow_redirects=False)
-    assert COOKIE_NAME not in response_cookies(resp), (path, resp.status_code)
+    assert COOKIE_NAME not in resp.cookies, (path, resp.status_code)
 
 
 @pytest.mark.parametrize("path", ["/", "/p/u-anna", "/messages", "/notes"])
@@ -2691,7 +2690,7 @@ async def test_page_routes_still_renew(pin_client, auth, clock, snapshots, path)
     clock.advance(RENEW_AFTER_S + 60)
     resp = await pin_client.get(path, headers=headers, follow_redirects=False)
     assert resp.status_code == 200
-    assert COOKIE_NAME in response_cookies(resp)
+    assert COOKIE_NAME in resp.cookies
 
 
 @pytest.mark.parametrize("path", ["/", "/p/u-anna", "/messages", "/notes"])
@@ -2707,7 +2706,7 @@ async def test_head_on_a_page_is_the_get_without_a_body(
     assert resp.headers["Content-Type"].startswith("text/html")
     assert "Content-Security-Policy" in resp.headers
     assert resp.content == b""
-    assert COOKIE_NAME in response_cookies(resp)  # renews like the GET
+    assert COOKIE_NAME in resp.cookies  # renews like the GET
 
 
 async def test_head_follows_the_get_status(client, auth, snapshots):
@@ -2736,12 +2735,12 @@ async def test_tab_that_did_not_render_never_renews(
         snap, messages_on=False, sections=snap.sections - {"stickies"}
     )
     resp = await pin_client.get(path, headers=headers, follow_redirects=False)
-    assert resp.status_code == 404 and COOKIE_NAME not in response_cookies(resp)
+    assert resp.status_code == 404 and COOKIE_NAME not in resp.cookies
     snapshots.home_snapshot = replace(
         snap, messages_on=True, is_night=True, now=at(22, 47)
     )
     resp = await pin_client.get(path, headers=headers, follow_redirects=False)
-    assert resp.status_code == 303 and COOKIE_NAME not in response_cookies(resp)
+    assert resp.status_code == 303 and COOKIE_NAME not in resp.cookies
 
 
 async def test_late_avatar_response_cannot_lift_the_lock(
@@ -2754,10 +2753,10 @@ async def test_late_avatar_response_cannot_lift_the_lock(
     before = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 60)
     first = await pin_client.get("/avatar/u-anna", headers=before)
-    assert COOKIE_NAME not in response_cookies(first)
+    assert COOKIE_NAME not in first.cookies
     lock = await _lock(pin_client, before)
     late = await pin_client.get("/avatar/u-mia", headers=before)
-    assert COOKIE_NAME not in response_cookies(late)
+    assert COOKIE_NAME not in late.cookies
     page = await pin_client.get("/", headers=_jar(lock), follow_redirects=False)
     assert "data-lock" in page.text
     again = await pin_client.get("/", headers=before, follow_redirects=False)
@@ -3899,16 +3898,16 @@ async def test_the_map_page_renews_the_cookie(pin_client, auth, clock, snapshots
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 60)
     resp = await pin_client.get("/map", headers=headers, follow_redirects=False)
-    assert resp.status_code == 200 and COOKIE_NAME in response_cookies(resp)
+    assert resp.status_code == 200 and COOKIE_NAME in resp.cookies
     resp = await pin_client.head("/map", headers=headers, follow_redirects=False)
-    assert resp.status_code == 200 and COOKIE_NAME in response_cookies(resp)
+    assert resp.status_code == 200 and COOKIE_NAME in resp.cookies
     for path in ("/fragment/home/map", "/tiles/3/1/2"):
         resp = await pin_client.get(path, headers=headers, follow_redirects=False)
-        assert COOKIE_NAME not in response_cookies(resp), path
+        assert COOKIE_NAME not in resp.cookies, path
     # A 303 (nobody located) renews nothing.
     _tabs_on(snapshots, people=PEOPLE)
     resp = await pin_client.get("/map", headers=headers, follow_redirects=False)
-    assert resp.status_code == 303 and COOKIE_NAME not in response_cookies(resp)
+    assert resp.status_code == 303 and COOKIE_NAME not in resp.cookies
 
 
 async def test_stale_rows_say_last_seen(client, auth, snapshots):
@@ -4113,7 +4112,7 @@ async def test_lock_in_flight_across_a_key_replacement_signs_out(pin_client, aut
     with _replace_key_after_verify():
         resp = await _lock(pin_client, headers)
     assert resp.headers["Location"] == "/login?signed_out=1"
-    assert response_cookies(resp)[COOKIE_NAME].value == ""
+    assert resp.cookies[COOKIE_NAME].value == ""
     assert await auth.verify(headers["Cookie"].split("=", 1)[1]) is None
 
 
@@ -4123,7 +4122,7 @@ async def test_unlock_in_flight_across_a_key_replacement_signs_out(pin_client, a
     with _replace_key_after_verify():
         resp = await _unlock(pin_client, headers)
     assert resp.headers["Location"] == "/login?signed_out=1"
-    assert response_cookies(resp)[COOKIE_NAME].value == ""
+    assert resp.cookies[COOKIE_NAME].value == ""
 
 
 async def test_renewal_in_flight_across_a_key_replacement_issues_nothing(
@@ -4133,7 +4132,7 @@ async def test_renewal_in_flight_across_a_key_replacement_issues_nothing(
     clock.advance(RENEW_AFTER_S + 1)
     with _replace_key_after_verify():
         resp = await pin_client.get("/", headers=headers, follow_redirects=False)
-    assert COOKIE_NAME not in response_cookies(resp)
+    assert COOKIE_NAME not in resp.cookies
 
 
 async def test_full_revocation_list_then_password_signs_back_in(pin_client, auth):
@@ -4155,7 +4154,7 @@ async def test_concurrent_locks_of_one_session_mint_one_locked_session(
     once yields one locked session (one PIN budget, one revocation)."""
     headers = await _cookie(auth)
     responses = await asyncio.gather(*(_lock(pin_client, headers) for _ in range(5)))
-    minted = [r for r in responses if COOKIE_NAME in response_cookies(r)]
+    minted = [r for r in responses if COOKIE_NAME in r.cookies]
     assert len(minted) == 1
     assert all(r.status_code == 303 for r in responses)
     assert auth.revoked_count == 1

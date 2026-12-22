@@ -82,6 +82,7 @@ from ..domain.gfs_space_media_on_demand import (
     MediaRequestFrame,
     WantedRequest,
 )
+from ..http_server import routed_path
 from ..moment_public_media import is_blob_id
 from ..space_media_hint import SpaceMediaHint
 from .node_route import scoped_id
@@ -89,7 +90,6 @@ from .public import (
     ClientIpResolver,
     SlidingWindowCounter,
     node_share,
-    routed_path,
 )
 from .space_media import BodyReadGate
 
@@ -845,5 +845,5 @@ def build_space_media_wanted_rate_limit(
     return _rate_limit
 
 
-#: The reader route as :func:`~.public.routed_path` names it (the limiter).
+#: The reader route as :func:`~socialhome.http_server.routed_path` names it (the limiter).
 SPACE_MEDIA_WANTED_ROUTE_CANONICAL: str = "/gfs/media/{blob_id}/wanted"

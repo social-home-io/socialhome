@@ -35,8 +35,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import web
 from wirehawk.client import AsyncClient
 
 from socialhome.crypto import b64url_encode, ed25519_public_key, sign_ed25519
@@ -525,9 +524,9 @@ class _Listener:
         self.hits: list[tuple[str, str, bytes]] = []
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self._record)
-        self.server = TestServer(app)
+        self.server = AsyncTestServer(app)
 
-    async def _record(self, request: web.Request) -> web.Response:
+    async def _record(self, request: web.AsyncRequest) -> web.Response:
         self.hits.append((request.method, request.path, await request.read()))
         if request.path == "/cluster/health":
             return web.json_response({"node_id": "stub", "peers": []})
@@ -535,7 +534,7 @@ class _Listener:
 
     @property
     def url(self) -> str:
-        return str(self.server.make_url("")).rstrip("/")
+        return str(self.server.base_url).rstrip("/")
 
     def types(self) -> list[str]:
         """The ``type`` of every ``/cluster/sync`` frame received."""
@@ -551,7 +550,7 @@ async def listeners() -> AsyncIterator[tuple[_Listener, _Listener]]:
     """``(member, tofu)``: a shared-seed sibling and an old-version TOFU row."""
     pair = (_Listener(), _Listener())
     for listener in pair:
-        await listener.server.start_server()
+        await listener.server.start()
     try:
         yield pair
     finally:

@@ -79,7 +79,7 @@ async def _failed(client, sid: str, *, author: str, payload: str | None) -> None
 
 
 async def test_the_author_lists_retries_and_discards_only_their_own(client, people):
-    assert client.server.app.get(space_item_outbox_key) is not None
+    assert client.server.app.state.get(space_item_outbox_key) is not None
     await _failed(client, people["sid"], author="uid-anna", payload="ct")
     await _failed(client, people["sid"], author="uid-anna", payload=None)
     await _failed(client, people["sid"], author="uid-ben", payload="ct")

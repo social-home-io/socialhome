@@ -8,7 +8,7 @@ Admin-only — it exports the household's crown-jewel key material.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..auth import require_admin

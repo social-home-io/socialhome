@@ -114,7 +114,7 @@ async def _seed_peer(db, instance_id: str, pk: bytes) -> None:
 async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
     await app_client(app)
-    announcer = app.get(startup_announcer_key)
+    announcer = app.state.get(startup_announcer_key)
     assert announcer is not None, "the startup announcer is not wired"
     await announcer.wait()
     db = app[db_key]

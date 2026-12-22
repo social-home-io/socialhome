@@ -18,7 +18,7 @@ from socialhome.global_server.admin import (
 from socialhome.global_server.app_keys import gfs_admin_repo_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import AsyncTestClient, response_cookies
+from tests.http_harness import AsyncTestClient
 
 
 def _test_config(tmp_dir):
@@ -63,7 +63,7 @@ async def test_login_success_sets_session_cookie(client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert SESSION_COOKIE in response_cookies(resp)
+    assert SESSION_COOKIE in resp.cookies
 
 
 async def test_login_wrong_password_returns_401(client):

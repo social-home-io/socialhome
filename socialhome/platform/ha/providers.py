@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 _VALID_HA_SERVICE = re.compile(r"\A[a-z0-9_]+\Z")
 
 if TYPE_CHECKING:
-    from aiohttp import web
+    from wirehawk import web
 
 
 def _auth_user_to_external(row: dict) -> ExternalUser | None:
@@ -106,7 +106,7 @@ class HaAuthProvider:
 
     async def authenticate(
         self,
-        request: web.Request,
+        request: web.AsyncRequest,
     ) -> ExternalUser | None:
         # Only trust ``X-Remote-User-Name`` when HA Core's ingress proxy
         # is in the path — confirmed by ``X-Hass-Source: core.ingress``

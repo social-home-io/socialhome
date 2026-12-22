@@ -1,6 +1,6 @@
 """Coded refusals — domain errors the API answers with a stable code.
 
-A :class:`CodedError` carries everything :meth:`BaseView._iter` needs to
+A :class:`CodedError` carries everything :meth:`BaseView.dispatch` needs to
 answer it, so a new refusal is a subclass and never a new ``except``
 clause or handler branch:
 
@@ -83,7 +83,7 @@ class NotFoundError(CodedError, KeyError):
     every existing ``except KeyError`` keeps catching it. ``what`` is the
     internal description (ids included) for callers and tests; the client
     only ever sees the fixed :attr:`detail`. A *bare* ``KeyError`` that
-    reaches :meth:`BaseView._iter` is still logged at WARNING: that one is
+    reaches :meth:`BaseView.dispatch` is still logged at WARNING: that one is
     a programming error (a missing dict key), not a missing resource.
     """
 
@@ -147,7 +147,7 @@ class PayloadTooLargeError(CodedError):
     Raised by the streaming readers in :mod:`socialhome.hardening`
     (``read_body_capped`` / ``read_part_capped``) the moment the bytes
     read cross the cap — the rest of the body is never buffered. 413 like
-    aiohttp's own ``client_max_size`` refusal, but with the canonical
+    the server's own body-size refusal, but with the canonical
     coded envelope so the SPA can tell the user the limit.
     """
 
@@ -461,6 +461,6 @@ class WrongTypeError(TypeError, ValueError):
 
     A ``TypeError`` by meaning, and still a ``ValueError`` so every caller
     that already catches malformed input as ``ValueError`` — and
-    ``BaseView._iter``'s ``ValueError`` clause — answers it exactly as
+    ``BaseView.dispatch``'s ``ValueError`` clause — answers it exactly as
     before (same status, same message).
     """

@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, patch
 
 import nbjson
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.app_keys import (
     federation_repo_key,
@@ -390,7 +390,7 @@ async def test_an_oversize_json_envelope_is_still_refused(client, env):
 
 @pytest.fixture
 async def relay(client):
-    async def forward(request: web.Request) -> web.Response:
+    async def forward(request: web.AsyncRequest) -> web.Response:
         body = await request.read()
         resp = await client.post(
             f"/federation/inbox/{request.match_info['iid']}",
@@ -403,8 +403,10 @@ async def relay(client):
             content_type=mime(resp),
         )
 
-    app = web.Application(client_max_size=16 * 1024 * 1024)
-    app.router.add_post("/api/socialhome/inbox/{iid}", forward)
+    app = web.Application(
+        config=web.ServerConfig(limits=web.ServerLimits(max_body_size=16 * 1024 * 1024))
+    )
+    app.router.add_route("POST", "/api/socialhome/inbox/{iid}", forward)
     async with AsyncTestClient(app) as relay_client:
         yield relay_client
 

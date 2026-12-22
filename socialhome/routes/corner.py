@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import corner_service_key, media_signer_key
 from ..domain.timetable import today_timetable_to_dict
@@ -33,7 +33,7 @@ class CornerView(BaseView):
         payload = _bundle_to_dict(bundle)
         # Sign nested ``picture_url`` so the dashboard's avatars load
         # in plain ``<img src>`` without a Bearer token attached.
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return web.json_response(payload)

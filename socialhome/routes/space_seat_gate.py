@@ -35,11 +35,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import space_repo_key
 from ..auth import USER_KEY
 from ..domain.space import SpacePermissionError
+from ..http_server import routed_path
 from ..security import error_response
 from ..services.space_member_guard import NOT_A_SPACE_MEMBER, require_seat
 
@@ -62,17 +63,15 @@ _SPACE_PREFIXES: tuple[tuple[str, str], ...] = (
     ("/api/spaces/{space_id}", "space_id"),
 )
 
-Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+Handler = Callable[[web.AsyncRequest], Awaitable[web.StreamResponse]]
 
 
-def _space_id_of(request: web.Request) -> tuple[str, str] | None:
+def _space_id_of(request: web.AsyncRequest) -> tuple[str, str] | None:
     """``(route, space id)`` when ``request`` hit a ``/api/spaces/{id}…``
     route, else ``None``."""
-    route = request.match_info.route
-    resource = route.resource
-    if resource is None:
+    canonical = routed_path(request)
+    if canonical is None:
         return None
-    canonical = resource.canonical
     for prefix, key in _SPACE_PREFIXES:
         if canonical == prefix or canonical.startswith(prefix + "/"):
             space_id = request.match_info.get(key)
@@ -82,12 +81,11 @@ def _space_id_of(request: web.Request) -> tuple[str, str] | None:
 
 
 def build_space_seat_gate_middleware():
-    """The aiohttp middleware: 403 ``Not a space member.`` for a caller
+    """The middleware: 403 ``Not a space member.`` for a caller
     with no seat in the path space (see the module docstring)."""
 
-    @web.middleware
     async def space_seat_gate(
-        request: web.Request, handler: Handler
+        request: web.AsyncRequest, handler: Handler
     ) -> web.StreamResponse:
         hit = _space_id_of(request)
         if hit is None:

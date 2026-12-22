@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Sequence
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..app_keys import (
@@ -29,10 +29,10 @@ from ..services.inbound_media_store import verbatim_local_media_ref
 from .base import BaseView
 
 
-def _sign_payload(request: web.Request, payload):
+def _sign_payload(request: web.AsyncRequest, payload):
     """Sign nested ``cover_url`` so the SPA can render the event banner
     via ``<img src>`` without a Bearer token attached."""
-    signer = request.app.get(media_signer_key)
+    signer = request.app.state.get(media_signer_key)
     if signer is not None:
         sign_media_urls_in(payload, signer)
     return payload
@@ -651,7 +651,7 @@ class SpaceCalendarEventsView(_SpaceCalendarBase):
             )
         except CodedError:
             # ``InvalidMediaRefError`` is also a ``ValueError`` — let
-            # ``BaseView._iter`` answer it with its stable code.
+            # ``BaseView.dispatch`` answer it with its stable code.
             raise
         except ValueError as exc:
             return error_response(422, "UNPROCESSABLE", str(exc))
@@ -663,7 +663,7 @@ class SpaceCalendarEventsView(_SpaceCalendarBase):
             # Saved, but the feed card did not go out (§4.3 posts level).
             # Under MODERATED it waits in the review queue; otherwise it was
             # dropped. Tell the creator which, so the SPA can say so.
-            moderation = self.request.app.get(K.space_moderation_service_key)
+            moderation = self.request.app.state.get(K.space_moderation_service_key)
             card = (
                 await moderation.find_pending(
                     space_id, ctx.user_id, linked_event_id=event.id

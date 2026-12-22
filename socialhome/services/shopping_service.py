@@ -45,10 +45,10 @@ _STORE_MAX = 80
 
 #: Names that can never be addressed by the store endpoints. The store
 #: routes take the name in the URL path (``/api/shopping/stores/{name}``)
-#: and ``.`` / ``..`` are dot segments: yarl normalises them away before
-#: aiohttp routes the request, so a DELETE or PATCH aimed at such a row
-#: resolves to a different path entirely and 405s — even percent-encoded
-#: as ``%2E``. A store nobody can rename or delete is exactly the
+#: and ``.`` / ``..`` are dot segments: browsers normalise them away before
+#: they send the request, so a DELETE or PATCH aimed at such a row resolves
+#: to a different path entirely and 405s — even percent-encoded as
+#: ``%2E``. A store nobody can rename or delete is exactly the
 #: unaddressable junk row migration 0048 exists to purge, so refuse to
 #: mint one in the first place.
 _UNADDRESSABLE_STORES = frozenset({".", ".."})

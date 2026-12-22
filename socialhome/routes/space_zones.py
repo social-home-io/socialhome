@@ -1,7 +1,7 @@
 """Space-zone routes — ``/api/spaces/{id}/zones`` (§23.8.7).
 
 Thin handlers delegating to :class:`SpaceZoneService`. Domain
-exceptions are mapped centrally by :class:`BaseView._iter`:
+exceptions are mapped centrally by :class:`BaseView.dispatch`:
 
 * :class:`SpaceZoneNotFoundError`           → 404 ``NOT_FOUND``
 * :class:`SpaceZoneLimitError`              → 409 ``ZONE_LIMIT``
@@ -12,7 +12,7 @@ exceptions are mapped centrally by :class:`BaseView._iter`:
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import space_zone_service_key
 from ..domain.space import SpaceZone

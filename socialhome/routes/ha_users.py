@@ -17,7 +17,7 @@ hide the tab.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     config_key,
@@ -100,7 +100,7 @@ class HaUserProvisionView(BaseView):
         if self.request.can_read_body:
             try:
                 body = await self.request.json()
-            except ValueError:
+            except web.HTTPBadRequest:
                 body = {}
         password = str(body.get("password") or "")
 

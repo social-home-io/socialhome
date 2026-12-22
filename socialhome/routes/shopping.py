@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import shopping_service_key
 from ..repositories.shopping_repo import UNSET_FIELD

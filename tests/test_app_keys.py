@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp.web import AppKey
+from wirehawk.web import AppKey
 
 
 async def test_all_app_keys_are_importable():

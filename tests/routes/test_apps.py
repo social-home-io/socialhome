@@ -1178,7 +1178,7 @@ async def test_the_blanket_pending_sessions_drain_is_gone(client):
     Asked of the router, not of a request: with a built SPA in
     ``socialhome/static`` an unknown GET falls through to the SPA
     fallback and answers 200 — the route's absence is what matters."""
-    paths = {r.canonical for r in client.server.app.router.resources()}
+    paths = {r.path for r in client.server.app.router}
     assert any(p.startswith("/api/apps/{app_id}/") for p in paths)  # sanity
     assert not any(p.endswith("/pending-sessions") for p in paths)
 

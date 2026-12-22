@@ -8,8 +8,7 @@ import uuid
 
 import aiofiles
 import aiofiles.os
-from aiohttp import web
-from aiohttp.multipart import BodyPartReader
+from wirehawk import web
 
 from ..app_keys import (
     config_key,
@@ -33,6 +32,7 @@ from ..domain.media_constraints import (
     VIDEO_MAX_UPLOAD_BYTES,
     is_safe_media_name,
 )
+from ..hardening import open_multipart
 from ..media.audio_processor import AudioProcessor
 from ..media.image_processor import ImageProcessor, sniff_image_mime
 from ..security import error_response
@@ -134,22 +134,22 @@ class MediaServeView(BaseView):
             # the unknown file's answer, so nobody learns it exists.
             return error_response(404, "NOT_FOUND", "Media file not found.")
         if not await aiofiles.os.path.isfile(file_path):
-            fetcher = self.request.app.get(space_media_gfs_fetcher_key)
+            fetcher = self.request.app.state.get(space_media_gfs_fetcher_key)
             if fetcher is None or not await fetcher.ensure_local(filename):
                 # v_92 — a file of a live space item that never reached us:
                 # a member household asks the host (then a trusted helper)
                 # with SPACE_MEDIA_WANTED, in the background; this view
                 # still answers 404.
-                wanted = self.request.app.get(space_media_wanted_key)
+                wanted = self.request.app.state.get(space_media_wanted_key)
                 if wanted is not None:
                     wanted.schedule(filename)
                 return error_response(404, "NOT_FOUND", "Media file not found.")
         # A GFS space's file a person opens is stamped (at most once a day):
         # the synced-files budget never evicts one viewed within 30 days.
-        fetcher = self.request.app.get(space_media_gfs_fetcher_key)
+        fetcher = self.request.app.state.get(space_media_gfs_fetcher_key)
         if fetcher is not None:
             await fetcher.note_viewed(filename)
-        gallery = self.request.app.get(gallery_service_key)
+        gallery = self.request.app.state.get(gallery_service_key)
         # A private album's file is never kept in a browser or proxy cache:
         # someone taken out of the album must not find it there (a signed
         # link they already hold still works until it expires, ≤ 7 h).
@@ -169,7 +169,7 @@ class MediaServeView(BaseView):
             else "private, max-age=86400",
         }
 
-        response = web.StreamResponse(status=200, headers=headers)
+        response = web.AsyncStreamResponse(status=200, headers=headers)
         await response.prepare(self.request)
 
         async with aiofiles.open(file_path, "rb") as fh:
@@ -193,10 +193,10 @@ class MediaServeView(BaseView):
             # A received DM attachment opens only through a conversation the
             # viewer is in (``MediaReferenceRepo.may_reference``) — never
             # because some page or post names it.
-            guard = self.request.app.get(media_ref_guard_key)
+            guard = self.request.app.state.get(media_ref_guard_key)
             if guard is None or not await guard.may_open(filename, user_id):
                 return False
-        gallery = self.request.app.get(gallery_service_key)
+        gallery = self.request.app.state.get(gallery_service_key)
         if gallery is None:
             return True
         return await gallery.may_open_file(filename, user_id=user_id)
@@ -209,13 +209,13 @@ class MediaUploadView(BaseView):
         self.require_user()
 
         config = self.svc(config_key)
-        quota = self.request.app.get(storage_quota_service_key)
+        quota = self.request.app.state.get(storage_quota_service_key)
 
         if not self.request.content_type.startswith("multipart/"):
             return error_response(400, "BAD_REQUEST", "Expected multipart/form-data.")
 
         try:
-            reader = await self.request.multipart()
+            reader = await open_multipart(self.request, _DEFAULT_MAX_UPLOAD_BYTES)
         except Exception as exc:
             log.warning("media upload: multipart parse error: %s", exc, exc_info=True)
             return error_response(400, "BAD_REQUEST", "Malformed multipart body.")
@@ -223,8 +223,6 @@ class MediaUploadView(BaseView):
         field = await reader.next()
         if field is None:
             return error_response(400, "BAD_REQUEST", "No file field in upload.")
-        if not isinstance(field, BodyPartReader):
-            return error_response(400, "BAD_REQUEST", "Expected file part.")
 
         filename = field.filename or "upload"
         chunks: list[bytes] = []
@@ -244,7 +242,7 @@ class MediaUploadView(BaseView):
         data = b"".join(chunks)
         # Pre-check the household storage quota before disk write (§18 /
         # §5.2). ``check_can_store`` raises ``StorageQuotaExceeded`` which
-        # ``BaseView._iter`` maps to HTTP 507 STORAGE_FULL.
+        # ``BaseView.dispatch`` maps to HTTP 507 STORAGE_FULL.
         if quota is not None and total > 0:
             await quota.check_can_store(total)
         content_type = field.headers.get("Content-Type", "")
@@ -319,7 +317,7 @@ class MediaUploadView(BaseView):
                 out_bytes = data
         except CodedError:
             # ``ImageUnreadableError`` is also a ``ValueError`` — let
-            # ``BaseView._iter`` answer it with its stable code.
+            # ``BaseView.dispatch`` answer it with its stable code.
             raise
         except ValueError as exc:
             return error_response(422, "UNPROCESSABLE", str(exc))
@@ -339,7 +337,7 @@ class MediaUploadView(BaseView):
         # signature. We return both forms: ``url`` is the canonical one
         # the client sends back when creating the post (server signs
         # again at every read), ``signed_url`` is for immediate display.
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         signed_url = signer.sign(url) if signer is not None else url
         return web.json_response(
             {"url": url, "filename": out_name, "signed_url": signed_url},
@@ -382,7 +380,7 @@ class MediaUploadView(BaseView):
 
         url = f"api/media/{output_filename}"
         thumbnail_url = f"api/media/{thumbnail_filename}"
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             url_signed = signer.sign(url)
             thumb_signed = signer.sign(thumbnail_url)

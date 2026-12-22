@@ -7,7 +7,7 @@ caller authored the post (enforced in :class:`PollService`).
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import poll_service_key
 from ..security import error_response

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import secrets
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..repositories.push_subscription_repo import PushSubscription

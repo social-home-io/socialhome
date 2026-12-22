@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     dashboard_auth_key,
@@ -247,7 +247,7 @@ def _ha_panel(
     }
 
 
-def admin_request_host(request: web.BaseRequest) -> str:
+def admin_request_host(request: web.Request) -> str:
     """The host the admin's browser used to reach Social Home.
 
     ``X-Forwarded-Host`` (first entry) wins over ``Host`` — the convention
@@ -327,7 +327,7 @@ class _DashboardAdminView(BaseView):
         auth: DashboardAuth = self.svc(dashboard_auth_key)
         users = await self.svc(user_service_key).list_active()
         people = [_person(u, settings) for u in users]
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(people, signer)
         running_port = self.controller.running_port

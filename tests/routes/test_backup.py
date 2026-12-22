@@ -209,7 +209,7 @@ async def test_import_existing_db_409(ha_client):
 
 
 async def _export_over_1mib(ha_client) -> bytes:
-    """Export an archive that is over aiohttp's 1 MiB ``client_max_size``
+    """Export an archive that is over the server's 1 MiB body ceiling
     by planting a 2 MiB random (incompressible) media file first."""
     media_dir = ha_client.app[_config_key].media_path
     os.makedirs(media_dir, exist_ok=True)
@@ -224,8 +224,8 @@ async def _export_over_1mib(ha_client) -> bytes:
 
 async def test_import_archive_over_1mib_is_not_413(ha_client):
     """Regression: this used to 413 (``Maximum request body size 1048576
-    exceeded``) because ``request.read()`` honours aiohttp's 1 MiB
-    ``client_max_size`` — so any real backup archive, which carries the
+    exceeded``) because ``request.read()`` stops at the server's
+    1 MiB ceiling — so any real backup archive, which carries the
     household's media, could never be restored. The route now streams the
     body under ``BACKUP_IMPORT_MAX_BYTES`` and gets as far as the
     not-empty check (409), same as the small round-trip above."""

@@ -7,12 +7,11 @@
   larger cap via ``large_uploads``).
 * :func:`read_body_capped` / :func:`read_part_capped` — stream a raw body
   or one multipart part under a per-route cap; :func:`iter_part_chunks`
-  hands a part out chunk by chunk to a caller that writes it to disk. Every whole-body read
-  (``request.read()`` / ``json()`` / ``post()`` and, since aiohttp 3.13.3,
-  ``BodyPartReader.read()``) is ceilinged by the app-wide
-  ``client_max_size`` (:data:`DEFAULT_JSON_MAX_BYTES`); a route that takes
-  a bigger body goes through these helpers instead of widening that
-  ceiling for every route.
+  hands a part out chunk by chunk to a caller that writes it to disk. Every
+  body read is ceilinged by the server's ``max_body_size``
+  (:data:`DEFAULT_JSON_MAX_BYTES`); a route that takes a bigger body reads
+  it through :func:`read_body_capped` or :func:`open_multipart`, which raise
+  the ceiling on that one request.
 * :func:`build_cors_deny_middleware` — refuses any request whose
   ``Origin`` header is not in the operator's allowlist. The default
   policy is "deny everything", which is correct for a single-tenant
@@ -30,11 +29,10 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncIterator, Iterable, Mapping, MutableMapping, Sequence
-from typing import Any, Protocol
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from urllib.parse import urlparse
 
-from aiohttp import web
+from wirehawk import web
 
 from .domain.errors import PayloadTooLargeError
 
@@ -66,7 +64,7 @@ def build_body_size_middleware(
     media_max_bytes: int = DEFAULT_MEDIA_MAX_BYTES,
     large_uploads: Sequence[tuple[str, re.Pattern[str], int]] = (),
 ):
-    """Build an aiohttp middleware that returns 413 for oversized bodies.
+    """Build a middleware that returns 413 for oversized bodies.
 
     ``large_uploads`` lists ``(method, path pattern, cap)`` for the few
     upload routes that take more than ``media_max_bytes`` (a household
@@ -74,18 +72,16 @@ def build_body_size_middleware(
     while it streams; this only stops the generic cap from refusing it.
 
     The check is on ``Content-Length`` only — a chunked upload (no
-    length declared) passes straight through. What then bounds it is how
-    the route reads the body: every whole-body read (``request.read()`` /
-    ``json()`` / ``post()`` and ``BodyPartReader.read()``) is capped by
-    aiohttp's ``client_max_size`` (1 MiB, :data:`DEFAULT_JSON_MAX_BYTES`);
-    a route that takes a bigger body must stream through
-    :func:`read_body_capped` / :func:`read_part_capped`, which enforce the
-    route's own cap chunk by chunk. The federation inbox has its own
+    length declared) passes straight through. What then bounds it is the
+    server's ``max_body_size`` (1 MiB, :data:`DEFAULT_JSON_MAX_BYTES`) on
+    every read; a route that takes a bigger body streams it through
+    :func:`read_body_capped`, or :func:`open_multipart` and
+    :func:`read_part_capped`, which enforce the route's own cap chunk by
+    chunk. The federation inbox has its own
     per-route limit on top.
     """
 
-    @web.middleware
-    async def middleware(request: web.Request, handler):
+    async def middleware(request: web.AsyncRequest, handler):
         cl_header = request.headers.get("Content-Length")
         if cl_header is not None:
             try:
@@ -112,7 +108,7 @@ def build_body_size_middleware(
 
 
 def _large_upload_cap(
-    request: web.Request,
+    request: web.AsyncRequest,
     large_uploads: Sequence[tuple[str, re.Pattern[str], int]],
     default: int,
 ) -> int:
@@ -123,51 +119,35 @@ def _large_upload_cap(
 
 
 # ─── Capped streaming readers ────────────────────────────────────────────
-#
-# Framework-neutral: they take anything shaped like an aiohttp or a wirehawk
-# request / multipart part (the household still serves with aiohttp, the GFS
-# with wirehawk), so one implementation serves both.
 
 
-class _ChunkedStream(Protocol):
-    def iter_chunked(self, n: int) -> AsyncIterator[bytes]: ...
+#: What the server's own ceiling leaves above a route's cap. The readers
+#: below refuse a body at the exact cap with the route's own answer; the
+#: server, which also counts the up to 1 MiB it buffered ahead and a
+#: multipart body's framing, is the backstop behind them.
+_CEILING_HEADROOM_BYTES: int = 2 * 1024 * 1024
 
 
-class StreamingRequest(Protocol):
-    """What the capped readers need of a request: the declared length and
-    the body stream (an aiohttp ``web.BaseRequest`` or a wirehawk
-    ``web.AsyncRequest``)."""
+def raise_body_ceiling(request: web.Request, max_bytes: int) -> None:
+    """Let this request's body reach *max_bytes* (plus headroom).
 
-    @property
-    def content_length(self) -> int | None: ...
-
-    @property
-    def content(self) -> _ChunkedStream: ...
-
-
-class ChunkedPart(Protocol):
-    """One multipart part read chunk by chunk (aiohttp's ``BodyPartReader``
-    or wirehawk's ``AsyncBodyPartReader``)."""
-
-    async def read_chunk(self, size: int = ...) -> bytes: ...
+    Before the first read only. For a route that streams the body itself;
+    the capped readers call it on their own.
+    """
+    request.set_max_body_size(max_bytes + _CEILING_HEADROOM_BYTES)
 
 
 async def read_body_capped(
-    request: StreamingRequest, max_bytes: int, *, prefix: bytes = b""
+    request: web.AsyncRequest, max_bytes: int, *, prefix: bytes = b""
 ) -> bytes:
     """Read the raw request body, refusing anything over *max_bytes*.
 
-    Independent of the app-wide ``client_max_size``: ``request.read()``
-    buffers the whole body and raises 413 past that ceiling (1 MiB by
-    default), so a route that takes a bigger body (gallery items, backup
-    archives) streams it here under its own cap instead. A declared
+    Independent of the server's own ceiling (1 MiB by default), which it
+    raises for this request: a route that takes a bigger body (gallery
+    items, backup archives) streams it here under its own cap. A declared
     ``Content-Length`` over the cap is refused before a byte is read; a
     chunked body (no length — what Home Assistant ingress forwards) is
-    bounded while streaming. The ``Content-Length`` precheck is an early
-    out only: aiohttp auto-decompresses a ``Content-Encoding: gzip``
-    request body, so the declared length is the *compressed* size — the
-    streaming cap on the decompressed bytes is the actual guarantee. Either
-    way
+    bounded while streaming. Either way
     :class:`~socialhome.domain.errors.PayloadTooLargeError` is raised the
     moment the total crosses the cap — the rest of the body is never
     buffered.
@@ -175,7 +155,8 @@ async def read_body_capped(
     ``prefix`` is what the caller already read off the stream (the
     federation inbox peeks the first bytes to tell a binary body from
     JSON before it picks the cap); it counts toward *max_bytes* and leads
-    the result.
+    the result. The ceiling can't change after such a read, so that caller
+    calls :func:`raise_body_ceiling` first if its cap is above the default.
     """
     declared = request.content_length
     if declared is not None and declared > max_bytes:
@@ -183,9 +164,13 @@ async def read_body_capped(
     raw = bytearray(prefix)
     if len(raw) > max_bytes:
         raise PayloadTooLargeError(max_bytes)
-    # ``StreamReader.read(n)`` returns only what is buffered, so the cap is
-    # enforced by accumulating chunk by chunk and bailing the moment the
-    # total crosses it.
+    if not prefix and 0 < request.max_body_size < max_bytes + _CEILING_HEADROOM_BYTES:
+        # Also for a cap below the ceiling: a fast sender could reach the
+        # ceiling before the first chunk is counted here, and get the
+        # server's plain 413 instead of the route's.
+        raise_body_ceiling(request, max_bytes)
+    # The cap is enforced by accumulating chunk by chunk and bailing the
+    # moment the total crosses it.
     async for chunk in request.content.iter_chunked(_BODY_CHUNK_BYTES):
         raw += chunk
         if len(raw) > max_bytes:
@@ -193,14 +178,23 @@ async def read_body_capped(
     return bytes(raw)
 
 
-async def read_part_capped(part: ChunkedPart, max_bytes: int) -> bytes:
+async def open_multipart(
+    request: web.AsyncRequest, max_bytes: int
+) -> web.AsyncMultipartReader:
+    """The multipart reader of *request* for parts of up to *max_bytes*.
+
+    ``request.multipart()`` streams under the server's 1 MiB ceiling; this
+    raises it for the one request. The parts are then read through
+    :func:`read_part_capped` / :func:`iter_part_chunks`.
+    """
+    raise_body_ceiling(request, max_bytes)
+    return await request.multipart()
+
+
+async def read_part_capped(part: web.AsyncBodyPartReader, max_bytes: int) -> bytes:
     """Read one multipart part, refusing anything over *max_bytes*.
 
-    Since aiohttp 3.13.3 (aio-libs/aiohttp#11889, "Enforce client_max_size
-    over entire multipart form") ``BodyPartReader.read()`` raises 413 once
-    the part exceeds the app-wide ``client_max_size`` (1 MiB by default).
-    ``read_chunk()`` is not covered by that ceiling, so this streams the
-    part under the route's own cap and raises
+    Streams the part under the route's own cap and raises
     :class:`~socialhome.domain.errors.PayloadTooLargeError` the moment the
     total crosses it — the rest of the part is never buffered.
     """
@@ -215,10 +209,10 @@ async def read_part_capped(part: ChunkedPart, max_bytes: int) -> bytes:
     return bytes(raw)
 
 
-async def iter_part_chunks(part: ChunkedPart) -> AsyncIterator[bytes]:
+async def iter_part_chunks(part: web.AsyncBodyPartReader) -> AsyncIterator[bytes]:
     """One multipart part, chunk by chunk — for a caller that writes it
     to disk under its own cap (``GalleryService.stash_upload``) instead of
-    holding it. ``read_chunk`` is not ceilinged by ``client_max_size``."""
+    holding it."""
     while True:
         chunk = await part.read_chunk(STREAM_CHUNK_BYTES)
         if not chunk:
@@ -257,7 +251,7 @@ def build_cors_deny_middleware(
     """
     allowlist: frozenset[str] = frozenset(allowed_origins or ())
 
-    def _same_origin(origin: str, request: web.Request) -> bool:
+    def _same_origin(origin: str, request: web.AsyncRequest) -> bool:
         """``Origin``'s host:port matches what the client used to reach
         us. We trust ``X-Forwarded-Host`` when present (HA Ingress and
         most reverse proxies set it); otherwise fall back to ``Host``.
@@ -278,8 +272,7 @@ def build_cors_deny_middleware(
             return False
         return parsed.netloc.lower() == request_host.lower()
 
-    @web.middleware
-    async def middleware(request: web.Request, handler):
+    async def middleware(request: web.AsyncRequest, handler):
         origin = request.headers.get("Origin")
         if origin is None:
             return await handler(request)
@@ -315,10 +308,9 @@ def build_cors_deny_middleware(
 # ─── Security-headers middleware ────────────────────────────────────────
 
 #: Headers injected on every response. Browsers ignore the ones they
-#: don't understand (e.g. API-only clients), so there's no downside. A
-#: wirehawk server also hands them to ``ServerConfig(error_headers=...)``:
-#: the errors it answers itself (400 / 413 / 431 ...) skip
-#: ``on_response_prepare``.
+#: don't understand (e.g. API-only clients), so there's no downside. The
+#: servers also get them as ``ServerConfig(error_headers=...)``: the errors
+#: a server answers itself (400 / 413 / 431 ...) skip ``on_response_prepare``.
 SECURITY_HEADERS: Mapping[str, str] = {
     # ``SAMEORIGIN``, not ``DENY``: under ``haos`` the SPA is rendered by
     # HA's add-on ingress panel (home-assistant/frontend
@@ -348,22 +340,14 @@ SECURITY_HEADERS: Mapping[str, str] = {
 }
 
 
-class _Response(Protocol):
-    @property
-    def headers(self) -> MutableMapping[str, str]: ...
-
-
-class _HookedApp(Protocol):
-    @property
-    def on_response_prepare(self) -> Any: ...
-
-
-async def _apply_security_headers(_request: object, response: _Response) -> None:
+async def _apply_security_headers(
+    _request: web.Request, response: web.StreamResponse
+) -> None:
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
 
 
-def install_security_headers(app: _HookedApp) -> None:
+def install_security_headers(app: web.Application) -> None:
     """Add the standard security headers to every HTTP response of ``app``.
 
     These defend against click-jacking (``X-Frame-Options``),
@@ -379,8 +363,6 @@ def install_security_headers(app: _HookedApp) -> None:
     response back. ``setdefault`` keeps a header the handler set
     explicitly.
 
-    Works on an aiohttp and a wirehawk ``Application`` alike (the hook
-    signature is the same). A wirehawk server also needs
-    :data:`SECURITY_HEADERS` as its ``error_headers``.
+    The server also needs :data:`SECURITY_HEADERS` as its ``error_headers``.
     """
     app.on_response_prepare.append(_apply_security_headers)

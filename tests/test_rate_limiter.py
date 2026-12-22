@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import nbjson
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+from wirehawk import web
+from wirehawk.testing import make_mocked_async_request
 
 from socialhome.auth import SIGNED_URL_PRINCIPAL, USER_KEY
 from socialhome.rate_limiter import (
@@ -108,7 +108,7 @@ async def test_check_uses_first_two_path_segments_as_bucket():
 
 
 async def _hit(mw, path: str, user: str = "u1", method: str = "POST") -> int:
-    request = make_mocked_request(method, path)
+    request = make_mocked_async_request(method, path)
     request[USER_KEY] = SimpleNamespace(user_id=user)
 
     async def handler(_req):
@@ -311,24 +311,13 @@ def test_no_max_keys_keeps_every_key():
 async def _hit_signed(mw, path: str, remote: str) -> int:
     """A signed-URL ``<img>`` fetch: the principal is the constant
     ``SIGNED_URL_PRINCIPAL`` whoever the browser belongs to."""
-    request = make_mocked_request("GET", path, transport=_FakeTransport(remote))
+    request = make_mocked_async_request("GET", path, remote=remote)
     request[USER_KEY] = SimpleNamespace(user_id=SIGNED_URL_PRINCIPAL)
 
     async def handler(_req):
         return web.Response(status=200)
 
     return (await mw(request, handler)).status
-
-
-class _FakeTransport:
-    def __init__(self, ip: str) -> None:
-        self._ip = ip
-
-    def get_extra_info(self, name: str, default=None):
-        return (self._ip, 1234) if name == "peername" else default
-
-    def is_closing(self) -> bool:
-        return False
 
 
 async def test_signed_media_rule_buckets_per_client_address():
@@ -428,8 +417,8 @@ async def test_signed_media_rule_leaves_the_default_bucket_alone():
 
 
 def _keyed_request(headers: dict[str, str], ip: str = "172.30.32.2"):
-    return make_mocked_request(
-        "GET", "/api/users/u1/picture", headers=headers, transport=_FakeTransport(ip)
+    return make_mocked_async_request(
+        "GET", "/api/users/u1/picture", headers=headers, remote=ip
     )
 
 
@@ -481,7 +470,7 @@ async def test_signed_client_key_picks_the_per_client_bucket():
 
 
 async def _response(mw, path: str, *, method: str = "POST"):
-    request = make_mocked_request(method, path)
+    request = make_mocked_async_request(method, path)
     request[USER_KEY] = SimpleNamespace(user_id="u1")
 
     async def handler(_req):

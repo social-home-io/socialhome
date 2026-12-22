@@ -1,15 +1,15 @@
-"""Route handlers — thin aiohttp handlers that delegate to services.
+"""Route handlers — thin handlers that delegate to services.
 
 Each submodule exposes one or more :class:`BaseView` subclasses grouped
 by REST resource.  :func:`setup_routes` mounts them all on an
-:class:`aiohttp.web.Application` via ``router.add_view()``.
+:class:`wirehawk.web.Application` via ``router.add_view()``.
 """
 
 from __future__ import annotations
 
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from .admin_dashboard import (
@@ -696,8 +696,8 @@ def setup_routes(app: web.Application) -> None:
     )
     # Route ordering: picture (concrete child) before the dynamic
     # {user_id} detail view, so "me/picture" doesn't match user_id="me"
-    # with a trailing /picture suffix (it wouldn't anyway — aiohttp's
-    # radix-tree matcher is exact — but this keeps the reading order
+    # with a trailing /picture suffix (it wouldn't anyway — the router's
+    # path matching is exact — but this keeps the reading order
     # obvious).
     app.router.add_view(
         "/api/spaces/{id}/members/{user_id}/picture",
@@ -898,7 +898,7 @@ def setup_routes(app: web.Application) -> None:
     # ── Shopping ────────────────────────────────────────────────────────
     app.router.add_view("/api/shopping", ShoppingCollectionView)
     # ``stores`` is a literal segment — register before ``{id}`` so
-    # aiohttp doesn't match it as a UUID. ``clear-completed`` already
+    # the router doesn't match it as a UUID. ``clear-completed`` already
     # follows the same rule.
     app.router.add_view("/api/shopping/clear-completed", ShoppingClearCompletedView)
     app.router.add_view("/api/shopping/stores", ShoppingStoresView)
@@ -1033,7 +1033,7 @@ def setup_routes(app: web.Application) -> None:
     )
 
     # ── Calendar ────────────────────────────────────────────────────────
-    # ``invitees`` registers BEFORE the ``{id}`` collection so aiohttp
+    # ``invitees`` registers BEFORE the ``{id}`` collection so the router
     # matches the literal segment first — otherwise ``invitees`` would
     # be eaten as a calendar id.
     app.router.add_view("/api/calendars/invitees", CalendarInviteesView)
@@ -1058,7 +1058,7 @@ def setup_routes(app: web.Application) -> None:
         CalendarEventRemindersView,
     )
     # Phase F — iCal export. Path uses a sub-segment to avoid colliding
-    # with `/api/calendars/events/{id}` (aiohttp's `{id}` would otherwise
+    # with `/api/calendars/events/{id}` (the router's `{id}` would otherwise
     # eat ``eid.ics`` as the dynamic segment).
     app.router.add_view(
         "/api/calendars/events/{id}/export.ics",
@@ -1149,7 +1149,7 @@ def setup_routes(app: web.Application) -> None:
 
     # ── Moments (§Momentum) ─────────────────────────────────────────────
     # ``/api/moments/archive`` and ``/api/moments/follows`` come before
-    # the ``{id}`` detail route so aiohttp's literal-prefix match wins.
+    # the ``{id}`` detail route so the router's literal-prefix match wins.
     app.router.add_view("/api/moments", MomentCollectionView)
     app.router.add_view("/api/moments/archive", MomentArchiveView)
     app.router.add_view("/api/moments/archive/usage", MomentArchiveUsageView)
@@ -1426,7 +1426,7 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_view("/api/household/chat", HouseholdChatView)
     app.router.add_view("/api/household/spaces", HouseholdSpacesView)
     app.router.add_view("/api/household/zones", HouseholdZonesCollectionView)
-    # Before ``{zone_id}`` — aiohttp matches in registration order.
+    # Before ``{zone_id}`` — the router matches in registration order.
     app.router.add_view("/api/household/zones/sync", HouseholdZoneSyncView)
     app.router.add_view("/api/household/zones/{zone_id}", HouseholdZoneDetailView)
 
@@ -1643,7 +1643,7 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_view("/api/calendar/{calendar_id}/export.ics", CalendarExportView)
 
     # ── Adapter-provided routes ────────────────────────────────────────
-    adapter = app.get(K.platform_adapter_key)
+    adapter = app.state.get(K.platform_adapter_key)
     if adapter is not None:
         for path, view_cls in adapter.get_extra_routes():
             app.router.add_view(path, view_cls)

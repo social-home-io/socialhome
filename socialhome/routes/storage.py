@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..services.storage_quota_service import MAX_SETTING_BYTES, SETTINGS_FIELDS

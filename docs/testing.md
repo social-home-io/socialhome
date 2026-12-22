@@ -461,8 +461,8 @@ that used to warn, and what to do instead:
   starts is shut down in its teardown (`yield`, then `await
   db.shutdown()`). Raw connections in `tests/db/` go through
   `tests.db.connections.connect`, which closes them after the test.
-- **Never mutate a started aiohttp app.** `app[key] = …` after startup is
-  deprecated ("Changing state of started or joined application"). Route
+- **Never mutate a started app.** `app[key] = …` after startup is refused:
+  the state is frozen. Route
   tests build the client with the double already in place:
   `await make_client({key: stub})` (or a callable that receives the
   started app), `client_with_stubs` for a stub fixture, and
@@ -470,11 +470,10 @@ that used to warn, and what to do instead:
   the override is the app's last startup step, before the freeze.
   Patching a method on a service object (`monkeypatch.setattr(db,
   "fetchone", …)`) is fine; the app dict is what is frozen.
-- **Route tests run the server with production's handler cancellation**
-  (`ProductionLikeTestServer`, `handler_cancellation=False` like
-  `web.run_app`). aiohttp's `TestServer` cancels a handler as soon as its
-  client hangs up, which stranded files that a streaming handler had open
-  mid-read.
+- **Route tests run on wirehawk's real server** (`AsyncTestServer`), with
+  the app's own `ServerConfig`. As in production a handler is not cancelled
+  when its client hangs up; it runs to its end, or to its next read from or
+  write to that client.
 - **Give an `AsyncMock` the plain attributes the code reads.** Every
   attribute of an `AsyncMock` is another `AsyncMock`; `fed.own_identity_pk.hex()`
   on one returns a coroutine nobody awaits.

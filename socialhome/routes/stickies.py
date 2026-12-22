@@ -23,7 +23,7 @@ open tabs + co-members.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import space_repo_key, sticky_service_key
 from ..domain.errors import WrongTypeError

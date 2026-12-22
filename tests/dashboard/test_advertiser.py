@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import ifaddr
 import pytest
-from aiohttp import web
+from wirehawk import web
 from zeroconf import IPVersion, service_type_name
 
 from socialhome.dashboard import advertiser as adv_mod

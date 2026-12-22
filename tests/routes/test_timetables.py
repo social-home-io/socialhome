@@ -799,10 +799,11 @@ async def test_out_of_range_dates_are_422_not_500(client):
     await _err(r, 422)
 
 
-async def test_lone_surrogates_are_422_not_500(client):
+async def test_lone_surrogates_are_400_not_500(client):
     tt = await _create(client)
     tid = tt["id"]
-    # Raw JSON: a lone surrogate is not text the client encodes.
+    # Raw JSON: a lone surrogate is not text the client encodes. The JSON
+    # parser refuses it, before the service's own check.
     raw = {**_h(client), "Content-Type": "application/json"}
     r = await client.post(
         f"/api/timetables/{tid}/entries",
@@ -817,17 +818,17 @@ async def test_lone_surrogates_are_422_not_500(client):
         ),
         headers=raw,
     )
-    assert "UTF-8" in (await _err(r, 422))["detail"]
+    await _err(r, 400)
     r = await client.patch(
         f"/api/timetables/{tid}",
         content=json.dumps({"version": 1, "name": "A\udfff"}),
         headers=raw,
     )
-    assert "UTF-8" in (await _err(r, 422))["detail"]
+    await _err(r, 400)
     r = await client.post(
         "/api/timetables", content=json.dumps({"name": "\ud800"}), headers=raw
     )
-    await _err(r, 422)
+    await _err(r, 400)
 
 
 async def test_unknown_keys_on_add_and_generate_422(client):

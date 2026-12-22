@@ -5,20 +5,22 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+from wirehawk import web
+from wirehawk.testing import make_mocked_async_request
 
 from socialhome.app_keys import platform_adapter_key
 from socialhome.platform.adapter import Capability
 from socialhome.routes.ingress_path import INGRESS_PATH_RE, trusted_ingress_path
 
 
-def _request(caps: frozenset[Capability] | None, header: str | None) -> web.Request:
+def _request(
+    caps: frozenset[Capability] | None, header: str | None
+) -> web.AsyncRequest:
     app = web.Application()
     if caps is not None:
         app[platform_adapter_key] = SimpleNamespace(capabilities=caps)  # type: ignore[assignment]
     headers = {"X-Ingress-Path": header} if header is not None else {}
-    return make_mocked_request("GET", "/", headers=headers, app=app)
+    return make_mocked_async_request("GET", "/", headers=headers, app=app)
 
 
 _INGRESS = frozenset({Capability.INGRESS})

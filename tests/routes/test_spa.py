@@ -16,7 +16,7 @@ from types import MappingProxyType
 from urllib.parse import urljoin
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.app import create_app
 from socialhome.app_keys import platform_adapter_key

@@ -7,7 +7,7 @@ import json
 from collections.abc import AsyncIterable
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.app_keys import (
     db_key,

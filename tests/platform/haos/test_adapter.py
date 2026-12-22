@@ -589,7 +589,7 @@ async def test_on_startup_releases_the_ice_gate_after_the_first_attempt(
     federation send stalls for the full ICE-prime timeout."""
     import asyncio
 
-    from aiohttp import web
+    from wirehawk import web
 
     from socialhome.app_keys import (
         db_key,

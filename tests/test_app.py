@@ -12,10 +12,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+from wirehawk import web
 from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectError
+from wirehawk.testing import make_mocked_async_request
 
 from socialhome import __version__
 from socialhome import app_keys as K
@@ -113,8 +113,7 @@ async def test_create_app_returns_application(cfg):
 async def test_create_app_has_routes(cfg):
     """create_app() registers at least the /healthz and /api/* routes."""
     app = create_app(cfg)
-    resource_names = [r.canonical for r in app.router.resources()]
-    assert "/healthz" in resource_names
+    assert "/healthz" in {route.path for route in app.router}
 
 
 async def test_create_app_stores_config(cfg):
@@ -135,14 +134,12 @@ async def test_person_summaries_name_authors_from_the_public_follows(cfg):
     assert app[K.moment_public_service_key]._follows is follows
 
 
-async def test_create_app_pins_client_max_size_to_the_json_cap(cfg):
-    """``client_max_size`` is the ceiling for every whole-body read
-    (``request.read()/json()/post()`` and, since aiohttp 3.13.3,
-    ``BodyPartReader.read()``). It is pinned explicitly so nobody widens it
-    for one route — routes taking larger bodies stream through
-    ``read_body_capped`` / ``read_part_capped`` instead."""
+async def test_create_app_pins_the_body_ceiling_to_the_json_cap(cfg):
+    """The server's ``max_body_size`` bounds every body read. It is pinned
+    explicitly so nobody widens it for one route — routes taking larger
+    bodies raise it for their own request (``raise_body_ceiling``)."""
     app = create_app(cfg)
-    assert app._client_max_size == DEFAULT_JSON_MAX_BYTES == 1 * 1024 * 1024
+    assert app.config.limits.max_body_size == DEFAULT_JSON_MAX_BYTES == 1 * 1024 * 1024
 
 
 async def test_a_held_seed_alone_is_no_roster_authority(tmp_dir):
@@ -1206,19 +1203,8 @@ async def test_busy_dashboard_port_does_not_stop_the_main_app(tmp_dir, caplog):
     assert "household dashboard" in caplog.text
 
 
-class _PeerTransport:
-    def __init__(self, ip: str) -> None:
-        self._ip = ip
-
-    def get_extra_info(self, name: str, default=None):
-        return (self._ip, 1234) if name == "peername" else default
-
-    def is_closing(self) -> bool:
-        return False
-
-
 async def _signed_get(mw, path: str, ip: str) -> int:
-    request = make_mocked_request("GET", path, transport=_PeerTransport(ip))
+    request = make_mocked_async_request("GET", path, remote=ip)
     request[USER_KEY] = type("Ctx", (), {"user_id": SIGNED_URL_PRINCIPAL})()
 
     async def handler(_req):
@@ -1255,7 +1241,7 @@ async def test_signed_media_gets_have_their_own_per_client_limit(path, tmp_path)
 
 
 async def _admin_call(mw, method: str, path: str) -> int:
-    request = make_mocked_request(method, path)
+    request = make_mocked_async_request(method, path)
     request[USER_KEY] = type("Ctx", (), {"user_id": "admin-1"})()
 
     async def handler(_req):
@@ -1558,7 +1544,7 @@ def _mw(tmp_path, capabilities=frozenset()):
 
 
 async def _user_req(mw, method: str, path: str, user_id: str = "u1") -> int:
-    request = make_mocked_request(method, path, transport=_PeerTransport("10.0.0.1"))
+    request = make_mocked_async_request(method, path, remote="10.0.0.1")
     request[USER_KEY] = type("Ctx", (), {"user_id": user_id})()
 
     async def handler(_req):
@@ -1617,9 +1603,7 @@ async def _ingress_signed_get(mw, path: str, ip: str, user_id: str | None) -> in
     headers = {"X-Hass-Source": "core.ingress"}
     if user_id is not None:
         headers["X-Remote-User-Id"] = user_id
-    request = make_mocked_request(
-        "GET", path, headers=headers, transport=_PeerTransport(ip)
-    )
+    request = make_mocked_async_request("GET", path, headers=headers, remote=ip)
     request[USER_KEY] = type("Ctx", (), {"user_id": SIGNED_URL_PRINCIPAL})()
 
     async def handler(_req):

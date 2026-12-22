@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key

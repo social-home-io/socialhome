@@ -4,7 +4,7 @@ Thin handlers over :class:`HouseholdZoneService`. Any household member
 lists; household admins create / edit / delete. Every method needs the
 household's presence feature on (``FEATURE_DISABLED`` otherwise), like
 the presence routes. Domain errors map centrally in
-:meth:`BaseView._iter`:
+:meth:`BaseView.dispatch`:
 
 * :class:`PermissionError` (not an admin)          → 403 ``FORBIDDEN``
 * ``HouseholdZoneNotFoundError``                   → 404 ``NOT_FOUND``
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import household_zone_service_key, household_zone_sync_key
 from ..domain.errors import WrongTypeError

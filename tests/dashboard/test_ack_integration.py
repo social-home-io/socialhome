@@ -25,7 +25,6 @@ from socialhome.crypto import derive_user_id
 from socialhome.dashboard.auth import COOKIE_NAME
 from socialhome.domain.household_dashboard import ACK_EMOJI
 from socialhome.domain.user import DASHBOARD_AUTHOR
-from tests.http_harness import response_cookies
 
 PASSWORD = "dashboard-pass"
 
@@ -163,9 +162,7 @@ async def test_got_it_reacts_and_clears_the_wall(stack):
             follow_redirects=False,
         )
         assert resp.status_code == 303
-        cookie = {
-            "Cookie": f"{COOKIE_NAME}={response_cookies(resp)[COOKIE_NAME].value}"
-        }
+        cookie = {"Cookie": f"{COOKIE_NAME}={resp.cookies[COOKIE_NAME].value}"}
 
         frag = (await s.get(f"{base}/fragment/home", headers=cookie)).text
         assert 'class="dash-alerts"' in frag and "Dinner is ready" in frag

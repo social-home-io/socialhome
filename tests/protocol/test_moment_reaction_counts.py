@@ -181,7 +181,7 @@ async def env(app_client, tmp_dir, monkeypatch):
     # CONFIRMED peer. Under load it ran after the peers below were seeded
     # and those sends landed in ``sent``. Let it finish first; it must be
     # wired, so a rewiring fails here instead of turning this into a no-op.
-    announcer = app.get(startup_announcer_key)
+    announcer = app.state.get(startup_announcer_key)
     assert announcer is not None, "the startup announcer is not wired"
     await announcer.wait()
     db = app[db_key]

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import re
 
-import aiohttp
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.domain.errors import PayloadTooLargeError
 from socialhome.hardening import (
@@ -16,9 +15,11 @@ from socialhome.hardening import (
     build_cors_deny_middleware,
     install_security_headers,
     iter_part_chunks,
+    open_multipart,
     read_body_capped,
     read_part_capped,
 )
+from socialhome.http_server import household_server_config
 
 # pytest-homeassistant-custom-component (a transitive dev dep when this
 # repo's venv is shared with the ha-integration repo) installs a
@@ -42,7 +43,7 @@ except ImportError:  # pragma: no cover - CI path
 async def body_client(app_client):
     """Tiny app with the body-size middleware + an echo handler."""
 
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application(
@@ -50,7 +51,7 @@ async def body_client(app_client):
             build_body_size_middleware(json_max_bytes=1024, media_max_bytes=8192),
         ]
     )
-    app.router.add_post("/", echo)
+    app.router.add_route("POST", "/", echo)
     return await app_client(app)
 
 
@@ -95,14 +96,14 @@ async def test_bad_content_length_classified_as_400():
     can't trigger this path via TestClient. Call the middleware
     handler directly with a mocked request.
     """
-    from aiohttp.test_utils import make_mocked_request
+    from wirehawk.testing import make_mocked_async_request
 
     mw = build_body_size_middleware(json_max_bytes=1024, media_max_bytes=1024)
 
     async def _h(_):
         return web.Response()
 
-    req = make_mocked_request("POST", "/", headers={"Content-Length": "abc"})
+    req = make_mocked_async_request("POST", "/", headers={"Content-Length": "abc"})
     resp = await mw(req, _h)
     assert resp.status == 400
 
@@ -116,7 +117,7 @@ async def test_body_size_no_content_length_passes(body_client):
 async def test_large_upload_route_has_its_own_declared_cap():
     """A named upload route (a household gallery video) may declare more
     than the generic media cap — up to its own; any other route may not."""
-    from aiohttp.test_utils import make_mocked_request
+    from wirehawk.testing import make_mocked_async_request
 
     mw = build_body_size_middleware(
         json_max_bytes=1024,
@@ -128,7 +129,7 @@ async def test_large_upload_route_has_its_own_declared_cap():
         return web.Response()
 
     def req(method: str, path: str, length: int):
-        return make_mocked_request(
+        return make_mocked_async_request(
             method,
             path,
             headers={"Content-Length": str(length), "Content-Type": "video/mp4"},
@@ -154,37 +155,41 @@ async def test_large_upload_route_has_its_own_declared_cap():
 #
 # ``read_body_capped`` / ``read_part_capped`` stream the request instead
 # of calling ``request.read()`` / ``BodyPartReader.read()``, so a route's
-# own cap — not aiohttp's app-wide ``client_max_size`` (1 MiB default) —
-# decides what it accepts.
+# own cap — not the server's 1 MiB ceiling — decides what it accepts.
+
+#: The household's ceiling on any body read.
+_ONE_MIB = household_server_config(
+    max_body_size=DEFAULT_JSON_MAX_BYTES, error_headers={}
+)
 
 
 @pytest.fixture
 async def capped_client(app_client):
-    """Default ``client_max_size`` (1 MiB) + handlers that stream through
-    the helpers with a 10 MiB cap of their own."""
+    """The household's 1 MiB ceiling + handlers that stream through the
+    helpers with a 10 MiB cap of their own."""
 
     cap = 10 * 1024 * 1024
 
-    async def raw(request: web.Request) -> web.Response:
+    async def raw(request: web.AsyncRequest) -> web.Response:
         try:
             data = await read_body_capped(request, cap)
         except PayloadTooLargeError as exc:
             return web.json_response({"max_mb": exc.params["max_mb"]}, status=413)
         return web.json_response({"n": len(data), "sha": data[:4].hex()})
 
-    async def part(request: web.Request) -> web.Response:
-        reader = await request.multipart()
+    async def part(request: web.AsyncRequest) -> web.Response:
+        reader = await open_multipart(request, cap)
         field = await reader.next()
-        assert isinstance(field, aiohttp.BodyPartReader)
+        assert field is not None
         try:
             data = await read_part_capped(field, cap)
         except PayloadTooLargeError as exc:
             return web.json_response({"max_mb": exc.params["max_mb"]}, status=413)
         return web.json_response({"n": len(data), "sha": data[:4].hex()})
 
-    app = web.Application()
-    app.router.add_post("/raw", raw)
-    app.router.add_post("/part", part)
+    app = web.Application(config=_ONE_MIB)
+    app.router.add_route("POST", "/raw", raw)
+    app.router.add_route("POST", "/part", part)
     return await app_client(app)
 
 
@@ -194,7 +199,7 @@ async def tiny_cap_client(app_client):
 
     cap = 4096
 
-    async def raw(request: web.Request) -> web.Response:
+    async def raw(request: web.AsyncRequest) -> web.Response:
         if request.headers.get("X-Expect-Chunked"):
             # The chunked test proves the no-Content-Length shape.
             assert request.content_length is None
@@ -204,19 +209,19 @@ async def tiny_cap_client(app_client):
             return web.json_response({"max_mb": exc.params["max_mb"]}, status=413)
         return web.Response(text=str(len(data)))
 
-    async def part(request: web.Request) -> web.Response:
-        reader = await request.multipart()
+    async def part(request: web.AsyncRequest) -> web.Response:
+        reader = await open_multipart(request, cap)
         field = await reader.next()
-        assert isinstance(field, aiohttp.BodyPartReader)
+        assert field is not None
         try:
             data = await read_part_capped(field, cap)
         except PayloadTooLargeError as exc:
             return web.json_response({"max_mb": exc.params["max_mb"]}, status=413)
         return web.Response(text=str(len(data)))
 
-    app = web.Application()
-    app.router.add_post("/raw", raw)
-    app.router.add_post("/part", part)
+    app = web.Application(config=_ONE_MIB)
+    app.router.add_route("POST", "/raw", raw)
+    app.router.add_route("POST", "/part", part)
     return await app_client(app)
 
 
@@ -255,6 +260,22 @@ async def test_read_body_capped_refuses_chunked_body_over_cap(tiny_cap_client):
     assert r.json() == {"max_mb": 1}
 
 
+async def test_a_flood_past_the_ceiling_still_gets_the_routes_answer(
+    tiny_cap_client,
+):
+    """A cap far below the server's ceiling, a sender far above both: the
+    route's own 413 answers, not the server's plain one."""
+
+    async def gen():
+        for _ in range(8):
+            yield b"y" * (512 * 1024)
+
+    for _ in range(10):
+        r = await tiny_cap_client.post("/raw", content=gen())
+        assert r.status_code == 413
+        assert r.json() == {"max_mb": 1}
+
+
 async def test_read_part_capped_under_cap_returns_bytes(tiny_cap_client):
     body = b"z" * 3000
     r = await tiny_cap_client.post("/part", files=_form(body))
@@ -268,14 +289,11 @@ async def test_read_part_capped_refuses_part_over_cap(tiny_cap_client):
     assert r.json() == {"max_mb": 1}
 
 
-async def test_read_part_capped_reads_past_aiohttp_default_client_max_size(
+async def test_read_part_capped_reads_past_the_server_ceiling(
     capped_client,
 ):
-    """aiohttp >= 3.13.3 (aio-libs/aiohttp#11889) makes
-    ``BodyPartReader.read()`` raise 413 once a part exceeds the app's
-    ``client_max_size`` (1 MiB by default). The helper streams the part in
-    chunks, so a 3 MiB part under the route's own 10 MiB cap is accepted
-    by an app that never widened ``client_max_size``."""
+    """A 3 MiB part under the route's own 10 MiB cap is accepted by an app
+    whose every other read stops at 1 MiB."""
     body = b"\x01\x02\x03\x04" + b"m" * (3 * 1024 * 1024)
     assert len(body) > DEFAULT_JSON_MAX_BYTES
     r = await capped_client.post("/part", files=_form(body))
@@ -283,11 +301,10 @@ async def test_read_part_capped_reads_past_aiohttp_default_client_max_size(
     assert r.json() == {"n": len(body), "sha": "01020304"}
 
 
-async def test_read_body_capped_reads_past_aiohttp_default_client_max_size(
+async def test_read_body_capped_reads_past_the_server_ceiling(
     capped_client,
 ):
-    """``request.read()`` has always honoured ``client_max_size``; the
-    streaming helper does not, so a 3 MiB raw body passes a 10 MiB cap."""
+    """The same for a raw 3 MiB body."""
     body = b"\x0a\x0b\x0c\x0d" + b"r" * (3 * 1024 * 1024)
     assert len(body) > DEFAULT_JSON_MAX_BYTES
     r = await capped_client.post("/raw", content=body)
@@ -300,7 +317,7 @@ async def test_read_body_capped_reads_past_aiohttp_default_client_max_size(
 
 @pytest.fixture
 async def cors_client(app_client):
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application(
@@ -310,8 +327,8 @@ async def cors_client(app_client):
             ),
         ]
     )
-    app.router.add_get("/", echo)
-    app.router.add_post("/", echo)
+    app.router.add_route("GET", "/", echo)
+    app.router.add_route("POST", "/", echo)
     app.router.add_route("OPTIONS", "/", echo)
     return await app_client(app)
 
@@ -362,7 +379,7 @@ async def test_unallowed_preflight_403(cors_client):
 
 
 async def test_default_deny_all_when_allowlist_empty(app_client):
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application(
@@ -370,7 +387,7 @@ async def test_default_deny_all_when_allowlist_empty(app_client):
             build_cors_deny_middleware(allowed_origins=()),
         ]
     )
-    app.router.add_get("/", echo)
+    app.router.add_route("GET", "/", echo)
     tc = await app_client(app)
     # No Origin: pass.
     assert (await tc.get("/")).status_code == 200
@@ -390,13 +407,13 @@ async def test_same_origin_post_passes_without_allowlist(app_client):
     mutation. Same-origin is detected by comparing the Origin's
     netloc to the request's Host."""
 
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application(
         middlewares=[build_cors_deny_middleware(allowed_origins=())],
     )
-    app.router.add_post("/", echo)
+    app.router.add_route("POST", "/", echo)
     tc = await app_client(app)
     # The TestClient hits 127.0.0.1:<port>, so synthesise a matching
     # Origin to mimic what a same-origin browser fetch would send.
@@ -410,13 +427,13 @@ async def test_x_forwarded_host_drives_same_origin_detection(app_client):
     is often the proxy's internal name while the browser's Origin
     matches the public hostname forwarded as X-Forwarded-Host."""
 
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application(
         middlewares=[build_cors_deny_middleware(allowed_origins=())],
     )
-    app.router.add_post("/", echo)
+    app.router.add_route("POST", "/", echo)
     tc = await app_client(app)
     r = await tc.post(
         "/",
@@ -429,13 +446,13 @@ async def test_x_forwarded_host_drives_same_origin_detection(app_client):
 
 
 async def test_same_origin_match_is_case_insensitive(app_client):
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application(
         middlewares=[build_cors_deny_middleware(allowed_origins=())],
     )
-    app.router.add_post("/", echo)
+    app.router.add_route("POST", "/", echo)
     tc = await app_client(app)
     r = await tc.post(
         "/",
@@ -450,13 +467,13 @@ async def test_same_origin_match_is_case_insensitive(app_client):
 async def test_genuine_cross_origin_still_denied_when_origin_host_differs(
     app_client,
 ):
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application(
         middlewares=[build_cors_deny_middleware(allowed_origins=())],
     )
-    app.router.add_post("/", echo)
+    app.router.add_route("POST", "/", echo)
     tc = await app_client(app)
     # Attacker's Origin doesn't match Host or X-Forwarded-Host.
     r = await tc.post(
@@ -480,12 +497,12 @@ async def test_permissions_policy_allows_same_origin_camera_and_microphone(
     browser reject every one of them with NotAllowedError. Same-origin is
     allowed; cross-origin embeds stay denied."""
 
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application()
     install_security_headers(app)
-    app.router.add_get("/", echo)
+    app.router.add_route("GET", "/", echo)
     tc = await app_client(app)
     r = await tc.get("/")
     policy = {
@@ -505,12 +522,12 @@ async def test_security_headers_let_the_ha_ingress_panel_frame_the_spa(app_clien
     made the browser refuse to display that frame at all; ``SAMEORIGIN``
     allows it while still refusing every other origin."""
 
-    async def echo(request: web.Request) -> web.Response:
+    async def echo(request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
     app = web.Application()
     install_security_headers(app)
-    app.router.add_get("/", echo)
+    app.router.add_route("GET", "/", echo)
     tc = await app_client(app)
     r = await tc.get("/")
     assert r.headers["X-Frame-Options"] != "DENY"
@@ -523,8 +540,8 @@ async def test_security_headers_reach_streamed_responses(app_client):
     response again — the hardening headers must be added at prepare
     time, not after the handler returns."""
 
-    async def stream(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"X-Frame-Options": "DENY"})
+    async def stream(request: web.AsyncRequest) -> web.StreamResponse:
+        resp = web.AsyncStreamResponse(headers={"X-Frame-Options": "DENY"})
         await resp.prepare(request)
         await resp.write(b"chunk")
         await resp.write_eof()
@@ -532,7 +549,7 @@ async def test_security_headers_reach_streamed_responses(app_client):
 
     app = web.Application()
     install_security_headers(app)
-    app.router.add_get("/", stream)
+    app.router.add_route("GET", "/", stream)
     tc = await app_client(app)
     r = await tc.get("/")
     assert r.headers["X-Content-Type-Options"] == "nosniff"
@@ -543,12 +560,12 @@ async def test_security_headers_reach_streamed_responses(app_client):
 
 
 async def test_iter_part_chunks_hands_out_the_whole_part(app_client):
-    """A part is handed out chunk by chunk — past aiohttp's 1 MiB
-    ``client_max_size`` — for a caller that writes it to disk."""
+    """A part is handed out chunk by chunk — past the server's
+    1 MiB ceiling — for a caller that writes it to disk."""
     got: list[int] = []
 
-    async def handler(request: web.Request) -> web.Response:
-        reader = await request.multipart()
+    async def handler(request: web.AsyncRequest) -> web.Response:
+        reader = await open_multipart(request, 10 * 1024 * 1024)
         field = await reader.next()
         total = 0
         async for chunk in iter_part_chunks(field):
@@ -556,8 +573,8 @@ async def test_iter_part_chunks_hands_out_the_whole_part(app_client):
             total += len(chunk)
         return web.Response(text=str(total))
 
-    app = web.Application()
-    app.router.add_post("/", handler)
+    app = web.Application(config=_ONE_MIB)
+    app.router.add_route("POST", "/", handler)
     client = await app_client(app)
     form = {"file": ("v.mp4", b"v" * (3 * 1024 * 1024 + 7))}
     r = await client.post("/", files=form)
@@ -570,7 +587,7 @@ async def test_read_body_capped_counts_an_already_read_prefix(app_client):
     """The federation inbox peeks a few bytes before it picks the cap; they
     lead the result and count toward the cap."""
 
-    async def raw(request: web.Request) -> web.Response:
+    async def raw(request: web.AsyncRequest) -> web.Response:
         head = await request.content.readexactly(4)
         try:
             data = await read_body_capped(request, 10, prefix=head)
@@ -578,8 +595,8 @@ async def test_read_body_capped_counts_an_already_read_prefix(app_client):
             return web.Response(status=413)
         return web.Response(body=data)
 
-    app = web.Application()
-    app.router.add_post("/raw", raw)
+    app = web.Application(config=_ONE_MIB)
+    app.router.add_route("POST", "/raw", raw)
     client = await app_client(app)
 
     async def gen(body: bytes):

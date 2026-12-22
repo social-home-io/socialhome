@@ -348,19 +348,21 @@ async def test_sticky_hex_color_round_trips_canonical(client):
     assert r.json()["color"] == "#FFD6E0"
 
 
-async def test_sticky_huge_integer_coordinate_is_422(client):
+async def test_sticky_huge_integer_coordinate_is_400(client):
+    """A 401-digit integer never reaches the handler: the JSON parser
+    refuses it, so there is no float overflow (once a 500)."""
     h = {**_auth(client._tok), "Content-Type": "application/json"}
     big = "1" + "0" * 400
     r = await client.post(
         "/api/stickies", content='{"content":"x","position_x":' + big + "}", headers=h
     )
-    assert r.status_code == 422
+    assert r.status_code == 400
     r = await client.post("/api/stickies", json={"content": "v1"}, headers=h)
     sid = r.json()["id"]
     r = await client.patch(
         f"/api/stickies/{sid}", content='{"position_y":' + big + "}", headers=h
     )
-    assert r.status_code == 422
+    assert r.status_code == 400
 
 
 async def test_sticky_coordinates_are_clamped_into_the_board(client):

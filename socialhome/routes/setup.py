@@ -30,7 +30,7 @@ import logging
 import os
 import signal
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import (
     config_key,
@@ -272,7 +272,7 @@ class HaosCompleteSetupView(BaseView):
                 body = await self.request.json()
                 if not isinstance(body, dict):
                     body = {}
-            except ValueError:
+            except web.HTTPBadRequest:
                 return error_response(400, "BAD_REQUEST", "Invalid JSON body.")
         else:
             body = {}

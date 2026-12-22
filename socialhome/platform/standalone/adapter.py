@@ -47,7 +47,7 @@ from ..local_credentials import (
 )
 
 if TYPE_CHECKING:
-    from aiohttp import web
+    from wirehawk import web
 
     from ...config import Config
     from ...db import AsyncDatabase
@@ -71,7 +71,7 @@ class StandaloneAuthProvider:
 
     async def authenticate(
         self,
-        request: web.Request,
+        request: web.AsyncRequest,
     ) -> ExternalUser | None:
         token = _extract_bearer(request)
         if not token:
@@ -395,7 +395,7 @@ class StandaloneAdapter(PlatformAdapter):
     async def on_startup(self, app: web.Application) -> None:
         """Standalone-mode startup wiring.
 
-        Picks up the shared aiohttp session and forwards it to
+        Picks up the shared HTTP client and forwards it to
         :class:`StandalonePushProvider` for outbound push.
 
         First-boot admin provisioning lives in :meth:`provision_admin`,

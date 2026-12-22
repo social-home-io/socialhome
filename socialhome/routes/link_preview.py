@@ -16,7 +16,7 @@ link that yields no card answers ``{"preview": null}``.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from ..app_keys import link_preview_service_key, media_signer_key
 from ..domain.link_preview import link_preview_to_dict
@@ -37,7 +37,7 @@ class LinkPreviewView(BaseView):
         svc = self.svc(link_preview_service_key)
         preview = await svc.preview_for_url(url.strip(), user_id=ctx.user_id)
         payload: dict = {"preview": link_preview_to_dict(preview)}
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer)
         return self._json(payload)

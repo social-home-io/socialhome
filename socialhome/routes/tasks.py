@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..app_keys import media_signer_key, task_service_key
@@ -343,7 +343,7 @@ class TaskAttachmentCollectionView(BaseView):
         self.require_user()
         svc = self.svc(task_service_key)
         atts = await svc.list_attachments(self.match("id"))
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         payload = [
             {
                 "id": a.id,
@@ -383,7 +383,7 @@ class TaskAttachmentCollectionView(BaseView):
             "size_bytes": attachment.size_bytes,
             "created_at": attachment.created_at.isoformat(),
         }
-        signer = self.request.app.get(media_signer_key)
+        signer = self.request.app.state.get(media_signer_key)
         if signer is not None:
             sign_media_urls_in(payload, signer, extra_fields=("url",))
         return web.json_response(payload, status=201)

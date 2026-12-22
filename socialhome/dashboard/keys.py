@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Protocol
 
-from aiohttp import web
+from wirehawk import web
 
 from ..domain.household_dashboard import (
     DashboardDisplay,
@@ -119,6 +119,9 @@ SNAPSHOTS_KEY: web.AppKey[DashboardSnapshots] = web.AppKey("dashboard_snapshots"
 TILES_KEY: web.AppKey[DashboardTiles] = web.AppKey("dashboard_tiles")
 #: The verified session of the current request (set by the session guard).
 CLAIMS_KEY: web.RequestKey[SessionClaims] = web.RequestKey("dashboard_claims")
+#: Set once this request's response sets or clears the session cookie: the
+#: session guard then leaves that cookie alone.
+COOKIE_SET_KEY: web.RequestKey[bool] = web.RequestKey("dashboard_cookie_set")
 #: Wall-panel pairing and device tokens (``/api/display/v1/…``).
 DISPLAYS_KEY: web.AppKey[DashboardDisplayService] = web.AppKey("dashboard_displays")
 #: The paired panel of the current ``/api/display/v1/`` request (set by

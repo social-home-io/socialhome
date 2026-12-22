@@ -54,7 +54,7 @@ log = logging.getLogger(__name__)
 class HighlightPublicationError(Exception):
     """Raised when a publish / revoke / unpublish round-trip fails.
 
-    Mapped centrally by :class:`BaseView._iter` to HTTP 502 so the SPA
+    Mapped centrally by :class:`BaseView.dispatch` to HTTP 502 so the SPA
     surfaces a "GFS unavailable" message rather than a generic 500.
     """
 

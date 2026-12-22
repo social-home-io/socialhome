@@ -933,7 +933,7 @@ class GalleryService:
             if found is not None:
                 return found
         if self._storage_quota is not None:
-            # 507 STORAGE_FULL via ``BaseView._iter``, before any disk write.
+            # 507 STORAGE_FULL via ``BaseView.dispatch``, before any disk write.
             await self._storage_quota.check_can_store(len(data))
         item = await self._upload_photo(
             album_id=album_id,
