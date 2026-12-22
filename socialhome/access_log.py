@@ -12,8 +12,10 @@ attaches to the log record. Bearer tokens that ride in the URL *path* —
 the GFS's ``/join/{token}`` invite links and ``/highlight/…/{token}``
 share links, and the household's ``/api/invite-links/{token}/code``,
 ``/api/remote_invites/{token}/…``, ``/api/spaces/{id}/invite-tokens/{token}``
-and ``/api/highlights/{id}/publish/{token}`` — are redacted too
-(:func:`redact_secrets`).
+and ``/api/highlights/{id}/publish/{token}`` — are redacted too, in any
+percent-encoded spelling (:func:`redact_secrets`).
+:data:`SECRETS_LOG_FILTER` applies the same redaction to other log records
+(wirehawk's ``Error handling METHOD <path>`` and its traceback).
 
 Wired in via ``web.run_app(..., access_log_class=RedactingAccessLogger)``
 in :mod:`socialhome.__main__` and :mod:`socialhome.app` (aiohttp). The GFS
@@ -24,6 +26,7 @@ serves with wirehawk: its ``ServerConfig`` names
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -79,24 +82,51 @@ def redact_query_string(line: str) -> str:
     return _PARAM_RE.sub(_redact_match, line)
 
 
-#: One path segment (no ``/``, query, fragment or whitespace).
-_SEG = r"[^/?#\s]+"
+#: One path separator: ``/`` or its percent-encoded ``%2F`` (the
+#: patterns compile with ``re.IGNORECASE``, so ``%2f`` too).
+_SL = r"(?:/|%2f)"
+#: One path segment: no separator (literal or encoded), query, fragment or
+#: whitespace. Excluding ``%2F`` keeps segment boundaries unambiguous, so
+#: matching stays linear on a long run of encoded slashes.
+_SEG = r"(?:(?!%2f)[^/?#\s'\"])+"
 #: Where a URL path may start in a log field: the start of the value
 #: (``%{Referer}i`` relative form), after whitespace (``%r`` request
-#: line ``GET /…``), or right after a ``//authority`` (absolute Referer).
+#: line ``GET /…``), after a quote or parenthesis (a path quoted in a
+#: traceback), or right after a ``//authority`` (absolute Referer).
 #: Anchoring here keeps ``/api/…/join/x`` or ``/static/highlight/…``
 #: from matching a root-level shape.
-_PATH_START = r"(^|\s|//[^/?#\s]*)"
-#: The end of the token segment: end of value, query, fragment or space.
-_SEG_END = r"(?=$|[?#\s])"
-#: The end of a token segment that may be followed by more path
-#: (``/{token}/code``). Any suffix is accepted on purpose: a request with
-#: a mistyped or unknown suffix still carries the credential.
-_SEG_BOUNDARY = r"(?=$|[/?#\s])"
+_PATH_START = r"(^|[\s'\"(]|//[^/?#\s]*)"
+#: The end of a token segment: end of value, a separator, query, fragment,
+#: space or quote. Any suffix is accepted on purpose: a request with a trailing
+#: slash or a mistyped suffix still carries the credential.
+_SEG_BOUNDARY = r"(?=$|[/?#\s'\"]|%2f)"
+
+
+def _lit(path: str) -> str:
+    """Regex for a literal route prefix in any percent-encoded spelling.
+
+    The router decodes ``/%6aoin/x`` to ``/join/x``, so every character
+    may arrive as itself or as ``%XX``; ``/`` may also arrive as ``%2F``.
+    """
+    return "".join(
+        _SL if c == "/" else f"(?:{re.escape(c)}|%{ord(c):02x})" for c in path
+    )
+
+
+def _token_re(*parts: str) -> re.Pattern[str]:
+    """Compile ``(start)(prefix)(token)`` for a prefix of literals and segments.
+
+    Each part is literal path text, encoded by :func:`_lit`, or the marker
+    ``"{seg}"``, which stands for one non-secret path segment.
+    """
+    prefix = "".join(_SEG if part == "{seg}" else _lit(part) for part in parts)
+    return re.compile(rf"{_PATH_START}({prefix})({_SEG}){_SEG_BOUNDARY}", re.IGNORECASE)
+
 
 #: URL paths whose segment IS a bearer credential — anyone holding the
 #: string can use it. Each pattern captures ``(start, prefix, token)``;
-#: only the token is replaced. GFS shapes:
+#: only the token is replaced. Every prefix matches in any percent-encoded
+#: spelling (:func:`_lit`). GFS shapes:
 #:
 #: * ``/join/{gfs_token}`` — invite-link landing; the token serves the
 #:   space's invite blob.
@@ -118,20 +148,14 @@ _SEG_BOUNDARY = r"(?=$|[/?#\s])"
 #:   highlight share token (the same token the GFS ``/highlight/…`` link
 #:   carries).
 _PATH_TOKEN_RES: tuple[re.Pattern[str], ...] = (
-    re.compile(rf"{_PATH_START}(/join/)({_SEG}){_SEG_END}"),
-    re.compile(rf"{_PATH_START}(/highlight/{_SEG}/{_SEG}/)({_SEG}){_SEG_END}"),
-    re.compile(
-        rf"{_PATH_START}(/gfs/highlight_tokens/)({_SEG})(?=/revoke(?:$|[?#\s]))"
-    ),
-    re.compile(rf"{_PATH_START}(/gfs/spaces/{_SEG}/invite/)({_SEG}){_SEG_END}"),
-    re.compile(rf"{_PATH_START}(/api/invite-links/)({_SEG}){_SEG_BOUNDARY}"),
-    re.compile(rf"{_PATH_START}(/api/remote_invites/)({_SEG}){_SEG_BOUNDARY}"),
-    re.compile(
-        rf"{_PATH_START}(/api/spaces/{_SEG}/invite-tokens/)({_SEG}){_SEG_BOUNDARY}"
-    ),
-    re.compile(
-        rf"{_PATH_START}(/api/highlights/{_SEG}/publish/)({_SEG}){_SEG_BOUNDARY}"
-    ),
+    _token_re("/join/"),
+    _token_re("/highlight/", "{seg}", "/", "{seg}", "/"),
+    _token_re("/gfs/highlight_tokens/"),
+    _token_re("/gfs/spaces/", "{seg}", "/invite/"),
+    _token_re("/api/invite-links/"),
+    _token_re("/api/remote_invites/"),
+    _token_re("/api/spaces/", "{seg}", "/invite-tokens/"),
+    _token_re("/api/highlights/", "{seg}", "/publish/"),
 )
 
 
@@ -172,6 +196,31 @@ class RedactingAccessLogger(AccessLogger):
             (key, redact_secrets(value) if isinstance(value, str) else value)
             for key, value in super()._format_line(request, response, time)
         ]
+
+
+class SecretsLogFilter(logging.Filter):
+    """Redact bearer tokens from a log record's message and traceback.
+
+    For loggers outside the access log that may print a request path —
+    wirehawk's ``Error handling METHOD <path>`` on ``wirehawk.web``. The
+    message is rendered once and redacted (:func:`redact_secrets`); a
+    traceback is pre-rendered into ``exc_text``, redacted, so handlers
+    print that instead of formatting the exception again. Never drops a
+    record.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact_secrets(record.getMessage())
+        record.args = None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = redact_secrets(record.exc_text)
+        return True
+
+
+#: The one shared filter instance; ``Logger.addFilter`` is idempotent for it.
+SECRETS_LOG_FILTER = SecretsLogFilter()
 
 
 def redacting_access_log_formatter(

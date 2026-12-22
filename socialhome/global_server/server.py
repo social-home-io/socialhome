@@ -38,7 +38,7 @@ from wirehawk import web
 from wirehawk.json import JSONCodec
 from wirehawk.tls import TLSConfig, TLSVersion
 
-from ..access_log import redacting_access_log_formatter
+from ..access_log import SECRETS_LOG_FILTER, redacting_access_log_formatter
 from ..db import AsyncDatabase
 from ..hardening import (
     DEFAULT_JSON_MAX_BYTES,
@@ -121,6 +121,7 @@ from .repositories import (
     SqliteGfsUserPictureRepo,
     SqliteGfsUserRegistrationRepo,
 )
+from .request_guard import request_guard
 from .routes import register_routes
 from .rtc_transport import GfsRtcSession
 from .space_media import GfsSpaceMediaStore, SpaceMediaLimits
@@ -256,20 +257,19 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
     """The wirehawk server settings the GFS runs with (production and the
     test servers alike — they start from ``app.config``).
 
-    * ``max_body_size`` — 1 MiB (:data:`DEFAULT_JSON_MAX_BYTES`, what
-      aiohttp's ``client_max_size`` was) for every whole-body read. Unlike
-      aiohttp's, the cap also bounds a streamed body, so each route that
-      streams more sets its own cap on the request before it reads
+    * ``max_body_size`` — 1 MiB (:data:`DEFAULT_JSON_MAX_BYTES`) for every
+      body read, streamed or whole, so each route that takes more sets its
+      own cap on the request before it reads
       (``GfsBaseView.bounded_raw``, the space media upload, the highlight
       relay upload, the branding image).
     * ``inline_body_limit`` — 0: every request reaches its handler on its
-      headers, as with aiohttp. wirehawk would otherwise read a body of up
+      headers. wirehawk would otherwise read a body of up
       to 256 KiB before the handler runs, so an unauthenticated client could
       make it buffer that much per connection, and the checks made before a
       body is read (authorization, the body-read gates, the progress window)
       would not see a stalled body at all.
     * ``json`` — nbjson with non-``str`` keys allowed (an ``int`` size
-      bucket in the admin stats), as the stdlib encoder did.
+      bucket in the admin stats).
     * the redacting access log (:mod:`socialhome.access_log`): invite,
       share and revoke tokens never reach an operator's log verbatim.
     * ``error_headers`` — the security headers on the errors the server
@@ -383,6 +383,7 @@ class GfsApp:
         config.check_cluster_routing()
         config.check_turn()
         config.check_alt_svc()
+        config.check_tls_trusted_proxies()
         self.config = config
         # The data dir is wherever the SQLite DB lives — the identity seed is
         # stored beside it, so a test/override db path keeps both together.
@@ -731,7 +732,11 @@ class GfsApp:
             return cluster.live_node_count()
 
         middlewares = [
-            # First, so it sees every request — refused ones included: a
+            # Outermost: an encoded ``/`` or ``\\`` in the path is a 404
+            # before anything else runs, and a client gone mid-request is
+            # dropped quietly (``request_guard``).
+            request_guard,
+            # Then, so it sees every other request — refused ones included: a
             # WARNING when one client bucket takes most of the traffic
             # (a CDN / proxy the resolver can't see through).
             build_client_spread_watch(self.client_ip),
@@ -766,6 +771,9 @@ class GfsApp:
         # public-highlight viewer routes only: the pinned viewer page lives
         # on another origin (``viewer_cors``).
         install_viewer_cors(app)
+        # wirehawk's ``Error handling METHOD <path>`` names the raw path,
+        # outside the redacting access-log formatter: redact it there too.
+        logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
         return app
 
     # ─── Wiring ────────────────────────────────────────────────────

@@ -40,6 +40,7 @@ pull in any core services.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import math
 import os
@@ -437,9 +438,8 @@ _CHANNEL_RING_BOUNDS: dict[str, tuple[int, int]] = {
 
 @dataclass(slots=True, frozen=True)
 class HttpServerConfig:
-    """``[http]``: the HTTP server's own settings. The defaults are
-    wirehawk's, so an absent table (or key) runs the server as before the
-    table existed. :func:`~.server.gfs_server_config` is the one place that
+    """``[http]``: the HTTP server's own settings; an absent table or key
+    keeps the default. :func:`~.server.gfs_server_config` is the one place that
     maps them onto wirehawk's ``ServerConfig``. File-only: no env bindings.
 
     * ``max_connections`` — open connections (TLS handshakes included) the
@@ -482,7 +482,10 @@ class HttpServerConfig:
     write_timeout: float = 60.0
     shutdown_grace: float = 10.0
     http2: bool = True
-    http2_max_concurrent_streams: int = 128
+    #: Below wirehawk's 128: a stream may hold a body of up to the 1 MiB
+    #: server cap before any handler runs, so this bounds what one
+    #: connection can make the server buffer.
+    http2_max_concurrent_streams: int = 32
     access_log: bool = True
 
     @classmethod
@@ -490,6 +493,7 @@ class HttpServerConfig:
         """From an ``[http]`` table (absent keys keep the defaults).
         :class:`ValueError` names the section and the bad key; a value out
         of range is refused, never clamped."""
+        _require_table("http", table)
         unknown = sorted(
             set(table) - set(_HTTP_INT_BOUNDS) - set(_HTTP_SECONDS_BOUNDS) - _HTTP_BOOLS
         )
@@ -511,7 +515,7 @@ class HttpServerConfig:
                 if not lo <= value <= hi:
                     zero = " (or 0, unlimited)" if key == "max_connections" else ""
                     raise ValueError(
-                        f"[http] {key} must be {lo}..{hi}{zero}, got {value}"
+                        f"[http] {key} must be {lo}..{hi}{zero}, got {_short(value)}"
                     )
                 values[key] = value
         return replace(cls(), **values)
@@ -548,31 +552,53 @@ def _toml_bool(section: str, key: str, raw: object) -> bool:
     raise ValueError(f"[{section}] {key} must be true or false, got {raw!r}")
 
 
+def _require_table(section: str, table: object) -> None:
+    """``[section]`` must be one TOML table — not a scalar, not ``[[section]]``."""
+    if not isinstance(table, dict):
+        # A config error like every other here: callers catch ValueError.
+        raise ValueError(  # noqa: TRY004
+            f"[{section}] must be a table ([{section}] with key = value lines),"
+            f" got {type(table).__name__}"
+        )
+
+
 def _toml_int(section: str, key: str, raw: object) -> int:
     """A TOML integer — never a bool, a float or a string."""
-    value = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
-    if value is None:
-        raise ValueError(f"[{section}] {key} must be an integer, got {raw!r}")
-    return value
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        # A config error like every other here: callers catch ValueError.
+        raise ValueError(  # noqa: TRY004
+            f"[{section}] {key} must be an integer, got {_short(raw)}"
+        )
+    return raw
 
 
 def _toml_seconds(section: str, key: str, raw: object, lo: float, hi: float) -> float:
     """A TOML int or float of seconds, finite and within ``lo..hi``."""
-    number = (
-        float(raw)
-        if isinstance(raw, int | float) and not isinstance(raw, bool)
-        else None
-    )
-    if number is None:
-        raise ValueError(f"[{section}] {key} must be a number of seconds, got {raw!r}")
-    value = number
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        # A config error like every other here: callers catch ValueError.
+        raise ValueError(  # noqa: TRY004
+            f"[{section}] {key} must be a number of seconds, got {_short(raw)}"
+        )
+    try:
+        value = float(raw)
+    except OverflowError:
+        raise ValueError(
+            f"[{section}] {key} must be {lo:g}..{hi:g} seconds, got {_short(raw)}"
+        ) from None
     if not math.isfinite(value):
         raise ValueError(f"[{section}] {key} must be a finite number, got {raw!r}")
     if not lo <= value <= hi:
         raise ValueError(
-            f"[{section}] {key} must be {lo:g}..{hi:g} seconds, got {raw!r}"
+            f"[{section}] {key} must be {lo:g}..{hi:g} seconds, got {_short(raw)}"
         )
     return value
+
+
+def _short(raw: object) -> str:
+    """``repr(raw)`` cut to 40 characters, so a 400-digit number or a long
+    string cannot flood the error message."""
+    text = repr(raw)
+    return text if len(text) <= 40 else f"{text[:37]}..."
 
 
 #: ``[tls] min_version`` values (wirehawk supports TLS 1.2 and 1.3 only).
@@ -607,6 +633,7 @@ class TlsConfig:
     def parse(cls, table: dict) -> TlsConfig:
         """From a ``[tls]`` table, its files checked. :class:`ValueError`
         names the section and the key (and the file)."""
+        _require_table("tls", table)
         unknown = sorted(set(table) - _TLS_KEYS)
         if unknown:
             raise ValueError(f"[tls] unknown key(s): {', '.join(unknown)}")
@@ -621,7 +648,7 @@ class TlsConfig:
         min_version = table.get("min_version", "1.2")
         if min_version not in TLS_MIN_VERSIONS:
             raise ValueError(
-                f'[tls] min_version must be "1.2" or "1.3", got {min_version!r}'
+                f'[tls] min_version must be "1.2" or "1.3", got {_short(min_version)}'
             )
         http3 = _toml_bool("tls", "http3", table.get("http3", False))
         cfg = cls(
@@ -913,11 +940,11 @@ class GfsConfig:
                 str(a) for a in (server.get("instance_id_aliases") or ())
             ),
             signing_seed_hex=str(server.get("signing_seed_hex") or ""),
-            # An explicitly EMPTY list must stay empty (the internet-facing
-            # posture) — only a missing key falls back to the default.
-            # A missing key falls back to the default — none with [tls]: a
-            # visitor reaching a GFS that terminates TLS itself can arrive
-            # from a private address (Docker NAT) and must not be believed.
+            # Only a missing key falls back, and an explicit [] stays empty
+            # (the internet-facing posture). The fallback is the private
+            # ranges, or none with [tls]: a visitor reaching a GFS that
+            # terminates TLS itself can arrive from a private address
+            # (Docker NAT) and must not be believed.
             # ``GFS_TRUSTED_PROXIES`` still wins (env > file).
             trusted_proxies=(
                 tuple(str(x) for x in server["trusted_proxies"])
@@ -992,13 +1019,23 @@ class GfsConfig:
                 f"GFS config at {p} is missing [server] base_url — "
                 "public URLs and pairing QRs cannot be generated without it",
             )
-        cfg.check_tls_base_url()
         return cfg._with_clean_aliases()
 
-    def check_tls_base_url(self) -> None:
-        """With ``[tls]`` the public URL must be ``https://``: a household
-        pins ``base_url``, and an ``http://`` one would point it at a port
-        that no longer speaks plain HTTP."""
+    def check_base_url(self) -> None:
+        """Refuse a ``base_url`` the server cannot use. Run on the final
+        config (after the env overrides: ``GFS_BASE_URL`` wins).
+
+        * Its port must parse (``https://gfs.example:99999`` does not).
+        * With ``[tls]`` it must be ``https://``: a household pins
+          ``base_url``, and an ``http://`` one would point it at a port
+          that no longer speaks plain HTTP."""
+        try:
+            _ = urlsplit(self.base_url).port  # parsed lazily: raises here
+        except ValueError:
+            raise ValueError(
+                f"[server] base_url {self.base_url!r} has an invalid port"
+                " (GFS_BASE_URL overrides the file)"
+            ) from None
         if self.tls is not None and not self.base_url.lower().startswith("https://"):
             raise ValueError(
                 f"[server] base_url must be https:// when [tls] is set, got"
@@ -1013,7 +1050,10 @@ class GfsConfig:
         Never raises."""
         if self.tls is None or not self.tls.http3:
             return
-        public_port = urlsplit(self.base_url).port or 443
+        try:
+            public_port = urlsplit(self.base_url).port or 443
+        except ValueError:
+            return  # refused at load (``check_base_url``)
         if public_port != self.port:
             log.warning(
                 "[tls] http3 is on, but base_url %s is reached on port %d while"
@@ -1026,6 +1066,35 @@ class GfsConfig:
                 public_port,
                 self.port,
                 self.port,
+            )
+
+    def check_tls_trusted_proxies(self) -> None:
+        """WARN when ``[tls]`` is set and ``trusted_proxies`` names a private
+        or loopback network. A GFS that terminates TLS itself has no proxy
+        in front, and a visitor can arrive from a private address (Docker
+        NAT, a LAN): believing its ``X-Forwarded-For`` lets it pick its
+        own rate-limit bucket and audit-log address. Never raises."""
+        if self.tls is None:
+            return
+        private = [ipaddress.ip_network(net) for net in DEFAULT_TRUSTED_PROXIES]
+        listed: list[str] = []
+        for entry in self.trusted_proxies:
+            try:
+                net = ipaddress.ip_network(str(entry).strip(), strict=False)
+            except ValueError:
+                continue  # ignored, with its own warning, by ClientIpResolver
+            if any(net.version == p.version and net.overlaps(p) for p in private):
+                listed.append(str(entry))
+        if listed:
+            log.warning(
+                "[tls] is set, so no reverse proxy is in front of this server,"
+                " but trusted_proxies lists private or loopback networks (%s):"
+                " a visitor arriving from one can choose its own client address"
+                " with X-Forwarded-For. Remove trusted_proxies (with [tls] the"
+                " default is []) unless a proxy really sits there; see"
+                " docs/operations/gfs-cluster.md, 'Running without a reverse"
+                " proxy'.",
+                ", ".join(listed),
             )
 
     def _with_clean_aliases(self) -> GfsConfig:
@@ -1239,7 +1308,7 @@ class GfsConfig:
             ),
             channel_ring=ChannelRingConfig.parse({}, dict(env), base=self.channel_ring),
         )._with_clean_aliases()
-        out.check_tls_base_url()
+        out.check_base_url()
         return out
 
     @classmethod
@@ -1418,15 +1487,21 @@ instance_id_aliases = []
 # key: anyone holding it can impersonate this connection server.
 signing_seed_hex = ""
 # Reverse proxies whose X-Forwarded-For header is believed when deciding the
-# client IP for rate limiting. Defaults to loopback + the private ranges, which
-# covers the usual "proxy container on the same host/network" deployment. Set
-# to [] if the GFS is reachable directly from the internet, or list your
-# proxy's public address(es) if it is not on a private network. Env override:
+# client IP for rate limiting and the admin audit log. Leave it unset for the
+# built-in default, which depends on [tls] below:
+# * behind a reverse proxy (no [tls]): loopback + the private ranges, shown
+#   here — the usual "proxy container on the same host/network" deployment;
+# * serving TLS itself ([tls] set): [] — no proxy is in front, and a visitor
+#   arriving from a private address (Docker NAT, a LAN) must not choose its
+#   own address. A list with private ranges logs a WARNING there.
+# Set it to [] if the GFS is reachable directly from the internet but not
+# with [tls], or list your proxy's public address(es) if it is not on a
+# private network. Env override:
 # GFS_TRUSTED_PROXIES="203.0.113.7,198.51.100.0/24" (empty string = []).
-trusted_proxies = [
-  "127.0.0.0/8", "::1/128", "10.0.0.0/8",
-  "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
-]
+# trusted_proxies = [
+#   "127.0.0.0/8", "::1/128", "10.0.0.0/8",
+#   "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+# ]
 # How long (ms) the database writer waits for more writes before committing a
 # batch. Every write that arrives alone waits this long, so keep it small; the
 # wait holds no lock, so it is safe on a cluster sharing one database file.
@@ -1465,8 +1540,8 @@ fraud_threshold     = 5
 # POST /gfs/signup-token, so a household can connect from its onboarding
 # with one click instead of scanning the QR code. Off by default. Rate
 # limited per address and globally (still ~43k registrations a day at the
-# global limit), so anyone can sign up: with open_signup on, set
-# auto_accept_clients = false above and approve households in the admin
+# global limit), so anyone can sign up: with open_signup on, turn
+# auto_accept_clients off above and approve households in the admin
 # console. Env override: GFS_OPEN_SIGNUP=true.
 open_signup = false
 
@@ -1613,8 +1688,8 @@ server_max_bytes      = 8589934592    # 8 GiB
 # The HTTP server's own settings; every key is optional and the values
 # shown are the defaults. A bad value stops startup. No env overrides.
 # Not here on purpose: worker processes (scale out with [cluster]), the
-# request body cap and response compression (BREACH); TLS / HTTP/3 are
-# [tls] below. Bounds and reasons: docs/operations/gfs-cluster.md,
+# request body cap and response compression (BREACH); TLS and HTTP/3 have
+# their own [tls] table below. Bounds and reasons: docs/operations/gfs-cluster.md,
 # "HTTP server settings".
 # max_connections = 10000          # open connections, 0 = unlimited (64 – 1000000); raise the fd limit too
 # backlog = 1024                   # listen queue (16 – 65535)
@@ -1626,7 +1701,7 @@ server_max_bytes      = 8589934592    # 8 GiB
 # write_timeout = 60               # no response byte written for this long, seconds (1 – 3600)
 # shutdown_grace = 10              # for in-flight requests on stop, seconds (0 – 600); below the container stop timeout
 # http2 = true                     # HTTP/2 (h2c on a plain listener)
-# http2_max_concurrent_streams = 128  # streams per HTTP/2 connection (1 – 1024)
+# http2_max_concurrent_streams = 32  # streams per HTTP/2 connection (1 – 1024)
 # access_log = true                # one redacted line per request
 
 # [tls]

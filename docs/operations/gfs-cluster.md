@@ -412,7 +412,7 @@ body_read_timeout = 60          # no request-body byte for this long, seconds
 write_timeout = 60              # no response byte written for this long, seconds
 shutdown_grace = 10             # for in-flight requests on stop, seconds
 http2 = true                    # HTTP/2 (h2c prior knowledge on a plain listener)
-http2_max_concurrent_streams = 128
+http2_max_concurrent_streams = 32
 access_log = true               # one redacted line per request
 ```
 
@@ -432,7 +432,7 @@ integer or float.
 | `body_read_timeout` | 1 – 3600 s | An idle timeout (no byte for that long), not a total, so long uploads that keep moving are never cut. The routes' own progress windows (space media: 64 KiB per 5 s) still apply on top. |
 | `write_timeout` | 1 – 3600 s | Idle, like the body read: a highlight relay stream that keeps moving is never cut. |
 | `shutdown_grace` | 0 – 600 s | 0 stops at once. Keep it **below the container's stop timeout** (Docker's default is 10 s, `docker stop -t` / `stop_grace_period` raise it), or the container is killed before the grace ends. |
-| `http2_max_concurrent_streams` | 1 – 1024 | At least one stream; past 1024 one connection could hold more requests than a household ever needs. |
+| `http2_max_concurrent_streams` | 1 – 1024 | At least one stream; past 1024 one connection could hold more requests than a household ever needs. The default is 32, below wirehawk's 128: each stream may hold a body of up to the route's cap before any handler runs, so this bounds what one connection can make the server buffer. |
 
 `max_connections` only helps if the process may open that many files: set
 the file descriptor limit high enough (`ulimit -n`, Docker's
@@ -509,7 +509,10 @@ http3 = true                                       # also QUIC on 443/udp
   bucket. Host networking (`--network host`) avoids the NAT and the GFS
   sees the real peer. A `trusted_proxies` set in the file or by
   `GFS_TRUSTED_PROXIES` always wins (TLS re-encrypted behind a proxy is a
-  valid setup).
+  valid setup); with `[tls]`, a list that names a private or loopback
+  network logs a WARNING at startup. The example config from `--init`
+  leaves `trusted_proxies` commented out for this reason: unset, it is
+  the private ranges without `[tls]` and empty with it.
 - **Renewal.** The certificate is read once, at startup: a renewed
   certificate needs a GFS restart (for example from the ACME client's
   deploy hook, `docker restart <container>`). Every connected household

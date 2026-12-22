@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 import pytest
 
 from socialhome.global_server.admin import (
     BRUTE_FORCE_MAX_ATTEMPTS,
+    LOGIN_MAX_BODY_BYTES,
     SESSION_COOKIE,
     hash_password,
     verify_password,
@@ -155,3 +158,37 @@ async def test_logout_clears_cookie(client):
     # Subsequent API call fails — cookie cleared.
     resp = await client.get("/admin/api/overview")
     assert resp.status_code == 401
+
+
+# ── The login body: capped, and not read at all once locked out ─────────
+
+
+async def test_login_body_over_4_kib_is_413(client):
+    """``{"password": ...}`` needs no more than 4 KiB; a bigger body is
+    refused before it is buffered."""
+    resp = await client.post(
+        "/admin/login", json={"password": "x" * LOGIN_MAX_BODY_BYTES}
+    )
+    assert resp.status_code == 413
+    resp = await client.post("/admin/login", json={"password": "x" * 3000})
+    assert resp.status_code == 401
+
+
+async def test_a_locked_out_client_gets_429_before_sending_its_body(client):
+    """The throttle is checked before the body is read: a request that
+    announces a body and never sends it is still answered 429 at once."""
+    for _ in range(BRUTE_FORCE_MAX_ATTEMPTS):
+        resp = await client.post("/admin/login", json={"password": "nope"})
+        assert resp.status_code == 401
+    url = urlsplit(client.url("/"))
+    reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    try:
+        writer.write(
+            b"POST /admin/login HTTP/1.1\r\nHost: gfs.test\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
+        )
+        await writer.drain()
+        status_line = await asyncio.wait_for(reader.readline(), timeout=5)
+    finally:
+        writer.close()
+    assert status_line.split()[1] == b"429"

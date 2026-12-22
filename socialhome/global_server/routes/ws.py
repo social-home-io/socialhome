@@ -69,6 +69,7 @@ import time
 import nbjson
 from wirehawk import web
 from wirehawk.web import WebSocketConfig, WSMsgType
+from wirehawk.websocket import CloseCode
 
 from ... import crypto
 from ...domain.gfs_hello_accepts import (
@@ -81,6 +82,7 @@ from ...domain.gfs_hello_accepts import (
 from .. import app_keys as K
 from ..envelope_relay import RELAY_SEEN_MIN_SESSION_S, RELAY_SEEN_REFRESH_S
 from ..federation import TIMING_UNIFORM_DUMMY_KEY_HEX
+from .base import GfsBaseView
 
 log = logging.getLogger(__name__)
 
@@ -101,8 +103,7 @@ WS_CLOSE_PROTOCOL_VIOLATION = 4400
 WS_AUTH_FAILED_REASON = "auth-failed"
 
 #: The socket settings: a ping every 30 s and a dead peer dropped when its
-#: pong is 15 s late (what aiohttp's ``heartbeat=30`` did), and the inbound
-#: frame cap.
+#: pong is 15 s late, and the inbound frame cap.
 WS_CONFIG = WebSocketConfig(
     ping_interval=30.0, ping_timeout=15.0, max_message_size=WS_MAX_INBOUND_BYTES
 )
@@ -137,7 +138,7 @@ async def _mark_seen_while_open(
             )
 
 
-class GfsWebSocketView(web.AsyncView):
+class GfsWebSocketView(GfsBaseView):
     """``GET /gfs/ws`` — upgrade to a GFS→SH push WebSocket."""
 
     async def get(self) -> None:
@@ -235,9 +236,16 @@ class GfsWebSocketView(web.AsyncView):
                         len(msg.data or ""),
                     )
             if ws.exception() is not None:
-                log.warning(
-                    "gfs.ws.error: instance=%s exc=%s",
+                # A dropped connection (1006: no close frame, the network
+                # went away) is routine for a household; only a protocol
+                # error is worth a warning.
+                log.log(
+                    logging.DEBUG
+                    if ws.close_code == CloseCode.ABNORMAL
+                    else logging.WARNING,
+                    "gfs.ws.error: instance=%s code=%s exc=%s",
                     instance_id,
+                    ws.close_code,
                     ws.exception(),
                 )
         except asyncio.CancelledError:

@@ -36,6 +36,9 @@ SESSION_TTL_SECONDS: int = 3600
 #: Brute-force window (spec §24.9 — 5 attempts / 15 minutes).
 BRUTE_FORCE_WINDOW_SECONDS: int = 15 * 60
 BRUTE_FORCE_MAX_ATTEMPTS: int = 5
+#: Body cap for ``POST /admin/login``: ``{"password": "..."}`` and nothing
+#: else, read before the caller is known.
+LOGIN_MAX_BODY_BYTES: int = 4096
 #: Cookie name.
 SESSION_COOKIE: str = "gfs_session"
 
@@ -72,6 +75,23 @@ class AdminAuth:
     def __init__(self, admin_repo: AbstractGfsAdminRepo) -> None:
         self._admin_repo = admin_repo
 
+    async def is_locked(self, client_ip: str) -> bool:
+        """Whether *client_ip* used up its failed logins in the window.
+
+        Cheap (one indexed count), so the login route asks it before it
+        reads the request body.
+        """
+        since = int(time.time()) - BRUTE_FORCE_WINDOW_SECONDS
+        fails = await self._admin_repo.count_failed_attempts(client_ip, since=since)
+        if fails < BRUTE_FORCE_MAX_ATTEMPTS:
+            return False
+        log.warning(
+            "GFS admin login rate-limited for ip=%s (%d recent failures)",
+            client_ip,
+            fails,
+        )
+        return True
+
     async def login(
         self,
         password: str,
@@ -87,19 +107,7 @@ class AdminAuth:
         if not stored:
             return None, "disabled"
 
-        now = int(time.time())
-        # Brute-force check.
-        since = now - BRUTE_FORCE_WINDOW_SECONDS
-        fails = await self._admin_repo.count_failed_attempts(
-            client_ip,
-            since=since,
-        )
-        if fails >= BRUTE_FORCE_MAX_ATTEMPTS:
-            log.warning(
-                "GFS admin login rate-limited for ip=%s (%d recent failures)",
-                client_ip,
-                fails,
-            )
+        if await self.is_locked(client_ip):
             return None, "locked"
 
         if not verify_password(password, stored):
@@ -107,6 +115,7 @@ class AdminAuth:
             return None, "invalid"
 
         token = secrets.token_urlsafe(32)
+        now = int(time.time())
         await self._admin_repo.create_session(
             token,
             expires_at=now + SESSION_TTL_SECONDS,
@@ -162,29 +171,35 @@ def build_admin_middleware(auth: AdminAuth):
 # ─── Route handlers ─────────────────────────────────────────────────────
 
 
+def _locked_response() -> web.Response:
+    resp = web.json_response({"error": "rate_limited"}, status=429)
+    resp.headers["Retry-After"] = str(BRUTE_FORCE_WINDOW_SECONDS)
+    return resp
+
+
 async def handle_login(request: web.AsyncRequest) -> web.Response:
     """``POST /admin/login`` — body ``{"password": "..."}``. Sets the cookie."""
     auth: AdminAuth = request.app[K.gfs_admin_auth_key]
-    try:
-        body = await request.json()
-        password = str(body.get("password") or "")
-    except ValueError, AttributeError, web.HTTPBadRequest:
-        raise web.HTTPBadRequest(reason="Invalid JSON body")
-
     # The login throttle keys on the client address, so it must come from the
     # server's ONE ``ClientIpResolver`` — a local re-parse that believed
     # ``X-Forwarded-For`` unconditionally would hand every attacker a fresh
     # 5-attempt bucket per request. ``bucket`` keys an IPv6 client by its /64
     # so rotating through one prefix can't reset the throttle either.
     client_ip = request.app[K.gfs_client_ip_key].bucket(request)
+    # A locked-out client is refused before its body is read, and the body
+    # of anyone else is capped to what a password needs.
+    if await auth.is_locked(client_ip):
+        return _locked_response()
+    request.set_max_body_size(LOGIN_MAX_BODY_BYTES)
+    try:
+        body = await request.json()
+        password = str(body.get("password") or "")
+    except ValueError, AttributeError, web.HTTPBadRequest:
+        raise web.HTTPBadRequest(reason="Invalid JSON body")
+
     token, status = await auth.login(password, client_ip)
     if status == "locked":
-        resp = web.json_response(
-            {"error": "rate_limited"},
-            status=429,
-        )
-        resp.headers["Retry-After"] = str(BRUTE_FORCE_WINDOW_SECONDS)
-        return resp
+        return _locked_response()
     if status == "disabled":
         return web.json_response(
             {

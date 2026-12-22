@@ -361,7 +361,7 @@ def register_routes(
     # Admin static UI.
     app.router.add_view("/admin", AdminUiIndexView)
     if admin_ui_dir.is_dir():
-        # No directory index (aiohttp's default; wirehawk's is index.html).
+        # No directory index: a directory path is a 404.
         app.add_static("/admin/static/", admin_ui_dir, index=None)
     # Branding images only — top-level files of ``media/``, one segment, no
     # dot-file. Never a static mount of the dir: blobs live beside it.

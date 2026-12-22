@@ -40,8 +40,10 @@ _ADMIN_UI_DIR = Path(__file__).resolve().parent.parent / "admin_ui"
 _BRANDING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 #: Headroom over the header image's own cap for the rest of its multipart
-#: body (boundaries, part headers, a small field or two).
-_MULTIPART_FRAMING_BYTES: int = 64 * 1024
+#: body (boundaries, part headers, a small field or two) and the reader's
+#: look-ahead, so the view's own part cap — which answers the JSON
+#: ``too_large`` — trips before the request's body cap (a plain 413).
+_MULTIPART_FRAMING_BYTES: int = 256 * 1024
 
 
 class BrandingMediaView(GfsBaseView):
@@ -240,9 +242,16 @@ class AdminBrandingHeaderImageView(GfsBaseView):
         admin_repo = self.svc(K.gfs_admin_repo_key)
         svc = self.svc(K.gfs_admin_service_key)
         max_bytes = 2 * 1024 * 1024
+        too_large = web.json_response(
+            {"error": "too_large", "limit_bytes": max_bytes}, status=413
+        )
         # The whole form may exceed the server's 1 MiB body cap by the
         # picture's allowance plus the multipart framing around it.
-        self.request.set_max_body_size(max_bytes + _MULTIPART_FRAMING_BYTES)
+        body_cap = max_bytes + _MULTIPART_FRAMING_BYTES
+        declared = self.request.content_length
+        if declared is not None and declared > body_cap:
+            return too_large  # refused before a byte of the body is read
+        self.request.set_max_body_size(body_cap)
         try:
             reader = await self.request.multipart()
         except Exception:
@@ -256,21 +265,20 @@ class AdminBrandingHeaderImageView(GfsBaseView):
             )
         file_bytes: bytes | None = None
         filename = "header.webp"
-        while True:
-            part = await reader.next()
-            if part is None:
-                break
-            if part.name == "file":
-                filename = part.filename or "upload"
-                # Streamed under this view's own cap. The GFS base view maps
-                # no ``CodedError``, so keep the wire shape.
-                try:
+        # The part is streamed under the picture cap. A chunked form (no
+        # declared length) that outruns the reader past the body cap gets
+        # the server's own plain 413 instead; a read that sees that cap
+        # trip still answers the JSON one.
+        try:
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "file":
+                    filename = part.filename or "upload"
                     file_bytes = await read_part_capped(part, max_bytes)
-                except PayloadTooLargeError:
-                    return web.json_response(
-                        {"error": "too_large", "limit_bytes": max_bytes},
-                        status=413,
-                    )
+        except PayloadTooLargeError, web.HTTPRequestEntityTooLarge:
+            return too_large
         if not file_bytes:
             return web.json_response({"error": "missing_file"}, status=400)
         proc = ImageProcessor()

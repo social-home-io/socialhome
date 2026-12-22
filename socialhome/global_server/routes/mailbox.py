@@ -93,7 +93,7 @@ TICKETS_MAX_BODY_BYTES: int = 32 * 1024
 #: Protocol-level ping interval — inside Cloudflare's 100 s WS idle timeout.
 MAILBOX_WS_HEARTBEAT_S: float = 30.0
 #: The claim socket: that ping (a dead peer dropped when its pong is half an
-#: interval late, as aiohttp's ``heartbeat`` did) and the inbound frame cap.
+#: interval late) and the inbound frame cap.
 MAILBOX_WS_CONFIG = WebSocketConfig(
     ping_interval=MAILBOX_WS_HEARTBEAT_S,
     ping_timeout=MAILBOX_WS_HEARTBEAT_S / 2,
@@ -174,7 +174,7 @@ async def _close_claim_socket(registry, mailbox_id: str) -> None:
     )
 
 
-class MailboxWebSocketView(web.AsyncView):
+class MailboxWebSocketView(GfsBaseView):
     """``GET /gfs/mailbox/ws`` — the anonymous claim socket."""
 
     async def get(self) -> web.StreamResponse | None:

@@ -12,6 +12,7 @@ from wirehawk.client import AsyncClient
 from wirehawk.testing import make_mocked_async_request
 
 from socialhome.access_log import (
+    SECRETS_LOG_FILTER,
     RedactingAccessLogger,
     redact_query_string,
     redact_secrets,
@@ -130,6 +131,57 @@ def test_redact_path_bearer_tokens(line, expected):
 )
 def test_redact_path_leaves_non_token_paths_alone(line):
     assert redact_secrets(line) == line
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        # Percent-encoded letters in the route prefix still reach the route
+        # (the router decodes them), so they must not hide the token.
+        ("GET /%6aoin/TOKjoin1 HTTP/1.1", "TOKjoin1"),
+        ("GET /%6A%6F%69%6E/TOKjoin2 HTTP/1.1", "TOKjoin2"),
+        ("GET /h%69ghlight/inst/hl/TOKhl1 HTTP/1.1", "TOKhl1"),
+        ("GET /highlight%2Finst%2Fhl%2FTOKhl2 HTTP/1.1", "TOKhl2"),
+        ("GET /join%2FTOKjoin3 HTTP/1.1", "TOKjoin3"),
+        ("GET /join%2fTOKjoin4 HTTP/1.1", "TOKjoin4"),
+        ("POST /gfs/highlight%5Ftokens/TOKrev1/revoke HTTP/1.1", "TOKrev1"),
+        ("POST /gfs/highlight_tokens/TOKrev2/revoke/ HTTP/1.1", "TOKrev2"),
+        ("DELETE /gfs/spaces/sp/invite%2FTOKinv1 HTTP/1.1", "TOKinv1"),
+        ("GET /%61pi/invite-links/TOKhh1/code HTTP/1.1", "TOKhh1"),
+        # A trailing slash after the token.
+        ("GET /join/TOKjoin5/ HTTP/1.1", "TOKjoin5"),
+        ("GET /highlight/inst/hl/TOKhl3/ HTTP/1.1", "TOKhl3"),
+        ("DELETE /gfs/spaces/sp/invite/TOKinv2/ HTTP/1.1", "TOKinv2"),
+        # Error-log shape: ``Error handling METHOD <raw path>``.
+        ("Error handling GET /join/TOKerr1", "TOKerr1"),
+        ("Error handling POST /gfs/highlight_tokens/TOKerr2/revoke", "TOKerr2"),
+    ],
+)
+def test_redact_path_tokens_in_any_spelling(line, secret):
+    assert secret not in redact_secrets(line)
+
+
+def test_redaction_stays_linear_on_a_long_path():
+    """No backtracking blow-up on an 8 KiB path of encoded slashes."""
+    line = "GET /highlight" + "%2Fa" * 2000 + " HTTP/1.1"
+    assert redact_secrets(line).startswith("GET /highlight")
+
+
+def test_the_log_filter_redacts_message_and_traceback(caplog):
+    logger = logging.getLogger("test.redacting_filter")
+    logger.addFilter(SECRETS_LOG_FILTER)
+    try:
+        caplog.set_level(logging.ERROR, logger="test.redacting_filter")
+        try:
+            raise KeyError("/join/TOKexc")
+        except KeyError:
+            logger.exception("Error handling %s %s", "GET", "/join/TOKmsg")
+        text = caplog.text
+    finally:
+        logger.removeFilter(SECRETS_LOG_FILTER)
+    assert "TOKmsg" not in text
+    assert "TOKexc" not in text
+    assert "/join/***" in text
 
 
 def test_redact_path_and_query_together():

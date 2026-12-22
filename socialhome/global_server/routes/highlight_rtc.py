@@ -53,6 +53,10 @@ RELAY_AUTHOR_CONNECT_TIMEOUT_SECONDS: float = 30.0
 #: guest — independent of the framing chunk size (pure byte passthrough).
 RELAY_READ_CHUNK_BYTES: int = 64 * 1024
 
+#: Body cap for an SDP offer / answer: a browser's or household's session
+#: description with its candidates is a few KiB; 64 KiB leaves headroom.
+SDP_BODY_MAX_BYTES: int = 64 * 1024
+
 
 #: A viewer key is a base64url raw P-256 point (65 bytes → 87 chars).
 _VIEWER_KEY_RE = re.compile(r"[A-Za-z0-9_-]{86,88}")
@@ -128,7 +132,7 @@ class HighlightRtcOfferView(GfsBaseView):
     """
 
     async def post(self) -> web.Response:
-        body = await self.body_or_400()
+        body = await self.body_or_400(SDP_BODY_MAX_BYTES)
         instance_id = str(body.get("instance_id") or "")
         highlight_id = str(body.get("highlight_id") or "")
         token = str(body.get("token") or "")
@@ -352,7 +356,7 @@ class HighlightRtcAnswerView(GfsBaseView):
     """
 
     async def post(self) -> web.Response:
-        result = await _rtc_authenticate(self)
+        result = await _rtc_authenticate(self, max_bytes=SDP_BODY_MAX_BYTES)
         if isinstance(result, web.Response):
             return result
         body, instance_id = result

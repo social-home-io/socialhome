@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from wirehawk.http.headers import Headers
 
 from socialhome.crypto import derive_instance_id, ed25519_public_key
 from socialhome.global_server import public
@@ -818,9 +819,13 @@ async def test_landing_pair_code_carries_token_in_data_attr(client):
 # ─── Client-IP resolution / trusted proxies ──────────────────────────
 
 
-def _fake_request(peer: str, xff: str | None = None):
-    """Minimal stand-in for ``web.Request`` — headers + peer address."""
-    headers: dict[str, str] = {} if xff is None else {"X-Forwarded-For": xff}
+def _fake_request(peer: str, xff: str | None | list[str] = None):
+    """Minimal stand-in for ``web.Request`` — headers + peer address.
+
+    *xff* as a list sends one ``X-Forwarded-For`` line per entry.
+    """
+    lines = [] if xff is None else [xff] if isinstance(xff, str) else xff
+    headers = Headers([("X-Forwarded-For", line) for line in lines])
     return SimpleNamespace(
         headers=headers, remote_address=SimpleNamespace(host=peer, port=40000)
     )
@@ -831,6 +836,16 @@ def test_client_ip_ignores_forwarded_for_from_untrusted_peer():
     it would let one attacker mint an unlimited number of rate-limit buckets."""
     resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
     assert resolve(_fake_request("203.0.113.9", "1.2.3.4")) == "203.0.113.9"
+
+
+def test_client_ip_uses_the_last_entry_across_forwarded_for_lines():
+    """Two ``X-Forwarded-For`` lines: the proxy appends to the last one, so
+    a client-sent second line must not choose the address."""
+    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
+    req = _fake_request("127.0.0.1", ["9.9.9.9", "198.51.100.7"])
+    assert resolve(req) == "198.51.100.7"
+    req = _fake_request("127.0.0.1", ["9.9.9.9, 1.1.1.1", "198.51.100.8, 203.0.113.4"])
+    assert resolve(req) == "203.0.113.4"
 
 
 def test_client_ip_uses_last_forwarded_entry_from_trusted_peer():

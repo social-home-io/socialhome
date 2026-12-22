@@ -239,7 +239,10 @@ class ClientIpResolver:
             return "unknown"
         if not self._is_trusted(peer):
             return str(peer)
-        forwarded = request.headers.get("X-Forwarded-For", "")
+        # The last entry across every header line: the trusted proxy appends
+        # its own view of the client to the last one, and a client that sends
+        # a second ``X-Forwarded-For`` line must not get to pick the address.
+        forwarded = ",".join(request.headers.get_all("X-Forwarded-For"))
         last = self._parse_ip(forwarded.rsplit(",", 1)[-1])
         if last is None:
             # No header, or a malformed last hop — fall back to the real peer

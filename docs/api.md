@@ -54,8 +54,11 @@ stays readable) — and the bearer token segment of the GFS's
 `/api/invite-links/{token}/code`, `/api/remote_invites/{token}/{decision}`,
 `/api/spaces/{id}/invite-tokens/{token}` and
 `/api/highlights/{id}/publish/{token}` paths — as `***`, in the request
-line and the `Referer` alike. A reverse proxy in front keeps its own log
-and needs the same treatment.
+line and the `Referer` alike, in any percent-encoded spelling the router
+accepts (`/%6aoin/…`) and with a trailing slash. On the GFS the same
+redaction covers wirehawk's error log (`Error handling METHOD <path>` and
+its traceback, `SECRETS_LOG_FILTER`). A reverse proxy in front keeps its
+own log and needs the same treatment.
 
 ## Conventions
 
@@ -1905,6 +1908,23 @@ Every page loads `/static/dashboard.js`, which reloads a page restored from the 
 | POST | `/federation/inbox/{inbox_id}` | Inbound federation envelope. Runs the §24.11 validation pipeline before dispatch. A valid envelope is answered `200 {"status": "ok"}` whether it was dispatched or dropped by a post-decrypt gate (idempotent duplicate, banned household, deprovisioned author, archived space, reader / non-member write, write held for a seat) — one body for all of them, so the answer never reveals whether a space exists, is hosted here, is archived or has banned the sender; the reason is logged server-side only. From a household met through a GFS (a `space_session` seat) that answer also carries `web_receipt` (below), dispatched or dropped alike — the probe that proves the web address it announced (v_97, [protocol/media.md](./protocol/media.md)). **v_98:** an `inbox_id` this household minted for one of its own direct file requests (a 32-hex `reply_key.inbox`, kept in memory for 15 min) is accepted too — only for the answer of the household it asked (a `SPACE_MEDIA_BLOB`, or the address probe), sealed under that request's reply key and answered with a `web_receipt` under it ([protocol/media.md](./protocol/media.md#direct-links-without-a-seat-v_98)); any other body on such an id is `404` like an unknown inbox. Transport-level failures keep their generic error codes (400 malformed / undecryptable, 403 bad signature, 404 unknown inbox, 410 replay / skew, 413, 429). The one exception: an envelope whose `msg_id` this household already recorded is answered `410 {"error": "gone", "code": "REPLAY"}` — only after its signature verified — and the sending household counts it as delivered (see [architecture → Replay cache](./architecture.md#replay-cache)). Bodies carrying `event_type` of `PAIRING_PEER_ACCEPT` / `PAIRING_PEER_CONFIRM` are dispatched ahead of the pipeline (§11 bootstrap — the pair doesn't exist yet, so the pipeline's instance lookup would reject them). See [protocol/README.md](./protocol/README.md). **Binary media body (v_81):** a body that starts with the magic `"\0SHM"` is one media chunk, not JSON — magic, a frame-suite byte (`0x01` = `fed-media-v1`), then one `fed-media-v1` frame (signed envelope header + AES-256-GCM-sealed chunk as raw bytes, no base64). The body decides, never `Content-Type` or a header (Home Assistant's inbox relay forwards every body as `application/octet-stream`). It runs the same §24.11 pipeline plus an event-type gate (`SPACE_MEDIA_BLOB` / `DM_MEDIA_BLOB` only) and the same status codes; a validated body is answered `200 {"status": "ok", "web_receipt": {"suite", "mac"}}` — a MAC over the envelope's `msg_id` under the pair's session key, the same for every validated body (v_97: it proves an announced web address is the household's, see [crypto.md](./crypto.md)); an unknown suite byte, trailing bytes, a non-media event or a chunk that fails its GCM tag or signed `chunk_sha256` is 400. Cap 512 KiB + 16 KiB (`HTTPS_MEDIA_MAX_BODY_BYTES`, 413 — from `Content-Length` once the 4 magic bytes are read, else while streaming); a JSON envelope keeps its 1 MiB cap. See [protocol/media.md](./protocol/media.md#binary-frames-on-the-https-inbox-v_81). |
 
 ## GFS — Public relay (HTTPS REST, SH → GFS)
+
+Rules for every GFS route (the tables below list only what differs):
+
+- **Encoded path separators.** A path with `%2F` or `%5C` (any case) is
+  answered `404` before anything else runs; the query string may carry
+  them. No household or viewer builds such a path.
+- **`HEAD`** is `405` on a route served by a view class unless it says
+  otherwise; the landing page, `/spaces/{slug}`, `/join/{gfs_token}` and
+  the static files answer `HEAD` as `GET`.
+- **JSON bodies** must be an object: any other JSON (`[]`, a string, a
+  number) is `400`, never `500`. The small signed or token-gated bodies are
+  capped before they are verified (`413` past the cap): 16 KiB by
+  default, 64 KiB for an SDP offer or answer
+  (`/gfs/highlight_rtc/offer`, `/gfs/highlight_rtc/answer`), the base64
+  avatar push (`POST /gfs/moments/users/{user_id}/picture`) 256 KiB of
+  picture plus its encoding, and `POST /admin/login` 4 KiB. A locked-out
+  admin login is answered `429` before its body is read.
 
 | Method | Path | Purpose |
 |---|---|---|

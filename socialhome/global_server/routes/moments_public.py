@@ -81,6 +81,10 @@ log = logging.getLogger(__name__)
 #: SH-side avatar pipeline; reject larger uploads outright.
 _MAX_PICTURE_BYTES = 256 * 1024
 
+#: The signed picture push carries the bytes base64-encoded (4/3) next to
+#: a few short fields.
+_MAX_PICTURE_BODY_BYTES = _MAX_PICTURE_BYTES * 4 // 3 + 4096
+
 #: MIME types accepted for avatar upload.
 _PICTURE_MIME_ALLOWED = frozenset({"image/jpeg", "image/png", "image/webp"})
 
@@ -707,7 +711,7 @@ class GfsUserPictureView(GfsBaseView):
     """
 
     async def post(self) -> web.Response:
-        result = await _rtc_authenticate(self)
+        result = await _rtc_authenticate(self, max_bytes=_MAX_PICTURE_BODY_BYTES)
         if isinstance(result, web.Response):
             return result
         body, sender_instance_id = result

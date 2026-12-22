@@ -452,14 +452,48 @@ async def test_header_image_upload_missing_file(client):
     assert resp.status_code == 400
 
 
-async def test_header_image_upload_rejects_oversize(client):
-
-    # 3 MiB > 2 MiB cap.
-    big = b"\x00" * (3 * 1024 * 1024)
-    fd = {"file": ("big.jpg", big, "image/jpeg")}
+@pytest.mark.parametrize(
+    "size",
+    [
+        2 * 1024 * 1024 + 1,  # just over, inside the framing allowance
+        3 * 1024 * 1024,  # past the request's whole-body cap
+        20 * 1024 * 1024,
+    ],
+)
+async def test_header_image_upload_rejects_oversize(client, size):
+    """Over the 2 MiB picture cap is the same JSON ``too_large`` at any size,
+    whether the view's part cap or the request's body cap catches it."""
+    fd = {"file": ("big.jpg", b"\x00" * size, "image/jpeg")}
     resp = await client.post(
         "/admin/api/branding/header-image",
         files=fd,
+    )
+    assert resp.status_code == 413
+    assert resp.json() == {"error": "too_large", "limit_bytes": 2 * 1024 * 1024}
+
+
+async def test_header_image_upload_rejects_oversize_chunked(client):
+    """A chunked body declares no length, so nothing is refused up front:
+    the view's part cap answers the JSON ``too_large`` when it trips first,
+    and the server's own body cap a plain 413 when the client outran the
+    reader. Never anything but 413. (Browsers send a length with a form.)"""
+    boundary = "b0undary"
+    head = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file";'
+        ' filename="big.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'
+    ).encode()
+    tail = f"\r\n--{boundary}--\r\n".encode()
+
+    async def body():
+        yield head
+        for _ in range(320):
+            yield b"\x00" * (64 * 1024)  # 20 MiB
+        yield tail
+
+    resp = await client.post(
+        "/admin/api/branding/header-image",
+        content=body(),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
     assert resp.status_code == 413
 
@@ -467,8 +501,7 @@ async def test_header_image_upload_rejects_oversize(client):
 async def test_header_image_between_1mib_and_2mib_passes_the_server_body_cap(
     client,
 ):
-    """Regression: the server caps every body at 1 MiB (once aiohttp's
-    ``client_max_size``, now ``ServerLimits.max_body_size``), so the view's
+    """Regression: the server caps every body at 1 MiB, so the view's
     own 2 MiB check never ran for a 1–2 MiB header image. The view raises
     its request's cap to the picture's allowance and streams the part under
     the 2 MiB cap, so it reaches the image pipeline and succeeds."""

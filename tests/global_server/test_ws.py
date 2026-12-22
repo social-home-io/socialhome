@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from datetime import UTC
+from urllib.parse import urlsplit
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -372,3 +374,81 @@ async def test_a_hello_triggers_no_space_keyed_notice(ws_client):
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(ws.receive(), timeout=0.3)
     assert not hasattr(ws_client._app[gfs_federation_key], "on_subscriber_connected")
+
+
+async def _raw_ws(tc, path: str):
+    """A WebSocket opened over a bare TCP stream, so the test can drop the
+    connection without a close frame (what a household losing its network
+    looks like)."""
+    url = urlsplit(tc.url("/"))
+    reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    writer.write(
+        f"GET {path} HTTP/1.1\r\nHost: gfs.test\r\nConnection: Upgrade\r\n"
+        "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n".encode()
+    )
+    await writer.drain()
+    head = await reader.readuntil(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 101"), head
+    return reader, writer
+
+
+def _masked_text(payload: bytes) -> bytes:
+    mask = b"\x01\x02\x03\x04"
+    n = len(payload)
+    header = bytes([0x81]) + (
+        bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + n.to_bytes(2, "big")
+    )
+    body = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return header + mask + body
+
+
+async def test_a_dropped_household_socket_logs_no_warning(ws_client, caplog):
+    """A connection lost without a close frame (1006) is routine: DEBUG."""
+    caplog.set_level(logging.DEBUG, logger="socialhome.global_server.routes.ws")
+    _reader, writer = await _raw_ws(ws_client, "/gfs/ws")
+    hello = json.dumps(_hello("peer.home", ws_client._seed)).encode()
+    writer.write(_masked_text(hello))
+    await writer.drain()
+    registry = ws_client._app[gfs_ws_registry_key]
+    for _ in range(100):
+        if registry.is_connected("peer.home"):
+            break
+        await asyncio.sleep(0.01)
+    assert registry.is_connected("peer.home")
+    writer.transport.abort()  # no close frame, no FIN handshake
+    for _ in range(200):
+        if not registry.is_connected("peer.home"):
+            break
+        await asyncio.sleep(0.01)
+    assert not registry.is_connected("peer.home")
+    ws_logs = [r for r in caplog.records if r.name == ws_routes.log.name]
+    assert not [r for r in ws_logs if r.levelno >= logging.WARNING]
+    assert [r for r in ws_logs if "1006" in r.getMessage()]
+
+
+async def test_a_protocol_error_on_a_household_socket_is_a_warning(ws_client, caplog):
+    """An unmasked client frame is a protocol error (1002): WARNING."""
+    caplog.set_level(logging.DEBUG, logger="socialhome.global_server.routes.ws")
+    _reader, writer = await _raw_ws(ws_client, "/gfs/ws")
+    hello = json.dumps(_hello("peer.home", ws_client._seed)).encode()
+    writer.write(_masked_text(hello))
+    await writer.drain()
+    registry = ws_client._app[gfs_ws_registry_key]
+    for _ in range(100):
+        if registry.is_connected("peer.home"):
+            break
+        await asyncio.sleep(0.01)
+    writer.write(b"\x81\x02hi")  # unmasked
+    await writer.drain()
+    for _ in range(200):
+        if not registry.is_connected("peer.home"):
+            break
+        await asyncio.sleep(0.01)
+    writer.close()
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == ws_routes.log.name and r.levelno == logging.WARNING
+    ]
+    assert any("1002" in r.getMessage() for r in warnings)

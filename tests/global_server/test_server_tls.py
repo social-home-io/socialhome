@@ -161,7 +161,7 @@ async def test_the_admin_session_cookie_is_secure_over_tls(tmp_path, http3):
         async with _client(cfg, **kw) as c:
             r = await c.post(f"{base}/admin/login", json={"password": "test-pw-123"})
     assert r.status_code == 200
-    assert r.http_version == ("HTTP/3" if http3 else r.http_version)
+    assert r.http_version == ("HTTP/3" if http3 else "HTTP/2")
     cookie = r.cookies[SESSION_COOKIE]
     assert cookie.secure is True
     assert cookie.http_only is True

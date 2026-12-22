@@ -22,13 +22,30 @@ from .. import app_keys as K
 
 log = logging.getLogger(__name__)
 
+#: Body cap for the small signed JSON bodies the wire routes take
+#: (:meth:`GfsBaseView.body_or_400`): an id, a key, a token, a short text.
+#: They are read before the signature or token is checked, so an
+#: unauthenticated caller must not get the server-wide 1 MiB per stream.
+SIGNED_JSON_MAX_BYTES: int = 16 * 1024
+
 
 class GfsBaseView(web.AsyncView):
     """Shared base for every GFS route view.
 
     Subclasses define ``async def get/post/patch/delete/put(self)``
     methods. wirehawk dispatches by HTTP method automatically.
+
+    ``HEAD`` answers 405 unless the view defines ``head``: wirehawk would
+    serve it with ``get``, and a ``get`` here may do real work for nothing
+    (a highlight relay or on-demand media fetch makes the author upload).
     """
+
+    async def dispatch(self) -> web.StreamResponse | None:
+        if self.request.method == "HEAD" and "HEAD" not in self.allowed_methods:
+            raise web.HTTPMethodNotAllowed(
+                "HEAD", self.allowed_methods | self.request.match_info.allowed
+            )
+        return await super().dispatch()
 
     def svc(self, key: web.AppKey) -> Any:
         """Fetch a service / repo from the app container by typed key."""
@@ -46,20 +63,20 @@ class GfsBaseView(web.AsyncView):
         Public wire routes should check fields explicitly.
         """
         try:
-            return await self.request.json()
+            parsed = await self.request.json()
         except ValueError, web.HTTPBadRequest:
             # wirehawk answers an unparsable (or empty) body with its own
             # 400; a too-large one (413) still propagates.
             return {}
+        return parsed if isinstance(parsed, dict) else {}
 
-    async def body_or_400(self) -> dict:
-        """Parse JSON body or raise 400. Used by public wire endpoints."""
-        try:
-            return await self.request.json()
-        except Exception as exc:
-            raise web.HTTPBadRequest(
-                reason=f"Invalid JSON body: {exc}",
-            ) from exc
+    async def body_or_400(self, max_bytes: int = SIGNED_JSON_MAX_BYTES) -> dict:
+        """Parse a JSON object body or raise 400; 413 past *max_bytes*.
+
+        Used by the public wire endpoints: a body that is not valid JSON or
+        not an object is the caller's error, never a 500.
+        """
+        return await self.bounded_json(max_bytes)
 
     async def bounded_raw(self, max_bytes: int) -> bytes:
         """Read the raw body, refusing anything over *max_bytes* with 413.
