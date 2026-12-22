@@ -18,7 +18,8 @@ Lifecycle:
   inbound ``{type:"relay", ...}`` frame to the injected ``on_relay``
   callable.
 
-Heartbeat is WebSocket-protocol-level (``WebSocketConfig(ping_interval=30)``). After
+Heartbeat is WebSocket-protocol-level (``WebSocketConfig(ping_interval=30,
+ping_timeout=15)``, aiohttp's old ``heartbeat=30``). After
 the hello the SH sends only the v_97 channel-ring frames (``channel_watch``
 / ``channel_fetch``, :meth:`GfsWebSocketClient.send_frame`) to a GFS that
 proved ``channel_ring``; the ring's answers and the position of every relay
@@ -41,6 +42,7 @@ from wirehawk import (
     TimeoutException,
     TLSError,
     WebSocketConfig,
+    WebSocketError,
     WirehawkError,
     WSMsgType,
 )
@@ -60,16 +62,23 @@ from ..federation.inbound_validator import LoggedRefusal
 
 log = logging.getLogger(__name__)
 
-#: Errors that mean "the GFS is down or unreachable" (aiohttp's
-#: ``ClientConnectionError`` family): logged as one line, no traceback.
+#: Errors that mean "the GFS is down, unreachable or dropped the socket"
+#: (aiohttp's ``ClientConnectionError`` family, plus a WebSocket the peer
+#: or an oversize frame closed): logged as one line, no traceback.
 _GFS_UNREACHABLE: tuple[type[BaseException], ...] = (
     ConnectError,
     ConnectionClosedError,
     TimeoutException,
     TLSError,
+    WebSocketError,
     OSError,
     TimeoutError,
 )
+
+#: aiohttp's ``heartbeat=30``: a ping every 30 s, and a peer whose pong
+#: has not come 15 s later is dead.
+_PING_INTERVAL_S: float = 30.0
+_PING_TIMEOUT_S: float = _PING_INTERVAL_S / 2
 
 #: The in-process frame type a binary relay media frame (v_87) is handed to
 #: the envelope handler under. Never on a wire: the GFS sends the raw bytes.
@@ -401,7 +410,9 @@ class GfsWebSocketClient:
         ws = await session.websocket(
             ws_url,
             config=WebSocketConfig(
-                ping_interval=30.0, max_message_size=4 * 1024 * 1024
+                ping_interval=_PING_INTERVAL_S,
+                ping_timeout=_PING_TIMEOUT_S,
+                max_message_size=4 * 1024 * 1024,
             ),
         )
         async with ws:

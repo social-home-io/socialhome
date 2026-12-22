@@ -148,7 +148,7 @@ from .hardening import (
     build_cors_deny_middleware,
     install_security_headers,
 )
-from .http_client import new_client, total_timeout
+from .http_client import new_client, read_capped, total_timeout
 from .i18n import Catalog
 from .identity_bootstrap import IdentityMaterial, ensure_instance_identity
 from .infrastructure import (
@@ -211,7 +211,7 @@ from .media.profile_picture import PublicPictureCache
 from .media.video_processor import VideoProcessor
 from .media_signer import MediaUrlSigner, derive_signing_key
 from .outbound_fetch import OutboundFetcher
-from .peer_http import post_to_peer, read_head
+from .peer_http import post_to_peer
 from .pinned_viewer import load_pinned_viewer
 from .platform import build_platform_adapter
 from .platform.adapter import Capability, PlatformAdapter
@@ -849,9 +849,8 @@ async def _redeliver_envelope(
                     # change at all (an HA restart is enough).
                     peer_rejected = False
                     try:
-                        body_text = (await read_head(resp, 200)).decode(
-                            "utf-8", "replace"
-                        )
+                        head, _cut = await read_capped(resp.iter_bytes(), 200)
+                        body_text = head.decode("utf-8", "replace")
                         peer_rejected = "unknown_inbox" in body_text
                     except Exception:  # pragma: no cover — diagnostics only
                         log.debug(

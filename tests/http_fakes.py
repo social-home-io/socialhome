@@ -15,10 +15,11 @@ for new tests; these are for the stubs that script many answers by hand.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Generator
+from collections.abc import AsyncIterator, Awaitable, Generator, Mapping
 from typing import Any, Self
 
 import nbjson
+from wirehawk import Headers
 from wirehawk.client import HTTPStatusError
 
 _UNSET: Any = object()
@@ -35,11 +36,11 @@ class FakeResponse:
         json: Any = _UNSET,
         text: str | None = None,
         content: bytes | None = None,
-        headers: dict[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
         chunk_size: int = 65536,
     ) -> None:
         self.status_code = status_code
-        self.headers: dict[str, str] = dict(headers or {})
+        self.headers = Headers(headers or {})
         if json is not _UNSET:
             self.content = nbjson.dumps(json)
             self.headers.setdefault("Content-Type", "application/json")
@@ -71,9 +72,6 @@ class FakeResponse:
     async def iter_bytes(self) -> AsyncIterator[bytes]:
         for i in range(0, len(self.content), self._chunk_size):
             yield self.content[i : i + self._chunk_size]
-
-    async def aclose(self) -> None:
-        self.closed = True
 
     def __await__(self) -> Generator[Any, None, Self]:
         if False:  # pragma: no cover — makes this a generator

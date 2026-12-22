@@ -48,7 +48,7 @@ from ..domain.space_listing_counts import parse_listing_count
 from ..domain.space_place import PlacePin, parse_place_pin_wire, place_pin_wire
 from ..gfs_client_status import StatusRequest, sign_client_status
 from ..gfs_proof import sign_possession_proof
-from ..http_client import new_client, total_timeout
+from ..http_client import new_client, read_capped, total_timeout
 from ..space_join_contact import parse_join_contact
 from .cluster_relay import (
     RELAY_FORWARD_MAX_FRAME_BYTES,
@@ -2403,11 +2403,11 @@ class ClusterService:
                     raise RuntimeError(f"peer {peer_url} returned {resp.status_code}")
                 if not read_reply:
                     return None
-                raw = bytearray()
-                async for chunk in resp.iter_bytes():
-                    raw += chunk
-                    if len(raw) > DRAIN_HINT_REPLY_MAX_BYTES:
-                        return None
+                raw, over = await read_capped(
+                    resp.iter_bytes(), DRAIN_HINT_REPLY_MAX_BYTES
+                )
+                if over:
+                    return None
                 try:
                     reply = nbjson.loads(raw)
                 except ValueError:

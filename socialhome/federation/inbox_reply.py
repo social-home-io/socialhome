@@ -42,7 +42,7 @@ from typing import Any, Final
 
 import nbjson
 
-from ..peer_http import read_head
+from ..http_client import read_capped
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +65,8 @@ async def inbox_holds_envelope(resp: Any) -> bool:
     if resp.status_code != INBOX_REPLAY_STATUS:
         return False
     try:
-        body = nbjson.loads(await read_head(resp, _MAX_BODY_BYTES))
+        head, _cut = await read_capped(resp.iter_bytes(), _MAX_BODY_BYTES)
+        body = nbjson.loads(head)
     except Exception:
         log.debug("inbox answer: unreadable 410 body", exc_info=True)
         return False

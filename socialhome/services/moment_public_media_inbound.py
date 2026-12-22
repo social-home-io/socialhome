@@ -34,7 +34,7 @@ from cryptography.exceptions import InvalidTag
 from wirehawk import WirehawkError
 from wirehawk.client import AsyncClient
 
-from ..http_client import total_timeout
+from ..http_client import read_capped, total_timeout
 from ..moment_public_media import (
     MAX_BLOB_BYTES,
     MEDIA_CONTENT_TYPES,
@@ -44,7 +44,6 @@ from ..moment_public_media import (
 )
 from .inbound_media_store import (
     media_file_path,
-    read_bounded,
     remove_quietly,
     write_once,
 )
@@ -298,7 +297,8 @@ class MomentPublicMediaInbound:
                         resp.status_code,
                     )
                     return None
-                return await read_bounded(resp.iter_bytes(), MAX_BLOB_BYTES)
+                body, over = await read_capped(resp.iter_bytes(), MAX_BLOB_BYTES)
+                return None if over else body
         except (WirehawkError, TimeoutError) as exc:
             log.warning("moment_public.media: fetch from %s failed: %s", gfs_id, exc)
             return None

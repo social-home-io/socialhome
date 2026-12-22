@@ -51,8 +51,7 @@ from ..crypto import sign_ed25519
 from ..domain.errors import WrongTypeError
 from ..domain.federation import FederationEventType
 from ..domain.space_item import pad_json_object
-from ..http_client import total_timeout
-from ..peer_http import read_head
+from ..http_client import read_capped, total_timeout
 from ..peer_url import InvalidPeerUrlError, validate_peer_url
 from .gfs_relay_transport import RELAY_SIZE_BUCKETS
 from .keywrap_seal import seal_to_keywrap
@@ -312,7 +311,7 @@ class PeerPairingClient:
 async def _read_brief(resp: AsyncResponse) -> str:
     """Read up to 256 bytes of a failure response, for logging only."""
     try:
-        raw = await read_head(resp, 256)
+        raw, _cut = await read_capped(resp.iter_bytes(), 256)
     except Exception:
         log.debug("_read_brief: fail-soft error ignored", exc_info=True)
         return ""

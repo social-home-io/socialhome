@@ -121,6 +121,31 @@ def test_whitespace_and_control_chars_rejected(url):
         validate_peer_url(url, field="inbox_url")
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://\\/10.0.0.1/inbox/x",
+        "https:/\\10.0.0.1/inbox/x",
+        "https://\\\\10.0.0.1/inbox/x",
+        "https://peer.example\\@10.0.0.1/inbox",
+        "https://peer.example/federation\\inbox",
+    ],
+)
+def test_a_backslash_is_rejected(url):
+    """``urlsplit`` stores host ``\\`` for ``https://\\/10.0.0.1/…`` while
+    the client dials 10.0.0.1 — never accepted."""
+    with pytest.raises(InvalidPeerUrlError, match="parsed"):
+        validate_peer_url(url, field="inbox_url")
+
+
+def test_tls_mode_judges_the_host_the_client_dials():
+    """``127.1`` is 127.0.0.1 to the client (WHATWG IPv4 shorthand), so it
+    is the loopback a plain-http connection server may use."""
+    assert validate_peer_url(
+        "http://127.1:18100", field="gfs_url", require_tls_unless_private=True
+    )
+
+
 def test_invalid_port_rejected():
     with pytest.raises(InvalidPeerUrlError, match="port"):
         validate_peer_url("https://peer.example:99999/inbox", field="inbox_url")

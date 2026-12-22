@@ -58,7 +58,6 @@ import logging
 import pathlib
 import stat
 import uuid
-from collections.abc import AsyncIterable
 
 import aiofiles
 import aiofiles.os
@@ -394,21 +393,6 @@ async def publish_once(tmp: pathlib.Path, target: pathlib.Path) -> bool:
         return True
     await remove_quietly(tmp)
     return True
-
-
-async def read_bounded(chunks: AsyncIterable[bytes], max_bytes: int) -> bytes | None:
-    """A streamed response body (``resp.iter_bytes()``) read to its end —
-    ``None`` once it passes *max_bytes* (never buffering more than the one
-    chunk that crosses it, and pulling nothing after it). Shared by the GFS
-    media readers (moments, space media)."""
-    parts: list[bytes] = []
-    held = 0
-    async for part in chunks:
-        parts.append(part)
-        held += len(part)
-        if held > max_bytes:
-            return None
-    return b"".join(parts)
 
 
 async def write_once(

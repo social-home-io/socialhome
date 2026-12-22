@@ -13,7 +13,14 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
-from wirehawk import ConnectError, ConnectionClosedError, ProtocolError
+from wirehawk import (
+    ConnectError,
+    ConnectionClosedError,
+    ProtocolError,
+    TLSError,
+    WebSocketClosed,
+    WebSocketError,
+)
 
 from socialhome.crypto import b64url_decode, b64url_encode, verify_ed25519
 from socialhome.domain.ws_binary_frame import encode_binary_frame
@@ -1560,4 +1567,88 @@ async def test_a_rejected_handshake_keeps_its_traceback(caplog, monkeypatch):
     its traceback (wirehawk raises a ``ProtocolError`` for it)."""
     exc = ProtocolError("websocket handshake rejected with status 403")
     (record,) = await _loop_once_with(exc, caplog, monkeypatch)
+    assert record.exc_info is not None
+
+
+# ── Socket options and expected disconnects ───────────────────────────────
+
+
+class _RefusingSession:
+    """``websocket()`` records its config, then fails with *error*."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+        self.configs: list = []
+
+    async def websocket(self, url, *, config=None, **_kw):
+        self.configs.append(config)
+        raise self.error
+
+
+def _client_on(session, **kw) -> GfsWebSocketClient:
+    async def _noop(_frame: dict) -> None:
+        return None
+
+    return GfsWebSocketClient(
+        gfs_url="http://gfs.invalid",
+        instance_id="sh-1",
+        signing_key=b"\x00" * 32,
+        session_factory=lambda: session,
+        on_relay=_noop,
+        **kw,
+    )
+
+
+async def test_the_socket_keeps_the_old_heartbeat_and_pong_deadline():
+    """aiohttp's ``heartbeat=30`` pinged every 30 s and gave up on a peer
+    whose pong did not come within 15 s; the same on wirehawk."""
+    session = _RefusingSession(ConnectError("down"))
+    with pytest.raises(ConnectError):
+        await _client_on(session)._run_once("ws://gfs.invalid/gfs/ws")
+    (config,) = session.configs
+    assert config.ping_interval == 30.0
+    assert config.ping_timeout == 15.0
+    assert config.max_message_size == 4 * 1024 * 1024
+
+
+async def _one_failed_attempt(error: BaseException, caplog) -> list:
+    session = _RefusingSession(error)
+    client = _client_on(session, reconnect_delays=(30.0,))
+    with caplog.at_level(logging.INFO, logger="socialhome.services.gfs_ws_client"):
+        await client.start()
+        for _ in range(200):
+            if session.configs:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)
+        await client.stop()
+    return [r for r in caplog.records if "connection to" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectError("refused"),
+        TLSError("certificate verify failed"),
+        ConnectionClosedError("reset"),
+        TimeoutError(),
+        OSError("unreachable"),
+        WebSocketClosed(1009, "message too big"),
+        WebSocketError("frame over max_message_size"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+async def test_an_expected_disconnect_is_one_line_without_traceback(error, caplog):
+    """A GFS that is down, a broken TLS link or a socket the peer (or an
+    oversize frame) closed is an expected state of a reconnect loop: one
+    line, never a traceback on every retry."""
+    (record,) = await _one_failed_attempt(error, caplog)
+    assert record.exc_info is None
+    assert type(error).__name__ in record.getMessage()
+
+
+async def test_a_refused_upgrade_keeps_its_traceback(caplog):
+    (record,) = await _one_failed_attempt(
+        ProtocolError("websocket handshake rejected with status 403"), caplog
+    )
     assert record.exc_info is not None

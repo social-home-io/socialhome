@@ -130,7 +130,12 @@ from ..gfs_proof import (
     normalize_gfs_base_url,
     verify_possession_proof,
 )
-from ..http_client import UnexpectedContentType, response_json, total_timeout
+from ..http_client import (
+    UnexpectedContentType,
+    read_capped,
+    response_json,
+    total_timeout,
+)
 from ..infrastructure.gfs_reconcile_retry import GfsReconcileRetry
 from ..moment_public_media import is_blob_id
 from ..outbound_fetch import OutboundFetchRefused, open_pinned_session
@@ -140,7 +145,6 @@ from ..repositories.space_repo import AbstractSpaceRepo
 from ..space_join_contact import sign_join_contact
 from .gfs_http import gfs_server_address
 from .gfs_server_targets import resolve_server_targets
-from .inbound_media_store import read_bounded
 from .space_authority_pin import owner_authority_cert
 
 log = logging.getLogger(__name__)
@@ -4146,7 +4150,8 @@ class GfsConnectionService:
                 ) as resp:
                     if resp.status_code != 200:
                         return None
-                    return await read_bounded(resp.iter_bytes(), max_bytes)
+                    blob, over = await read_capped(resp.iter_bytes(), max_bytes)
+                    return None if over else blob
         except OutboundFetchRefused as exc:
             log.warning("space media wanted to %s refused: %s", conn.inbox_url, exc)
             return None
@@ -4319,7 +4324,8 @@ class GfsConnectionService:
                 ) as resp:
                     if resp.status_code != 200:
                         return None
-                    data = await read_bounded(resp.iter_bytes(), max_bytes)
+                    body, over = await read_capped(resp.iter_bytes(), max_bytes)
+                    data = None if over else body
         except OutboundFetchRefused as exc:
             log.warning("space media fetch from %s refused: %s", conn.inbox_url, exc)
             return None

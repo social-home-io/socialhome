@@ -62,7 +62,13 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from wirehawk import ConnectError, WebSocketConfig, WirehawkError, WSMsgType
+from wirehawk import (
+    ConnectError,
+    TLSError,
+    WebSocketConfig,
+    WirehawkError,
+    WSMsgType,
+)
 from wirehawk.client import AsyncClient, AsyncWebSocket, Response
 
 from .. import privacy_pass as pp
@@ -787,8 +793,10 @@ async def register_mailbox(
                     url,
                     build_register_body(keys, gfs_instance_id, ticket=ticket),
                 )
-            except ConnectError:
-                tickets.put_back(ticket)  # never reached the GFS
+            except ConnectError, TLSError:
+                # No connection, or a TLS handshake that failed before the
+                # request was sent: the GFS never saw the ticket.
+                tickets.put_back(ticket)
                 raise
             if status == 200:
                 break
@@ -913,6 +921,8 @@ class MailboxClaim:
             self._gfs_url + MAILBOX_WS_ROUTE,
             config=WebSocketConfig(
                 ping_interval=self._heartbeat,
+                # aiohttp's ``heartbeat=h`` waited h / 2 for the pong.
+                ping_timeout=self._heartbeat / 2,
                 max_message_size=MAILBOX_CLIENT_MAX_MSG_BYTES,
             ),
         )

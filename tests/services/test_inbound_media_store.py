@@ -472,26 +472,6 @@ def test_space_media_ref_drops_reserved_names():
     assert store.space_media_refs("nope", limit=10) == ()
 
 
-# ── Shared by the GFS media readers (moments, space media) ──────────────
-
-
-async def _chunks(raw: bytes, chunk: int = 7):
-    """A streamed body (``resp.iter_bytes()``): fixed-size chunks."""
-    while raw:
-        out, raw = raw[:chunk], raw[chunk:]
-        yield out
-
-
-async def test_read_bounded_reads_to_the_end():
-    assert await store.read_bounded(_chunks(b"x" * 50), 50) == b"x" * 50
-    assert await store.read_bounded(_chunks(b""), 50) == b""
-
-
-async def test_read_bounded_refuses_a_body_past_the_bound():
-    """Never buffers more than one byte past it."""
-    assert await store.read_bounded(_chunks(b"x" * 51), 50) is None
-
-
 async def test_write_once_publishes_and_never_replaces(tmp_path):
     target = tmp_path / "a.webp"
     assert await store.write_once(target, b"one", tmp_path / ".partial" / "t1")

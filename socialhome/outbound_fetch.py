@@ -12,10 +12,13 @@ a way to read the router's admin page (SSRF).
 page, and checks it at the moment the socket opens, not only when the URL
 was parsed:
 
-* **Scheme / shape.** ``http`` and ``https`` only (never ``file:``,
-  ``data:``, ``ftp:``, …); a host is required; user-info
-  (``user:pass@host``) is refused; the port must be in
-  :data:`ALLOWED_PORTS` (80 / 443).
+* **Scheme / shape.** The URL is parsed once, by the client's own (WHATWG)
+  parser (:func:`~socialhome.http_client.parse_dialled_url`), so the host
+  and port checked are the ones dialled; a backslash anywhere is refused
+  (two parsers read it differently). ``http`` and ``https`` only (never
+  ``file:``, ``data:``, ``ftp:``, …); a host is required; user-info
+  (``user:pass@host``, even an empty ``@``) is refused; the port must be
+  in :data:`ALLOWED_PORTS` (80 / 443).
 * **Address.** The host is resolved *here*, and every address it resolves
   to must be globally routable (:func:`is_public_address`) — loopback,
   RFC 1918, link-local, CGNAT (100.64/10), multicast, unspecified,
@@ -56,14 +59,23 @@ import asyncio
 import ipaddress
 import logging
 import socket
-from collections.abc import AsyncIterable, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit
+from typing import Unpack
+from urllib.parse import urlsplit
 
 from wirehawk import URL, WirehawkError
-from wirehawk.client import AsyncClient, Limits, Response, Timeout
+from wirehawk.client import AsyncClient, ClientOptions, Limits, Response, Timeout
+from wirehawk.client.addresses import normalize_address
 
-from .http_client import new_client
+from .http_client import (
+    URL_FORBIDDEN,
+    UnsafeUrlError,
+    declared_length,
+    new_client,
+    parse_dialled_url,
+    read_capped,
+)
 
 log = logging.getLogger(__name__)
 
@@ -208,7 +220,9 @@ class _PinnedResolver:
     def __init__(self, host: str, addresses: list[str]) -> None:
         self._host = host.lower()
         self._addresses = list(addresses)
-        self._pinned = frozenset(ipaddress.ip_address(a) for a in addresses)
+        # The client normalises an address before the filter sees it
+        # (``::ffff:a.b.c.d`` → ``a.b.c.d``): pin that form.
+        self._pinned = frozenset(normalize_address(a) for a in addresses)
 
     async def __call__(self, host: str, port: int) -> list[str]:
         if host.lower() != self._host:
@@ -224,18 +238,18 @@ class _PinnedResolver:
         return address in self._pinned and is_public_address(address)
 
 
-def _pinned_client(target: _Target, **options: object) -> AsyncClient:
-    """A client that can only reach *target*'s vetted addresses, sends no
-    cookie and takes no proxy from the environment."""
+def _pinned_client(target: _Target, **options: Unpack[ClientOptions]) -> AsyncClient:
+    """A client that can only reach *target*'s vetted addresses and sends no
+    cookie (:func:`~socialhome.http_client.new_client` already takes no
+    proxy from the environment)."""
     pin = _PinnedResolver(target.host, target.addresses)
-    return new_client(
-        resolver=pin,
-        address_filter=pin.allows,
-        cookie_jar=False,
-        trust_env=False,
-        dns_cache_ttl=None,
-        **options,
-    )
+    # Set last: the pin, the filter and the cookie-less jar are never a
+    # caller's to override.
+    options["resolver"] = pin
+    options["address_filter"] = pin.allows
+    options["cookie_jar"] = False
+    options["dns_cache_ttl"] = None
+    return new_client(**options)
 
 
 def _media_type(response: Response) -> tuple[str, str | None]:
@@ -255,19 +269,6 @@ def _media_type(response: Response) -> tuple[str, str | None]:
     return mime.strip().lower(), charset
 
 
-def declared_length(response: Response) -> int | None:
-    """*response*'s ``Content-Length`` as a number, or ``None`` when it has
-    none (or an unreadable one) — attacker-supplied, so only an early out
-    before a capped read."""
-    raw = response.headers.get("Content-Length")
-    if raw is None:
-        return None
-    try:
-        return int(raw)
-    except ValueError:
-        return None
-
-
 @dataclass(slots=True, frozen=True)
 class _Target:
     #: The URL exactly as the client will request it (already IDNA-encoded).
@@ -279,36 +280,39 @@ class _Target:
     addresses: list[str]
 
 
+_SHAPE_REASONS: dict[str, str] = {"scheme": "scheme", "userinfo": "userinfo"}
+
+
+def _parse_shape(url: str, *, allowed_ports: frozenset[int] | None) -> URL:
+    """*url* parsed once by the client's own parser
+    (:func:`~socialhome.http_client.parse_dialled_url`) and checked: the
+    scheme, host and port vetted here are the ones the client dials."""
+    if not isinstance(url, str) or not url or len(url) > 2048:
+        raise OutboundFetchRefused("malformed")
+    try:
+        parsed = parse_dialled_url(url, schemes=ALLOWED_SCHEMES)
+    except UnsafeUrlError as exc:
+        reason = _SHAPE_REASONS.get(exc.reason, "malformed")
+        detail = "no host" if exc.reason == "no_host" else ""
+        raise OutboundFetchRefused(reason, detail) from exc
+    port = parsed.effective_port
+    if allowed_ports is not None and port not in allowed_ports:
+        raise OutboundFetchRefused("port", str(port))
+    return parsed
+
+
 def check_url_shape(
     url: str, *, allowed_ports: frozenset[int] | None = ALLOWED_PORTS
 ) -> tuple[str, str, int]:
-    """Validate scheme / host / user-info / port; return ``(scheme, host, port)``.
+    """Validate scheme / host / user-info / port; return ``(scheme, host, port)``
+    as the client will dial them.
 
     ``allowed_ports=None`` accepts any port (a connection server may listen
     on one of its own; the address check is what keeps it off the LAN).
     Raises :class:`OutboundFetchRefused` on any violation.
     """
-    if not isinstance(url, str) or not url or len(url) > 2048:
-        raise OutboundFetchRefused("malformed")
-    if any(c in url for c in "\r\n\t\x00 "):
-        raise OutboundFetchRefused("malformed")
-    try:
-        parts = urlsplit(url)
-        port = parts.port
-    except ValueError as exc:
-        raise OutboundFetchRefused("malformed") from exc
-    scheme = parts.scheme.lower()
-    if scheme not in ALLOWED_SCHEMES:
-        raise OutboundFetchRefused("scheme", scheme)
-    host = parts.hostname or ""
-    if not host:
-        raise OutboundFetchRefused("malformed", "no host")
-    if parts.username is not None or parts.password is not None:
-        raise OutboundFetchRefused("userinfo")
-    effective = port if port is not None else (443 if scheme == "https" else 80)
-    if allowed_ports is not None and effective not in allowed_ports:
-        raise OutboundFetchRefused("port", str(effective))
-    return scheme, host, effective
+    parsed = _parse_shape(url, allowed_ports=allowed_ports)
+    return parsed.scheme, parsed.host, parsed.effective_port
 
 
 async def _vet_target(
@@ -316,21 +320,13 @@ async def _vet_target(
 ) -> _Target:
     """Check *url*'s shape, resolve its host HERE and refuse it unless every
     address is public (see the module docstring)."""
-    _scheme, _host, port = check_url_shape(url, allowed_ports=allowed_ports)
-    # Vet the host the client will actually use. ``urlsplit`` keeps a
-    # Unicode host while the client's WHATWG parser applies UTS46 mapping
-    # and IPv4 shorthand rules, and the two can disagree: exotic digits
-    # such as U+1FBF1 map to ASCII ``1`` under UTS46 only, so
-    # ``🯱🯲🯷.0.0.1`` would be vetted as a DNS name and then *connected
-    # to* as the IP literal 127.0.0.1, skipping the pinned resolver.
-    # Everything below works on the parsed ``host``.
-    try:
-        parsed = URL.parse(url)
-        host = parsed.host or ""
-    except (ValueError, UnicodeError) as exc:
-        raise OutboundFetchRefused("malformed") from exc
-    if not host:
-        raise OutboundFetchRefused("malformed", "no host")
+    # ONE parse, by the client's own parser: a second parser (``urlsplit``)
+    # disagrees with WHATWG on backslashes, UTS46 mapping (U+1FBF1 is ASCII
+    # ``1`` to WHATWG only) and IPv4 shorthand, and every disagreement is a
+    # host or port vetted here but not the one dialled.
+    parsed = _parse_shape(url, allowed_ports=allowed_ports)
+    host = parsed.host
+    port = parsed.effective_port
     literal = parse_ip_literal(host)
     if literal is None and (":" in host or host.replace(".", "").isdigit()):
         # The client skips the resolver for anything it reads as an IP,
@@ -443,10 +439,14 @@ class OutboundFetcher:
             )
             if isinstance(outcome, FetchResult):
                 return outcome
-            # A redirect: resolve against the current URL; re-vetted on the
-            # next pass exactly like the first URL.
+            # A redirect: resolved against the current URL by the client's
+            # parser, then re-vetted on the next pass exactly like the first
+            # URL. A ``Location`` with a backslash is refused before the
+            # join could normalise it away.
+            if URL_FORBIDDEN.search(outcome):
+                raise OutboundFetchRefused("malformed", "redirect")
             try:
-                current = urljoin(current, outcome)
+                current = str(URL.parse(current).join(outcome))
             except ValueError as exc:
                 raise OutboundFetchRefused("bad_redirect") from exc
         raise OutboundFetchRefused("too_many_redirects")
@@ -496,11 +496,10 @@ class OutboundFetcher:
                 if declared is not None and declared > max_bytes and not truncate:
                     raise OutboundFetchRefused("too_large")
                 body, cut = await read_capped(
-                    resp.iter_bytes(),
-                    max_bytes=max_bytes,
-                    truncate=truncate,
-                    stop_after=stop_after,
+                    resp.iter_bytes(), max_bytes, stop_after=stop_after
                 )
+                if cut and not truncate:
+                    raise OutboundFetchRefused("too_large")
                 return FetchResult(
                     url=str(resp.url),
                     content_type=ctype,
@@ -564,35 +563,3 @@ async def open_pinned_session(
         user_agent=PINNED_SESSION_USER_AGENT,
         verify=verify,
     )
-
-
-async def read_capped(
-    chunks: AsyncIterable[bytes],
-    *,
-    max_bytes: int,
-    truncate: bool,
-    stop_after: bytes | None = None,
-) -> tuple[bytes, bool]:
-    """Read the body *chunks* (``response.iter_bytes()`` of a streamed
-    response) up to ``max_bytes``; never buffer more than one chunk past
-    the cap, and stop pulling as soon as the answer is known. With
-    ``stop_after`` (lower-case), stop right after the first
-    case-insensitive occurrence of it — searched only in the new chunk plus
-    a marker-long overlap, so the scan stays linear."""
-    buf = bytearray()
-    async for chunk in chunks:
-        if not chunk:
-            continue
-        start = max(0, len(buf) - len(stop_after) + 1) if stop_after else 0
-        buf.extend(chunk)
-        if stop_after:
-            at = bytes(buf[start:]).lower().find(stop_after)
-            if at != -1:
-                end = start + at + len(stop_after)
-                if end <= max_bytes:
-                    return bytes(buf[:end]), True
-        if len(buf) > max_bytes:
-            if truncate:
-                return bytes(buf[:max_bytes]), True
-            raise OutboundFetchRefused("too_large")
-    return bytes(buf), False

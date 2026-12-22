@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 from wirehawk.client import AsyncClient
 
-from ..http_client import total_timeout
+from ..http_client import read_capped, total_timeout
 
 log = logging.getLogger(__name__)
 
@@ -304,18 +304,14 @@ class MapTileService:
                 # Bounded read — Content-Length is upstream-controlled, so
                 # we count what actually arrives and stop at the chunk that
                 # crosses the cap.
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in resp.iter_bytes():
-                    size += len(chunk)
-                    if size > self._max_fetch_bytes:
-                        log.warning(
-                            "map_tile: upstream %s body exceeded %d bytes",
-                            safe_url,
-                            self._max_fetch_bytes,
-                        )
-                        raise TileUnavailableError("upstream body too large")
-                    chunks.append(chunk)
+                body, over = await read_capped(resp.iter_bytes(), self._max_fetch_bytes)
+                if over:
+                    log.warning(
+                        "map_tile: upstream %s body exceeded %d bytes",
+                        safe_url,
+                        self._max_fetch_bytes,
+                    )
+                    raise TileUnavailableError("upstream body too large")
         except TileUnavailableError:
             raise
         except Exception as exc:
@@ -325,7 +321,7 @@ class MapTileService:
             log.warning("map_tile: upstream %s fetch failed: %s", safe_url, detail)
             raise TileUnavailableError(f"upstream fetch failed: {detail}") from exc
 
-        return Tile(body=b"".join(chunks), content_type=media_type)
+        return Tile(body=body, content_type=media_type)
 
     def _store(self, key: tuple[int, int, int], tile: Tile, now: float) -> None:
         """Insert ``tile`` and evict least-recently-used entries to fit."""

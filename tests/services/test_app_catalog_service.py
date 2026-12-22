@@ -7,6 +7,7 @@ from typing import Any, Self
 import pytest
 from aiohttp import web
 from wirehawk import ConnectError
+from wirehawk.client import Limits
 
 from socialhome.domain.apps import (
     MAX_CATALOG_BYTES,
@@ -18,7 +19,6 @@ from socialhome.services import app_catalog_service as catalog_mod
 from socialhome.services.app_catalog_service import (
     CATALOG_RETRY_S,
     CATALOG_TTL_S,
-    RELEASE_MAX_FIELD_SIZE,
     RELEASE_TIMEOUT_S,
     AppCatalogService,
     catalog_source_host,
@@ -29,6 +29,9 @@ from tests.http_fakes import FakeResponse, StreamFromVerbs
 
 #: How the fake responses hand out a body (a stream's chunk).
 _CHUNK = 8192
+
+#: wirehawk's default cap on a response header block.
+_HEADER_CAP = Limits().max_header_size
 
 
 class _FakeResp(FakeResponse):
@@ -282,10 +285,10 @@ async def oversized_header_server(aiohttp_server):
     async def handler(request: web.Request) -> web.Response:
         return web.json_response(
             {"apps": []},
-            headers={"Content-Security-Policy": "x" * (RELEASE_MAX_FIELD_SIZE + 1)},
+            headers={"Content-Security-Policy": "x" * (_HEADER_CAP + 1)},
         )
 
-    app = web.Application(handler_args={"max_field_size": 4 * RELEASE_MAX_FIELD_SIZE})
+    app = web.Application(handler_args={"max_field_size": 4 * _HEADER_CAP})
     app.router.add_get("/catalog.json", handler)
     return await aiohttp_server(app)
 
@@ -299,9 +302,11 @@ async def test_a_header_block_over_the_cap_is_refused(oversized_header_server):
 
 
 async def test_release_session_bounds_the_header_size():
-    assert RELEASE_MAX_FIELD_SIZE >= 32 * 1024
+    """Room for GitHub's long CSP header (> aiohttp's old 8 190 bytes), and
+    still a bound."""
     async with release_session() as session:
-        assert session.config.limits.max_header_size == RELEASE_MAX_FIELD_SIZE
+        assert session.config.limits.max_header_size == _HEADER_CAP
+    assert _HEADER_CAP >= 32 * 1024
 
 
 # ─── Bundle download: size cap + explicit timeout ────────────────────────────

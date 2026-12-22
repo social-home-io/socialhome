@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import nbjson
 from wirehawk import WirehawkError
-from wirehawk.client import AsyncClient, HTTPStatusError, Limits
+from wirehawk.client import AsyncClient, HTTPStatusError
 
 from ..domain.apps import (
     MAX_BUNDLE_DOWNLOAD_BYTES,
@@ -27,8 +27,7 @@ from ..domain.apps import (
     AppCatalogUnreachableError,
     AppDownloadError,
 )
-from ..http_client import new_client, total_timeout
-from ..outbound_fetch import declared_length
+from ..http_client import declared_length, new_client, read_capped, total_timeout
 
 log = logging.getLogger(__name__)
 
@@ -40,14 +39,6 @@ CATALOG_TTL_S: float = 24 * 60 * 60
 #: catalog host is down answers at once, not after a
 #: :data:`RELEASE_TIMEOUT_S` wait each time. ``force`` always retries.
 CATALOG_RETRY_S: float = 5 * 60
-
-#: Largest response header block the catalog and bundle downloads read.
-#: GitHub's release-download responses carry a Content-Security-Policy
-#: header longer than 8 190 bytes (aiohttp's old per-field default; since
-#: 2026-10-23 it failed every catalog fetch and bundle download). Still
-#: bounded: headers past this are refused.
-RELEASE_MAX_FIELD_SIZE: int = 64 * 1024
-
 
 #: Whole-request timeout (seconds) for a catalog fetch or bundle download —
 #: explicit, so Install / Update fail with a clear error instead of spinning
@@ -81,13 +72,13 @@ def _describe_fetch_error(exc: BaseException) -> str:
 
 
 def release_session() -> AsyncClient:
-    """A short-lived session for the app catalog and bundle downloads, with
-    room for the release host's long response headers
-    (:data:`RELEASE_MAX_FIELD_SIZE`) and a :data:`RELEASE_TIMEOUT_S` cap."""
-    return new_client(
-        limits=Limits(max_header_size=RELEASE_MAX_FIELD_SIZE),
-        timeout=total_timeout(RELEASE_TIMEOUT_S),
-    )
+    """A short-lived session for the app catalog and bundle downloads with a
+    :data:`RELEASE_TIMEOUT_S` cap. The client's default header cap (a 64 KiB
+    block) has room for GitHub's release-download Content-Security-Policy
+    header, longer than aiohttp's old 8 190-byte per-field default (since
+    2026-10-23 that failed every catalog fetch and bundle download), and
+    still refuses a block past it."""
+    return new_client(timeout=total_timeout(RELEASE_TIMEOUT_S))
 
 
 async def download_bundle(url: str) -> bytes:
@@ -117,14 +108,12 @@ async def download_bundle(url: str) -> bytes:
                 raise AppBundleTooLargeError(
                     f"The app bundle is larger than {cap // (1024 * 1024)} MiB."
                 )
-            buf = bytearray()
-            async for chunk in resp.iter_bytes():
-                buf += chunk
-                if len(buf) > cap:
-                    raise AppBundleTooLargeError(
-                        f"The app bundle is larger than {cap // (1024 * 1024)} MiB."
-                    )
-            return bytes(buf)
+            body, over = await read_capped(resp.iter_bytes(), cap)
+            if over:
+                raise AppBundleTooLargeError(
+                    f"The app bundle is larger than {cap // (1024 * 1024)} MiB."
+                )
+            return body
     except (WirehawkError, TimeoutError) as exc:
         log.warning("app bundle download from %s failed: %r", url, exc)
         raise AppDownloadError() from exc
@@ -249,11 +238,9 @@ class AppCatalogService:
                 declared = declared_length(resp)
                 if declared is not None and declared > MAX_CATALOG_BYTES:
                     raise ValueError(f"catalog is {declared} bytes")
-                raw = bytearray()
-                async for chunk in resp.iter_bytes():
-                    raw += chunk
-                    if len(raw) > MAX_CATALOG_BYTES:
-                        raise ValueError(f"catalog is over {MAX_CATALOG_BYTES} bytes")
+                raw, over = await read_capped(resp.iter_bytes(), MAX_CATALOG_BYTES)
+                if over:
+                    raise ValueError(f"catalog is over {MAX_CATALOG_BYTES} bytes")
             doc = nbjson.loads(raw)
             if not isinstance(doc, dict):
                 raise TypeError("catalog is not a JSON object")

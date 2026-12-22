@@ -134,20 +134,8 @@ async def post_to_peer(
         yield resp
 
 
-async def read_head(resp: AsyncResponse, limit: int) -> bytes:
-    """At most the first *limit* bytes of a streamed *resp*'s body — the
-    rest is never pulled off the socket, whatever answered."""
-    head = bytearray()
-    async for chunk in resp.iter_bytes():
-        head += chunk
-        if len(head) >= limit:
-            break
-    return bytes(head[:limit])
-
-
 __all__ = [
     "FOLLOWABLE_REDIRECTS",
     "post_to_peer",
-    "read_head",
     "safe_redirect_target",
 ]

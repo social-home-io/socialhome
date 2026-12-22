@@ -10,7 +10,7 @@ import time
 
 import pytest
 from aiohttp.test_utils import TestServer
-from wirehawk import ConnectError
+from wirehawk import ConnectError, TLSError
 
 from socialhome import privacy_pass as pp
 from socialhome.crypto import (
@@ -707,17 +707,27 @@ class _FlakySession:
     """Answers ``ticket_required`` to the ticketless try, then can't
     connect: the ticketed request never reaches the GFS."""
 
-    def __init__(self) -> None:
+    def __init__(self, error: Exception | None = None) -> None:
         self.bodies: list[dict] = []
+        self.error = error or ConnectError("refused")
 
     async def post(self, url, *, json, timeout):
         self.bodies.append(json)
         if "ticket" not in json:
             return FakeResponse(403, json={"error": "ticket_required"})
-        raise ConnectError("refused")
+        raise self.error
 
 
-async def test_a_ticket_that_never_reached_the_gfs_is_put_back():
+@pytest.mark.parametrize(
+    "error",
+    [ConnectError("refused"), TLSError("certificate verify failed")],
+    ids=["connect", "tls"],
+)
+async def test_a_ticket_that_never_reached_the_gfs_is_put_back(error):
+    """No connection, or a TLS handshake that failed before any byte of
+    the request was sent: the GFS never saw the ticket, so it is kept.
+    (aiohttp raised both as ``ClientConnectorError``; wirehawk's
+    ``TLSError`` is not a ``ConnectError``.)"""
     issuer, key = _local_issuer()
 
     async def anon_view() -> TicketIssuer:
@@ -727,9 +737,9 @@ async def test_a_ticket_that_never_reached_the_gfs_is_put_back():
     await guard.refresh()
     cache = MailboxTicketCache(None, batch=4, guard=guard)  # type: ignore[arg-type]
     cache._tickets = [_local_ticket(issuer, key)]
-    session = _FlakySession()
+    session = _FlakySession(error)
     keys = derive_mailbox_keys(ROOT, GFS_ID, 381300)
-    with pytest.raises(ConnectError):
+    with pytest.raises(type(error)):
         await register_mailbox(
             session,  # type: ignore[arg-type]
             "https://gfs.test",
@@ -989,3 +999,27 @@ async def test_unregister_mailbox_is_false_on_a_network_fault(session):
         )
         is False
     )
+
+
+async def test_the_claim_socket_waits_half_a_heartbeat_for_the_pong():
+    """aiohttp's ``heartbeat=h`` gave a dead peer h / 2 to answer a ping;
+    the wirehawk socket keeps that deadline."""
+    configs: list = []
+
+    class _Recording:
+        async def websocket(self, url, *, config=None, **_kw):
+            configs.append(config)
+            raise ConnectError("down")
+
+    keys = derive_mailbox_keys(ROOT, GFS_ID, 381300)
+    with pytest.raises(ConnectError):
+        async with MailboxClaim(
+            _Recording(),  # type: ignore[arg-type]
+            "https://gfs.test",
+            keys,
+            GFS_ID,
+            heartbeat=24.0,
+        ):
+            pass
+    (config,) = configs
+    assert (config.ping_interval, config.ping_timeout) == (24.0, 12.0)

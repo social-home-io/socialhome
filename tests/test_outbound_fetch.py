@@ -18,6 +18,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from wirehawk import AddressBlockedError, ConnectError
+from wirehawk.client.addresses import normalize_address
 
 from socialhome import outbound_fetch
 from socialhome.outbound_fetch import (
@@ -144,6 +145,13 @@ def test_parse_ip_literal_host_names(host: str) -> None:
         ("http://example.com/\r\nX: y", "malformed"),
         ("", "malformed"),
         ("https://example.com/" + "a" * 3000, "malformed"),
+        # urlsplit and the client's WHATWG parser disagree on a backslash:
+        # the client dials example.com:22 / :6379 (with Basic auth).
+        ("http://\\/example.com:22/", "malformed"),
+        ("http:/\\example.com:22/", "malformed"),
+        ("http://\\\\example.com:22/", "malformed"),
+        ("http://\\/user:pw@example.com:6379/", "malformed"),
+        ("http://@example.com/", "userinfo"),
     ],
 )
 def test_url_shape_refusals(url: str, reason: str) -> None:
@@ -270,6 +278,16 @@ def test_pinned_filter_allows_only_the_vetted_public_addresses() -> None:
     # Public but never vetted (an IP-literal URL skips the resolver).
     assert r.allows("1.1.1.1", ip("1.1.1.1"), 443) is False
     assert r.allows("example.com", ip("127.0.0.1"), 443) is False
+
+
+def test_pinned_filter_admits_a_mapped_public_answer_as_the_client_dials_it() -> None:
+    """A resolver may answer the IPv4-mapped form; the client normalises
+    the address (``::ffff:a.b.c.d`` → ``a.b.c.d``) before asking the
+    filter, so the pin must hold the normalised form or a public answer
+    fails closed."""
+    r = _PinnedResolver("example.com", ["::ffff:93.184.216.34"])
+    dialled = normalize_address("::ffff:93.184.216.34")
+    assert r.allows("example.com", dialled, 443) is True
 
 
 # ─── behaviour against a local server ────────────────────────────────────
@@ -407,6 +425,11 @@ async def test_redirect_to_host_resolving_private_refused(loopback_is_public) ->
         ("gopher://site.test/", "scheme"),
         ("http://site.test:22/", "port"),
         ("http://u:p@site.test/", "userinfo"),
+        # A non-allowed port / credentials hidden behind a backslash.
+        ("http://\\/site.test:22/", "malformed"),
+        ("\\\\site.test:22/", "malformed"),
+        ("/\\site.test:22/", "malformed"),
+        ("http://\\/u:p@site.test:6379/", "malformed"),
     ],
 )
 async def test_redirect_hop_shape_refused(
@@ -578,49 +601,6 @@ async def test_stop_after_ends_the_read_at_the_marker(loopback_is_public) -> Non
         assert res.truncated is True
     finally:
         await server.close()
-
-
-class _ChunkStream:
-    """A response body that arrives in fixed chunks; counts the pulls."""
-
-    def __init__(self, chunks: list[bytes]) -> None:
-        self.chunks = list(chunks)
-        self.reads = 0
-
-    def __aiter__(self) -> _ChunkStream:
-        return self
-
-    async def __anext__(self) -> bytes:
-        self.reads += 1
-        if not self.chunks:
-            raise StopAsyncIteration
-        return self.chunks.pop(0)
-
-
-@pytest.mark.parametrize(
-    ("chunks", "max_bytes", "body", "cut", "reads"),
-    [
-        # Marker split exactly across two chunks; the third is never read.
-        ([b"aa</he", b"ad>bb", b"cc"], 100, b"aa</head>", True, 2),
-        # Marker split one byte from the start of the next chunk.
-        ([b"aa<", b"/HEAD>bb"], 100, b"aa</HEAD>", True, 2),
-        # Marker is the last bytes of the stream.
-        ([b"aa", b"</head>"], 100, b"aa</head>", True, 2),
-        # Marker ends past the cap: the cap cut wins.
-        ([b"aaaaaa", b"</head>"], 8, b"aaaaaa</", True, 2),
-        # No marker at all: the whole (short) body.
-        ([b"aa", b"bb"], 100, b"aabb", False, 3),
-    ],
-)
-async def test_read_capped_stop_after(chunks, max_bytes, body, cut, reads) -> None:
-    stream = _ChunkStream(chunks)
-    got, was_cut = await outbound_fetch.read_capped(
-        stream,
-        max_bytes=max_bytes,
-        truncate=True,
-        stop_after=b"</head>",
-    )
-    assert (got, was_cut, stream.reads) == (body, cut, reads)
 
 
 async def test_stop_after_any_case_marker(loopback_is_public) -> None:

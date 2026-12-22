@@ -32,8 +32,7 @@ from urllib.parse import urlsplit
 import nbjson
 from wirehawk.client import AsyncResponse
 
-from ..outbound_fetch import declared_length
-from ..peer_http import read_head
+from ..http_client import declared_length, read_capped
 
 log = logging.getLogger(__name__)
 
@@ -64,21 +63,15 @@ async def read_body_capped(resp: Any, *, url: str, limit: int) -> bytes | None:
             limit,
         )
         return None
-    # Read until EOF or until the cap is crossed — never past the chunk
-    # that crosses it.
-    buf = bytearray()
-    async for chunk in resp.iter_bytes():
-        buf += chunk
-        if len(buf) > limit:
-            break
-    if len(buf) > limit:
+    buf, over = await read_capped(resp.iter_bytes(), limit)
+    if over:
         log.warning(
             "gfs_http: %s returned more than %d bytes — refusing to parse it",
             url,
             limit,
         )
         return None
-    return bytes(buf)
+    return buf
 
 
 async def read_json_capped(resp: Any, *, url: str, limit: int) -> Any | None:
@@ -134,7 +127,8 @@ async def refusal_detail(resp: AsyncResponse) -> str:
     reason phrase itself."""
     if resp.status_code != 400:
         return ""
-    return (await read_head(resp, _REFUSAL_DETAIL_BYTES)).decode("utf-8", "replace")
+    head, _cut = await read_capped(resp.iter_bytes(), _REFUSAL_DETAIL_BYTES)
+    return head.decode("utf-8", "replace")
 
 
 def refused_gfs_key(

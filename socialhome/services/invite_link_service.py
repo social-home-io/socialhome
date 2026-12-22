@@ -55,12 +55,11 @@ from wirehawk.client import AsyncClient
 from ..domain.errors import CodedError, NotFoundError
 from ..domain.federation import GfsConnection
 from ..gfs_proof import normalize_gfs_base_url
+from ..http_client import declared_length, read_capped
 from ..outbound_fetch import (
     PINNED_SESSION_USER_AGENT,
     OutboundFetchRefused,
-    declared_length,
     open_pinned_session,
-    read_capped,
 )
 from ..pinned_viewer import viewer_safe_id
 
@@ -236,9 +235,9 @@ class InviteLinkService:
             declared = declared_length(resp)
             if declared is not None and declared > MAX_ANSWER_BYTES:
                 raise OutboundFetchRefused("too_large")
-            raw, _cut = await read_capped(
-                resp.iter_bytes(), max_bytes=MAX_ANSWER_BYTES, truncate=False
-            )
+            raw, over = await read_capped(resp.iter_bytes(), MAX_ANSWER_BYTES)
+            if over:
+                raise OutboundFetchRefused("too_large")
         body = nbjson.loads(raw)
         code = body.get("invite_code") if isinstance(body, dict) else None
         if (
