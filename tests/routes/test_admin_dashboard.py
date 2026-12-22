@@ -36,6 +36,7 @@ from socialhome.platform.ha.displays import HaDisplayDirectory
 from socialhome.repositories.gallery_repo import SqliteGalleryRepo
 from socialhome.routes.admin_dashboard import dashboard_base_url, panel_url
 from tests.household_admins import add_spare_admin
+from tests.http_harness import response_cookies
 
 from .conftest import _auth
 
@@ -626,9 +627,7 @@ async def test_setup_link_signs_a_tablet_in(client):
         )
         assert enter.status_code in (302, 303)
         assert enter.headers["Location"] == "/"
-        assert any(
-            c.startswith(f"{COOKIE_NAME}=") for c in enter.headers.get_all("set-cookie")
-        )
+        assert COOKIE_NAME in response_cookies(enter)
 
 
 async def test_setup_link_uses_the_mapped_host_port(client, monkeypatch):

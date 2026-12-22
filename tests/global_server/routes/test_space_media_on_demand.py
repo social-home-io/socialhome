@@ -299,7 +299,7 @@ async def test_fresh_content_is_re_uploaded_into_the_cache(gfs):
     frame, status, body = await _answer(gfs, ws, HOST, HOST_SEED, data)
     assert frame["mode"] == "cache"
     assert (status, body) == (200, {"stored": True})
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     # Every later reader is served from the cache — the plain GET too.
     resp = await gfs.get(f"/gfs/media/{bid}")
     assert resp.status_code == 200 and resp.content == data
@@ -327,7 +327,7 @@ async def test_a_full_cache_streams_fresh_content_and_stores_nothing(gfs):
     frame, _status, body = await _answer(gfs, ws, HOST, HOST_SEED, data)
     assert frame["mode"] == "stream"
     assert body == {"stored": False}
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     assert await store.read(bid) is None
     assert await store.read(fid) == filler
 
@@ -346,7 +346,7 @@ async def test_content_requested_n_times_gets_cached(gfs, monkeypatch):
         reader = asyncio.create_task(_want(gfs, bid))
         frame, _, _ = await _answer(gfs, ws, HOST, HOST_SEED, data)
         modes.append(frame["mode"])
-        assert await (await reader).read() == data
+        assert (await reader).content == data
         # The session lingers coalesce_seconds; let it go.
         for s in list(svc._sessions.values()):
             svc._close(s)
@@ -364,7 +364,7 @@ async def test_fifty_readers_share_one_stream(gfs):
     await asyncio.sleep(0.2)
     _, status, _ = await _answer(gfs, ws, HOST, HOST_SEED, data)
     assert status == 200
-    bodies = [await (await r).read() for r in readers]
+    bodies = [(await r).content for r in readers]
     assert all(b == data for b in bodies)
     assert ws.count == 1
 
@@ -377,7 +377,7 @@ async def test_fifty_readers_share_one_re_upload(gfs):
     await asyncio.sleep(0.2)
     frame, _, body = await _answer(gfs, ws, HOST, HOST_SEED, data)
     assert (frame["mode"], body) == ("cache", {"stored": True})
-    assert all([await (await r).read() == data for r in readers])
+    assert all([(await r).content == data for r in readers])
     assert ws.count == 1
 
 
@@ -386,7 +386,7 @@ async def test_a_reader_right_after_a_stream_joins_it_without_a_new_request(gfs)
     ws = await _connect(gfs, HOST)
     first = asyncio.create_task(_want(gfs, bid))
     await _answer(gfs, ws, HOST, HOST_SEED, data)
-    assert await (await first).read() == data
+    assert (await first).content == data
     again = await _want(gfs, bid)
     assert again.content == data
     assert ws.count == 1
@@ -477,7 +477,7 @@ async def test_only_the_household_asked_may_serve(gfs):
         headers=_serve_headers(HOST, HOST_SEED, frame["ticket"]),
     )
     assert ok.status_code == 200
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     assert (
         await gfs.put(
             "/gfs/media/serve/" + "0" * 32,
@@ -498,7 +498,7 @@ async def test_a_channel_is_served_by_its_seated_key_holders_only(gfs):
     reader = asyncio.create_task(_want(gfs, bid, SCOPE_CHANNEL, CHANNEL2))
     frame, status, _ = await _answer(gfs, seat_ws, SEAT, SEAT_SEED, data)
     assert (frame["scope"], frame["scope_id"], status) == (SCOPE_CHANNEL, CHANNEL2, 200)
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     assert host_ws.count == 0 and other_ws.count == 0
 
 
@@ -546,7 +546,7 @@ async def test_concurrent_readers_never_open_a_second_session(gfs):
         ]
         _, status, _ = await _answer(gfs, ws, HOST, HOST_SEED, data)
         assert status == 200
-        assert all([await (await r).read() == data for r in readers])
+        assert all([(await r).content == data for r in readers])
         assert ws.frames.empty()
     assert ws.count == 5
 
@@ -576,8 +576,8 @@ async def test_a_junk_hint_never_makes_a_blob_dark(gfs):
         headers=_serve_headers(HOST, HOST_SEED, second["ticket"]),
     )
     assert ok.status_code == 200
-    assert await (await real).read() == data
-    assert await (await junk).read() == data
+    assert (await real).content == data
+    assert (await junk).content == data
 
 
 async def test_only_junk_hints_leave_the_blob_askable(gfs):
@@ -627,7 +627,7 @@ async def test_a_second_serve_of_one_ticket_is_refused(gfs):
         ),
     )
     assert sorted(p.status_code for p in puts) == [200, 409]
-    assert await (await reader).read() == data
+    assert (await reader).content == data
 
 
 # ── Review regressions (adversarial round 2) ─────────────────────────────
@@ -644,7 +644,7 @@ async def test_a_reader_past_its_stream_share_never_makes_a_holder_send(gfs):
     data, bid = _blob()
     reader = asyncio.create_task(_want(gfs, bid, reader=7))
     await _answer(gfs, ws, HOST, HOST_SEED, data)
-    assert await (await reader).read() == data
+    assert (await reader).content == data
     _, other = _blob()
     resp = await _want(gfs, other, reader=7)
     assert resp.status_code == 429

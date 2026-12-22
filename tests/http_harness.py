@@ -43,6 +43,7 @@ __all__ = [
     "CookieResponse",
     "StreamedResponse",
     "post_streamed",
+    "response_cookies",
     "serve",
 ]
 
@@ -60,10 +61,17 @@ class CookieResponse(AsyncResponse):
 
     @property
     def cookies(self) -> SimpleCookie:
-        jar: SimpleCookie = SimpleCookie()
-        for header in self.headers.get_all("set-cookie"):
-            jar.load(header)
-        return jar
+        return response_cookies(self)
+
+
+def response_cookies(response: AsyncResponse) -> SimpleCookie:
+    """The cookies *response* set (its ``Set-Cookie`` headers), for a
+    response of any wirehawk client — wirehawk #72 stop-gap, like
+    :class:`CookieResponse`."""
+    jar: SimpleCookie = SimpleCookie()
+    for header in response.headers.get_all("set-cookie"):
+        jar.load(header)
+    return jar
 
 
 class AsyncTestServer:
