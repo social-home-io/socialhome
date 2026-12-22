@@ -9,7 +9,7 @@ import re
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
 
 from socialhome.capabilities_sig import (
     CAPS_SIG_SUITE_ED25519,
@@ -53,6 +53,7 @@ from socialhome.global_server.domain import ClusterNode
 from socialhome.global_server.repositories import SqliteClusterRepo
 from socialhome.global_server.server import create_gfs_app
 from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import serve
 
 # ``cluster_nodes.added_at`` is SQLite's naive ``datetime('now')`` default
 # shape — UTC, no ``T``, no zone designator. ``last_seen`` must match it.
@@ -1873,7 +1874,7 @@ async def test_healthz_never_fails_on_an_identity_mismatch(tmp_dir, hello_replie
     """Failing /healthz would pull EVERY node of a misconfigured cluster out
     of the balancer at once — an outage worse than the misconfiguration."""
     app = await _healthz_app(tmp_dir)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         svc = app[gfs_cluster_key]
         await svc.handle_hello(
             from_node_id="node-c",
@@ -1883,7 +1884,7 @@ async def test_healthz_never_fails_on_an_identity_mismatch(tmp_dir, hello_replie
         )
         assert svc.identity_mismatches() != []
         resp = await tc.get("/healthz")
-        assert (resp.status, await resp.json()) == (200, {"status": "ok"})
+        assert (resp.status_code, resp.json()) == (200, {"status": "ok"})
 
 
 def test_a_cluster_node_without_a_node_id_still_starts(tmp_dir):

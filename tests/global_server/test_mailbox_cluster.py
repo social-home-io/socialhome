@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from aiohttp.test_utils import TestServer
 
 from socialhome.domain.relay_media_frame import (
     VALID_SEALED_LENGTHS,
@@ -31,6 +30,7 @@ from socialhome.global_server.domain import ClusterNode
 from socialhome.global_server.server import create_gfs_app
 from socialhome.http_client import new_client
 from tests.federation.test_gfs_mailbox import _ticket_cache
+from tests.http_harness import AsyncTestServer
 
 GFS_ID = "gfs-shared"
 SEALED = {"kem_suite": "x25519", "eph_pk": "ZXBo", "ciphertext": "Y2lwaGVy"}
@@ -53,17 +53,17 @@ def _config(data_dir, node_id: str) -> GfsConfig:
 async def nodes(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(cluster_mod, "DRAIN_HINT_DELAY_S", 0.01)
     shared = tmp_path_factory.mktemp("gfs-mailbox-shared")
-    a = TestServer(create_gfs_app(_config(shared, "node-a")))
-    await a.start_server()
-    b = TestServer(create_gfs_app(_config(shared, "node-b")))
-    await b.start_server()
+    a = AsyncTestServer(create_gfs_app(_config(shared, "node-a")))
+    await a.start()
+    b = AsyncTestServer(create_gfs_app(_config(shared, "node-b")))
+    await b.start()
     own_key = a.app[gfs_cluster_key].own_public_key_hex
     repo = a.app[gfs_cluster_repo_key]
     for node_id, server in (("node-a", a), ("node-b", b)):
         await repo.insert_node(
             ClusterNode(
                 node_id=node_id,
-                url=str(server.make_url("")).rstrip("/"),
+                url=server.base_url,
                 public_key=own_key,
                 status="online",
             )
@@ -76,8 +76,8 @@ async def nodes(tmp_path_factory, monkeypatch):
             await a.close()
 
 
-def _url(server: TestServer) -> str:
-    return str(server.make_url("")).rstrip("/")
+def _url(server: AsyncTestServer) -> str:
+    return server.base_url
 
 
 def _media(to: str, fill: int) -> bytes:

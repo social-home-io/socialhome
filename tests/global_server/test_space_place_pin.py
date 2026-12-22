@@ -33,7 +33,7 @@ _BASE = {
 
 
 async def _listed(client) -> dict:
-    items = (await (await client.get("/gfs/spaces")).json())["spaces"]
+    items = ((await client.get("/gfs/spaces")).json())["spaces"]
     return next(sp for sp in items if sp["space_id"] == "sp-chess")
 
 
@@ -43,11 +43,11 @@ async def test_a_signed_pin_is_stored_truncated_and_listed(gfs_client):
         {**_BASE, "place": {"lat": 47.376_912_3, "lon": 8.541_749_9}}, seed=seed
     )
     resp = await gfs_client.post("/gfs/spaces/sp-chess/publish", json=body)
-    assert resp.status == 200
+    assert resp.status_code == 200
     listed = await _listed(gfs_client)
     assert listed["place"] == {"lat": 47.3769, "lon": 8.5417}
     assert "place_lat" not in listed and "place_lon" not in listed
-    detail = await (await gfs_client.get("/gfs/spaces/sp-chess")).json()
+    detail = (await gfs_client.get("/gfs/spaces/sp-chess")).json()
     assert detail["place"] == {"lat": 47.3769, "lon": 8.5417}
 
 
@@ -57,7 +57,7 @@ async def test_a_pin_bolted_onto_a_signed_body_is_refused(gfs_client):
     body = _sign_publish_body(dict(_BASE), seed=seed)
     body["place"] = {"lat": 1.0, "lon": 2.0}
     resp = await gfs_client.post("/gfs/spaces/sp-chess/publish", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_a_publish_without_a_pin_clears_it(gfs_client):
@@ -65,11 +65,11 @@ async def test_a_publish_without_a_pin_clears_it(gfs_client):
     pinned = _sign_publish_body({**_BASE, "place": {"lat": 1.0, "lon": 2.0}}, seed=seed)
     assert (
         await gfs_client.post("/gfs/spaces/sp-chess/publish", json=pinned)
-    ).status == 200
+    ).status_code == 200
     plain = _sign_publish_body(dict(_BASE), seed=seed)
     assert (
         await gfs_client.post("/gfs/spaces/sp-chess/publish", json=plain)
-    ).status == 200
+    ).status_code == 200
     assert (await _listed(gfs_client))["place"] is None
 
 
@@ -81,7 +81,7 @@ async def test_a_malformed_signed_pin_lists_the_space_unpinned(gfs_client, bad):
     body = _sign_publish_body({**_BASE, "place": bad}, seed=seed)
     assert (
         await gfs_client.post("/gfs/spaces/sp-chess/publish", json=body)
-    ).status == 200
+    ).status_code == 200
     assert (await _listed(gfs_client))["place"] is None
 
 
@@ -128,11 +128,11 @@ async def test_a_signed_radius_hint_is_stored_and_listed(gfs_client):
     )
     assert (
         await gfs_client.post("/gfs/spaces/sp-chess/publish", json=body)
-    ).status == 200
+    ).status_code == 200
     want = {"lat": 47.3769, "lon": 8.5417, "radius_km": 10.0}
     assert (await _listed(gfs_client))["place"] == want
     assert "place_radius_km" not in await _listed(gfs_client)
-    detail = await (await gfs_client.get("/gfs/spaces/sp-chess")).json()
+    detail = (await gfs_client.get("/gfs/spaces/sp-chess")).json()
     assert detail["place"] == want
 
 
@@ -146,7 +146,7 @@ async def test_a_hint_bolted_onto_a_signed_pin_is_refused(gfs_client):
     body["place"] = {**body["place"], "radius_km": 50}
     assert (
         await gfs_client.post("/gfs/spaces/sp-chess/publish", json=body)
-    ).status == 403
+    ).status_code == 403
 
 
 async def test_a_malformed_signed_hint_keeps_the_pin(gfs_client):
@@ -157,7 +157,7 @@ async def test_a_malformed_signed_hint_keeps_the_pin(gfs_client):
     )
     assert (
         await gfs_client.post("/gfs/spaces/sp-chess/publish", json=body)
-    ).status == 200
+    ).status_code == 200
     assert (await _listed(gfs_client))["place"] == {"lat": 47.3769, "lon": 8.5417}
 
 

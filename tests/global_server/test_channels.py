@@ -15,7 +15,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import (
     b64url_decode,
@@ -73,6 +72,7 @@ from socialhome.global_server.channels import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import serve
 
 GFS_ID = "gfs-node-a"
 SPACE_SEED = os.urandom(32)
@@ -207,7 +207,7 @@ async def gfs(tmp_dir, request):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         fed = app[gfs_fed_repo_key]
         tc.app_ = app
         tc.member = _Household()
@@ -222,16 +222,16 @@ async def gfs(tmp_dir, request):
 
 async def _ready(gfs, epoch: int = 3, wkc=None) -> None:
     resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register())
-    assert resp.status == 201, await resp.text()
+    assert resp.status_code == 201, resp.text
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(epoch, wkc))
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
 
 
 async def _seat(gfs, h: _Household, epoch: int = 3) -> None:
     resp = await gfs.post(
         "/gfs/channels/subscribe", json=_subscribe_body(gfs.ch, h, epoch)
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
 
 
 async def _wait_connected(app, instance_id: str) -> None:
@@ -255,8 +255,8 @@ def _advance(gfs, seconds: int) -> None:
 
 
 async def _refused(resp) -> None:
-    assert resp.status == 403
-    assert await resp.json() == {"error": "not authorized for this channel"}
+    assert resp.status_code == 403
+    assert resp.json() == {"error": "not authorized for this channel"}
 
 
 # ── Routes carry no identifier in the path ───────────────────────────────
@@ -271,7 +271,7 @@ def test_every_channel_route_keeps_ids_out_of_the_url() -> None:
 
 async def test_gfs_info_advertises_private_channels(gfs) -> None:
     resp = await gfs.get("/gfs/info")
-    body = await resp.json()
+    body = resp.json()
     assert body["capabilities"]["private_channels"] is True
 
 
@@ -280,11 +280,11 @@ async def test_gfs_info_advertises_private_channels(gfs) -> None:
 
 async def test_register_pins_on_first_use_and_refreshes(gfs) -> None:
     resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register())
-    assert resp.status == 201
-    assert await resp.json() == {"status": "registered"}
+    assert resp.status_code == 201
+    assert resp.json() == {"status": "registered"}
     resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register())
-    assert resp.status == 200
-    assert await resp.json() == {"status": "refreshed"}
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "refreshed"}
     row = await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)
     assert row.channel_pk == gfs.ch.pk
 
@@ -297,13 +297,13 @@ async def test_another_key_for_a_pinned_id_is_refused_there_is_no_repin(gfs) -> 
         channel_seed=squatter, channel_id=gfs.ch.id, gfs_instance_id=GFS_ID, ts=_now()
     ).to_wire()
     resp = await gfs.post("/gfs/channels/register", json=body)
-    assert resp.status == 409
+    assert resp.status_code == 409
     row = await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)
     assert row.channel_pk == gfs.ch.pk
     # A re-pin field is not a feature: the body is malformed.
     body = {**gfs.ch.register(), "repin_cert": {"anything": 1}}
     resp = await gfs.post("/gfs/channels/register", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_registration_stops_at_the_server_wide_cap(gfs) -> None:
@@ -313,18 +313,18 @@ async def test_registration_stops_at_the_server_wide_cap(gfs) -> None:
     svc._max_channels = 3
     for _ in range(3):
         resp = await gfs.post("/gfs/channels/register", json=_Channel().register())
-        assert resp.status == 201
+        assert resp.status_code == 201
     resp = await gfs.post("/gfs/channels/register", json=_Channel().register())
-    assert resp.status == 503
+    assert resp.status_code == 503
     # Refreshing a channel that exists still works at the cap.
     first = _Channel()
     svc._max_channels = 4
     assert (
         await gfs.post("/gfs/channels/register", json=first.register())
-    ).status == 201
+    ).status_code == 201
     assert (
         await gfs.post("/gfs/channels/register", json=first.register())
-    ).status == 200
+    ).status_code == 200
 
 
 @pytest.mark.security
@@ -350,9 +350,9 @@ async def test_register_is_bound_to_this_server_and_fresh(gfs) -> None:
 async def test_register_is_rate_limited_per_address(gfs) -> None:
     for _ in range(CHANNEL_REGISTER_MAX_PER_MINUTE_PER_IP):
         resp = await gfs.post("/gfs/channels/register", json=_Channel().register())
-        assert resp.status == 201
+        assert resp.status_code == 201
     resp = await gfs.post("/gfs/channels/register", json=_Channel().register())
-    assert resp.status == 429
+    assert resp.status_code == 429
 
 
 @pytest.mark.security
@@ -364,29 +364,29 @@ async def test_a_refresh_of_a_known_channel_spends_no_register_budget(gfs) -> No
     known = [_Channel() for _ in range(CHANNEL_REGISTER_MAX_PER_MINUTE_PER_IP)]
     for ch in known:
         resp = await gfs.post("/gfs/channels/register", json=ch.register())
-        assert resp.status == 201
+        assert resp.status_code == 201
     for ch in known:  # the burst of refreshes
         resp = await gfs.post("/gfs/channels/register", json=ch.register())
-        assert resp.status == 200
+        assert resp.status_code == 200
     resp = await gfs.post("/gfs/channels/register", json=_Channel().register())
-    assert resp.status == 429
+    assert resp.status_code == 429
     # Past the spent budget a known id is still judged on its key: another
     # key is 409 (no re-pin), a bad signature 403 — neither is a 429.
     other = _Channel()
     other.id = known[0].id
     resp = await gfs.post("/gfs/channels/register", json=other.register())
-    assert resp.status == 409
+    assert resp.status_code == 409
     body = known[1].register()
     body["channel_sig"] = known[2].register()["channel_sig"]
     resp = await gfs.post("/gfs/channels/register", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_a_body_naming_a_space_is_malformed(gfs) -> None:
     body = gfs.ch.register()
     body["space_id"] = SPACE_ID
     resp = await gfs.post("/gfs/channels/register", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 # ── Epoch notices ────────────────────────────────────────────────────────
@@ -397,19 +397,19 @@ async def test_epoch_rises_by_one_per_minute_without_any_owner(gfs) -> None:
     repo = gfs.app_[gfs_channel_repo_key]
     # Too soon: 429 with when to retry.
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(11))
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert 1 <= int(resp.headers["Retry-After"]) <= 60
     assert (await repo.get(gfs.ch.id)).epoch == 10
     _advance(gfs, 61)
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(11, ts=_now(61)))
-    assert resp.status == 200
+    assert resp.status_code == 200
     row = await repo.get(gfs.ch.id)
     assert (row.epoch, row.epoch_prev) == (11, 10)
     # A jump of 5 needs 5 minutes; a replay of an older notice changes nothing.
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(16, ts=_now(61)))
-    assert resp.status == 429
+    assert resp.status_code == 429
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(9, ts=_now(61)))
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert (await repo.get(gfs.ch.id)).epoch == 11
 
 
@@ -428,14 +428,14 @@ async def test_a_forged_or_misaddressed_notice_is_refused(gfs) -> None:
 @pytest.mark.security
 async def test_first_notice_is_bounded_by_the_ceiling(gfs) -> None:
     resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register())
-    assert resp.status == 201
+    assert resp.status_code == 201
     # Channel epochs carry a secret 40-bit offset, so a large first epoch is
     # normal — only one near the 64-bit ceiling is refused.
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(2**41))
-    assert resp.status == 200
+    assert resp.status_code == 200
     other = _Channel()
     resp = await gfs.post("/gfs/channels/register", json=other.register())
-    assert resp.status == 201
+    assert resp.status_code == 201
     await _refused(await gfs.post("/gfs/channels/epoch", json=other.notice(2**62 + 1)))
 
 
@@ -445,7 +445,7 @@ async def test_a_notice_carrying_a_publish_mode_is_malformed(gfs) -> None:
     await _ready(gfs)
     body = {**gfs.ch.notice(3), "publish_mode": "strict"}
     resp = await gfs.post("/gfs/channels/epoch", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
     assert (await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)).epoch == 3
 
 
@@ -457,15 +457,15 @@ async def test_a_notice_reports_what_the_server_holds(gfs) -> None:
     _advance(gfs, 61)
     assert (
         await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
-    ).status == 200
+    ).status_code == 200
     _advance(gfs, 122)
     assert (
         await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(5, ts=_now(122)))
-    ).status == 200
+    ).status_code == 200
     # The owner, still at 3, announces: told the server holds 5.
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(3, ts=_now(122)))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["epoch"] == 5 and body["writer_pk"] is None
     # Members' publishes at 3 are refused now — the lock-out the owner heals.
     await _refused(
@@ -475,17 +475,17 @@ async def test_a_notice_reports_what_the_server_holds(gfs) -> None:
 
 async def test_writer_key_is_pinned_only_at_the_current_epoch(gfs) -> None:
     resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register())
-    assert resp.status == 201
+    assert resp.status_code == 201
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(3, pin=False))
-    assert resp.status == 200
+    assert resp.status_code == 200
     repo = gfs.app_[gfs_channel_repo_key]
     ahead = gfs.ch.writer(5).writer_key_cert
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(5, ahead))
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert (await repo.get(gfs.ch.id)).writer_pk_for(5) is None
     now = gfs.ch.writer(3).writer_key_cert
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(3, now))
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert (await repo.get(gfs.ch.id)).writer_pk_for(3) == now.writer_pk
 
 
@@ -502,17 +502,17 @@ async def test_the_next_epochs_writer_key_is_pinned_while_its_notice_waits(gfs) 
     await _seat(gfs, gfs.other)
     repo = gfs.app_[gfs_channel_repo_key]
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4))
-    assert resp.status == 429
+    assert resp.status_code == 429
     row = await repo.get(gfs.ch.id)
     assert row.epoch == 3  # the step bound still holds
     assert row.writer_pk_for(4) == gfs.ch.writer(4).writer_key_cert.writer_pk
     assert row.writer_pk_for(3) == gfs.ch.writer(3).writer_key_cert.writer_pk
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4))
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     assert len(await _queued(gfs, gfs.other)) == 1
     # Still the current epoch's key too.
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     # A forged key for the next epoch: the uniform refusal.
     await _refused(
         await gfs.post(
@@ -522,7 +522,7 @@ async def test_the_next_epochs_writer_key_is_pinned_while_its_notice_waits(gfs) 
     )
     # Two ahead is never pinned early.
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(5))
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert (await repo.get(gfs.ch.id)).writer_pk_for(5) is None
     await _refused(
         await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 5))
@@ -530,10 +530,8 @@ async def test_the_next_epochs_writer_key_is_pinned_while_its_notice_waits(gfs) 
     # The notice lands after the step: the same key, nothing changes.
     _advance(gfs, 61)
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
-    assert resp.status == 200
-    assert (await resp.json())["writer_pk"] == gfs.ch.writer(
-        4
-    ).writer_key_cert.writer_pk
+    assert resp.status_code == 200
+    assert resp.json()["writer_pk"] == gfs.ch.writer(4).writer_key_cert.writer_pk
 
 
 async def test_an_early_pin_drops_the_pin_two_epochs_back(gfs) -> None:
@@ -545,9 +543,9 @@ async def test_an_early_pin_drops_the_pin_two_epochs_back(gfs) -> None:
     await _ready(gfs, epoch=3)
     _advance(gfs, 61)
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
-    assert resp.status == 200
+    assert resp.status_code == 200
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(5, ts=_now(61)))
-    assert resp.status == 429  # pinned early
+    assert resp.status_code == 429  # pinned early
     row = await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)
     assert row.writer_pk_for(5) is not None and row.writer_pk_for(4) is not None
     assert row.writer_pk_for(3) is None
@@ -561,7 +559,7 @@ async def test_an_early_pin_drops_the_pin_two_epochs_back(gfs) -> None:
 async def test_a_notice_without_a_writer_key_pins_nothing_early(gfs) -> None:
     await _ready(gfs, epoch=3)
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, pin=False))
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert (await gfs.app_[gfs_channel_repo_key].get(gfs.ch.id)).writer_pk_for(
         4
     ) is None
@@ -604,21 +602,21 @@ async def test_a_pass_for_an_epoch_not_open_yet_is_a_429_not_a_refusal(gfs) -> N
     ``Retry-After``, so the household retries, never a 403 it gives up on.
     A closed (older) epoch stays a refusal."""
     resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register())
-    assert resp.status == 201
+    assert resp.status_code == 201
     # No notice yet: nothing is open, the pass is not yet usable.
     resp = await gfs.post(
         "/gfs/channels/subscribe", json=_subscribe_body(gfs.ch, gfs.member, 3)
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert int(resp.headers["Retry-After"]) == SUBSCRIBE_NOT_YET_RETRY_S
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(3))
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Open: 3 and 4; 5 is ahead — not yet: open once the notice for 5 may
     # land, two steps (2 x 60 s) after the raise to 3 just now.
     resp = await gfs.post(
         "/gfs/channels/subscribe", json=_subscribe_body(gfs.ch, gfs.member, 5)
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert 110 <= int(resp.headers["Retry-After"]) <= 120
     # "Not yet" creates nothing: no seat row.
     repo = gfs.app_[gfs_channel_repo_key]
@@ -638,7 +636,7 @@ async def test_a_subscribe_to_a_channel_not_registered_here_is_not_yet(gfs) -> N
     the retry once its grant moves on. Only after identity verification."""
     body = _subscribe_body(gfs.ch, gfs.member, 3)  # gfs.ch never registered
     resp = await gfs.post("/gfs/channels/subscribe", json=body)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert int(resp.headers["Retry-After"]) == SUBSCRIBE_NOT_YET_RETRY_S
     repo = gfs.app_[gfs_channel_repo_key]
     assert await repo.get(gfs.ch.id) is None
@@ -664,7 +662,7 @@ async def test_unsubscribe_drops_the_seat(gfs) -> None:
         req, signature=b64url_encode(sign_ed25519(gfs.member.seed, canonical))
     ).to_wire()
     resp = await gfs.post("/gfs/channels/unsubscribe", json=body)
-    assert resp.status == 200
+    assert resp.status_code == 200
     repo = gfs.app_[gfs_channel_repo_key]
     assert not await repo.has_subscription(gfs.ch.id, gfs.member.instance_id)
 
@@ -684,14 +682,14 @@ async def test_every_channel_request_addressed_to_an_alias_is_accepted(gfs) -> N
     await _ready(gfs)
     await _seat(gfs, gfs.other)
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     assert len(await _queued(gfs, gfs.other)) == 1
     await _refused(
         await gfs.post(
             "/gfs/channels/register", json=gfs.ch.register(gfs_instance_id="other")
         )
     )
-    info = await (await gfs.get("/gfs/info")).json()
+    info = (await gfs.get("/gfs/info")).json()
     assert info["gfs_instance_id"] == "gfs-shared"
     assert info["capabilities"]["replaces"] == [GFS_ID]
 
@@ -704,7 +702,7 @@ async def test_the_identified_channel_publish_route_is_gone(gfs) -> None:
     gone; only the anonymous route stays."""
     await _ready(gfs)
     resp = await gfs.post("/gfs/channels/publish", json={"channel_id": gfs.ch.id})
-    assert resp.status in (404, 405)
+    assert resp.status_code in (404, 405)
     assert "/gfs/channels/publish" not in CHANNEL_ROUTES
 
 
@@ -713,15 +711,15 @@ async def test_publish_fans_out_an_identity_free_frame(gfs) -> None:
     await _seat(gfs, gfs.member)
     await _seat(gfs, gfs.other)
     async with (
-        gfs.ws_connect("/gfs/ws") as other_ws,
-        gfs.ws_connect("/gfs/ws") as pub_ws,
+        await gfs.websocket("/gfs/ws") as other_ws,
+        await gfs.websocket("/gfs/ws") as pub_ws,
     ):
         await other_ws.send_json(gfs.other.hello())
         await pub_ws.send_json(gfs.member.hello())
         await _wait_connected(gfs.app_, gfs.other.instance_id)
         await _wait_connected(gfs.app_, gfs.member.instance_id)
         resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-        assert resp.status == 200
+        assert resp.status_code == 200
         frame = await asyncio.wait_for(other_ws.receive_json(), timeout=5)
         # No publisher is known, so every seat — the publisher's too — gets
         # it (the household drops its own echo).
@@ -752,7 +750,7 @@ async def test_an_offline_seat_gets_the_item_queued(gfs) -> None:
     await _ready(gfs)
     await _seat(gfs, gfs.other)
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 200
+    assert resp.status_code == 200
     queued = await _queued(gfs, gfs.other)
     assert [q.frame_type for q in queued] == ["relay"]
     assert queued[0].sealed["channel_id"] == gfs.ch.id
@@ -765,9 +763,9 @@ async def test_the_previous_epoch_closes_after_the_grace(gfs) -> None:
     await _ready(gfs, epoch=3)
     _advance(gfs, 61)
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
-    assert resp.status == 200
+    assert resp.status_code == 200
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 200  # within the grace
+    assert resp.status_code == 200  # within the grace
     _advance(gfs, 61 + 601)
     await _refused(
         await gfs.post(
@@ -779,7 +777,7 @@ async def test_the_previous_epoch_closes_after_the_grace(gfs) -> None:
     resp = await gfs.post(
         "/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4, ts=_now(662))
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.mark.security
@@ -790,12 +788,12 @@ async def test_a_seat_whose_pass_epoch_closed_receives_nothing(gfs) -> None:
     await _seat(gfs, gfs.outsider, 3)  # will be "removed"
     _advance(gfs, 61)
     resp = await gfs.post("/gfs/channels/epoch", json=gfs.ch.notice(4, ts=_now(61)))
-    assert resp.status == 200
+    assert resp.status_code == 200
     _advance(gfs, 61 + 601)
     resp = await gfs.post(
         "/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 4, ts=_now(662))
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert await _queued(gfs, gfs.outsider) == []
 
 
@@ -807,7 +805,7 @@ async def test_anonymous_publish_under_the_pinned_writer_key(gfs) -> None:
     await _seat(gfs, gfs.other)
     body = _anon_body(gfs.ch, 3)
     resp = await gfs.post("/gfs/channels/publish-anon", json=body)
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     queued = await _queued(gfs, gfs.other)
     assert len(queued) == 1
     assert set(queued[0].sealed) == CHANNEL_FRAME_KEYS | {"seq", "ring_id"}
@@ -833,7 +831,7 @@ async def test_anonymous_publish_refusals(gfs) -> None:
     body = _anon_body(gfs.ch, 3)
     body["instance_id"] = gfs.member.instance_id
     resp = await gfs.post("/gfs/channels/publish-anon", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 # ── F5: a follower holding the writer key cannot flood a channel ─────────
@@ -973,9 +971,9 @@ async def test_the_route_answers_429_past_the_address_bound(gfs) -> None:
     svc = gfs.app_[gfs_channel_service_key]
     svc._anon_ip_limiter._limit = 1
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 429
+    assert resp.status_code == 429
 
 
 @pytest.mark.security
@@ -989,7 +987,7 @@ async def test_the_per_ip_route_limiter_covers_every_channel_route(gfs) -> None:
     last = 0
     for _ in range(CHANNEL_ROUTE_MAX_PER_MINUTE_PER_IP + 1):
         resp = await gfs.post("/gfs/channels/publish-anon", json={})
-        last = resp.status
+        last = resp.status_code
     assert last == 429
 
 
@@ -1013,13 +1011,13 @@ async def test_unregister_drops_channel_and_seats(gfs) -> None:
         ts=_now(),
     ).to_wire()
     resp = await gfs.post("/gfs/channels/unregister", json=body)
-    assert resp.status == 200
+    assert resp.status_code == 200
     repo = gfs.app_[gfs_channel_repo_key]
     assert await repo.get(gfs.ch.id) is None
     assert not await repo.has_subscription(gfs.ch.id, gfs.member.instance_id)
     # Idempotent.
     resp = await gfs.post("/gfs/channels/unregister", json=body)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 # ── Blind ────────────────────────────────────────────────────────────────
@@ -1030,7 +1028,7 @@ async def test_the_server_stores_nothing_that_names_the_space(gfs, tmp_dir) -> N
     await _ready(gfs, epoch=3)
     await _seat(gfs, gfs.other)
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 200
+    assert resp.status_code == 200
     await gfs.app_[gfs_fan_out_key].wait_idle()
     dump = (tmp_dir / "gfs.db").read_bytes()
     for wal in tmp_dir.glob("gfs.db*"):
@@ -1045,14 +1043,14 @@ async def test_the_server_stores_nothing_that_names_the_space(gfs, tmp_dir) -> N
 
 @pytest.mark.security
 async def test_a_channel_request_bound_to_another_key_is_refused(gfs) -> None:
-    own = (await (await gfs.get("/gfs/info")).json())["public_key"]
+    own = ((await gfs.get("/gfs/info")).json())["public_key"]
     await _refused(
         await gfs.post(
             "/gfs/channels/register", json=gfs.ch.register(gfs_key="cd" * 32)
         )
     )
     resp = await gfs.post("/gfs/channels/register", json=gfs.ch.register(gfs_key=own))
-    assert resp.status == 201, await resp.text()
+    assert resp.status_code == 201, resp.text
 
 
 async def test_the_cluster_audience_of_a_channel_is_its_open_seats(gfs):
@@ -1125,7 +1123,7 @@ async def _queued_counts(gfs) -> dict[str, int]:
 async def _publish_and_wait(gfs) -> float:
     started = time.monotonic()
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     await gfs.app_[gfs_fan_out_key].wait_idle()
     return time.monotonic() - started
 

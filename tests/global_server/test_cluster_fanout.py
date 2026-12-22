@@ -1,6 +1,6 @@
 """Two-node cluster fan-out integration tests (spec §24.10).
 
-Spins up two real :class:`aiohttp.test_utils.TestServer` instances and
+Spins up two real :class:`tests.http_harness.AsyncTestServer` instances and
 exchanges NODE_* messages over real HTTP so the full sign-verify-dispatch
 pipeline runs — including ``_broadcast``, ``_post_to_peer``,
 ``_ping_peer``, and the wire helpers.
@@ -17,9 +17,9 @@ import os
 import time
 from dataclasses import replace
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from wirehawk import WSMsgType
+from wirehawk.client import AsyncClient
 
 from socialhome.authority_cert import sign_authority_cert
 from socialhome.crypto import (
@@ -67,6 +67,7 @@ from socialhome.global_server.domain import (
 )
 from socialhome.global_server.server import create_gfs_app
 from socialhome.moment_public_seal import MOMENT_SEAL_SUITE_AESGCM256, seal_body
+from tests.http_harness import AsyncTestServer, serve
 
 #: Every node advertises this as its own URL in its HELLO, so each also learns
 #: a peer row it can never reach (see ``fast_sync_retry``). A closed loopback
@@ -88,24 +89,24 @@ def _config(tmp, *, instance_id: str, cluster_peers=()):
     )
 
 
-async def _start_node(tmp_dir, instance_id: str) -> TestServer:
-    """Create + start a GFS TestServer for the given instance_id.
+async def _start_node(tmp_dir, instance_id: str) -> AsyncTestServer:
+    """Create + start a GFS AsyncTestServer for the given instance_id.
 
     The port is only known once the server listens, so the node's own URL
     (what its HELLO advertises, and where a peer answers it) is set then.
     """
     app = create_gfs_app(_config(tmp_dir, instance_id=instance_id))
-    server = TestServer(app)
-    await server.start_server()
-    app[gfs_cluster_key]._self_url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(app)
+    await server.start()
+    app[gfs_cluster_key]._self_url = server.base_url
     return server
 
 
-async def _stop_node(server: TestServer) -> None:
+async def _stop_node(server: AsyncTestServer) -> None:
     await server.close()
 
 
-async def _stop_nodes(*servers: TestServer) -> None:
+async def _stop_nodes(*servers: AsyncTestServer) -> None:
     """Stop a test cluster: every node's cluster loops first, then the
     servers.
 
@@ -121,7 +122,9 @@ async def _stop_nodes(*servers: TestServer) -> None:
         await server.close()
 
 
-async def _approve(here: TestServer, there: TestServer, there_id: str) -> None:
+async def _approve(
+    here: AsyncTestServer, there: AsyncTestServer, there_id: str
+) -> None:
     """Operator approval on *here*: pin *there*'s id, URL and identity key.
 
     Two test nodes have distinct data dirs, so distinct seeds — each must
@@ -129,7 +132,7 @@ async def _approve(here: TestServer, there: TestServer, there_id: str) -> None:
     """
     await here.app[gfs_cluster_key].add_peer(
         there_id,
-        str(there.make_url("")).rstrip("/"),
+        there.base_url,
         there.app[gfs_cluster_key].own_public_key_hex,
     )
 
@@ -161,7 +164,7 @@ async def test_two_node_sync_end_to_end(tmp_dir, tmp_path_factory, fast_sync_ret
     a = await _start_node(dir_a, "A")
     b = await _start_node(dir_b, "B")
     try:
-        url_b = str(b.make_url("")).rstrip("/")
+        url_b = b.base_url
 
         cluster_a: ClusterService = a.app[gfs_cluster_key]
 
@@ -350,7 +353,7 @@ async def test_heartbeat_loop_tracks_peer_liveness(
     a = await _start_node(tmp_path_factory.mktemp("hb-a"), "A")
     b = await _start_node(tmp_path_factory.mktemp("hb-b"), "B")
     try:
-        url_b = str(b.make_url("")).rstrip("/")
+        url_b = b.base_url
         await _approve(a, b, "B")
         await _approve(b, a, "A")
         repo_a = a.app[gfs_cluster_repo_key]
@@ -411,7 +414,7 @@ async def test_no_node_contacts_a_sibling_while_it_shuts_down(
     closing: set[str] = set()
     into_closing: list[str] = []
     real_ping = ClusterService._ping_peer
-    real_close = TestServer.close
+    real_close = AsyncTestServer.close
 
     async def _recording_ping(self, peer_url):
         if peer_url.rstrip("/") in closing:
@@ -419,13 +422,13 @@ async def test_no_node_contacts_a_sibling_while_it_shuts_down(
         return await real_ping(self, peer_url)
 
     async def _slow_close(self):
-        if self.started and not self.closed:
-            closing.add(str(self.make_url("")).rstrip("/"))
+        if self.started:
+            closing.add(self.base_url)
             await asyncio.sleep(0.2)
         await real_close(self)
 
     monkeypatch.setattr(ClusterService, "_ping_peer", _recording_ping)
-    monkeypatch.setattr(TestServer, "close", _slow_close)
+    monkeypatch.setattr(AsyncTestServer, "close", _slow_close)
     try:
         await _approve(a, b, "B")
         await _approve(b, a, "A")
@@ -437,7 +440,7 @@ async def test_no_node_contacts_a_sibling_while_it_shuts_down(
     assert into_closing == []
 
 
-async def _status_of(server: TestServer, node_id: str) -> str | None:
+async def _status_of(server: AsyncTestServer, node_id: str) -> str | None:
     for n in await server.app[gfs_cluster_repo_key].list_nodes():
         if n.node_id == node_id:
             return n.status
@@ -459,7 +462,7 @@ async def _async_eq(awaitable, expected) -> bool:
 async def started_app(tmp_dir):
     """A GFS app with lifecycle started (db + services) under TestClient."""
     app = create_gfs_app(_config(tmp_dir, instance_id="solo"))
-    async with TestClient(TestServer(app)):
+    async with serve(app):
         yield app
 
 
@@ -477,7 +480,7 @@ async def disabled_app(tmp_dir):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)):
+    async with serve(app):
         yield app
 
 
@@ -890,22 +893,22 @@ async def test_a_frame_for_one_node_is_refused_by_another(tmp_path_factory):
         cluster_b: ClusterService = b.app[gfs_cluster_key]
         raw, sig = cluster_b._signed_frame(NODE_HEARTBEAT, {}, to="A")
         headers = {"Content-Type": "application/json", "X-Node-Signature": sig}
-        async with aiohttp.ClientSession() as http:
-            async with http.post(
-                f"{str(c.make_url('')).rstrip('/')}/cluster/sync",
-                data=raw,
+        async with AsyncClient(trust_env=False) as http:
+            resp = await http.post(
+                f"{c.base_url}/cluster/sync",
+                content=raw,
                 headers=headers,
-            ) as resp:
-                assert (resp.status, await resp.json()) == (
-                    409,
-                    {"error": "wrong_recipient"},
-                )
-            async with http.post(
-                f"{str(a.make_url('')).rstrip('/')}/cluster/sync",
-                data=raw,
+            )
+            assert (resp.status_code, resp.json()) == (
+                409,
+                {"error": "wrong_recipient"},
+            )
+            resp = await http.post(
+                f"{a.base_url}/cluster/sync",
+                content=raw,
                 headers=headers,
-            ) as resp:
-                assert resp.status == 200
+            )
+            assert resp.status_code == 200
     finally:
         await _stop_nodes(a, b, c)
 
@@ -1004,11 +1007,11 @@ async def shared_db_nodes(tmp_path_factory, monkeypatch):
     """Two cluster nodes A and B on one data dir (one DB, one seed)."""
     monkeypatch.setattr(cluster_mod, "DRAIN_HINT_DELAY_S", 0.01)
     shared = tmp_path_factory.mktemp("gfs-shared")
-    a = TestServer(create_gfs_app(_shared_config(shared, "node-a")))
-    await a.start_server()
+    a = AsyncTestServer(create_gfs_app(_shared_config(shared, "node-a")))
+    await a.start()
     # B attaches to the DB A already migrated.
-    b = TestServer(create_gfs_app(_shared_config(shared, "node-b")))
-    await b.start_server()
+    b = AsyncTestServer(create_gfs_app(_shared_config(shared, "node-b")))
+    await b.start()
     own_key = a.app[gfs_cluster_key].own_public_key_hex
     assert b.app[gfs_cluster_key].own_public_key_hex == own_key
     repo = a.app[gfs_cluster_repo_key]
@@ -1017,7 +1020,7 @@ async def shared_db_nodes(tmp_path_factory, monkeypatch):
         await repo.insert_node(
             ClusterNode(
                 node_id=node_id,
-                url=str(server.make_url("")).rstrip("/"),
+                url=server.base_url,
                 public_key=own_key,
                 status="online",
             )
@@ -1085,8 +1088,8 @@ async def three_shared_nodes(tmp_path_factory, monkeypatch):
     names = ("node-a", "node-b", "node-c")
     nodes = []
     for node_id in names:
-        server = TestServer(create_gfs_app(_shared_config(shared, node_id)))
-        await server.start_server()
+        server = AsyncTestServer(create_gfs_app(_shared_config(shared, node_id)))
+        await server.start()
         nodes.append(server)
     own_key = nodes[0].app[gfs_cluster_key].own_public_key_hex
     repo = nodes[0].app[gfs_cluster_repo_key]
@@ -1095,7 +1098,7 @@ async def three_shared_nodes(tmp_path_factory, monkeypatch):
         await repo.insert_node(
             ClusterNode(
                 node_id=node_id,
-                url=str(server.make_url("")).rstrip("/"),
+                url=server.base_url,
                 public_key=own_key,
                 status="online",
             )
@@ -1145,7 +1148,7 @@ async def _relays_within(ws, seconds: float) -> list[dict]:
             msg = await ws.receive(timeout=left)
         except TimeoutError:
             break
-        if msg.type != aiohttp.WSMsgType.TEXT:
+        if msg.type != WSMsgType.TEXT:
             break
         frame = json.loads(msg.data)
         if frame.get("type") == "relay":
@@ -1157,7 +1160,7 @@ async def _connect_all(http, placement, seeds) -> dict:
     """Open each household's socket on its node; ``{instance id: ws}``."""
     sockets = {}
     for iid, node in placement:
-        ws = await http.ws_connect(node.make_url("/gfs/ws"))
+        ws = await http.websocket(node.url("/gfs/ws"))
         await _ws_hello(ws, iid, seeds[iid])
         await _await_connected(node.app, iid)
         sockets[iid] = ws
@@ -1207,7 +1210,7 @@ async def test_a_channel_item_reaches_every_node_and_queues_only_the_offline(
     for iid in ids:
         await channels.add_subscriber(channel_id, iid, pass_epoch=3, now=now)
     frame = channel_frame(channel_id, 3, "c2VhbGVk")
-    async with aiohttp.ClientSession() as http:
+    async with AsyncClient(trust_env=False) as http:
         sockets = await _connect_all(
             http,
             ((on_a, a), (on_b, b), (on_c, c), (_PUBLISHER_ID, c)),
@@ -1241,7 +1244,7 @@ async def test_a_channel_item_reaches_seats_on_every_node_once(three_shared_node
     for iid in _FOLLOWER_IDS:
         await channels.add_subscriber(channel_id, iid, pass_epoch=3, now=now)
     frame = channel_frame(channel_id, 3, "c2VhbGVk")
-    async with aiohttp.ClientSession() as http:
+    async with AsyncClient(trust_env=False) as http:
         sockets = await _connect_all(http, ((on_a, a), (on_b, b), (on_c, c)), seeds)
         a.app[gfs_channel_service_key]._submit(channel_id, "", frame)
         await a.app[gfs_fan_out_key].wait_idle()
@@ -1330,7 +1333,7 @@ async def _frames_within(ws, seconds: float, frame_type: str) -> list[dict]:
             msg = await ws.receive(timeout=left)
         except TimeoutError:
             break
-        if msg.type != aiohttp.WSMsgType.TEXT:
+        if msg.type != WSMsgType.TEXT:
             break
         frame = json.loads(msg.data)
         if frame.get("type") == frame_type:
@@ -1372,13 +1375,13 @@ async def test_a_moment_on_one_node_reaches_followers_on_every_node_once(
     monkeypatch.setattr(type(queue), "enqueue_relay_many", _recording_enqueue_many)
     envelope = _moment_envelope(seeds[_PUBLISHER_ID])
     want = {"type": "incoming_public_moment", "payload": envelope}
-    async with aiohttp.ClientSession() as http:
+    async with AsyncClient(trust_env=False) as http:
         sockets = await _connect_all(
             http, ((on_a, a), (on_b, b), (on_c, c), (_UNABLE_ID, b)), seeds
         )
-        async with http.post(a.make_url("/gfs/moments/publish"), json=envelope) as r:
-            assert r.status == 200
-            assert await r.json() == {"delivered": 1}  # the one on node A
+        r = await http.post(a.url("/gfs/moments/publish"), json=envelope)
+        assert r.status_code == 200
+        assert r.json() == {"delivered": 1}  # the one on node A
         got = {
             iid: await _frames_within(ws, 1.5, "incoming_public_moment")
             for iid, ws in sockets.items()
@@ -1387,7 +1390,7 @@ async def test_a_moment_on_one_node_reaches_followers_on_every_node_once(
         assert await _wait_for(lambda: _async_eq(queue.count_for(_OFFLINE_ID), 1))
         assert rows_for == [_OFFLINE_ID], "one row, for the household no node holds"
         # The offline household comes back — on node B, not the publisher's.
-        late = await http.ws_connect(b.make_url("/gfs/ws"))
+        late = await http.websocket(b.url("/gfs/ws"))
         await _ws_hello(late, _OFFLINE_ID, seeds[_OFFLINE_ID])
         drained = await _frames_within(late, 1.5, "incoming_public_moment")
         for ws in (*sockets.values(), late):
@@ -1406,17 +1409,17 @@ async def test_a_moment_delete_on_another_node_reaches_every_follower_once(
     on_b, on_c, on_a = _FOLLOWER_IDS
     seeds = await _seed_moment_world(a.app, _FOLLOWER_IDS)
     tombstone = _moment_envelope(seeds[_PUBLISHER_ID], op="delete")
-    async with aiohttp.ClientSession() as http:
+    async with AsyncClient(trust_env=False) as http:
         sockets = await _connect_all(http, ((on_a, a), (on_b, b), (on_c, c)), seeds)
-        async with http.post(b.make_url("/gfs/moments/delete"), json=tombstone) as r:
-            assert r.status == 200
+        r = await http.post(b.url("/gfs/moments/delete"), json=tombstone)
+        assert r.status_code == 200
         got = {
             iid: await _frames_within(ws, 1.5, "incoming_public_moment_delete")
             for iid, ws in sockets.items()
         }
-        async with http.post(c.make_url("/gfs/moments/delete"), json=tombstone) as r:
-            assert r.status == 200
-            assert await r.json() == {"delivered": 0}
+        r = await http.post(c.url("/gfs/moments/delete"), json=tombstone)
+        assert r.status_code == 200
+        assert r.json() == {"delivered": 0}
         again = {
             iid: await _frames_within(ws, 1.0, "incoming_public_moment_delete")
             for iid, ws in sockets.items()
@@ -1449,17 +1452,17 @@ async def test_a_sealed_key_kept_by_one_node_reaches_the_follower_on_another(
         "signature": "s",
     }
     mailbox = a.app[gfs_moment_public_registry_key]._mailbox
-    async with aiohttp.ClientSession() as http:
+    async with AsyncClient(trust_env=False) as http:
         (ws,) = (await _connect_all(http, ((on_c, c),), seeds)).values()
-        async with http.post(
-            a.make_url("/gfs/moments/keys"),
+        r = await http.post(
+            a.url("/gfs/moments/keys"),
             json=_signed_body(
                 seeds[_PUBLISHER_ID],
                 {"instance_id": _PUBLISHER_ID, "deliveries": [delivery]},
             ),
-        ) as r:
-            assert r.status == 200
-            assert await r.json() == {"delivered": 0}  # no socket on node A
+        )
+        assert r.status_code == 200
+        assert r.json() == {"delivered": 0}  # no socket on node A
         got = await _frames_within(ws, 1.5, "moment_key")
         await ws.close()
     assert got == [{"type": "moment_key", "payload": delivery}]
@@ -1491,7 +1494,7 @@ async def test_author_notices_reach_the_authors_socket_on_another_node(
             delivered=True,
         )
     )
-    async with aiohttp.ClientSession() as http:
+    async with AsyncClient(trust_env=False) as http:
         sockets = await _connect_all(http, ((_PUBLISHER_ID, a), (on_b, b)), seeds)
         follow = {
             "instance_id": newcomer,
@@ -1499,33 +1502,33 @@ async def test_author_notices_reach_the_authors_socket_on_another_node(
             "follower_user_id": "u-newcomer",
             "moment_suites": json.loads(_CAN_OPEN),
         }
-        async with http.post(
-            b.make_url(f"/gfs/moments/users/{_AUTHOR_USER}/follow"),
+        r = await http.post(
+            b.url(f"/gfs/moments/users/{_AUTHOR_USER}/follow"),
             json=_signed_body(seeds[newcomer], follow),
-        ) as r:
-            assert r.status == 201
+        )
+        assert r.status_code == 201
         notices = await _frames_within(sockets[_PUBLISHER_ID], 1.5, "follow_changed")
         # The newcomer asks via node C for a generation nobody holds: the
         # request goes to the author, on node A.
-        async with http.post(
-            c.make_url(f"/gfs/moments/users/{_AUTHOR_USER}/key_request"),
+        r = await http.post(
+            c.url(f"/gfs/moments/users/{_AUTHOR_USER}/key_request"),
             json=_signed_body(
                 seeds[newcomer], {"instance_id": newcomer, "want_gen": 5}
             ),
-        ) as r:
-            assert r.status == 202
+        )
+        assert r.status_code == 202
         requests = await _frames_within(
             sockets[_PUBLISHER_ID], 1.5, "moment_key_request"
         )
         # The follower on node B lost its key and asks via node C: the
         # mailbox holds it, so node B pushes it — the author isn't asked.
-        async with http.post(
-            c.make_url(f"/gfs/moments/users/{_AUTHOR_USER}/key_request"),
+        r = await http.post(
+            c.url(f"/gfs/moments/users/{_AUTHOR_USER}/key_request"),
             json=_signed_body(
                 seeds[on_b], {"instance_id": on_b, "want_gen": 1_700_000_000}
             ),
-        ) as r:
-            assert r.status == 202
+        )
+        assert r.status_code == 202
         keys = await _frames_within(sockets[on_b], 1.5, "moment_key")
         author_rest = await _frames_within(
             sockets[_PUBLISHER_ID], 0.5, "moment_key_request"
@@ -1555,9 +1558,9 @@ async def test_a_rename_on_one_node_reaches_households_on_every_node(
     a, b = shared_db_nodes
     owner_seed, follower_seed, _space_seed = await _seed_households(a.app)
     async with (
-        aiohttp.ClientSession() as http,
-        http.ws_connect(a.make_url("/gfs/ws")) as on_a,
-        http.ws_connect(b.make_url("/gfs/ws")) as on_b,
+        AsyncClient(trust_env=False) as http,
+        await http.websocket(a.url("/gfs/ws")) as on_a,
+        await http.websocket(b.url("/gfs/ws")) as on_b,
     ):
         await _ws_hello(on_a, _OWNER_ID, owner_seed)
         await _ws_hello(on_b, _FOLLOWER_ID, follower_seed)
@@ -1590,8 +1593,8 @@ async def sticky_nodes(tmp_path_factory, monkeypatch):
         config = replace(
             _shared_config(shared, node_id), cluster_route_tag=f"tag-{node_id[-1]}"
         )
-        server = TestServer(create_gfs_app(config))
-        await server.start_server()
+        server = AsyncTestServer(create_gfs_app(config))
+        await server.start()
         nodes.append(server)
     own_key = nodes[0].app[gfs_cluster_key].own_public_key_hex
     for node_id, server in zip(names, nodes, strict=True):
@@ -1601,7 +1604,7 @@ async def sticky_nodes(tmp_path_factory, monkeypatch):
             .insert_node(
                 ClusterNode(
                     node_id=node_id,
-                    url=str(server.make_url("")).rstrip("/"),
+                    url=server.base_url,
                     public_key=own_key,
                     status="online",
                 )
@@ -1613,7 +1616,7 @@ async def sticky_nodes(tmp_path_factory, monkeypatch):
         await _stop_nodes(*reversed(nodes))
 
 
-def _balancer(nodes, scoped_id: str) -> TestServer:
+def _balancer(nodes, scoped_id: str) -> AsyncTestServer:
     """What the HAProxy rules do: the node whose route tag the id names."""
     tag = scoped_id.partition(".")[0]
     by_tag = {n.app[gfs_config_key].cluster_route_tag: n for n in nodes}
@@ -1691,16 +1694,14 @@ async def test_a_highlight_session_on_one_node_reaches_the_author_on_another(
     a, b = sticky_nodes
     seed, token = await _published_highlight(a.app)
     async with (
-        aiohttp.ClientSession() as http,
-        http.ws_connect(a.make_url("/gfs/ws")) as author_ws,
+        AsyncClient(trust_env=False) as http,
+        await http.websocket(a.url("/gfs/ws")) as author_ws,
     ):
         await _ws_hello(author_ws, _HL_AUTHOR_ID, seed)
         await _await_connected(a.app, _HL_AUTHOR_ID)
-        async with http.post(
-            b.make_url("/gfs/highlight_rtc/offer"), json=_offer_body(token)
-        ) as r:
-            assert r.status == 201
-            session_id = (await r.json())["session_id"]
+        r = await http.post(b.url("/gfs/highlight_rtc/offer"), json=_offer_body(token))
+        assert r.status_code == 201
+        session_id = r.json()["session_id"]
         assert session_id.startswith("tag-b.")
         offer = await _signal(author_ws, "offer")
         assert offer["session_id"] == session_id
@@ -1712,31 +1713,29 @@ async def test_a_highlight_session_on_one_node_reaches_the_author_on_another(
 
         node = _balancer(sticky_nodes, session_id)
         answer = {"instance_id": _HL_AUTHOR_ID, "session_id": session_id}
-        async with http.post(
-            node.make_url("/gfs/highlight_rtc/answer"),
+        r = await http.post(
+            node.url("/gfs/highlight_rtc/answer"),
             json=_signed_author(seed, {**answer, "sdp": "v=0 answer"}),
-        ) as r:
-            assert r.status == 200
-        async with http.post(
-            node.make_url("/gfs/highlight_rtc/ice/author"),
+        )
+        assert r.status_code == 200
+        r = await http.post(
+            node.url("/gfs/highlight_rtc/ice/author"),
             json=_signed_author(seed, {**answer, "candidate": {"candidate": "a1"}}),
-        ) as r:
-            assert r.status == 200
-        async with http.post(
-            node.make_url("/gfs/highlight_rtc/ice/viewer"),
+        )
+        assert r.status_code == 200
+        r = await http.post(
+            node.url("/gfs/highlight_rtc/ice/viewer"),
             json={"session_id": session_id, "candidate": {"candidate": "v1"}},
-        ) as r:
-            assert r.status == 200
+        )
+        assert r.status_code == 200
         ice = await _signal(author_ws, "ice")
         assert (ice["session_id"], ice["candidate"]) == (
             session_id,
             {"candidate": "v1"},
         )
-        async with http.get(
-            node.make_url(f"/gfs/highlight_rtc/session/{session_id}")
-        ) as r:
-            assert r.status == 200
-            poll = await r.json()
+        r = await http.get(node.url(f"/gfs/highlight_rtc/session/{session_id}"))
+        assert r.status_code == 200
+        poll = r.json()
     assert poll["answer_sdp"] == "v=0 answer"
     # The viewer reads the AUTHOR's candidates, never its own back.
     assert poll["ice_candidates"] == [{"candidate": "a1"}]
@@ -1752,18 +1751,18 @@ async def test_a_relayed_highlight_streams_through_the_node_the_viewer_reached(
     a, b = sticky_nodes
     seed, token = await _published_highlight(a.app)
     async with (
-        aiohttp.ClientSession() as http,
-        http.ws_connect(a.make_url("/gfs/ws")) as author_ws,
+        AsyncClient(trust_env=False) as http,
+        await http.websocket(a.url("/gfs/ws")) as author_ws,
     ):
         await _ws_hello(author_ws, _HL_AUTHOR_ID, seed)
         await _await_connected(a.app, _HL_AUTHOR_ID)
 
         async def _view() -> tuple[int, bytes]:
-            async with http.get(
-                b.make_url(f"/gfs/highlight_rtc/relay/{_HL_AUTHOR_ID}/{_HL_ID}"),
+            r = await http.get(
+                b.url(f"/gfs/highlight_rtc/relay/{_HL_AUTHOR_ID}/{_HL_ID}"),
                 params={"token": token, "vk": _VIEWER_KEY},
-            ) as r:
-                return r.status, await r.read()
+            )
+            return r.status_code, r.content
 
         viewer = asyncio.create_task(_view())
         offer = await _signal(author_ws, "relay_offer")
@@ -1771,12 +1770,12 @@ async def test_a_relayed_highlight_streams_through_the_node_the_viewer_reached(
         assert relay_id.startswith("tag-b.")
         assert (offer["token"], offer["vk"]) == (token, _VIEWER_KEY)
         node = _balancer(sticky_nodes, relay_id)
-        async with http.post(
-            node.make_url(f"/gfs/highlight_rtc/relay-stream/{relay_id}"),
-            data=b"sealed-frames",
+        r = await http.post(
+            node.url(f"/gfs/highlight_rtc/relay-stream/{relay_id}"),
+            content=b"sealed-frames",
             headers=_relay_upload_headers(seed, relay_id),
-        ) as r:
-            assert r.status == 200
+        )
+        assert r.status_code == 200
         status, body = await asyncio.wait_for(viewer, timeout=10)
     assert (status, body) == (200, b"sealed-frames")
 
@@ -1789,12 +1788,10 @@ async def test_a_highlight_whose_author_is_connected_nowhere_is_unavailable(
     and keeps no session."""
     a, b = sticky_nodes
     _seed, token = await _published_highlight(a.app)
-    async with (
-        aiohttp.ClientSession() as http,
-        http.post(b.make_url("/gfs/highlight_rtc/offer"), json=_offer_body(token)) as r,
-    ):
-        assert r.status == 503
-        assert await r.json() == {"error": "unavailable"}
+    async with AsyncClient(trust_env=False) as http:
+        r = await http.post(b.url("/gfs/highlight_rtc/offer"), json=_offer_body(token))
+        assert r.status_code == 503
+        assert r.json() == {"error": "unavailable"}
     assert b.app[gfs_rtc_key].session_count() == 0
 
 
@@ -1807,21 +1804,17 @@ async def test_a_session_request_on_the_wrong_node_is_a_clean_not_found(
     a, b = sticky_nodes
     seed, token = await _published_highlight(a.app)
     async with (
-        aiohttp.ClientSession() as http,
-        http.ws_connect(a.make_url("/gfs/ws")) as author_ws,
+        AsyncClient(trust_env=False) as http,
+        await http.websocket(a.url("/gfs/ws")) as author_ws,
     ):
         await _ws_hello(author_ws, _HL_AUTHOR_ID, seed)
         await _await_connected(a.app, _HL_AUTHOR_ID)
-        async with http.post(
-            b.make_url("/gfs/highlight_rtc/offer"), json=_offer_body(token)
-        ) as r:
-            assert r.status == 201
-            session_id = (await r.json())["session_id"]
+        r = await http.post(b.url("/gfs/highlight_rtc/offer"), json=_offer_body(token))
+        assert r.status_code == 201
+        session_id = r.json()["session_id"]
         with caplog.at_level("WARNING"):
-            async with http.get(
-                a.make_url(f"/gfs/highlight_rtc/session/{session_id}")
-            ) as r:
-                assert r.status == 404
+            r = await http.get(a.url(f"/gfs/highlight_rtc/session/{session_id}"))
+            assert r.status_code == 404
     assert any("route_tag" in rec.getMessage() for rec in caplog.records)
 
 
@@ -1843,11 +1836,11 @@ async def test_every_refusal_in_a_cluster_takes_one_cluster_round(
         await a.app[gfs_highlight_pub_service_key].revoke_token(token, _HL_AUTHOR_ID)
     if token_state in ("never_issued", "dead_link_author_here"):
         token = "never-issued"
-    http0 = aiohttp.ClientSession()
+    http0 = AsyncClient(trust_env=False)
     if token_state == "dead_link_author_here":
         # The named household IS connected to the node that takes the dead
         # link: still one round, or the refusal's speed would say so.
-        author_ws = await http0.ws_connect(b.make_url("/gfs/ws"))
+        author_ws = await http0.websocket(b.url("/gfs/ws"))
         await _ws_hello(author_ws, _HL_AUTHOR_ID, _seed)
         await _await_connected(b.app, _HL_AUTHOR_ID)
     rounds: list[dict] = []
@@ -1859,11 +1852,9 @@ async def test_every_refusal_in_a_cluster_takes_one_cluster_round(
         return await real(self, msg_type, payload)
 
     monkeypatch.setattr(ClusterService, "_broadcast_collect", counted)
-    async with (
-        aiohttp.ClientSession() as http,
-        http.post(b.make_url("/gfs/highlight_rtc/offer"), json=_offer_body(token)) as r,
-    ):
-        status, body, cors = r.status, await r.json(), r.headers.get("Cache-Control")
+    async with AsyncClient(trust_env=False) as http:
+        r = await http.post(b.url("/gfs/highlight_rtc/offer"), json=_offer_body(token))
+        status, body, cors = r.status_code, r.json(), r.headers.get("Cache-Control")
     await http0.close()
     assert (status, body, cors) == (503, {"error": "unavailable"}, "no-store")
     assert len(rounds) == 1

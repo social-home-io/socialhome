@@ -11,8 +11,7 @@ import secrets
 import time
 
 import pytest
-from aiohttp import WSMsgType
-from aiohttp.test_utils import TestClient, TestServer
+from wirehawk import WSMsgType
 
 from socialhome import privacy_pass as pp
 from socialhome.capabilities_sig import verify_capabilities
@@ -41,6 +40,7 @@ from socialhome.global_server.config import EnvelopeMailboxConfig, GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.mailboxes import GfsMailboxService
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import serve
 
 GFS_ID = "gfs-node-a"
 INSTANCE = "recipient2home2222222222222222aa"
@@ -64,7 +64,7 @@ def _cfg(tmp_dir, **kw) -> GfsConfig:
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id=INSTANCE,
@@ -170,7 +170,7 @@ async def _register(gfs, box: Box, **kw):
 
 
 async def _claim(gfs, box: Box, **kw):
-    ws = await gfs.ws_connect("/gfs/mailbox/ws")
+    ws = await gfs.websocket("/gfs/mailbox/ws")
     hello = await ws.receive_json(timeout=2)
     assert hello["type"] == "mailbox_challenge"
     assert hello["gfs_instance_id"] == GFS_ID
@@ -199,10 +199,10 @@ def _media(to: str, fill: bytes = b"\xab") -> bytes:
 async def test_register_pins_the_key_and_is_idempotent(gfs):
     box = Box()
     first = await _register(gfs, box)
-    assert first.status == 200
-    assert await first.json() == {"status": "registered", "mailbox_id": box.id}
+    assert first.status_code == 200
+    assert first.json() == {"status": "registered", "mailbox_id": box.id}
     again = await _register(gfs, box)
-    assert again.status == 200
+    assert again.status_code == 200
     stored = await gfs._app[gfs_mailbox_repo_key].get(box.id)
     assert stored is not None and stored.sign_pk == box.pk
 
@@ -222,7 +222,7 @@ async def test_register_pins_the_key_and_is_idempotent(gfs):
 async def test_register_refuses_a_bad_proof(gfs, override):
     box = Box()
     resp = await _register(gfs, box, **override)
-    assert resp.status in (400, 403)
+    assert resp.status_code in (400, 403)
     assert await gfs._app[gfs_mailbox_repo_key].get(box.id) is None
 
 
@@ -230,8 +230,8 @@ async def test_register_refuses_a_bad_proof(gfs, override):
 async def test_register_refuses_an_unknown_sig_suite(gfs):
     box = Box()
     resp = await _register(gfs, box, sig_suite="ed25519+mldsa65")
-    assert resp.status == 400
-    assert (await resp.json())["error"] == "unsupported_sig_suite"
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "unsupported_sig_suite"
 
 
 @pytest.mark.security
@@ -239,17 +239,17 @@ async def test_register_replay_is_refused(gfs):
     """The same signed registration twice: the nonce is spent."""
     box = Box()
     body = await ticketed(gfs.server.app, box.register_body())
-    assert (await gfs.post("/gfs/mailbox/register", json=body)).status == 200
+    assert (await gfs.post("/gfs/mailbox/register", json=body)).status_code == 200
     replay = await gfs.post("/gfs/mailbox/register", json=body)
-    assert replay.status == 409
-    assert (await replay.json())["error"] == "replay"
+    assert replay.status_code == 409
+    assert replay.json()["error"] == "replay"
 
 
 @pytest.mark.security
 async def test_register_outside_the_ts_window_is_refused(gfs):
     box = Box()
     resp = await _register(gfs, box, at=int(time.time()) - 301)
-    assert resp.status == 400
+    assert resp.status_code == 400
     assert await gfs._app[gfs_mailbox_repo_key].get(box.id) is None
 
 
@@ -257,8 +257,8 @@ async def test_register_outside_the_ts_window_is_refused(gfs):
 async def test_a_proof_made_for_another_gfs_is_refused(gfs):
     box = Box()
     resp = await _register(gfs, box, gfs_id="gfs-elsewhere")
-    assert resp.status == 403
-    assert (await resp.json())["error"] == "wrong_gfs"
+    assert resp.status_code == 403
+    assert resp.json()["error"] == "wrong_gfs"
 
 
 @pytest.mark.security
@@ -275,8 +275,8 @@ async def test_an_id_equal_to_a_registered_instance_is_refused(gfs, monkeypatch)
         )
     )
     resp = await _register(gfs, box)
-    assert resp.status == 409
-    assert (await resp.json())["error"] == "id_in_use"
+    assert resp.status_code == 409
+    assert resp.json()["error"] == "id_in_use"
     assert await gfs._app[gfs_mailbox_repo_key].get(box.id) is None
 
 
@@ -284,14 +284,14 @@ async def test_per_ip_mailbox_cap(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_max_per_ip=2))
     )
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         boxes = [Box() for _ in range(3)]
-        assert (await _register(tc, boxes[0])).status == 200
-        assert (await _register(tc, boxes[1])).status == 200
+        assert (await _register(tc, boxes[0])).status_code == 200
+        assert (await _register(tc, boxes[1])).status_code == 200
         # Re-registering an existing mailbox costs nothing.
-        assert (await _register(tc, boxes[0])).status == 200
+        assert (await _register(tc, boxes[0])).status_code == 200
         capped = await _register(tc, boxes[2])
-        assert capped.status == 429
+        assert capped.status_code == 429
         assert await app[gfs_mailbox_repo_key].get(boxes[2].id) is None
 
 
@@ -299,15 +299,15 @@ async def test_mailboxes_off_refuses_both_routes_and_drops_the_capability(tmp_di
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(enabled=False))
     )
-    async with TestClient(TestServer(app)) as tc:
-        assert (await _register(tc, Box())).status == 404
-        assert (await tc.get("/gfs/mailbox/ws")).status == 404
-        info = await (await tc.get("/gfs/info")).json()
+    async with serve(app) as tc:
+        assert (await _register(tc, Box())).status_code == 404
+        assert (await tc.get("/gfs/mailbox/ws")).status_code == 404
+        info = (await tc.get("/gfs/info")).json()
         assert "envelope_mailbox" not in info["capabilities"]
 
 
 async def test_gfs_info_signs_envelope_mailbox(gfs):
-    body = await (await gfs.get("/gfs/info")).json()
+    body = (await gfs.get("/gfs/info")).json()
     cap = body["capabilities"]["envelope_mailbox"]
     assert cap == {"sig_suites": ["ed25519"], "idle_days": 30}
     assert verify_capabilities(
@@ -324,14 +324,14 @@ async def test_gfs_info_signs_envelope_mailbox(gfs):
 
 async def test_queued_json_and_media_drain_on_claim_byte_identical(gfs):
     box = Box()
-    assert (await _register(gfs, box)).status == 200
+    assert (await _register(gfs, box)).status_code == 200
     media = _media(box.id)
     resp = await gfs.post(
         "/gfs/envelope", json={"to_instance": box.id, "sealed": SEALED}
     )
-    assert resp.status == 202
-    resp = await gfs.post("/gfs/envelope", data=media)
-    assert resp.status == 202
+    assert resp.status_code == 202
+    resp = await gfs.post("/gfs/envelope", content=media)
+    assert resp.status_code == 202
     await _settle(gfs._app)
     queue = gfs._app[gfs_envelope_queue_repo_key]
     assert await queue.count_for(box.id) == 1
@@ -359,7 +359,7 @@ async def test_live_json_and_media_reach_a_claimed_socket(gfs):
     got = await ws.receive_json(timeout=2)
     assert got == {"type": "envelope", "sealed": SEALED}
     media = _media(box.id, b"\xcd")
-    await gfs.post("/gfs/envelope", data=media)
+    await gfs.post("/gfs/envelope", content=media)
     got = await ws.receive(timeout=5)
     assert got.type == WSMsgType.BINARY and got.data == media
     await ws.close()
@@ -382,7 +382,7 @@ async def test_a_failed_push_closes_the_socket_and_arrives_after_reclaim(gfs, me
     if media:
         server_ws.send_bytes = _reset
         body = _media(box.id, b"\xee")
-        await gfs.post("/gfs/envelope", data=body)
+        await gfs.post("/gfs/envelope", content=body)
     else:
         server_ws.send_str = _reset
         await gfs.post("/gfs/envelope", json={"to_instance": box.id, "sealed": SEALED})
@@ -410,19 +410,19 @@ async def test_a_mailbox_cannot_be_claimed_without_its_key(gfs):
     await _settle(gfs._app)
 
     thief = Box()
-    ws = await gfs.ws_connect("/gfs/mailbox/ws")
+    ws = await gfs.websocket("/gfs/mailbox/ws")
     hello = await ws.receive_json(timeout=2)
     forged = thief.claim(hello["challenge"], mailbox_id=box.id)
     await ws.send_json(forged)
     closed = await ws.receive(timeout=2)
     assert closed.type == WSMsgType.CLOSE
-    wrong_key = (ws.close_code, closed.extra)
+    wrong_key = (ws.close_code, ws.close_reason)
 
-    ws = await gfs.ws_connect("/gfs/mailbox/ws")
+    ws = await gfs.websocket("/gfs/mailbox/ws")
     hello = await ws.receive_json(timeout=2)
     await ws.send_json(Box().claim(hello["challenge"]))  # never registered
     closed = await ws.receive(timeout=2)
-    unknown = (ws.close_code, closed.extra)
+    unknown = (ws.close_code, ws.close_reason)
     assert wrong_key == unknown == (4401, "auth-failed")
     # The queued envelope is still there for the owner.
     assert await gfs._app[gfs_envelope_queue_repo_key].count_for(box.id) == 1
@@ -432,7 +432,7 @@ async def test_a_mailbox_cannot_be_claimed_without_its_key(gfs):
 async def test_a_claim_signed_over_another_challenge_is_refused(gfs):
     box = Box()
     await _register(gfs, box)
-    ws = await gfs.ws_connect("/gfs/mailbox/ws")
+    ws = await gfs.websocket("/gfs/mailbox/ws")
     await ws.receive_json(timeout=2)
     await ws.send_json(box.claim(b64url_encode(secrets.token_bytes(32))))
     closed = await ws.receive(timeout=2)
@@ -442,12 +442,12 @@ async def test_a_claim_signed_over_another_challenge_is_refused(gfs):
 async def test_a_claim_with_an_unknown_sig_suite_is_refused(gfs):
     box = Box()
     await _register(gfs, box)
-    ws = await gfs.ws_connect("/gfs/mailbox/ws")
+    ws = await gfs.websocket("/gfs/mailbox/ws")
     hello = await ws.receive_json(timeout=2)
     await ws.send_json(box.claim(hello["challenge"], sig_suite="rsa"))
     closed = await ws.receive(timeout=2)
     assert closed.type == WSMsgType.CLOSE and ws.close_code == 4401
-    assert closed.extra == "unsupported-suite"
+    assert ws.close_reason == "unsupported-suite"
 
 
 async def test_one_mailbox_per_socket(gfs):
@@ -483,7 +483,7 @@ async def test_claim_timeout_closes_4408(gfs, monkeypatch):
     monkeypatch.setattr(
         "socialhome.global_server.routes.mailbox.CLAIM_TIMEOUT_SECONDS", 0.1
     )
-    ws = await gfs.ws_connect("/gfs/mailbox/ws")
+    ws = await gfs.websocket("/gfs/mailbox/ws")
     await ws.receive_json(timeout=2)
     closed = await ws.receive(timeout=2)
     assert closed.type == WSMsgType.CLOSE and ws.close_code == 4408
@@ -491,9 +491,9 @@ async def test_claim_timeout_closes_4408(gfs, monkeypatch):
 
 @pytest.mark.parametrize("frame", ["not json", "[1]", '{"type":"hello"}'])
 async def test_a_malformed_claim_is_a_protocol_close(gfs, frame):
-    ws = await gfs.ws_connect("/gfs/mailbox/ws")
+    ws = await gfs.websocket("/gfs/mailbox/ws")
     await ws.receive_json(timeout=2)
-    await ws.send_str(frame)
+    await ws.send_text(frame)
     closed = await ws.receive(timeout=2)
     assert closed.type == WSMsgType.CLOSE and ws.close_code in (4400, 4401)
 
@@ -512,10 +512,10 @@ async def test_envelope_to_unknown_and_known_mailbox_is_the_same_202(gfs, monkey
         resp = await gfs.post(
             "/gfs/envelope", json={"to_instance": target, "sealed": SEALED}
         )
-        bodies.append((resp.status, await resp.read()))
+        bodies.append((resp.status_code, resp.content))
     for target in (box.id, unknown.id):
-        resp = await gfs.post("/gfs/envelope", data=_media(target))
-        bodies.append((resp.status, await resp.read()))
+        resp = await gfs.post("/gfs/envelope", content=_media(target))
+        bodies.append((resp.status_code, resp.content))
     assert len(set(bodies)) == 1
     assert bodies[0][0] == 202
     await _settle(gfs._app)
@@ -538,7 +538,7 @@ async def test_envelope_to_unknown_and_known_mailbox_is_the_same_202(gfs, monkey
         gfs.post("/gfs/envelope", json={"to_instance": unknown.id, "sealed": SEALED}),
         timeout=2,
     )
-    assert resp.status == 202
+    assert resp.status_code == 202
     release.set()
     await _settle(gfs._app)
 
@@ -551,7 +551,7 @@ async def test_nothing_in_the_db_or_logs_ties_a_mailbox_to_an_ip_or_instance(
     box = Box()
     await _register(gfs, box)
     await gfs.post("/gfs/envelope", json={"to_instance": box.id, "sealed": SEALED})
-    await gfs.post("/gfs/envelope", data=_media(box.id))
+    await gfs.post("/gfs/envelope", content=_media(box.id))
     await _settle(gfs._app)
     ws = await _claim(gfs, box)
     await ws.receive_json(timeout=2)
@@ -609,7 +609,7 @@ async def test_rate_limit_on_register(gfs, monkeypatch):
     statuses = []
     for _ in range(40):
         resp = await gfs.post("/gfs/mailbox/register", json={})
-        statuses.append(resp.status)
+        statuses.append(resp.status_code)
     assert 429 in statuses
 
 

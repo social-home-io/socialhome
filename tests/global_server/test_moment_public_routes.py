@@ -9,7 +9,6 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import (
     b64url_encode,
@@ -31,6 +30,7 @@ from socialhome.global_server.public import SlidingWindowCounter
 from socialhome.global_server.server import create_gfs_app
 from socialhome.global_server.ws_registry import GfsWebSocketRegistry
 from socialhome.moment_public_seal import MAX_CIPHERTEXT_CHARS, seal_body
+from tests.http_harness import serve
 from tests.moment_public_wire import delete_cert, now_iso
 
 
@@ -47,7 +47,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         tc._app = app
         yield tc
 
@@ -102,11 +102,11 @@ async def test_register_creates_directory_entry(client, author):
         },
     )
     resp = await client.post("/gfs/moments/users/register", json=body)
-    assert resp.status == 201
-    out = await resp.json()
+    assert resp.status_code == 201
+    out = resp.json()
     assert out["user_id"] == "u-author"
     # Directory now lists the user.
-    listing = await (await client.get("/gfs/moments/users")).json()
+    listing = (await client.get("/gfs/moments/users")).json()
     assert any(u["user_id"] == "u-author" for u in listing["users"])
 
 
@@ -121,7 +121,7 @@ async def test_register_missing_home_pk_returns_422(client, author):
         },
     )
     resp = await client.post("/gfs/moments/users/register", json=body)
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_register_instance_mismatch_returns_403(client, author):
@@ -136,7 +136,7 @@ async def test_register_instance_mismatch_returns_403(client, author):
         },
     )
     resp = await client.post("/gfs/moments/users/register", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_deregister_removes_directory_entry(client, author):
@@ -150,13 +150,15 @@ async def test_deregister_removes_directory_entry(client, author):
             "home_instance_pk": "ab" * 32,
         },
     )
-    assert (await client.post("/gfs/moments/users/register", json=body)).status == 201
+    assert (
+        await client.post("/gfs/moments/users/register", json=body)
+    ).status_code == 201
     resp = await client.post(
         "/gfs/moments/users/u-author/deregister",
         json=_sign(author, {"user_id": "u-author", "instance_id": "inst-author"}),
     )
-    assert resp.status == 200
-    out = await resp.json()
+    assert resp.status_code == 200
+    out = resp.json()
     assert out == {"deregistered": True}
 
 
@@ -165,7 +167,7 @@ async def test_deregister_unknown_user_returns_404(client, author):
         "/gfs/moments/users/u-ghost/deregister",
         json=_sign(author, {"user_id": "u-ghost", "instance_id": "inst-author"}),
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ── Follow / unfollow ──────────────────────────────────────────────────
@@ -200,8 +202,8 @@ async def test_follow_then_unfollow(client, author, follower):
             },
         ),
     )
-    assert resp.status == 201
-    out = await resp.json()
+    assert resp.status_code == 201
+    out = resp.json()
     assert out["user"]["user_id"] == "u-author"
     # The same public directory fields ``GET /gfs/moments/users/{id}``
     # serves anyone — the follower names the author with them.
@@ -220,8 +222,8 @@ async def test_follow_then_unfollow(client, author, follower):
             },
         ),
     )
-    assert resp.status == 200
-    out = await resp.json()
+    assert resp.status_code == 200
+    out = resp.json()
     assert out["unfollowed"] is True
 
 
@@ -237,7 +239,7 @@ async def test_follow_unknown_author_returns_404(client, follower):
             },
         ),
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_follow_missing_follower_id_returns_422(client, follower):
@@ -251,7 +253,7 @@ async def test_follow_missing_follower_id_returns_422(client, follower):
             },
         ),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 # ── Publish / delete ───────────────────────────────────────────────────
@@ -311,8 +313,8 @@ async def test_an_envelope_from_an_earlier_day_is_refused_as_a_re_post(
     await _register_author(client, author)
     two_days_ago = int(time.time()) - 2 * 86_400
     resp = await client.post(path, json=_encrypted(author, key_gen=two_days_ago))
-    assert resp.status == 409
-    assert await resp.json() == {"error": "stale_envelope"}
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "stale_envelope"}
 
 
 @pytest.mark.security
@@ -323,25 +325,25 @@ async def test_a_household_past_its_publish_budget_is_429(client, author, monkey
     await _register_author(client, author)
     assert (
         await client.post("/gfs/moments/publish", json=_encrypted(author))
-    ).status == 200
+    ).status_code == 200
     resp = await client.post(
         "/gfs/moments/delete", json=_encrypted(author, op="delete")
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     resp = await client.post("/gfs/moments/publish", json=_encrypted(author))
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert resp.headers["Retry-After"] == "60"
-    assert await resp.json() == {"error": "rate_limited"}
+    assert resp.json() == {"error": "rate_limited"}
 
 
 async def test_a_refused_envelope_spends_no_budget(client, author, monkeypatch):
     monkeypatch.setattr(registry_mod, "MOMENT_PUBLISHES_PER_MINUTE", 1)
     await _register_author(client, author)
     stale = _encrypted(author, key_gen=int(time.time()) - 2 * 86_400)
-    assert (await client.post("/gfs/moments/publish", json=stale)).status == 409
+    assert (await client.post("/gfs/moments/publish", json=stale)).status_code == 409
     assert (
         await client.post("/gfs/moments/publish", json=_encrypted(author))
-    ).status == 200
+    ).status_code == 200
 
 
 async def test_a_generation_days_old_publishes_under_todays_step(client, author):
@@ -351,15 +353,15 @@ async def test_a_generation_days_old_publishes_under_todays_step(client, author)
         "/gfs/moments/publish",
         json=_encrypted(author, key_gen=three_days_ago, key_step=3),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_publish_returns_delivered_count(client, author):
     # Author registers but has no followers — delivered=0.
     await _register_author(client, author)
     resp = await client.post("/gfs/moments/publish", json=_encrypted(author))
-    assert resp.status == 200
-    out = await resp.json()
+    assert resp.status_code == 200
+    out = resp.json()
     assert out == {"delivered": 0}
 
 
@@ -368,7 +370,7 @@ async def test_delete_returns_delivered_count(client, author):
     resp = await client.post(
         "/gfs/moments/delete", json=_encrypted(author, op="delete")
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.mark.parametrize("path", ["/gfs/moments/publish", "/gfs/moments/delete"])
@@ -389,8 +391,8 @@ async def test_a_plaintext_field_is_refused_never_fanned_out(
     no follower is sent anything."""
     await _register_author(client, author)
     resp = await client.post(path, json=_encrypted(author, **extra))
-    assert resp.status == 422
-    assert (await resp.json())["error"] == "encryption_required"
+    assert resp.status_code == 422
+    assert resp.json()["error"] == "encryption_required"
     assert frames == []
 
 
@@ -408,7 +410,7 @@ async def test_an_older_households_plaintext_envelope_is_refused(client, author)
             },
         ),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -427,7 +429,7 @@ async def test_a_malformed_key_id_or_moment_id_is_refused(client, author, patch)
     resp = await client.post(
         "/gfs/moments/publish", json=_sign(author, {**env, **patch})
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_publish_for_an_author_of_another_household_is_refused(
@@ -443,7 +445,7 @@ async def test_publish_for_an_author_of_another_household_is_refused(
         },
     )
     resp = await client.post("/gfs/moments/publish", json=env)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_an_oversized_envelope_is_refused_413(client, author):
@@ -451,7 +453,7 @@ async def test_an_oversized_envelope_is_refused_413(client, author):
     env = _encrypted(author)
     env["ciphertext"] = "x" * (MAX_CIPHERTEXT_CHARS + 4096)
     resp = await client.post("/gfs/moments/publish", json=_sign(author, env))
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 # ── Key routing (v_62) ─────────────────────────────────────────────────
@@ -492,7 +494,7 @@ async def _follow(
     resp = await client.post(
         "/gfs/moments/users/u-author/follow", json=_sign(follower, body)
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
 
 
 def _delivery(to: str = "inst-follower", **extra) -> dict:
@@ -514,8 +516,8 @@ async def _post_keys(client, author, deliveries) -> dict:
         "/gfs/moments/keys",
         json=_sign(author, {"instance_id": "inst-author", "deliveries": deliveries}),
     )
-    assert resp.status == 200
-    return await resp.json()
+    assert resp.status_code == 200
+    return resp.json()
 
 
 async def test_follow_notice_names_the_followers_keys_and_suites(
@@ -575,7 +577,7 @@ async def test_malformed_follow_suites_are_refused(client, author, follower, sui
             },
         ),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_a_household_that_cant_decrypt_is_sent_no_moments(
@@ -586,15 +588,11 @@ async def test_a_household_that_cant_decrypt_is_sent_no_moments(
     await _register_author(client, author)
     await _follow(client, follower, suites=None)
     frames.clear()
-    out = await (
-        await client.post("/gfs/moments/publish", json=_encrypted(author))
-    ).json()
+    out = (await client.post("/gfs/moments/publish", json=_encrypted(author))).json()
     assert out == {"delivered": 0} and frames == []
     await _follow(client, follower, user="u-fan-2")
     frames.clear()
-    out = await (
-        await client.post("/gfs/moments/publish", json=_encrypted(author))
-    ).json()
+    out = (await client.post("/gfs/moments/publish", json=_encrypted(author))).json()
     assert out == {"delivered": 1}
     assert [t for t, f in frames if f["type"] == "incoming_public_moment"] == [
         "inst-follower"
@@ -695,8 +693,8 @@ async def test_only_the_authors_household_may_send_its_keys(
             },
         ),
     )
-    assert resp.status == 200
-    assert (await resp.json()) == {"delivered": 0}
+    assert resp.status_code == 200
+    assert resp.json() == {"delivered": 0}
     assert frames == []
 
 
@@ -723,7 +721,7 @@ async def test_malformed_or_oversized_key_batches_are_refused(
         "/gfs/moments/keys",
         json=_sign(author, {"instance_id": "inst-author", "deliveries": deliveries}),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_key_request_reaches_the_author_with_the_followers_keys(
@@ -738,7 +736,7 @@ async def test_key_request_reaches_the_author_with_the_followers_keys(
         resp = await client.post(
             "/gfs/moments/users/u-author/key_request", json=_sign(follower, body)
         )
-        assert resp.status == 202
+        assert resp.status_code == 202
     # Throttled to two a minute per (household, author).
     assert len(frames) == 2
     target, frame = frames[0]
@@ -758,13 +756,13 @@ async def test_key_request_from_a_non_follower_is_silently_dropped(
         "/gfs/moments/users/u-author/key_request",
         json=_sign(follower, {"instance_id": "inst-follower", "want_gen": True}),
     )
-    assert resp.status == 202
+    assert resp.status_code == 202
     assert frames == []
     unknown = await client.post(
         "/gfs/moments/users/u-nobody/key_request",
         json=_sign(follower, {"instance_id": "inst-follower"}),
     )
-    assert unknown.status == 202
+    assert unknown.status_code == 202
 
 
 async def test_follower_stats_count_households_that_cant_decrypt(
@@ -777,8 +775,8 @@ async def test_follower_stats_count_households_that_cant_decrypt(
         "/gfs/moments/users/u-author/follower_stats",
         json=_sign(author, {"instance_id": "inst-author"}),
     )
-    assert stats.status == 200
-    assert await stats.json() == {
+    assert stats.status_code == 200
+    assert stats.json() == {
         "followers": 1,
         "households": 1,
         "households_unable": 1,
@@ -787,11 +785,11 @@ async def test_follower_stats_count_households_that_cant_decrypt(
         "/gfs/moments/users/u-author/follower_stats",
         json=_sign(follower, {"instance_id": "inst-follower"}),
     )
-    assert other.status == 403
+    assert other.status_code == 403
 
 
 async def test_info_advertises_encrypted_moments_signed(client):
-    info = await (await client.get("/gfs/info")).json()
+    info = (await client.get("/gfs/info")).json()
     assert info["capabilities"]["encrypted_moments"] is True
     assert info["capabilities_sig"]
 
@@ -814,9 +812,9 @@ async def test_users_html_directory_renders(client, author):
         ),
     )
     resp = await client.get("/moments")
-    assert resp.status == 200
-    assert resp.content_type == "text/html"
-    text = await resp.text()
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].split(";")[0] == "text/html"
+    text = resp.text
     # SPA shell: actual rendering happens client-side via the
     # static JS bundle, not in the HTML response.
     assert "Public Momentum" in text
@@ -828,15 +826,15 @@ async def test_users_html_directory_renders(client, author):
 
 async def test_users_html_directory_empty_state(client):
     resp = await client.get("/moments")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert "No registered users yet" in text
 
 
 async def test_users_json_directory_empty(client):
     resp = await client.get("/gfs/moments/users")
-    assert resp.status == 200
-    out = await resp.json()
+    assert resp.status_code == 200
+    out = resp.json()
     assert out["users"] == []
     assert out["count"] == 0
 
@@ -856,12 +854,12 @@ async def test_a_household_redeclares_its_suites_for_every_follow(
     assert await registry._follows.suites_at("u-author", "inst-follower") is None
     body = {"instance_id": "inst-follower", "moment_suites": SUITES}
     r = await client.post("/gfs/moments/suites", json=_sign(follower, body))
-    assert r.status == 200
-    assert (await r.json()) == {"updated": 1}
+    assert r.status_code == 200
+    assert r.json() == {"updated": 1}
     assert await registry._follows.suites_at("u-author", "inst-follower")
     # Idempotent: nothing changes the second time.
     r = await client.post("/gfs/moments/suites", json=_sign(follower, body))
-    assert (await r.json()) == {"updated": 0}
+    assert r.json() == {"updated": 0}
 
 
 @pytest.mark.parametrize("suites", [None, "x", {"kem": "x25519"}, {"other": []}])
@@ -870,7 +868,7 @@ async def test_malformed_suites_declarations_are_refused(client, follower, suite
     if suites is not None:
         body["moment_suites"] = suites
     r = await client.post("/gfs/moments/suites", json=_sign(follower, body))
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize("user_id", ["u" * 129, "u-line\nbreak"])
@@ -888,8 +886,8 @@ async def test_register_refuses_an_unusable_user_id(client, author, user_id):
         },
     )
     resp = await client.post("/gfs/moments/users/register", json=body)
-    assert resp.status == 422
-    assert await resp.json() == {"error": "invalid_user_id"}
+    assert resp.status_code == 422
+    assert resp.json() == {"error": "invalid_user_id"}
 
 
 async def test_register_accepts_a_user_id_at_the_cap(client, author):
@@ -903,7 +901,7 @@ async def test_register_accepts_a_user_id_at_the_cap(client, author):
         },
     )
     resp = await client.post("/gfs/moments/users/register", json=body)
-    assert resp.status == 201
+    assert resp.status_code == 201
 
 
 # ── Delete certificates (v_66) ─────────────────────────────────────────
@@ -936,7 +934,7 @@ async def derived_author(client, follower):
             },
         ),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     resp = await client.post(
         "/gfs/moments/users/u-del/follow",
         json=_sign(
@@ -948,7 +946,7 @@ async def derived_author(client, follower):
             },
         ),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     return SimpleNamespace(kp=kp, iid=iid, follower=follower)
 
 
@@ -974,10 +972,10 @@ async def test_a_delete_certificate_is_kept_once(client, derived_author):
     a = derived_author
     body = _cert_body(a)
     resp = await _post_cert(client, a.kp, body)
-    assert resp.status == 200 and (await resp.json()) == {"kept": True}
+    assert resp.status_code == 200 and resp.json() == {"kept": True}
     # A replay is accepted and changes nothing.
     resp = await _post_cert(client, a.kp, body)
-    assert resp.status == 200 and (await resp.json()) == {"kept": False}
+    assert resp.status_code == 200 and resp.json() == {"kept": False}
     rows = await client._app[gfs_db_key].fetchall(
         "SELECT author_user_id, moment_id, cert FROM gfs_moment_delete_log"
     )
@@ -999,9 +997,9 @@ async def test_a_certificate_nobody_could_need_is_not_kept(client, derived_autho
             },
         ),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     resp = await _post_cert(client, a.kp, _cert_body(a))
-    assert resp.status == 200 and (await resp.json()) == {"kept": False}
+    assert resp.status_code == 200 and resp.json() == {"kept": False}
 
 
 @pytest.mark.parametrize(
@@ -1017,7 +1015,7 @@ async def test_a_tampered_certificate_is_refused(client, derived_author, over):
     body = _cert_body(a)
     body["cert"].update(over)
     resp = await _post_cert(client, a.kp, body)
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_a_certificate_forged_by_another_household_is_refused(
@@ -1029,10 +1027,10 @@ async def test_a_certificate_forged_by_another_household_is_refused(
     a = derived_author
     forged = _cert_body(SimpleNamespace(kp=a.follower, iid=a.iid))
     forged["instance_id"] = "inst-follower"
-    assert (await _post_cert(client, a.follower, forged)).status == 422
+    assert (await _post_cert(client, a.follower, forged)).status_code == 422
     relayed = _cert_body(a)
     relayed["instance_id"] = "inst-follower"
-    assert (await _post_cert(client, a.follower, relayed)).status == 422
+    assert (await _post_cert(client, a.follower, relayed)).status_code == 422
 
 
 async def test_a_certificate_for_an_author_of_another_household_is_403(
@@ -1040,14 +1038,14 @@ async def test_a_certificate_for_an_author_of_another_household_is_403(
 ):
     a = derived_author
     resp = await _post_cert(client, a.kp, _cert_body(a, author_user_id="u-author"))
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_an_old_or_future_certificate_is_refused(client, derived_author):
     a = derived_author
     for occurred_at in (now_iso(hours=-26), now_iso(hours=1), "not a time"):
         resp = await _post_cert(client, a.kp, _cert_body(a, occurred_at=occurred_at))
-        assert resp.status == 409
+        assert resp.status_code == 409
 
 
 async def test_a_certificate_retried_for_a_day_is_still_taken(client, derived_author):
@@ -1057,26 +1055,26 @@ async def test_a_certificate_retried_for_a_day_is_still_taken(client, derived_au
     a = derived_author
     body = _cert_body(a, occurred_at=now_iso(hours=-24))
     resp = await _post_cert(client, a.kp, body)
-    assert resp.status == 200 and (await resp.json()) == {"kept": True}
+    assert resp.status_code == 200 and resp.json() == {"kept": True}
     resp = await _post_cert(client, a.kp, body)
-    assert resp.status == 200 and (await resp.json()) == {"kept": False}
+    assert resp.status_code == 200 and resp.json() == {"kept": False}
 
 
 async def test_a_malformed_or_unsigned_body_is_refused(client, derived_author):
     a = derived_author
     body = _cert_body(a)
     resp = await _post_cert(client, a.kp, {**body, "extra": 1})
-    assert resp.status == 422
+    assert resp.status_code == 422
     resp = await _post_cert(client, a.kp, {"instance_id": a.iid, "cert": "x"})
-    assert resp.status == 422
+    assert resp.status_code == 422
     resp = await client.post("/gfs/moments/delete_cert", json=body)
-    assert resp.status == 401
+    assert resp.status_code == 401
     resp = await client.post(
         "/gfs/moments/delete_cert",
-        data=b'{"x": "' + b"x" * 5000 + b'"}',
+        content=b'{"x": "' + b"x" * 5000 + b'"}',
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_a_household_past_its_certificate_budget_is_429(
@@ -1086,9 +1084,9 @@ async def test_a_household_past_its_certificate_budget_is_429(
     monkeypatch.setattr(delete_log_mod, "DELETE_CERT_POSTS_PER_MINUTE", 1)
     # A fresh window for this node.
     client._app[gfs_moment_delete_log_key]._posts = SlidingWindowCounter(1)
-    assert (await _post_cert(client, a.kp, _cert_body(a))).status == 200
+    assert (await _post_cert(client, a.kp, _cert_body(a))).status_code == 200
     resp = await _post_cert(client, a.kp, _cert_body(a, moment_id="m-2"))
-    assert resp.status == 429 and resp.headers["Retry-After"] == "60"
+    assert resp.status_code == 429 and resp.headers["Retry-After"] == "60"
 
 
 async def test_an_author_past_the_certificate_cap_is_429(
@@ -1096,14 +1094,14 @@ async def test_an_author_past_the_certificate_cap_is_429(
 ):
     a = derived_author
     monkeypatch.setattr(delete_log_mod, "MAX_DELETE_CERTS_PER_AUTHOR", 1)
-    assert (await _post_cert(client, a.kp, _cert_body(a))).status == 200
+    assert (await _post_cert(client, a.kp, _cert_body(a))).status_code == 200
     resp = await _post_cert(client, a.kp, _cert_body(a, moment_id="m-2"))
-    assert resp.status == 429
-    assert (await resp.json())["error"] == "author_delete_quota"
+    assert resp.status_code == 429
+    assert resp.json()["error"] == "author_delete_quota"
 
 
 async def test_info_advertises_the_delete_log_and_month_long_media_signed(client):
-    info = await (await client.get("/gfs/info")).json()
+    info = (await client.get("/gfs/info")).json()
     assert info["capabilities"]["moment_delete_log"] is True
     assert info["capabilities"]["moment_media_30d"] is True
     assert info["capabilities_sig"]

@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.global_server.admin import (
     BRUTE_FORCE_MAX_ATTEMPTS,
@@ -16,6 +15,7 @@ from socialhome.global_server.admin import (
 from socialhome.global_server.app_keys import gfs_admin_repo_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import serve
 
 
 def _test_config(tmp_dir):
@@ -31,7 +31,7 @@ def _test_config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_test_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         # Seed the admin password via the already-wired admin repo —
         # equivalent to `socialhome-global-server --set-password`.
         await app[gfs_admin_repo_key].set_config(
@@ -50,22 +50,22 @@ async def test_hash_and_verify_password_roundtrip():
 
 async def test_login_without_password_set_returns_503(tmp_dir):
     app = create_gfs_app(_test_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         resp = await tc.post("/admin/login", json={"password": "x"})
-        assert resp.status == 503
+        assert resp.status_code == 503
 
 
 async def test_login_success_sets_session_cookie(client):
     resp = await client.post("/admin/login", json={"password": "test-pw-123"})
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "ok"
     assert SESSION_COOKIE in resp.cookies
 
 
 async def test_login_wrong_password_returns_401(client):
     resp = await client.post("/admin/login", json={"password": "nope"})
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_brute_force_lockout(client):
@@ -73,7 +73,7 @@ async def test_brute_force_lockout(client):
         await client.post("/admin/login", json={"password": "nope"})
     # Sixth attempt → 429.
     resp = await client.post("/admin/login", json={"password": "nope"})
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert "Retry-After" in resp.headers
 
 
@@ -82,7 +82,7 @@ async def test_brute_force_lockout_survives_a_rotating_forwarded_for(tmp_dir):
     fresh throttle bucket per request just because they rotate a header they
     control — that would make the 5-attempt lockout unlimited."""
     app = create_gfs_app(replace(_test_config(tmp_dir), trusted_proxies=()))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
             hash_password("test-pw-123"),
@@ -94,7 +94,7 @@ async def test_brute_force_lockout_survives_a_rotating_forwarded_for(tmp_dir):
                 json={"password": "nope"},
                 headers={"X-Forwarded-For": f"203.0.113.{i}"},
             )
-            statuses.append(resp.status)
+            statuses.append(resp.status_code)
         assert statuses[:BRUTE_FORCE_MAX_ATTEMPTS] == [401] * BRUTE_FORCE_MAX_ATTEMPTS
         assert statuses[-1] == 429
 
@@ -109,13 +109,13 @@ async def test_brute_force_buckets_per_client_behind_a_trusted_proxy(client):
             json={"password": "nope"},
             headers={"X-Forwarded-For": "198.51.100.7"},
         )
-        assert resp.status == 401
+        assert resp.status_code == 401
     resp = await client.post(
         "/admin/login",
         json={"password": "nope"},
         headers={"X-Forwarded-For": "198.51.100.7"},
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
     # A client-supplied prefix does not buy a fresh bucket — the proxy's
     # appended last entry is what counts.
     resp = await client.post(
@@ -123,27 +123,27 @@ async def test_brute_force_buckets_per_client_behind_a_trusted_proxy(client):
         json={"password": "nope"},
         headers={"X-Forwarded-For": "1.1.1.1, 198.51.100.7"},
     )
-    assert resp.status == 429
+    assert resp.status_code == 429
     # A different client behind the same proxy is unaffected.
     resp = await client.post(
         "/admin/login",
         json={"password": "nope"},
         headers={"X-Forwarded-For": "198.51.100.8"},
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_admin_api_requires_cookie(client):
     resp = await client.get("/admin/api/overview")
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_admin_api_accessible_after_login(client):
     ok = await client.post("/admin/login", json={"password": "test-pw-123"})
-    assert ok.status == 200
+    assert ok.status_code == 200
     resp = await client.get("/admin/api/overview")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert "clients" in body
     assert "spaces" in body
 
@@ -151,7 +151,7 @@ async def test_admin_api_accessible_after_login(client):
 async def test_logout_clears_cookie(client):
     await client.post("/admin/login", json={"password": "test-pw-123"})
     resp = await client.post("/admin/logout")
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Subsequent API call fails — cookie cleared.
     resp = await client.get("/admin/api/overview")
-    assert resp.status == 401
+    assert resp.status_code == 401

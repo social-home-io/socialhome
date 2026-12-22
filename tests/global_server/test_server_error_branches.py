@@ -17,8 +17,6 @@ from dataclasses import replace
 from datetime import UTC
 
 import pytest
-from aiohttp import FormData
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from PIL import Image
@@ -37,6 +35,7 @@ from socialhome.global_server.server import (
     create_gfs_app,
     main,
 )
+from tests.http_harness import post_streamed, serve
 
 
 def _config(tmp, *, instance_id="gfs-a"):
@@ -88,7 +87,7 @@ def _sign_canonical(body: dict, seed: bytes) -> tuple[bytes, str]:
 async def client(tmp_dir):
     """Authenticated GFS admin TestClient with one active peer registered."""
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
             hash_password("admin-pw"),
@@ -125,14 +124,14 @@ def _now_iso() -> str:
 async def test_cluster_sync_invalid_json_is_400(client):
     resp = await client.post(
         "/cluster/sync",
-        data=b"not json",
+        content=b"not json",
         headers={
             "Content-Type": "application/json",
             "X-Node-Signature": "sig",
             "X-Node-Id": "n",
         },
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_cluster_sync_missing_type_is_400(client):
@@ -141,14 +140,14 @@ async def test_cluster_sync_missing_type_is_400(client):
     ).encode()
     resp = await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={
             "Content-Type": "application/json",
             "X-Node-Signature": "sig",
             "X-Node-Id": "n",
         },
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_cluster_sync_known_node_bad_sig_is_401(client):
@@ -172,14 +171,14 @@ async def test_cluster_sync_known_node_bad_sig_is_401(client):
     )
     resp = await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={
             "Content-Type": "application/json",
             "X-Node-Signature": sig,
             "X-Node-Id": "peer",
         },
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_cluster_sync_unknown_node_type_dispatches_silently(client):
@@ -200,14 +199,14 @@ async def test_cluster_sync_unknown_node_type_dispatches_silently(client):
     )
     resp = await client.post(
         "/cluster/sync",
-        data=canonical,
+        content=canonical,
         headers={
             "Content-Type": "application/json",
             "X-Node-Signature": sig,
             "X-Node-Id": "peer2",
         },
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 # ─── /gfs/appeal + /gfs/report error branches ────────────────────────
@@ -215,16 +214,16 @@ async def test_cluster_sync_unknown_node_type_dispatches_silently(client):
 
 async def test_appeal_missing_fields_is_422(client):
     resp = await client.post("/gfs/appeal", json={})
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_appeal_invalid_json_is_400(client):
     resp = await client.post(
         "/gfs/appeal",
-        data=b"not-json",
+        content=b"not-json",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_appeal_unknown_sender_is_403(client):
@@ -238,7 +237,7 @@ async def test_appeal_unknown_sender_is_403(client):
         client._seed,
     )  # wrong key anyway but sender is unknown first
     resp = await client.post("/gfs/appeal", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_appeal_bad_signature_is_401(client):
@@ -253,7 +252,7 @@ async def test_appeal_bad_signature_is_401(client):
         other_seed,
     )
     resp = await client.post("/gfs/appeal", json=body)
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_appeal_happy_path_creates_pending_row(client):
@@ -267,14 +266,14 @@ async def test_appeal_happy_path_creates_pending_row(client):
         client._seed,
     )
     resp = await client.post("/gfs/appeal", json=body)
-    assert resp.status == 201
-    data = await resp.json()
+    assert resp.status_code == 201
+    data = resp.json()
     assert data["status"] == "pending"
 
 
 async def test_report_missing_fields_is_422(client):
     resp = await client.post("/gfs/report", json={})
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_report_bad_signature_is_401(client):
@@ -289,16 +288,16 @@ async def test_report_bad_signature_is_401(client):
         other_seed,
     )
     resp = await client.post("/gfs/report", json=body)
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_report_invalid_json_is_400(client):
     resp = await client.post(
         "/gfs/report",
-        data=b"{bad",
+        content=b"{bad",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 # ─── Signed household → GFS request auth (``_rtc_authenticate``) ─────
@@ -307,15 +306,15 @@ async def test_report_invalid_json_is_400(client):
 async def test_rtc_authenticate_invalid_json_raises_400(client):
     resp = await client.post(
         "/gfs/highlight_rtc/answer",
-        data=b"{not-json",
+        content=b"{not-json",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_rtc_authenticate_missing_instance_id_is_422(client):
     resp = await client.post("/gfs/highlight_rtc/answer", json={"sdp": "x"})
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -333,7 +332,7 @@ async def test_household_rtc_rendezvous_is_gone(client, method, path):
     rendezvous, and its sessions shared the anonymous highlight slots — so
     it is not served at all (#1112 follow-up)."""
     resp = await client.request(method, path, json={})
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ─── Admin POST body-parse error branches ────────────────────────────
@@ -346,11 +345,11 @@ async def test_admin_ban_client_tolerates_bad_body(client):
     # Seed an instance to ban so the service call succeeds.
     resp = await client.post(
         "/admin/api/clients/peer.home/ban",
-        data=b"{not-json",
+        content=b"{not-json",
         headers={"Content-Type": "application/json"},
     )
     # Either 200 (body defaulted) or 400; either way exercises the except.
-    assert resp.status in (200, 400)
+    assert resp.status_code in (200, 400)
 
 
 async def test_admin_ban_space_tolerates_bad_body(client):
@@ -366,56 +365,56 @@ async def test_admin_ban_space_tolerates_bad_body(client):
     )
     resp = await client.post(
         "/admin/api/spaces/sp-ban/ban",
-        data=b"{not-json",
+        content=b"{not-json",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status in (200, 400)
+    assert resp.status_code in (200, 400)
 
 
 async def test_admin_set_policy_tolerates_bad_body(client):
     resp = await client.patch(
         "/admin/api/policy",
-        data=b"{bad",
+        content=b"{bad",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status in (200, 400)
+    assert resp.status_code in (200, 400)
 
 
 async def test_admin_set_branding_tolerates_bad_body(client):
     resp = await client.patch(
         "/admin/api/branding",
-        data=b"{bad",
+        content=b"{bad",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status in (200, 400)
+    assert resp.status_code in (200, 400)
 
 
 async def test_admin_review_report_tolerates_bad_body(client):
     resp = await client.post(
         "/admin/api/reports/missing/review",
-        data=b"{bad",
+        content=b"{bad",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status in (404, 400, 422)
+    assert resp.status_code in (404, 400, 422)
 
 
 async def test_admin_decide_appeal_tolerates_bad_body(client):
     resp = await client.post(
         "/admin/api/appeals/missing/decide",
-        data=b"{bad",
+        content=b"{bad",
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status in (404, 400, 422)
+    assert resp.status_code in (404, 400, 422)
 
 
 async def test_admin_cluster_add_peer_tolerates_bad_body(client):
     resp = await client.post(
         "/admin/api/cluster/peers",
-        data=b"{bad",
+        content=b"{bad",
         headers={"Content-Type": "application/json"},
     )
     # body defaults to {} → "missing_url" 422.
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 # ─── /admin/api/audit — query-param coverage ────────────────────────
@@ -427,17 +426,17 @@ async def test_admin_list_audit_with_query_params(client):
     resp = await client.get(
         "/admin/api/audit?action=accept_client&since=1700000000&limit=5",
     )
-    assert resp.status == 200
-    rows = await resp.json()
+    assert resp.status_code == 200
+    rows = resp.json()
     assert isinstance(rows, list)
 
 
 async def test_admin_list_audit_clamps_limit(client):
     # limit > 500 is clamped, limit < 1 is clamped up.
     resp = await client.get("/admin/api/audit?limit=99999")
-    assert resp.status == 200
+    assert resp.status_code == 200
     resp = await client.get("/admin/api/audit?limit=0")
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 # ─── Header-image upload error branches ─────────────────────────────
@@ -445,29 +444,24 @@ async def test_admin_list_audit_clamps_limit(client):
 
 async def test_header_image_upload_missing_file(client):
     # Multipart with no "file" field.
-    from aiohttp import FormData
 
-    fd = FormData()
-    fd.add_field("other", "value")
     resp = await client.post(
         "/admin/api/branding/header-image",
-        data=fd,
+        data={"other": "value"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_header_image_upload_rejects_oversize(client):
-    from aiohttp import FormData
 
     # 3 MiB > 2 MiB cap.
     big = b"\x00" * (3 * 1024 * 1024)
-    fd = FormData()
-    fd.add_field("file", big, filename="big.jpg", content_type="image/jpeg")
+    fd = {"file": ("big.jpg", big, "image/jpeg")}
     resp = await client.post(
         "/admin/api/branding/header-image",
-        data=fd,
+        files=fd,
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_header_image_between_1mib_and_2mib_passes_aiohttp_client_max_size(
@@ -484,26 +478,23 @@ async def test_header_image_between_1mib_and_2mib_passes_aiohttp_client_max_size
     img.save(buf, "JPEG", quality=80)
     data = buf.getvalue()
     assert 1_048_576 < len(data) < 2 * 1024 * 1024
-    fd = FormData()
-    fd.add_field("file", data, filename="hero.jpg", content_type="image/jpeg")
+    fd = {"file": ("hero.jpg", data, "image/jpeg")}
     resp = await client.post(
         "/admin/api/branding/header-image",
-        data=fd,
+        files=fd,
     )
-    assert resp.status == 200, await resp.text()
-    assert (await resp.json())["header_image_file"].endswith(".webp")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["header_image_file"].endswith(".webp")
 
 
 async def test_header_image_upload_rejects_non_image(client):
-    from aiohttp import FormData
 
-    fd = FormData()
-    fd.add_field("file", b"not an image", filename="bad.txt", content_type="text/plain")
+    fd = {"file": ("bad.txt", b"not an image", "text/plain")}
     resp = await client.post(
         "/admin/api/branding/header-image",
-        data=fd,
+        files=fd,
     )
-    assert resp.status == 415
+    assert resp.status_code == 415
 
 
 # ─── CLI entry points — main / _cli_init / _cli_set_password ────────
@@ -632,7 +623,7 @@ async def test_rtc_answer_rejects_unknown_instance(client):
         other_seed,
     )
     resp = await client.post("/gfs/highlight_rtc/answer", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_rtc_answer_bad_signature(client):
@@ -646,7 +637,7 @@ async def test_rtc_answer_bad_signature(client):
         other_seed,
     )
     resp = await client.post("/gfs/highlight_rtc/answer", json=body)
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 # ─── Client-IP resolution on the admin audit trail ────────────────────
@@ -661,9 +652,9 @@ async def test_admin_audit_ip_uses_last_forwarded_entry_from_trusted_peer(client
         "/admin/api/clients/peer.home/accept",
         headers={"X-Forwarded-For": "10.0.0.1, 10.0.0.2"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     resp = await client.get("/admin/api/audit?action=accept_client")
-    ips = {r.get("admin_ip") for r in await resp.json()}
+    ips = {r.get("admin_ip") for r in resp.json()}
     assert "10.0.0.2" in ips
     assert "10.0.0.1" not in ips
 
@@ -672,7 +663,7 @@ async def test_admin_audit_ip_ignores_forwarded_for_from_untrusted_peer(tmp_dir)
     """With no trusted proxies the header is inert — the audit log records the
     real TCP peer, not whatever the caller claimed."""
     app = create_gfs_app(replace(_config(tmp_dir), trusted_proxies=()))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
             hash_password("admin-pw"),
@@ -691,9 +682,9 @@ async def test_admin_audit_ip_ignores_forwarded_for_from_untrusted_peer(tmp_dir)
             "/admin/api/clients/peer.home/accept",
             headers={"X-Forwarded-For": "10.0.0.1, 10.0.0.2"},
         )
-        assert resp.status == 200
+        assert resp.status_code == 200
         resp = await tc.get("/admin/api/audit?action=accept_client")
-        ips = {r.get("admin_ip") for r in await resp.json()}
+        ips = {r.get("admin_ip") for r in resp.json()}
         assert ips == {"127.0.0.1"}
 
 
@@ -709,10 +700,10 @@ async def test_channel_publish_rejects_oversized_declared_body(client):
     oversized = b"x" * (PUBLISH_MAX_BODY_BYTES + 1)
     resp = await client.post(
         "/gfs/channels/publish-anon",
-        data=oversized,
+        content=oversized,
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_channel_publish_rejects_oversized_chunked_body(client):
@@ -725,9 +716,10 @@ async def test_channel_publish_rejects_oversized_chunked_body(client):
         for _ in range((PUBLISH_MAX_BODY_BYTES // 4096) + 2):
             yield b"x" * 4096
 
-    resp = await client.post(
+    resp = await post_streamed(
+        client,
         "/gfs/channels/publish-anon",
-        data=_chunks(),
+        _chunks(),
         headers={"Content-Type": "application/json"},
     )
-    assert resp.status == 413
+    assert resp.status_code == 413

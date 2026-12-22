@@ -7,7 +7,6 @@ import os
 import time
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair, sign_ed25519
 from socialhome.domain.gfs_space_media import space_media_address
@@ -23,6 +22,7 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.server import create_gfs_app
 from socialhome.moment_public_media import PAD_BUCKETS
+from tests.http_harness import serve
 
 
 def _config(tmp_dir):
@@ -38,13 +38,13 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
             hash_password("admin-pw"),
         )
         login = await tc.post("/admin/login", json={"password": "admin-pw"})
-        assert login.status == 200
+        assert login.status_code == 200
         tc._app = app
         yield tc
 
@@ -54,8 +54,8 @@ async def client(tmp_dir):
 
 async def test_overview_returns_zero_counts_on_empty_db(client):
     resp = await client.get("/admin/api/overview")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["clients"] == {"active": 0, "pending": 0}
     assert body["spaces"] == {"active": 0, "pending": 0}
     assert body["open_reports"] == 0
@@ -72,7 +72,7 @@ async def test_overview_counts_frames_pushed_to_household_sockets(client):
     registry = client._app[gfs_ws_registry_key]
     registry.fanout_stats.record("relay:space_item", 5823)
     resp = await client.get("/admin/api/overview")
-    fanout = (await resp.json())["fanout"]
+    fanout = resp.json()["fanout"]
     assert fanout["total"] == {"frames": 1, "bytes": 5823}
     assert fanout["by_kind"] == {"relay:space_item": {"frames": 1, "bytes": 5823}}
     assert fanout["by_size"] == {"4k": {"frames": 1, "bytes": 5823}}
@@ -92,7 +92,7 @@ async def test_overview_counts_the_space_media_cache(client, tmp_dir):
         now=now,
     )
     resp = await client.get("/admin/api/overview")
-    media = (await resp.json())["space_media"]
+    media = resp.json()["space_media"]
     assert media == {
         "enabled": True,
         "stored_blobs": 1,
@@ -130,8 +130,8 @@ async def test_clients_list_accept_ban_unban(client):
         )
     )
     resp = await client.get("/admin/api/clients?status=pending")
-    assert resp.status == 200
-    clients = await resp.json()
+    assert resp.status_code == 200
+    clients = resp.json()
     assert len(clients) == 1
     # The portal shows the instance id; the GFS stores no household address.
     assert clients[0]["instance_id"] == "pascal.home"
@@ -139,8 +139,8 @@ async def test_clients_list_accept_ban_unban(client):
 
     # Accept → moves to active.
     resp = await client.post("/admin/api/clients/pascal.home/accept")
-    assert resp.status == 200
-    assert await (await client.get("/admin/api/clients?status=active")).json()
+    assert resp.status_code == 200
+    assert (await client.get("/admin/api/clients?status=active")).json()
 
     # Ban → moves to banned AND bans owned spaces.
     await fed_repo.upsert_space(
@@ -155,14 +155,14 @@ async def test_clients_list_accept_ban_unban(client):
         "/admin/api/clients/pascal.home/ban",
         json={"reason": "spam"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     # The space is now banned.
     sp = await fed_repo.get_space("space-p")
     assert sp is not None and sp.status == "banned"
 
     # Unban → back to pending.
     resp = await client.post("/admin/api/clients/pascal.home/unban")
-    assert resp.status == 200
+    assert resp.status_code == 200
     inst = await fed_repo.get_instance("pascal.home")
     assert inst.status == "pending"
 
@@ -191,16 +191,16 @@ async def test_spaces_accept_reject_ban(client):
     )
     # Accept.
     resp = await client.post("/admin/api/spaces/space-q/accept")
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Ban.
     resp = await client.post(
         "/admin/api/spaces/space-q/ban", json={"reason": "off-topic"}
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Public /gfs/spaces no longer lists it.
     resp = await client.get("/gfs/spaces")
-    assert resp.status == 200
-    assert (await resp.json())["spaces"] == []
+    assert resp.status_code == 200
+    assert resp.json()["spaces"] == []
 
 
 # ── Policy + branding ──────────────────────────────────────────────────
@@ -215,8 +215,8 @@ async def test_policy_patch_persists(client):
             "fraud_threshold": 10,
         },
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {
         "auto_accept_clients": False,
         "auto_accept_spaces": True,
@@ -224,7 +224,7 @@ async def test_policy_patch_persists(client):
     }
     # GET reflects the write.
     resp = await client.get("/admin/api/policy")
-    assert (await resp.json())["fraud_threshold"] == 10
+    assert resp.json()["fraud_threshold"] == 10
 
 
 async def test_branding_patch_persists(client):
@@ -236,8 +236,8 @@ async def test_branding_patch_persists(client):
             "header_image_file": "hero.webp",
         },
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["server_name"] == "Test GFS"
     assert body["landing_markdown"] == "# hi"
 
@@ -283,18 +283,18 @@ async def test_fraud_report_happy_path_records_row(client):
         )
     )
     resp = await client.post("/gfs/report", json=_signed_report_body(kp))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "recorded"
     # Listed in admin reports.
     resp = await client.get("/admin/api/reports?status=pending")
-    assert len(await resp.json()) == 1
+    assert len(resp.json()) == 1
 
 
 async def test_fraud_report_unknown_reporter_is_403(client):
     kp = generate_identity_keypair()
     resp = await client.post("/gfs/report", json=_signed_report_body(kp))
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_fraud_report_bad_signature_is_401(client):
@@ -312,7 +312,7 @@ async def test_fraud_report_bad_signature_is_401(client):
     body = _signed_report_body(kp)
     body["signature"] = "0" * 88  # bogus
     resp = await client.post("/gfs/report", json=body)
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_threshold_crossing_auto_bans_space(client):
@@ -354,16 +354,16 @@ async def test_threshold_crossing_auto_bans_space(client):
     for name in ("reporter-a", "reporter-b"):
         body = _signed_report_body(keys[name], reporter=name)
         resp = await client.post("/gfs/report", json=body)
-        assert resp.status == 200
+        assert resp.status_code == 200
 
     # Re-check the final state via admin API: targeted space banned.
     resp = await client.get("/admin/api/reports?status=pending")
-    pending = await resp.json()
+    pending = resp.json()
     # All reports have been marked 'acted' when threshold was crossed.
     assert pending == []
     # The target space was set to banned.
     resp = await client.get("/admin/api/spaces?status=banned")
-    banned = await resp.json()
+    banned = resp.json()
     assert any(s["space_id"] == "space-bad" for s in banned)
 
 
@@ -380,16 +380,16 @@ async def test_report_review_dismiss(client):
         )
     )
     await client.post("/gfs/report", json=_signed_report_body(kp))
-    reports = await (await client.get("/admin/api/reports?status=pending")).json()
+    reports = (await client.get("/admin/api/reports?status=pending")).json()
     rid = reports[0]["id"]
     resp = await client.post(
         f"/admin/api/reports/{rid}/review",
         json={"action": "dismiss"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Now dismissed.
     resp = await client.get("/admin/api/reports?status=dismissed")
-    assert len(await resp.json()) == 1
+    assert len(resp.json()) == 1
 
 
 # ── Audit log ──────────────────────────────────────────────────────────
@@ -409,7 +409,7 @@ async def test_audit_log_records_accept_and_ban(client):
     await client.post("/admin/api/clients/pascal.home/accept")
     await client.post("/admin/api/clients/pascal.home/ban", json={})
     resp = await client.get("/admin/api/audit?limit=10")
-    actions = [r["action"] for r in await resp.json()]
+    actions = [r["action"] for r in resp.json()]
     assert "accept_client" in actions
     assert "ban_client" in actions
 
@@ -450,13 +450,13 @@ async def test_appeal_roundtrip(client):
     )
     # Admin lists + lifts.
     resp = await client.get("/admin/api/appeals?status=pending")
-    lst = await resp.json()
+    lst = resp.json()
     assert any(a["id"] == appeal.id for a in lst)
     resp = await client.post(
         f"/admin/api/appeals/{appeal.id}/decide",
         json={"action": "lift"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Space is now pending again.
     sp = await fed_repo.get_space("banned-space")
     assert sp.status == "pending"
@@ -467,7 +467,7 @@ async def test_appeal_decide_unknown_is_404(client):
         "/admin/api/appeals/missing/decide",
         json={"action": "lift"},
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_appeal_decide_bad_action_is_422(client):
@@ -486,7 +486,7 @@ async def test_appeal_decide_bad_action_is_422(client):
         f"/admin/api/appeals/{appeal.id}/decide",
         json={"action": "bogus"},
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 # ── Dismiss + double-review handling ──────────────────────────────────
@@ -505,7 +505,7 @@ async def test_double_review_returns_409(client):
         )
     )
     await client.post("/gfs/report", json=_signed_report_body(kp))
-    reports = await (await client.get("/admin/api/reports?status=pending")).json()
+    reports = (await client.get("/admin/api/reports?status=pending")).json()
     rid = reports[0]["id"]
     await client.post(
         f"/admin/api/reports/{rid}/review",
@@ -515,7 +515,7 @@ async def test_double_review_returns_409(client):
         f"/admin/api/reports/{rid}/review",
         json={"action": "dismiss"},
     )
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 async def test_review_unknown_report_is_404(client):
@@ -523,7 +523,7 @@ async def test_review_unknown_report_is_404(client):
         "/admin/api/reports/missing/review",
         json={"action": "dismiss"},
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_review_bad_action_is_422(client):
@@ -539,19 +539,17 @@ async def test_review_bad_action_is_422(client):
         )
     )
     await client.post("/gfs/report", json=_signed_report_body(kp))
-    rid = (await (await client.get("/admin/api/reports?status=pending")).json())[0][
-        "id"
-    ]
+    rid = ((await client.get("/admin/api/reports?status=pending")).json())[0]["id"]
     resp = await client.post(
         f"/admin/api/reports/{rid}/review",
         json={"action": "bogus"},
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_report_missing_fields_is_422(client):
     resp = await client.post("/gfs/report", json={"target_type": "space"})
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_report_ban_instance_action(client):
@@ -592,14 +590,12 @@ async def test_report_ban_instance_action(client):
             target_id="suspect-space",
         ),
     )
-    rid = (await (await client.get("/admin/api/reports?status=pending")).json())[0][
-        "id"
-    ]
+    rid = ((await client.get("/admin/api/reports?status=pending")).json())[0]["id"]
     resp = await client.post(
         f"/admin/api/reports/{rid}/review",
         json={"action": "ban_instance"},
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     inst = await fed_repo.get_instance("owner.home")
     assert inst.status == "banned"
 
@@ -619,7 +615,7 @@ async def test_client_reject_removes_row(client):
         )
     )
     resp = await client.post("/admin/api/clients/rej.home/reject")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert await fed_repo.get_instance("rej.home") is None
 
 
@@ -643,7 +639,7 @@ async def test_space_reject_deletes_row(client):
         )
     )
     resp = await client.post("/admin/api/spaces/rej-space/reject")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert await fed_repo.get_space("rej-space") is None
 
 
@@ -667,7 +663,7 @@ async def test_space_unban_sets_pending(client):
         )
     )
     resp = await client.post("/admin/api/spaces/ub-space/unban")
-    assert resp.status == 200
+    assert resp.status_code == 200
     sp = await fed_repo.get_space("ub-space")
     assert sp.status == "pending"
 
@@ -687,9 +683,9 @@ async def test_duplicate_fraud_report_is_duplicate_status(client):
     )
     body = _signed_report_body(kp, reporter="dup.home")
     resp = await client.post("/gfs/report", json=body)
-    assert (await resp.json())["status"] == "recorded"
+    assert resp.json()["status"] == "recorded"
     resp = await client.post("/gfs/report", json=body)
-    assert (await resp.json())["status"] == "duplicate"
+    assert resp.json()["status"] == "duplicate"
 
 
 async def test_fraud_report_reporter_cap_rate_limits(client, monkeypatch):
@@ -717,11 +713,11 @@ async def test_fraud_report_reporter_cap_rate_limits(client, monkeypatch):
             target_id=tid,
         )
         resp = await client.post("/gfs/report", json=body)
-        assert (await resp.json())["status"] == "recorded"
+        assert resp.json()["status"] == "recorded"
     # Third one is above the cap → duplicate (silently dropped).
     body = _signed_report_body(kp, reporter="cap.home", target_id="t3")
     resp = await client.post("/gfs/report", json=body)
-    assert (await resp.json())["status"] == "duplicate"
+    assert resp.json()["status"] == "duplicate"
 
 
 async def test_list_appeals_with_status_filter(client):
@@ -738,11 +734,11 @@ async def test_list_appeals_with_status_filter(client):
     )
     # No filter returns the entry.
     resp = await client.get("/admin/api/appeals")
-    assert len(await resp.json()) >= 1
+    assert len(resp.json()) >= 1
     # Decide + status=lifted → empty because lift requires existing ban.
     # Just ensure the filter works.
     resp = await client.get("/admin/api/appeals?status=lifted")
-    assert (await resp.json()) == []
+    assert resp.json() == []
 
 
 async def test_appeal_ingress_records_pending_row(client):
@@ -771,9 +767,9 @@ async def test_appeal_ingress_records_pending_row(client):
     ).encode()
     body["signature"] = b64url_encode(sign_ed25519(kp.private_key, canonical))
     resp = await client.post("/gfs/appeal", json=body)
-    assert resp.status == 201
+    assert resp.status_code == 201
     resp = await client.get("/admin/api/appeals?status=pending")
-    lst = await resp.json()
+    lst = resp.json()
     assert any(a["message"] == "false positive" for a in lst)
 
 
@@ -786,7 +782,7 @@ async def test_appeal_ingress_unknown_sender_is_403(client):
         "signature": "sig",
     }
     resp = await client.post("/gfs/appeal", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_header_image_upload_writes_file_and_updates_config(
@@ -795,7 +791,6 @@ async def test_header_image_upload_writes_file_and_updates_config(
     from io import BytesIO
     from pathlib import Path
 
-    import aiohttp
     from PIL import Image
 
     app = client._app
@@ -803,19 +798,13 @@ async def test_header_image_upload_writes_file_and_updates_config(
     img = Image.new("RGB", (200, 120), color="red")
     buf = BytesIO()
     img.save(buf, format="JPEG")
-    form = aiohttp.FormData()
-    form.add_field(
-        "file",
-        buf.getvalue(),
-        filename="hero.jpg",
-        content_type="image/jpeg",
-    )
+    form = {"file": ("hero.jpg", buf.getvalue(), "image/jpeg")}
     resp = await client.post(
         "/admin/api/branding/header-image",
-        data=form,
+        files=form,
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["header_image_file"].endswith(".webp")
     from socialhome.global_server.app_keys import gfs_config_key
 
@@ -830,32 +819,23 @@ async def test_header_image_upload_writes_file_and_updates_config(
 
 
 async def test_header_image_upload_rejects_non_image(client):
-    import aiohttp
 
-    form = aiohttp.FormData()
-    form.add_field(
-        "file",
-        b"not an image",
-        filename="junk.bin",
-        content_type="application/octet-stream",
-    )
+    form = {"file": ("junk.bin", b"not an image", "application/octet-stream")}
     resp = await client.post(
         "/admin/api/branding/header-image",
-        data=form,
+        files=form,
     )
-    assert resp.status == 415
+    assert resp.status_code == 415
 
 
 async def test_header_image_upload_rejects_missing_file(client):
-    import aiohttp
 
-    form = aiohttp.FormData()
-    form.add_field("something_else", b"x", filename="x.bin")
+    form = {"something_else": ("x.bin", b"x")}
     resp = await client.post(
         "/admin/api/branding/header-image",
-        data=form,
+        files=form,
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_public_spaces_excludes_pending_and_banned(client):
@@ -894,7 +874,7 @@ async def test_public_spaces_excludes_pending_and_banned(client):
         )
     )
     resp = await client.get("/gfs/spaces")
-    spaces = (await resp.json())["spaces"]
+    spaces = resp.json()["spaces"]
     ids = {s["space_id"] for s in spaces}
     assert ids == {"active-one"}
 
@@ -904,8 +884,8 @@ async def test_public_spaces_excludes_pending_and_banned(client):
 
 async def test_admin_cluster_returns_enriched_nodes(client):
     resp = await client.get("/admin/api/cluster")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert "nodes" in body
     assert isinstance(body["nodes"], list)
     # Even single-node, this node is always present (synthesized self).
@@ -917,9 +897,9 @@ async def test_admin_cluster_returns_enriched_nodes(client):
 
 async def test_admin_cluster_requires_auth(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         resp = await tc.get("/admin/api/cluster")
-        assert resp.status == 401
+        assert resp.status_code == 401
 
 
 # ── Owner withdrawal vs. moderation (§24.9) ─────────────────────────────
@@ -979,18 +959,18 @@ async def test_withdrawn_space_stays_visible_in_the_admin_console(client):
 
     # Public discovery drops it.
     resp = await client.get("/gfs/spaces")
-    assert [s["space_id"] for s in (await resp.json())["spaces"]] == []
+    assert [s["space_id"] for s in resp.json()["spaces"]] == []
 
     # The moderator still sees it — flagged as withdrawn.
     resp = await client.get("/admin/api/spaces")
-    assert resp.status == 200
-    rows = {s["space_id"]: s for s in await resp.json()}
+    assert resp.status_code == 200
+    rows = {s["space_id"]: s for s in resp.json()}
     assert "w-space" in rows
     assert rows["w-space"]["withdrawn"] is True
 
     # ...and the overview still counts it.
     resp = await client.get("/admin/api/overview")
-    assert (await resp.json())["spaces"]["active"] == 1
+    assert resp.json()["spaces"]["active"] == 1
 
 
 async def test_moderator_can_ban_a_withdrawn_space_and_ban_sticks(client):
@@ -1005,17 +985,17 @@ async def test_moderator_can_ban_a_withdrawn_space_and_ban_sticks(client):
 
     # The moderator finds it in the console and bans it.
     resp = await client.get("/admin/api/spaces")
-    assert "ev-space" in {s["space_id"] for s in await resp.json()}
+    assert "ev-space" in {s["space_id"] for s in resp.json()}
     resp = await client.post("/admin/api/spaces/ev-space/ban", json={"reason": "abuse"})
-    assert resp.status == 200
+    assert resp.status_code == 200
 
     # The owner re-publishes — ban stickiness holds, listing stays hidden.
     resp = await client.post(
         "/gfs/spaces/ev-space/publish",
         json=_signed_publish("ev-space", "evader.home", seed),
     )
-    assert resp.status == 200
-    assert (await resp.json())["status"] == "banned"
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "banned"
     assert (await fed_repo.get_space("ev-space")).status == "banned"
     resp = await client.get("/gfs/spaces")
-    assert [s["space_id"] for s in (await resp.json())["spaces"]] == []
+    assert [s["space_id"] for s in resp.json()["spaces"]] == []

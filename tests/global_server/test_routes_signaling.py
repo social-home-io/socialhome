@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import (
     b64url_encode,
@@ -28,6 +27,7 @@ from socialhome.global_server.cluster import MAX_SIGNALING_SESSIONS
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance, ClusterNode
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import serve
 
 
 def _config(tmp_dir, *, cluster=True):
@@ -51,7 +51,7 @@ async def signed_caller(tmp_dir):
     a valid signature attached, ready to POST.
     """
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         kp = generate_identity_keypair()
         fed_repo = app[gfs_fed_repo_key]
         await fed_repo.upsert_instance(
@@ -91,8 +91,8 @@ async def test_signaling_session_returns_url_and_increments(signed_caller):
     tc, sign = signed_caller
     body = sign({"from_instance": "caller.home", "sync_id": "s-1"})
     resp = await tc.post("/cluster/signaling-session", json=body)
-    assert resp.status == 200, await resp.text()
-    payload = await resp.json()
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
     assert payload["session_id"] == "s-1"
     assert payload["signaling_node"] == "http://gfs.test"
     cluster = tc._app[gfs_cluster_key]
@@ -116,7 +116,7 @@ async def test_signaling_session_picks_least_loaded_peer(signed_caller):
 
     body = sign({"from_instance": "caller.home", "sync_id": "s-2"})
     resp = await tc.post("/cluster/signaling-session", json=body)
-    payload = await resp.json()
+    payload = resp.json()
     assert payload["signaling_node"] == "http://b.gfs.test"
     assert cluster._active_sync_count["gfs-node-b"] == 1
     assert cluster._active_sync_count["gfs-node-a"] == 50  # untouched
@@ -139,8 +139,8 @@ async def test_signaling_session_returns_503_when_all_at_cap(signed_caller):
 
     body = sign({"from_instance": "caller.home", "sync_id": "s-3"})
     resp = await tc.post("/cluster/signaling-session", json=body)
-    assert resp.status == 503
-    payload = await resp.json()
+    assert resp.status_code == 503
+    payload = resp.json()
     assert payload == {"reason": "node_capacity"}
 
 
@@ -152,7 +152,7 @@ async def test_signaling_session_unknown_caller_is_403(signed_caller):
         "signature": "AA",
     }
     resp = await tc.post("/cluster/signaling-session", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_signaling_session_invalid_signature_is_401(signed_caller):
@@ -163,20 +163,20 @@ async def test_signaling_session_invalid_signature_is_401(signed_caller):
         "signature": b64url_encode(b"\x00" * 64),
     }
     resp = await tc.post("/cluster/signaling-session", json=body)
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_signaling_session_missing_sync_id_is_400(signed_caller):
     tc, sign = signed_caller
     body = sign({"from_instance": "caller.home"})
     resp = await tc.post("/cluster/signaling-session", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_signaling_session_single_node_returns_null(tmp_dir):
     """``cluster_enabled=false`` → caller-omits-field semantics."""
     app = create_gfs_app(_config(tmp_dir, cluster=False))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         kp = generate_identity_keypair()
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
@@ -195,8 +195,8 @@ async def test_signaling_session_single_node_returns_null(tmp_dir):
             sign_ed25519(kp.private_key, canonical),
         )
         resp = await tc.post("/cluster/signaling-session", json=body)
-        assert resp.status == 200
-        payload = await resp.json()
+        assert resp.status_code == 200
+        payload = resp.json()
         assert payload["signaling_node"] is None
 
 
@@ -223,7 +223,7 @@ async def test_release_decrements_count(signed_caller):
             },
         ),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert cluster._active_sync_count["gfs-node-a"] == 0
 
 
@@ -242,7 +242,7 @@ async def test_release_is_idempotent(signed_caller):
                 },
             ),
         )
-        assert resp.status == 200
+        assert resp.status_code == 200
     assert cluster._active_sync_count.get("gfs-node-a", 0) == 0
 
 
@@ -262,11 +262,11 @@ async def test_release_unknown_signaling_node_is_silent(signed_caller):
             },
         ),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_release_missing_signaling_node_is_400(signed_caller):
     tc, sign = signed_caller
     body = sign({"from_instance": "caller.home", "sync_id": "s-x"})
     resp = await tc.post("/cluster/signaling-session/release", json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400

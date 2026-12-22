@@ -14,7 +14,6 @@ import time
 from datetime import UTC
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -29,6 +28,7 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.routes import ws as ws_routes
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import serve
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -87,7 +87,7 @@ async def ws_client(tmp_dir):
     )
     app = create_gfs_app(cfg)
     seed, pub_hex = _gen_ed25519()
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id="peer.home",
@@ -105,7 +105,7 @@ async def ws_client(tmp_dir):
 
 
 async def test_ws_happy_path_registers_and_marks_transport(ws_client):
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         await ws.send_json(_hello("peer.home", ws_client._seed))
 
         # Wait for the in-memory registry AND the queued DB write
@@ -125,7 +125,7 @@ async def test_ws_happy_path_registers_and_marks_transport(ws_client):
 
 
 async def test_ws_rejects_bad_signature(ws_client):
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         bad = _hello("peer.home", ws_client._seed)
         bad["sig"] = b64url_encode(b"\x00" * 64)
         await ws.send_json(bad)
@@ -133,23 +133,23 @@ async def test_ws_rejects_bad_signature(ws_client):
         msg = await asyncio.wait_for(ws.receive(), timeout=1.0)
         assert msg.type.name == "CLOSE"
         assert ws.close_code == 4401
-        assert msg.extra == "auth-failed"
+        assert ws.close_reason == "auth-failed"
 
 
 @pytest.mark.security
 async def test_ws_rejects_an_undecodable_signature_as_auth_failed(ws_client):
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         bad = _hello("peer.home", ws_client._seed)
         bad["sig"] = "!!not-base64!!"
         await ws.send_json(bad)
 
-        msg = await asyncio.wait_for(ws.receive(), timeout=1.0)
+        await asyncio.wait_for(ws.receive(), timeout=1.0)
         assert ws.close_code == 4401
-        assert msg.extra == "auth-failed"
+        assert ws.close_reason == "auth-failed"
 
 
 async def test_ws_rejects_skewed_timestamp(ws_client):
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         # 10 minutes in the past — outside the ±300 s window.
         await ws.send_json(
             _hello("peer.home", ws_client._seed, ts=int(time.time()) - 600),
@@ -162,12 +162,12 @@ async def test_ws_rejects_skewed_timestamp(ws_client):
 async def test_ws_rejects_unknown_instance(ws_client):
     """Hello from an unregistered ``instance_id`` is closed 4401."""
     seed, _pub_hex = _gen_ed25519()
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         await ws.send_json(_hello("ghost.home", seed))
         msg = await asyncio.wait_for(ws.receive(), timeout=1.0)
         assert msg.type.name == "CLOSE"
         assert ws.close_code == 4401
-        assert msg.extra == "auth-failed"
+        assert ws.close_reason == "auth-failed"
 
 
 @pytest.mark.security
@@ -191,10 +191,10 @@ async def test_ws_unknown_and_bad_signature_are_indistinguishable(
         ("ghost.home", stranger_seed),
         ("peer.home", stranger_seed),  # registered, wrong key
     ):
-        async with ws_client.ws_connect("/gfs/ws") as ws:
+        async with await ws_client.websocket("/gfs/ws") as ws:
             await ws.send_json(_hello(instance_id, seed))
-            msg = await asyncio.wait_for(ws.receive(), timeout=1.0)
-            reasons.append((ws.close_code, msg.extra))
+            await asyncio.wait_for(ws.receive(), timeout=1.0)
+            reasons.append((ws.close_code, ws.close_reason))
     assert reasons == [(4401, "auth-failed"), (4401, "auth-failed")]
     assert len(verifies) == 2
     assert verifies[0].startswith(b"ghost.home|")
@@ -204,7 +204,7 @@ async def test_ws_hello_timeout_closes_4408(ws_client, monkeypatch):
     """Connecting and never sending a hello → server closes 4408 once the
     hello window (5 s in production, shrunk here) runs out."""
     monkeypatch.setattr(ws_routes, "HELLO_TIMEOUT_SECONDS", 0.2)
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         msg = await asyncio.wait_for(ws.receive(), timeout=8.0)
         assert msg.type.name == "CLOSE"
         assert ws.close_code == 4408
@@ -212,7 +212,7 @@ async def test_ws_hello_timeout_closes_4408(ws_client, monkeypatch):
 
 async def test_ws_reconnect_evicts_previous(ws_client):
     """A second connect for the same instance evicts the first with 4409."""
-    first = await ws_client.ws_connect("/gfs/ws")
+    first = await ws_client.websocket("/gfs/ws")
     await first.send_json(_hello("peer.home", ws_client._seed))
 
     registry = ws_client._app[gfs_ws_registry_key]
@@ -221,7 +221,7 @@ async def test_ws_reconnect_evicts_previous(ws_client):
             break
         await asyncio.sleep(0.01)
 
-    second = await ws_client.ws_connect("/gfs/ws")
+    second = await ws_client.websocket("/gfs/ws")
     await second.send_json(_hello("peer.home", ws_client._seed))
 
     msg = await asyncio.wait_for(first.receive(), timeout=2.0)
@@ -251,7 +251,7 @@ async def test_a_failed_push_closes_the_socket_and_the_envelope_drains_on_reconn
         )
     )
     registry = ws_client._app[gfs_ws_registry_key]
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         await ws.send_json(_hello(peer, ws_client._seed))
         for _ in range(50):
             if registry.is_connected(peer):
@@ -266,12 +266,12 @@ async def test_a_failed_push_closes_the_socket_and_the_envelope_drains_on_reconn
         resp = await ws_client.post(
             "/gfs/envelope", json={"to_instance": peer, "sealed": sealed}
         )
-        assert resp.status == 202
+        assert resp.status_code == 202
         closed = await asyncio.wait_for(ws.receive(), timeout=5)
         assert closed.type.name == "CLOSE"
         assert ws.close_code == 1013
 
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         await ws.send_json(_hello(peer, ws_client._seed))
         while True:
             msg = await asyncio.wait_for(ws.receive(), timeout=5)
@@ -282,7 +282,7 @@ async def test_a_failed_push_closes_the_socket_and_the_envelope_drains_on_reconn
 
 
 async def test_ws_unregisters_on_clean_disconnect(ws_client):
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         await ws.send_json(_hello("peer.home", ws_client._seed))
         registry = ws_client._app[gfs_ws_registry_key]
         for _ in range(50):
@@ -347,7 +347,7 @@ async def test_a_hello_triggers_no_space_keyed_notice(ws_client):
     no owner for a key repair (no ``new_subscriber``), whatever it lists."""
     hello = _hello("peer.home", ws_client._seed)
     hello["accepts"] = ["space_key_pull", "ws_binary1"]
-    async with ws_client.ws_connect("/gfs/ws") as ws:
+    async with await ws_client.websocket("/gfs/ws") as ws:
         await ws.send_json(hello)
         registry = ws_client._app[gfs_ws_registry_key]
         for _ in range(100):

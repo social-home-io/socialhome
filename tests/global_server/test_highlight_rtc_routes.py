@@ -18,7 +18,6 @@ import json
 import time
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -36,6 +35,7 @@ from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.relay_bridge import MAX_CHANNELS_PER_CLIENT
 from socialhome.global_server.rtc_transport import MAX_SESSIONS_PER_CLIENT
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestClient, AsyncTestServer, serve
 
 # ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -123,7 +123,7 @@ async def keypair():
 async def client(tmp_dir, keypair):
     seed, pk_hex = keypair
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         tc._app = app
         tc._seed = seed
         await app[gfs_fed_repo_key].upsert_instance(
@@ -161,8 +161,8 @@ async def test_offer_creates_session_and_pushes_to_author(client):
         "sdp": "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\n",
     }
     resp = await client.post("/gfs/highlight_rtc/offer", json=body)
-    assert resp.status == 201
-    data = await resp.json()
+    assert resp.status_code == 201
+    data = resp.json()
     assert data["session_id"]
     # WS frame pushed to author.
     sent = client._author_ws.sent
@@ -177,7 +177,7 @@ def _shape(resp, body: bytes) -> tuple:
     headers = sorted(
         (k.lower(), v) for k, v in resp.headers.items() if k.lower() != "date"
     )
-    return resp.status, body, headers
+    return resp.status_code, body, headers
 
 
 async def _offline(client) -> None:
@@ -236,7 +236,7 @@ async def test_offer_failure_is_uniform(client, label, setup, override):
     if setup is not None:
         await setup(client)
     resp = await client.post("/gfs/highlight_rtc/offer", json={**base, **override})
-    got = _shape(resp, await resp.read())
+    got = _shape(resp, resp.content)
     # Nothing reached the author's WS on any failure branch.
     assert not [f for f in client._author_ws.sent if f.get("kind") == "offer"]
 
@@ -245,7 +245,7 @@ async def test_offer_failure_is_uniform(client, label, setup, override):
     ref = await client.post(
         "/gfs/highlight_rtc/offer", json={**base, "token": "never-issued"}
     )
-    want = _shape(ref, await ref.read())
+    want = _shape(ref, ref.content)
     assert got == want, label
     assert want[0] == 503
     assert json.loads(want[1]) == {"error": "unavailable"}
@@ -253,14 +253,14 @@ async def test_offer_failure_is_uniform(client, label, setup, override):
 
 async def test_offer_missing_fields_returns_422(client):
     resp = await client.post("/gfs/highlight_rtc/offer", json={"sdp": "v=0"})
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 # ─── /gfs/highlight_rtc/session/{id} polling ─────────────────────────────────
 
 
 async def test_session_poll_returns_answer_after_author_responds(client):
-    offer = await (
+    offer = (
         await client.post(
             "/gfs/highlight_rtc/offer",
             json={
@@ -282,22 +282,22 @@ async def test_session_poll_returns_answer_after_author_responds(client):
         },
     )
     r = await client.post("/gfs/highlight_rtc/answer", json=ans)
-    assert r.status == 200
+    assert r.status_code == 200
 
-    poll = await (await client.get(f"/gfs/highlight_rtc/session/{session_id}")).json()
+    poll = (await client.get(f"/gfs/highlight_rtc/session/{session_id}")).json()
     assert poll["answer_sdp"] == "v=0\r\no=- ans"
 
 
 async def test_session_poll_unknown_session_returns_404(client):
     resp = await client.get("/gfs/highlight_rtc/session/missing")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ─── ICE candidate plumbing ──────────────────────────────────────────────
 
 
 async def test_viewer_ice_relays_to_author_ws(client):
-    offer = await (
+    offer = (
         await client.post(
             "/gfs/highlight_rtc/offer",
             json={
@@ -314,7 +314,7 @@ async def test_viewer_ice_relays_to_author_ws(client):
         "/gfs/highlight_rtc/ice/viewer",
         json={"session_id": session_id, "candidate": {"candidate": "x"}},
     )
-    assert r.status == 200
+    assert r.status_code == 200
     # WS now holds the offer frame + the ICE forward.
     sent = client._author_ws.sent
     assert sent[-1]["kind"] == "ice"
@@ -326,11 +326,11 @@ async def test_viewer_ice_unknown_session_returns_404(client):
         "/gfs/highlight_rtc/ice/viewer",
         json={"session_id": "missing", "candidate": {"candidate": "x"}},
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_author_ice_signed_appends_candidate(client):
-    offer = await (
+    offer = (
         await client.post(
             "/gfs/highlight_rtc/offer",
             json={
@@ -352,7 +352,7 @@ async def test_author_ice_signed_appends_candidate(client):
         },
     )
     r = await client.post("/gfs/highlight_rtc/ice/author", json=body)
-    assert r.status == 200
+    assert r.status_code == 200
     rtc = client._app[gfs_rtc_key]
     session = rtc.get_session(session_id)
     assert session is not None
@@ -364,7 +364,7 @@ async def test_author_ice_signed_appends_candidate(client):
 
 async def test_answer_from_wrong_instance_returns_403(client, tmp_dir):
     """A different signed instance can't answer someone else's session."""
-    offer = await (
+    offer = (
         await client.post(
             "/gfs/highlight_rtc/offer",
             json={
@@ -395,7 +395,7 @@ async def test_answer_from_wrong_instance_returns_403(client, tmp_dir):
         },
     )
     r = await client.post("/gfs/highlight_rtc/answer", json=body)
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── ICE servers ─────────────────────────────────────────────────────────
@@ -403,8 +403,8 @@ async def test_answer_from_wrong_instance_returns_403(client, tmp_dir):
 
 async def test_ice_servers_returns_stun(client):
     resp = await client.get("/gfs/highlights/ice-servers")
-    assert resp.status == 200
-    data = await resp.json()
+    assert resp.status_code == 200
+    data = resp.json()
     assert data["servers"]
     assert any("stun:" in s["urls"][0] for s in data["servers"])
 
@@ -414,18 +414,18 @@ async def test_ice_servers_returns_stun(client):
 
 async def test_viewer_ice_invalid_payload_returns_422(client):
     r = await client.post("/gfs/highlight_rtc/ice/viewer", json={})
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.post(
         "/gfs/highlight_rtc/ice/viewer",
         json={"session_id": "x", "candidate": "not-a-dict"},
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_answer_missing_session_id_returns_422(client):
     body = _sign(client._seed, {"instance_id": "inst-author", "sdp": "v=0"})
     r = await client.post("/gfs/highlight_rtc/answer", json=body)
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_answer_unknown_session_returns_404(client):
@@ -434,13 +434,13 @@ async def test_answer_unknown_session_returns_404(client):
         {"instance_id": "inst-author", "session_id": "missing", "sdp": "v=0"},
     )
     r = await client.post("/gfs/highlight_rtc/answer", json=body)
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_author_ice_invalid_payload_returns_422(client):
     body = _sign(client._seed, {"instance_id": "inst-author"})
     r = await client.post("/gfs/highlight_rtc/ice/author", json=body)
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_author_ice_unknown_session_returns_404(client):
@@ -453,13 +453,13 @@ async def test_author_ice_unknown_session_returns_404(client):
         },
     )
     r = await client.post("/gfs/highlight_rtc/ice/author", json=body)
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_author_ice_wrong_instance_returns_403(client):
     """Even with a valid session, only the instance the offer was
     pushed to may push ICE for it."""
-    offer = await (
+    offer = (
         await client.post(
             "/gfs/highlight_rtc/offer",
             json={
@@ -488,7 +488,7 @@ async def test_author_ice_wrong_instance_returns_403(client):
         },
     )
     r = await client.post("/gfs/highlight_rtc/ice/author", json=body)
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 def _turn_config(tmp_dir, **kw) -> GfsConfig:
@@ -501,9 +501,9 @@ def _turn_config(tmp_dir, **kw) -> GfsConfig:
 
 
 async def _ice(config: GfsConfig) -> tuple[int, dict, dict]:
-    async with TestClient(TestServer(create_gfs_app(config))) as client:
+    async with serve(create_gfs_app(config)) as client:
         resp = await client.get("/gfs/highlights/ice-servers")
-        return resp.status, await resp.json(), dict(resp.headers)
+        return resp.status_code, resp.json(), dict(resp.headers)
 
 
 @pytest.mark.security
@@ -537,11 +537,11 @@ async def test_ice_servers_mint_a_short_lived_turn_credential(tmp_dir):
 @pytest.mark.security
 async def test_each_answer_gets_its_own_unlinkable_turn_user(tmp_dir):
     config = _turn_config(tmp_dir, turn_secret="s")
-    async with TestClient(TestServer(create_gfs_app(config))) as client:
+    async with serve(create_gfs_app(config)) as client:
         users = set()
         for _ in range(3):
             resp = await client.get("/gfs/highlights/ice-servers")
-            users.add((await resp.json())["servers"][-1]["username"].split(":")[1])
+            users.add(resp.json()["servers"][-1]["username"].split(":")[1])
     assert len(users) == 3
 
 
@@ -573,12 +573,14 @@ async def test_ice_servers_are_rate_limited_per_ip(tmp_dir, monkeypatch):
 
     monkeypatch.setattr(public, "ICE_SERVERS_MAX_PER_MINUTE", 2)
     origin = {"Origin": "https://viewer.example"}
-    async with TestClient(TestServer(create_gfs_app(_config(tmp_dir)))) as client:
+    async with AsyncTestClient(
+        AsyncTestServer(create_gfs_app(_config(tmp_dir)))
+    ) as client:
         answers = [
             await client.get("/gfs/highlights/ice-servers", headers=origin)
             for _ in range(3)
         ]
-    assert [r.status for r in answers] == [200, 200, 429]
+    assert [r.status_code for r in answers] == [200, 200, 429]
     # The pinned viewer can read the 429 (and tell its visitor to wait).
     assert answers[-1].headers["Access-Control-Allow-Origin"] == "*"
 
@@ -598,24 +600,24 @@ async def test_relay_round_trip_pipes_author_bytes_to_guest(client):
     # Author streams the framed bytes back over the signed upload.
     up = await client.post(
         f"/gfs/highlight_rtc/relay-stream/{relay_id}",
-        data=framed,
+        content=framed,
         headers=_relay_headers(client._seed, "inst-author", relay_id),
     )
-    assert up.status == 200
+    assert up.status_code == 200
     resp = await get_task
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["Content-Type"] == "application/octet-stream"
     # The pinned viewer reads this cross-origin: the streamed (prepared)
     # response carries the CORS header too; the author's upload does not.
     assert resp.headers["Access-Control-Allow-Origin"] == "*"
     assert "Access-Control-Allow-Origin" not in up.headers
-    body = await resp.read()
+    body = resp.content
     assert body == framed
 
 
 async def test_relay_missing_token_returns_422(client):
     resp = await client.get("/gfs/highlight_rtc/relay/inst-author/s-1")
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 @pytest.mark.security
@@ -645,7 +647,7 @@ async def test_relay_failure_is_uniform_and_immediate(
         f"/gfs/highlight_rtc/relay/{instance_id}/{highlight_id}?token={token}",
     )
     elapsed = loop.time() - t0
-    got = _shape(resp, await resp.read())
+    got = _shape(resp, resp.content)
 
     # Reference: author online, valid token, author never starts streaming.
     # Only its *shape* is compared, so it waits out a tiny budget instead of
@@ -667,7 +669,7 @@ async def test_relay_failure_is_uniform_and_immediate(
         f"/gfs/highlight_rtc/relay/inst-author/s-ref?token={tok.token}"
     )
     ref_elapsed = loop.time() - t1
-    want = _shape(ref, await ref.read())
+    want = _shape(ref, ref.content)
 
     assert got == want, label
     assert want[0] == 503
@@ -692,17 +694,17 @@ async def test_relay_bridge_full_is_uniform(client, monkeypatch):
         f"/gfs/highlight_rtc/relay/inst-author/s-1?token={client._token}",
     )
     assert loop.time() - t0 < budget / 2
-    assert resp.status == 503
-    assert await resp.json() == {"error": "unavailable"}
+    assert resp.status_code == 503
+    assert resp.json() == {"error": "unavailable"}
 
 
 async def test_relay_upload_unknown_relay_id_returns_404(client):
     resp = await client.post(
         "/gfs/highlight_rtc/relay-stream/missing",
-        data=b"bytes",
+        content=b"bytes",
         headers=_relay_headers(client._seed, "inst-author", "missing"),
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_relay_upload_wrong_instance_returns_403(client):
@@ -722,10 +724,10 @@ async def test_relay_upload_wrong_instance_returns_403(client):
     )
     resp = await client.post(
         f"/gfs/highlight_rtc/relay-stream/{relay_id}",
-        data=b"bytes",
+        content=b"bytes",
         headers=_relay_headers(other_seed, "inst-other", relay_id),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_relay_upload_bad_signature_returns_401(client):
@@ -736,10 +738,10 @@ async def test_relay_upload_bad_signature_returns_401(client):
     headers["X-SH-Signature"] = "tampered"
     resp = await client.post(
         f"/gfs/highlight_rtc/relay-stream/{relay_id}",
-        data=b"bytes",
+        content=b"bytes",
         headers=headers,
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_relay_upload_missing_auth_headers_returns_422(client):
@@ -747,9 +749,9 @@ async def test_relay_upload_missing_auth_headers_returns_422(client):
         target_instance_id="inst-author", scope="s-1"
     )
     resp = await client.post(
-        f"/gfs/highlight_rtc/relay-stream/{relay_id}", data=b"bytes"
+        f"/gfs/highlight_rtc/relay-stream/{relay_id}", content=b"bytes"
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_relay_upload_stale_timestamp_returns_401(client):
@@ -760,9 +762,9 @@ async def test_relay_upload_stale_timestamp_returns_401(client):
         client._seed, "inst-author", relay_id, ts=int(time.time()) - 1000
     )
     resp = await client.post(
-        f"/gfs/highlight_rtc/relay-stream/{relay_id}", data=b"bytes", headers=headers
+        f"/gfs/highlight_rtc/relay-stream/{relay_id}", content=b"bytes", headers=headers
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_relay_upload_missing_timestamp_returns_422(client):
@@ -772,9 +774,9 @@ async def test_relay_upload_missing_timestamp_returns_422(client):
     headers = _relay_headers(client._seed, "inst-author", relay_id)
     del headers["X-SH-Timestamp"]
     resp = await client.post(
-        f"/gfs/highlight_rtc/relay-stream/{relay_id}", data=b"bytes", headers=headers
+        f"/gfs/highlight_rtc/relay-stream/{relay_id}", content=b"bytes", headers=headers
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_offer_endpoint_is_rate_limited(client):
@@ -788,7 +790,7 @@ async def test_offer_endpoint_is_rate_limited(client):
     saw_429 = False
     for _ in range(40):
         r = await client.post("/gfs/highlight_rtc/offer", json=body)
-        if r.status == 429:
+        if r.status_code == 429:
             saw_429 = True
             assert r.headers.get("Retry-After") == "60"
             break
@@ -814,7 +816,7 @@ async def test_offer_forwards_only_a_well_shaped_viewer_key(client, sent_vk, for
     if sent_vk is not None:
         body["vk"] = sent_vk
     resp = await client.post("/gfs/highlight_rtc/offer", json=body)
-    assert resp.status == 201
+    assert resp.status_code == 201
     assert client._author_ws.sent[0]["vk"] == forwarded
 
 
@@ -829,11 +831,11 @@ async def test_relay_offer_carries_the_viewer_key(client):
     assert offer["vk"] == VK
     up = await client.post(
         f"/gfs/highlight_rtc/relay-stream/{relay_id}",
-        data=b"\x00\x00\x00\x02{}\x00\x00\x00\x00",
+        content=b"\x00\x00\x00\x02{}\x00\x00\x00\x00",
         headers=_relay_headers(client._seed, "inst-author", relay_id),
     )
-    assert up.status == 200
-    assert (await get_task).status == 200
+    assert up.status_code == 200
+    assert (await get_task).status_code == 200
 
 
 # ─── Bounds (anonymous inputs that push to the author) ─────────────────────
@@ -849,8 +851,8 @@ async def _offer_id(client) -> str:
             "sdp": "v=0",
         },
     )
-    assert resp.status == 201
-    return (await resp.json())["session_id"]
+    assert resp.status_code == 201
+    return resp.json()["session_id"]
 
 
 async def test_viewer_candidates_are_forwarded_not_echoed_back(client):
@@ -861,8 +863,8 @@ async def test_viewer_candidates_are_forwarded_not_echoed_back(client):
         "/gfs/highlight_rtc/ice/viewer",
         json={"session_id": session_id, "candidate": {"candidate": "v"}},
     )
-    assert r.status == 200
-    poll = await (await client.get(f"/gfs/highlight_rtc/session/{session_id}")).json()
+    assert r.status_code == 200
+    poll = (await client.get(f"/gfs/highlight_rtc/session/{session_id}")).json()
     assert poll["ice_candidates"] == []
 
 
@@ -877,7 +879,7 @@ async def test_viewer_candidates_past_the_cap_are_refused_and_not_pushed(
             "/gfs/highlight_rtc/ice/viewer",
             json={"session_id": session_id, "candidate": {"candidate": str(n)}},
         )
-        statuses.append(r.status)
+        statuses.append(r.status_code)
     assert statuses == [200, 429]
     pushed = [f for f in client._author_ws.sent if f.get("kind") == "ice"]
     assert [f["candidate"] for f in pushed] == [{"candidate": "0"}]
@@ -891,7 +893,7 @@ async def test_author_candidates_past_the_cap_are_refused(client, monkeypatch):
         {"instance_id": "inst-author", "session_id": session_id, "candidate": {}},
     )
     r = await client.post("/gfs/highlight_rtc/ice/author", json=body)
-    assert r.status == 429
+    assert r.status_code == 429
 
 
 async def test_an_offer_past_the_session_cap_is_uniform_and_not_pushed(
@@ -907,8 +909,8 @@ async def test_an_offer_past_the_session_cap_is_uniform_and_not_pushed(
             "sdp": "v=0",
         },
     )
-    assert resp.status == 503
-    assert await resp.json() == {"error": "unavailable"}
+    assert resp.status_code == 503
+    assert resp.json() == {"error": "unavailable"}
     assert client._author_ws.sent == []
 
 
@@ -924,7 +926,7 @@ async def test_an_offer_the_author_never_got_keeps_no_session(client):
             "sdp": "v=0",
         },
     )
-    assert resp.status == 503
+    assert resp.status_code == 503
     assert client._app[gfs_rtc_key].session_count() == 0
 
 
@@ -935,11 +937,11 @@ async def test_a_second_upload_for_one_relay_is_refused(client):
     assert bridge.claim(relay_id)
     resp = await client.post(
         f"/gfs/highlight_rtc/relay-stream/{relay_id}",
-        data=b"bytes",
+        content=b"bytes",
         headers=_relay_headers(client._seed, "inst-author", relay_id),
     )
-    assert resp.status == 409
-    assert await resp.json() == {"error": "already_streaming"}
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "already_streaming"}
 
 
 async def test_a_relay_the_author_never_got_is_uniform_and_released(client):
@@ -947,5 +949,5 @@ async def test_a_relay_the_author_never_got_is_uniform_and_released(client):
     resp = await client.get(
         f"/gfs/highlight_rtc/relay/inst-author/s-1?token={client._token}"
     )
-    assert resp.status == 503
+    assert resp.status_code == 503
     assert client._app[gfs_relay_bridge_key]._channels == {}

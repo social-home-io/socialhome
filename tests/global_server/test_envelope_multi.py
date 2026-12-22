@@ -12,7 +12,6 @@ import json
 import logging
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.capabilities_sig import verify_capabilities
 from socialhome.crypto import ed25519_public_key
@@ -68,6 +67,7 @@ from tests.global_server.test_mailboxes import (
     _register,
     _settle,
 )
+from tests.http_harness import serve
 
 BODY = {"mr_suite": "mr-wrap-aesgcm-256", "ciphertext": "Ym9keS1jdA"}
 BODY_JSON_LEN = len(json.dumps(BODY, separators=(",", ":")))
@@ -93,7 +93,7 @@ def _entries(ids) -> list[dict]:
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id=INSTANCE,
@@ -261,19 +261,19 @@ def test_validate_multi_envelope_refuses(body):
 @pytest.mark.parametrize("body", _BAD)
 async def test_route_answers_400_for_a_malformed_body(gfs, body):
     resp = await gfs.post(ENVELOPE_MULTI_PATH, json=body)
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_route_answers_400_for_bad_json(gfs):
-    resp = await gfs.post(ENVELOPE_MULTI_PATH, data=b"{nope")
-    assert resp.status == 400
+    resp = await gfs.post(ENVELOPE_MULTI_PATH, content=b"{nope")
+    assert resp.status_code == 400
 
 
 async def test_route_answers_413_over_the_body_cap(gfs):
     resp = await gfs.post(
-        ENVELOPE_MULTI_PATH, data=b"x" * (ENVELOPE_MULTI_MAX_BODY_BYTES + 1)
+        ENVELOPE_MULTI_PATH, content=b"x" * (ENVELOPE_MULTI_MAX_BODY_BYTES + 1)
     )
-    assert resp.status == 413
+    assert resp.status_code == 413
 
 
 async def test_a_full_upload_fits_the_body_cap(gfs):
@@ -292,8 +292,8 @@ async def test_a_full_upload_fits_the_body_cap(gfs):
         {"to": [{"mailbox": i, "wrap": wrap} for i in ids], "body": body}
     ).encode()
     assert len(payload) <= ENVELOPE_MULTI_MAX_BODY_BYTES
-    resp = await gfs.post(ENVELOPE_MULTI_PATH, data=payload)
-    assert resp.status == 202
+    resp = await gfs.post(ENVELOPE_MULTI_PATH, content=payload)
+    assert resp.status_code == 202
     await _settle(gfs._app)
 
 
@@ -301,9 +301,9 @@ async def test_mailboxes_off_means_no_route_and_no_capability(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(enabled=False))
     )
-    async with TestClient(TestServer(app)) as tc:
-        assert (await _multi(tc, ["a" * 32])).status == 404
-        info = await (await tc.get("/gfs/info")).json()
+    async with serve(app) as tc:
+        assert (await _multi(tc, ["a" * 32])).status_code == 404
+        info = (await tc.get("/gfs/info")).json()
         assert ENVELOPE_MULTI_CAPABILITY not in info["capabilities"]
 
 
@@ -313,11 +313,11 @@ async def test_mailboxes_off_means_no_route_and_no_capability(tmp_dir):
 @pytest.mark.security
 async def test_uniform_202_and_only_registered_mailboxes_get_a_row(gfs):
     box = Box()
-    assert (await _register(gfs, box)).status == 200
+    assert (await _register(gfs, box)).status_code == 200
     answers = []
     for ids in ([box.id], ["q" * 32], [INSTANCE], [box.id, "q" * 32, INSTANCE]):
         resp = await _multi(gfs, ids)
-        answers.append((resp.status, await resp.read()))
+        answers.append((resp.status_code, resp.content))
     assert len(set(answers)) == 1
     assert answers[0][0] == 202
     assert json.loads(answers[0][1]) == {"status": "accepted"}
@@ -342,7 +342,7 @@ async def test_an_id_held_by_a_mailbox_and_an_instance_is_skipped(gfs):
             status="active",
         )
     )
-    assert (await _multi(gfs, [box.id])).status == 202
+    assert (await _multi(gfs, [box.id])).status_code == 202
     await _settle(gfs._app)
     assert await gfs._app[gfs_envelope_queue_repo_key].count_for(box.id) == 0
     assert await _bodies(gfs._app) == 0
@@ -358,7 +358,7 @@ async def test_each_mailbox_gets_the_same_body_with_its_own_wrap(gfs):
         {"mailbox": boxes[0].id, "wrap": {**_wrap(boxes[0].id), "ciphertext": "x"}}
     ]
     resp = await gfs.post(ENVELOPE_MULTI_PATH, json={"to": to, "body": BODY})
-    assert resp.status == 202
+    assert resp.status_code == 202
     await _settle(gfs._app)
     app = gfs._app
     queue = app[gfs_envelope_queue_repo_key]
@@ -392,7 +392,7 @@ async def test_live_claim_sockets_receive_the_frame_at_once(gfs):
         ws = await _claim(gfs, box)
         assert (await ws.receive_json(timeout=2))["type"] == "mailbox_claimed"
         sockets.append(ws)
-    assert (await _multi(gfs, [b.id for b in boxes])).status == 202
+    assert (await _multi(gfs, [b.id for b in boxes])).status_code == 202
     for box, ws in zip(boxes, sockets, strict=True):
         assert await ws.receive_json(timeout=2) == _expected(box.id)
     await _settle(gfs._app)
@@ -411,7 +411,7 @@ async def test_no_log_record_names_a_mailbox(gfs, caplog):
     for box in boxes:
         await _register(gfs, box)
     caplog.set_level(logging.DEBUG)
-    assert (await _multi(gfs, [b.id for b in boxes] + ["q" * 32])).status == 202
+    assert (await _multi(gfs, [b.id for b in boxes] + ["q" * 32])).status_code == 202
     await _settle(gfs._app)
     for box in boxes:
         ws = await _claim(gfs, box)
@@ -439,7 +439,7 @@ async def test_rate_limit_429_after_the_per_minute_budget(gfs):
     statuses = []
     for _ in range(ENVELOPE_MULTI_MAX_PER_MINUTE + 1):
         resp = await _multi(gfs, ["q" * 32])
-        statuses.append(resp.status)
+        statuses.append(resp.status_code)
     assert statuses[:ENVELOPE_MULTI_MAX_PER_MINUTE] == [202] * (
         ENVELOPE_MULTI_MAX_PER_MINUTE
     )
@@ -452,7 +452,7 @@ async def test_rate_limit_429_after_the_per_minute_budget(gfs):
             "sealed": {"kem_suite": "x", "eph_pk": "y", "ciphertext": "z"},
         },
     )
-    assert one.status == 202
+    assert one.status_code == 202
     await _settle(gfs._app)
 
 
@@ -473,10 +473,10 @@ async def test_recipient_budget_is_a_community_fan_out_per_address(gfs):
     for start in range(0, 2000, MULTI_MAX_RECIPIENTS):
         assert (
             await _multi(gfs, _ids(MULTI_MAX_RECIPIENTS, start=start))
-        ).status == 202
-    assert (await _multi(gfs, _ids(400, start=3000))).status == 202  # 2400
+        ).status_code == 202
+    assert (await _multi(gfs, _ids(400, start=3000))).status_code == 202  # 2400
     over = await _multi(gfs, _ids(1, start=5000))
-    assert over.status == 429
+    assert over.status_code == 429
     assert over.headers["Retry-After"] == "60"
     await _settle(gfs._app)
 
@@ -485,19 +485,19 @@ async def test_recipient_budget_charges_unique_mailboxes_once(gfs):
     # 500 entries for one mailbox are ONE recipient: charged once per upload.
     for _ in range(3):
         resp = await _multi(gfs, ["q" * 32] * MULTI_MAX_RECIPIENTS)
-        assert resp.status == 202
+        assert resp.status_code == 202
     for start in range(0, 1500, MULTI_MAX_RECIPIENTS):  # 1503
         assert (
             await _multi(gfs, _ids(MULTI_MAX_RECIPIENTS, start=start))
-        ).status == 202
-    assert (await _multi(gfs, _ids(397, start=3000))).status == 202  # 1900
-    assert (await _multi(gfs, _ids(500, start=4000))).status == 202  # 2400
-    assert (await _multi(gfs, _ids(1, start=5000))).status == 429
+        ).status_code == 202
+    assert (await _multi(gfs, _ids(397, start=3000))).status_code == 202  # 1900
+    assert (await _multi(gfs, _ids(500, start=4000))).status_code == 202  # 2400
+    assert (await _multi(gfs, _ids(1, start=5000))).status_code == 429
     await _settle(gfs._app)
 
 
 async def test_gfs_info_signs_envelope_multi(gfs):
-    body = await (await gfs.get("/gfs/info")).json()
+    body = (await gfs.get("/gfs/info")).json()
     assert body["capabilities"][ENVELOPE_MULTI_CAPABILITY] == {
         "max_recipients": MULTI_MAX_RECIPIENTS
     }

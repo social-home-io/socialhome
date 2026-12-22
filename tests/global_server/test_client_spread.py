@@ -101,7 +101,7 @@ def test_distinct_buckets_are_bounded():
 
 
 @pytest.mark.parametrize("path", ["/healthz", "/cluster/sync"])
-async def test_middleware_skips_health_and_cluster(aiohttp_client, path):
+async def test_middleware_skips_health_and_cluster(app_client, path):
     seen: list[str] = []
 
     class _Watch:
@@ -116,14 +116,14 @@ async def test_middleware_skips_health_and_cluster(aiohttp_client, path):
         return web.Response(text="ok")
 
     app.router.add_route("*", "/{tail:.*}", ok)
-    client = await aiohttp_client(app)
-    assert (await client.get(path)).status == 200
+    client = await app_client(app)
+    assert (await client.get(path)).status_code == 200
     assert seen == []
-    assert (await client.get("/spaces/abc")).status == 200
+    assert (await client.get("/spaces/abc")).status_code == 200
     assert len(seen) == 1
 
 
-async def test_middleware_counts_the_resolved_bucket(aiohttp_client):
+async def test_middleware_counts_the_resolved_bucket(app_client):
     """It counts what the limiters count: the resolver's bucket, so a
     collapsed ``X-Forwarded-For`` shows up as one bucket."""
     seen: list[str] = []
@@ -139,7 +139,7 @@ async def test_middleware_counts_the_resolved_bucket(aiohttp_client):
         return web.Response(text="ok")
 
     app.router.add_get("/", ok)
-    client = await aiohttp_client(app)
+    client = await app_client(app)
     await client.get("/", headers={"X-Forwarded-For": "162.158.1.1"})
     assert seen == ["162.158.1.1"]
 

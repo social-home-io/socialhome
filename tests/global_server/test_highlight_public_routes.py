@@ -14,7 +14,6 @@ import base64
 import json
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -26,6 +25,7 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import serve
 
 from .conftest import assert_strict_public_page
 
@@ -76,7 +76,7 @@ async def keypair():
 async def client(tmp_dir, keypair):
     seed, pk_hex = keypair
     app = create_gfs_app(_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         tc._app = app
         tc._seed = seed
         # Seed the author instance — both the FK on
@@ -121,8 +121,8 @@ async def test_landing_returns_200_when_token_active_and_author_online(client):
     assert path in url
 
     resp = await client.get(path)
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert "Highlight coming soon" in text or "<html" in text
     # ``<base href>`` anchors the relative ``static/...`` script src to
     # the GFS root rather than the deep document URL — keeps the page
@@ -137,7 +137,7 @@ def _page_shape(resp, text: str) -> tuple:
     headers = sorted(
         (k.lower(), v) for k, v in resp.headers.items() if k.lower() != "date"
     )
-    return resp.status, text, headers
+    return resp.status_code, text, headers
 
 
 @pytest.mark.security
@@ -159,20 +159,20 @@ async def test_landing_page_is_identical_for_every_publication_state(client):
 
     # Author offline, publication live.
     resp = await client.get(path)
-    shapes.append(_page_shape(resp, await resp.text()))
+    shapes.append(_page_shape(resp, resp.text))
     # Author online, publication live.
     _mark_author_online(app)
     resp = await client.get(path)
-    shapes.append(_page_shape(resp, await resp.text()))
+    shapes.append(_page_shape(resp, resp.text))
     # Token revoked (author still online).
     await registry.revoke_token(tok.token, "inst-author")
     resp = await client.get(path)
-    shapes.append(_page_shape(resp, await resp.text()))
+    shapes.append(_page_shape(resp, resp.text))
     # Publication gone entirely, author offline.
     await registry.remove_publish("s-1", "inst-author")
     app[gfs_ws_registry_key]._by_instance.pop("inst-author", None)
     resp = await client.get(path)
-    shapes.append(_page_shape(resp, await resp.text()))
+    shapes.append(_page_shape(resp, resp.text))
 
     assert all(shape == shapes[0] for shape in shapes), shapes
     status, text, _headers = shapes[0]
@@ -191,8 +191,8 @@ async def test_landing_page_never_names_author_presence(client):
         "/highlight/inst-nope/s-1/never-issued",
     ):
         resp = await client.get(path)
-        assert resp.status == 200
-        text = (await resp.text()).lower()
+        assert resp.status_code == 200
+        text = (resp.text).lower()
         assert "offline" not in text
         assert "has ended" not in text
         assert "unavailable" not in text
@@ -207,7 +207,7 @@ async def test_publish_endpoint_rejects_missing_signature(client):
         "/gfs/highlights/s-1/publish",
         json={"instance_id": "inst-author", "highlight_id": "s-1", "expires_at": 1},
     )
-    assert resp.status in (401, 403)
+    assert resp.status_code in (401, 403)
 
 
 async def test_publish_signed_creates_publication_and_returns_url(client):
@@ -221,8 +221,8 @@ async def test_publish_signed_creates_publication_and_returns_url(client):
         },
     )
     resp = await client.post("/gfs/highlights/s-1/publish", json=body)
-    assert resp.status == 201
-    data = await resp.json()
+    assert resp.status_code == 201
+    data = resp.json()
     assert data["token"]
     assert data["url"].startswith("http://gfs.test/highlight/inst-author/s-1/")
     assert data["label"] == "twitter"
@@ -239,7 +239,7 @@ async def test_publish_rejects_highlight_id_mismatch(client):
         },
     )
     resp = await client.post("/gfs/highlights/s-1/publish", json=body)
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_publish_rejects_invalid_expires_at(client):
@@ -252,7 +252,7 @@ async def test_publish_rejects_invalid_expires_at(client):
         },
     )
     resp = await client.post("/gfs/highlights/s-1/publish", json=body)
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_mint_extra_token_under_existing_pub(client):
@@ -272,8 +272,8 @@ async def test_mint_extra_token_under_existing_pub(client):
         {"instance_id": "inst-author", "label": "email"},
     )
     resp = await client.post("/gfs/highlights/s-1/tokens", json=extra)
-    assert resp.status == 201
-    data = await resp.json()
+    assert resp.status_code == 201
+    data = resp.json()
     assert data["label"] == "email"
 
 
@@ -283,7 +283,7 @@ async def test_mint_token_without_publish_returns_404(client):
         {"instance_id": "inst-author", "label": "email"},
     )
     resp = await client.post("/gfs/highlights/s-no-pub/tokens", json=extra)
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_revoke_signed_drops_token(client):
@@ -296,11 +296,11 @@ async def test_revoke_signed_drops_token(client):
         },
     )
     publish_resp = await client.post("/gfs/highlights/s-1/publish", json=publish)
-    token = (await publish_resp.json())["token"]
+    token = publish_resp.json()["token"]
 
     revoke = _sign(client._seed, {"instance_id": "inst-author", "token": token})
     resp = await client.post(f"/gfs/highlight_tokens/{token}/revoke", json=revoke)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_revoke_unknown_token_returns_404(client):
@@ -309,7 +309,7 @@ async def test_revoke_unknown_token_returns_404(client):
         {"instance_id": "inst-author", "token": "nope"},
     )
     resp = await client.post("/gfs/highlight_tokens/nope/revoke", json=revoke)
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_unpublish_signed_removes_publication(client):
@@ -328,7 +328,7 @@ async def test_unpublish_signed_removes_publication(client):
         {"instance_id": "inst-author", "highlight_id": "s-1"},
     )
     resp = await client.post("/gfs/highlights/s-1/unpublish", json=unpublish)
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_unpublish_unknown_returns_404(client):
@@ -340,7 +340,7 @@ async def test_unpublish_unknown_returns_404(client):
         "/gfs/highlights/s-missing/unpublish",
         json=unpublish,
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ── Strict CSP on the viewer + its fallback pages ───────────────────────
@@ -350,14 +350,14 @@ async def test_viewer_page_is_not_cached(client):
     """The URL (and the boot JSON in the body) carries the share token — a
     bearer credential — so no shared or browser cache may keep the page."""
     resp = await client.get("/highlight/inst-author/s-1/some-token")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["Cache-Control"] == "no-store"
 
 
 async def test_viewer_page_has_strict_csp(client):
     resp = await client.get("/highlight/inst-author/s-csp/nope")
-    assert resp.status == 200
-    assert_strict_public_page(resp, await resp.text())
+    assert resp.status_code == 200
+    assert_strict_public_page(resp, resp.text)
 
 
 async def test_viewer_page_escapes_the_url_segments(client):
@@ -368,8 +368,8 @@ async def test_viewer_page_escapes_the_url_segments(client):
     resp = await client.get(
         "/highlight/%3C%2Fscript%3E%3Cimg%20src%3Dx%3E/%3Cb%3Ehl%3C%2Fb%3E/no-such-token"
     )
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert "</script><img src=x>" not in text
     assert "<b>hl</b>" not in text
     assert_strict_public_page(resp, text)

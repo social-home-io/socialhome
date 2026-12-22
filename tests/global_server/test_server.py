@@ -10,7 +10,6 @@ from datetime import UTC
 import aiohttp
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -33,6 +32,7 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.moment_public_media import MAX_BLOB_BYTES
+from tests.http_harness import serve
 
 #: A household whose id is the one its key derives (the GFS refuses others).
 _HOME_PK_HEX = ed25519_public_key(b"\x05" * 32).hex()
@@ -43,7 +43,7 @@ _HOME_ID = derive_instance_id(bytes.fromhex(_HOME_PK_HEX))
 async def gfs_client(tmp_path):
     """A running GFS app client backed by a temp SQLite database."""
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         yield tc
 
 
@@ -116,21 +116,21 @@ async def test_gfs_app_has_healthz_route(tmp_path):
 async def test_healthz_returns_200(gfs_client):
     """GET /healthz returns HTTP 200."""
     resp = await gfs_client.get("/healthz")
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_healthz_returns_ok_body(gfs_client):
     """GET /healthz returns JSON body {"status": "ok"}."""
     resp = await gfs_client.get("/healthz")
-    body = await resp.json()
+    body = resp.json()
     assert body == {"status": "ok"}
 
 
 async def test_gfs_spaces_returns_empty_list_initially(gfs_client):
     """GET /gfs/spaces returns an empty list when no spaces have been published."""
     resp = await gfs_client.get("/gfs/spaces")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"spaces": []}
 
 
@@ -145,8 +145,8 @@ async def test_register_instance_returns_registered(gfs_client):
             "public_key": _HOME_PK_HEX,
         },
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "registered"
     assert body["instance_id"] == _HOME_ID
 
@@ -158,7 +158,7 @@ async def test_register_missing_field_returns_400(gfs_client):
         "/gfs/register",
         json={"token": token, "instance_id": "inst-abc"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_register_missing_token_returns_400(gfs_client):
@@ -171,7 +171,7 @@ async def test_register_missing_token_returns_400(gfs_client):
             "public_key": "aa" * 32,
         },
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_register_invalid_token_returns_401(gfs_client):
@@ -183,8 +183,8 @@ async def test_register_invalid_token_returns_401(gfs_client):
             "public_key": _HOME_PK_HEX,
         },
     )
-    assert resp.status == 401
-    body = await resp.json()
+    assert resp.status_code == 401
+    body = resp.json()
     assert body["error"] == "invalid_or_expired_token"
 
 
@@ -197,9 +197,9 @@ async def test_register_token_is_single_use(gfs_client):
         "public_key": _HOME_PK_HEX,
     }
     first = await gfs_client.post("/gfs/register", json=body)
-    assert first.status == 200
+    assert first.status_code == 200
     second = await gfs_client.post("/gfs/register", json=body)
-    assert second.status == 401
+    assert second.status_code == 401
 
 
 async def test_register_returns_pending_when_auto_accept_off(gfs_client):
@@ -217,8 +217,8 @@ async def test_register_returns_pending_when_auto_accept_off(gfs_client):
             "public_key": _HOME_PK_HEX,
         },
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "pending"
 
 
@@ -241,8 +241,8 @@ async def test_register_ignores_a_legacy_inbox_url(gfs_client, legacy_url):
             "inbox_url": legacy_url,
         },
     )
-    assert resp.status == 200
-    assert legacy_url not in await resp.text() or not legacy_url
+    assert resp.status_code == 200
+    assert legacy_url not in resp.text or not legacy_url
     stored = await app[gfs_fed_repo_key].get_instance(legacy_id)
     assert stored is not None
     assert not hasattr(stored, "inbox_url")
@@ -261,8 +261,8 @@ async def test_gfs_info_returns_public_key(gfs_client):
     ``base_url`` + ``token``).
     """
     resp = await gfs_client.get("/gfs/info")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["gfs_instance_id"]
     assert body["public_key"]
     assert len(body["public_key"]) == 64  # Ed25519 hex
@@ -276,7 +276,7 @@ async def test_gfs_info_capability_block_is_signed_by_the_pinned_key(gfs_client)
     so an on-path attacker cannot strip a flag and push it onto a path that
     reveals more. Since v_96 (P7) the space-keyed relay's flags are gone."""
     resp = await gfs_client.get("/gfs/info")
-    body = await resp.json()
+    body = resp.json()
     assert "anonymous_publish" not in body
     assert body["capabilities"] == {
         # §D2b — this GFS carries ``POST /gfs/envelope``, so a household only
@@ -367,7 +367,7 @@ async def test_gfs_info_capability_signature_covers_every_signed_field(gfs_clien
     """Tampering with the capability map, or replaying the block under another
     GFS instance id, breaks verification — and an unknown suite is rejected
     outright rather than defaulted."""
-    body = await (await gfs_client.get("/gfs/info")).json()
+    body = (await gfs_client.get("/gfs/info")).json()
     assert not verify_capabilities(
         body["public_key"],
         body["gfs_instance_id"],
@@ -395,8 +395,8 @@ async def test_gfs_info_capability_signature_covers_every_signed_field(gfs_clien
 async def test_admin_static_index_served(gfs_client):
     """GET /admin returns the single-page HTML dashboard."""
     resp = await gfs_client.get("/admin")
-    assert resp.status == 200
-    text = await resp.text()
+    assert resp.status_code == 200
+    text = resp.text
     assert "<!doctype" in text.lower() or "<html" in text.lower()
     assert "GFS Admin" in text
 
@@ -404,7 +404,7 @@ async def test_admin_static_index_served(gfs_client):
 async def test_healthz_is_public(gfs_client):
     """The admin auth middleware does not gate public endpoints."""
     resp = await gfs_client.get("/healthz")
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 def _make_keypair() -> tuple[bytes, bytes]:
@@ -478,7 +478,7 @@ async def _register_and_publish(
             "public_key": pk.hex(),
         },
     )
-    assert reg.status == 200
+    assert reg.status_code == 200
     pub_body = {
         "owning_instance": instance_id,
         "name": "Known",
@@ -502,7 +502,7 @@ async def _register_and_publish(
         f"/gfs/spaces/{space_id}/publish",
         json={**pub_body, "signature": _sign(seed, canonical)},
     )
-    assert pub.status == 200
+    assert pub.status_code == 200
     return seed
 
 
@@ -534,7 +534,7 @@ async def test_publish_space_with_non_hex_public_key_is_403(gfs_client):
             "signature": "AAAA",
         },
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 # ── main() entry point: bind address resolution (issue #563) ────────────
@@ -704,7 +704,7 @@ async def test_gfs_responses_carry_security_headers(gfs_client, path):
     """The GFS app installs the same ``on_response_prepare`` hardening
     hook as the household app — JSON APIs and public HTML alike."""
     r = await gfs_client.get(path)
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert r.headers["X-Frame-Options"] == "SAMEORIGIN"
     assert r.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
@@ -715,9 +715,9 @@ async def test_gfs_public_page_carries_the_public_page_csp(gfs_client):
     """The landing page carries the strict public-page policy (not the
     SPA's), and its one inline ``<style>`` is admitted by hash."""
     r = await gfs_client.get("/")
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Content-Type"].startswith("text/html")
-    body = await r.text()
+    body = r.text
     css = body.split("<style>", 1)[1].split("</style>", 1)[0]
     assert r.headers["Content-Security-Policy"] == build_public_page_csp([css])
     assert r.headers["Content-Security-Policy"] != build_spa_csp()

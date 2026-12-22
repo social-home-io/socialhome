@@ -82,7 +82,7 @@ async def _publish(gfs, **kw) -> None:
     resp = await gfs.post(
         "/gfs/channels/publish-anon", json=_publish_body(gfs.ch, **kw)
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
 
 
 def _ring_hello(h) -> dict:
@@ -122,12 +122,12 @@ async def test_ring_fields_are_signed(gfs) -> None:
     body = _publish_body(gfs.ch, ring_class=RING_CLASS_EPHEMERAL)
     body["ring_class"] = "durable"  # tampered after signing
     resp = await gfs.post("/gfs/channels/publish-anon", json=body)
-    assert resp.status == 403
+    assert resp.status_code == 403
     # No publish reaches every seat: a ``push_all`` key is refused.
     body = _publish_body(gfs.ch)
     body["push_all"] = True
     resp = await gfs.post("/gfs/channels/publish-anon", json=body)
-    assert resp.status in (400, 403)
+    assert resp.status_code in (400, 403)
     state = await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)
     assert state is None or state.head_seq == 0
 
@@ -146,7 +146,7 @@ async def test_bad_ring_fields_are_refused_at_parse() -> None:
 async def test_a_ring_socket_gets_live_items_only_while_watching(gfs) -> None:
     await _ready(gfs)
     await _seat(gfs, gfs.member)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(_ring_hello(gfs.member))
         await _wait_connected(gfs.app_, gfs.member.instance_id)
         await _publish(gfs)
@@ -176,7 +176,7 @@ async def test_an_offline_ring_household_gets_no_offline_copy(gfs) -> None:
 
 async def test_watching_needs_a_seat(gfs) -> None:
     await _ready(gfs)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(_ring_hello(gfs.outsider))
         await _wait_connected(gfs.app_, gfs.outsider.instance_id)
         await ws.send_json({"type": "channel_watch", "watch": [gfs.ch.id]})
@@ -194,7 +194,7 @@ async def test_heads_after_hello_and_then_only_when_moved(gfs) -> None:
     await _ready(gfs)
     await _seat(gfs, gfs.member)
     await _publish(gfs)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(_ring_hello(gfs.member))
         heads = await _recv(ws)
         while heads["type"] != CHANNEL_HEADS_FRAME:
@@ -213,7 +213,7 @@ async def test_a_v96_socket_gets_no_heads_and_its_frames_are_ignored(gfs) -> Non
     await _ready(gfs)
     await _seat(gfs, gfs.member)
     await _publish(gfs)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(gfs.member.hello())
         await _wait_connected(gfs.app_, gfs.member.instance_id)
         # Its offline copy of the item (v_96 behaviour), and nothing else.
@@ -276,8 +276,8 @@ async def test_a_seat_learns_the_ring_head_it_starts_at(gfs) -> None:
     resp = await gfs.post(
         "/gfs/channels/subscribe", json=_subscribe_body(gfs.ch, gfs.member, 3)
     )
-    assert resp.status == 200
-    first = await resp.json()
+    assert resp.status_code == 200
+    first = resp.json()
     assert first["status"] == "subscribed"
     assert first["head_seq"] == 0 and isinstance(first["ring_id"], str)
     await _publish(gfs)
@@ -288,7 +288,7 @@ async def test_a_seat_learns_the_ring_head_it_starts_at(gfs) -> None:
     resp = await gfs.post(
         "/gfs/channels/subscribe", json=_subscribe_body(gfs.ch, gfs.other, 3)
     )
-    later = await resp.json()
+    later = resp.json()
     assert (later["head_seq"], later["ring_id"]) == (2, first["ring_id"])
 
 
@@ -298,7 +298,7 @@ async def test_fetch_returns_what_followed_the_cursor(gfs) -> None:
     for _ in range(3):
         await _publish(gfs)
     ring_id = (await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)).ring_id
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         frames = await _fetch(ws, gfs.ch.id, 1, ring_id)
     *items, done = frames
@@ -321,7 +321,7 @@ async def test_fetch_pages(gfs, monkeypatch) -> None:
     for _ in range(3):
         await _publish(gfs)
     ring_id = (await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)).ring_id
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         *items, done = await _fetch(ws, gfs.ch.id, 0, ring_id)
         assert [f["seq"] for f in items] == [1, 2] and done["more"] is True
@@ -343,7 +343,7 @@ async def test_a_cursor_outside_the_ring_is_a_gap(gfs, monkeypatch, case) -> Non
         "ahead": (9, state.ring_id),
         "behind": (1, state.ring_id),
     }[case]
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         (gap,) = await _fetch(ws, gfs.ch.id, since, rid)
     assert gap == {
@@ -363,7 +363,7 @@ async def test_a_cursor_right_before_the_oldest_is_no_gap(gfs, monkeypatch) -> N
     for _ in range(4):
         await _publish(gfs)
     state = await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         *items, done = await _fetch(ws, gfs.ch.id, 2, state.ring_id)
     assert [f["seq"] for f in items] == [3, 4]
@@ -373,7 +373,7 @@ async def test_a_cursor_right_before_the_oldest_is_no_gap(gfs, monkeypatch) -> N
 async def test_fetching_needs_a_seat(gfs) -> None:
     await _ready(gfs)
     await _publish(gfs)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.outsider)
         await ws.send_json(
             {
@@ -391,7 +391,7 @@ async def test_fetches_are_rate_limited_per_socket(gfs, monkeypatch) -> None:
     await _seat(gfs, gfs.member)
     ring = gfs.app_[gfs_channel_ring_key]
     ring._fetch_limiter._limit = 1
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         await _fetch(ws, gfs.ch.id, 0)
         await ws.send_json(
@@ -491,7 +491,7 @@ async def test_an_expired_tail_ends_the_fetch(gfs) -> None:
     await ring.sweep()
     ring._clock = time.time
     rid = (await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)).ring_id
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         (done,) = await _fetch(ws, gfs.ch.id, 1, rid)
     assert done["type"] == CHANNEL_FETCH_DONE_FRAME
@@ -505,7 +505,7 @@ async def test_two_copies_of_one_publish_are_stored_once(gfs) -> None:
         gfs.post("/gfs/channels/publish-anon", json=body),
         gfs.post("/gfs/channels/publish-anon", json=body),
     )
-    assert sorted([first.status, second.status]) == [200, 403]
+    assert sorted([first.status_code, second.status_code]) == [200, 403]
     state = await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)
     assert state.head_seq == 1
 
@@ -521,7 +521,7 @@ async def test_a_channel_has_a_byte_budget(gfs, monkeypatch) -> None:
     for _ in range(3):
         await _publish(gfs)
     resp = await gfs.post("/gfs/channels/publish-anon", json=_publish_body(gfs.ch))
-    assert resp.status == 429
+    assert resp.status_code == 429
 
 
 async def test_expired_pins_never_push_durable_items_out(gfs, monkeypatch) -> None:
@@ -546,7 +546,7 @@ async def test_watch_changes_are_rate_limited(gfs) -> None:
     ring = gfs.app_[gfs_channel_ring_key]
     ring._watch_limiter._limit = 1
     registry = gfs.app_[gfs_ws_registry_key]
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         await ws.send_json({"type": "channel_watch", "unwatch": [gfs.ch.id]})
         await ws.send_json({"type": "channel_watch", "watch": [gfs.ch.id]})
@@ -602,7 +602,7 @@ async def test_an_expired_ephemeral_item_is_no_gap(gfs) -> None:
     await ring.sweep()
     ring._clock = time.time
     rid = (await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)).ring_id
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         *items, done = await _fetch(ws, gfs.ch.id, 1, rid)
     assert [f["seq"] for f in items] == [3]
@@ -620,7 +620,7 @@ async def test_an_expired_durable_item_is_a_gap(gfs) -> None:
     ring._clock = time.time
     await _publish(gfs)
     rid = (await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)).ring_id
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         (gap,) = await _fetch(ws, gfs.ch.id, 0, rid)
     assert gap["type"] == CHANNEL_GAP_FRAME
@@ -631,7 +631,7 @@ async def test_a_banned_household_neither_fetches_nor_hears_heads(gfs) -> None:
     await _seat(gfs, gfs.member)
     await _publish(gfs)
     rid = (await gfs.app_[gfs_channel_ring_repo_key].state(gfs.ch.id)).ring_id
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         await gfs.app_[gfs_fed_repo_key].set_instance_status(
             gfs.member.instance_id, "banned"
@@ -658,7 +658,7 @@ async def test_queued_copies_reach_a_household_that_now_reads_the_ring(gfs) -> N
     await _seat(gfs, gfs.member)
     await _publish(gfs)
     assert len(await _queued(gfs, gfs.member)) == 1
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await ws.send_json(_ring_hello(gfs.member))
         got = [await _recv(ws), await _recv(ws)]
     assert {f["type"] for f in got} == {"relay", CHANNEL_HEADS_FRAME}
@@ -673,7 +673,7 @@ async def test_a_ring_frame_error_never_closes_the_socket(gfs, monkeypatch) -> N
         raise RuntimeError("db down")
 
     monkeypatch.setattr(ring_mod.GfsChannelRing, "_fetch", boom)
-    async with gfs.ws_connect("/gfs/ws") as ws:
+    async with await gfs.websocket("/gfs/ws") as ws:
         await _ring_socket(gfs, ws, gfs.member)
         await ws.send_json(
             {

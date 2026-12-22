@@ -9,12 +9,12 @@ with no credentials, and the ``OPTIONS`` preflight of the JSON POSTs.
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.global_server import public as gfs_public
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
 from socialhome.global_server.viewer_cors import is_viewer_cors_path
+from tests.http_harness import serve
 
 ORIGIN = "https://social-home-io.github.io"
 
@@ -86,7 +86,7 @@ async def client(tmp_dir):
             instance_id="gfs-test",
         )
     )
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         tc._app = app
         yield tc
 
@@ -103,7 +103,7 @@ def _assert_no_cors(resp) -> None:
 
 async def test_ice_servers_answers_any_origin(client):
     resp = await client.get("/gfs/highlights/ice-servers", headers={"Origin": ORIGIN})
-    assert resp.status == 200
+    assert resp.status_code == 200
     _assert_cors(resp)
 
 
@@ -120,7 +120,7 @@ async def test_preflight_for_the_json_posts(client, path):
             "Access-Control-Request-Headers": "content-type",
         },
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
     _assert_cors(resp)
     assert resp.headers["Access-Control-Allow-Methods"] == "GET, POST, OPTIONS"
     assert resp.headers["Access-Control-Allow-Headers"] == "content-type"
@@ -141,7 +141,7 @@ async def test_uniform_unavailable_is_readable_cross_origin(client):
         },
         headers={"Origin": ORIGIN},
     )
-    assert resp.status == 503
+    assert resp.status_code == 503
     _assert_cors(resp)
 
 
@@ -149,19 +149,19 @@ async def test_relay_and_session_carry_the_header(client):
     relay = await client.get(
         "/gfs/highlight_rtc/relay/inst/s-1?token=nope", headers={"Origin": ORIGIN}
     )
-    assert relay.status == 503
+    assert relay.status_code == 503
     _assert_cors(relay)
     session = await client.get(
         "/gfs/highlight_rtc/session/unknown", headers={"Origin": ORIGIN}
     )
-    assert session.status == 404
+    assert session.status_code == 404
     _assert_cors(session)
     ice = await client.post(
         "/gfs/highlight_rtc/ice/viewer",
         json={"session_id": "unknown", "candidate": {}},
         headers={"Origin": ORIGIN},
     )
-    assert ice.status == 404
+    assert ice.status_code == 404
     _assert_cors(ice)
 
 
@@ -186,7 +186,7 @@ async def test_no_cors_anywhere_else(client, method, path):
         path,
         headers={"Origin": ORIGIN, "Access-Control-Request-Method": "POST"},
     )
-    assert preflight.status != 204
+    assert preflight.status_code != 204
     _assert_no_cors(preflight)
 
 
@@ -200,7 +200,7 @@ async def test_rate_limit_still_applies_and_is_readable(client):
             json={"instance_id": "i", "highlight_id": "h", "token": "t", "sdp": "v"},
             headers={"Origin": ORIGIN},
         )
-        statuses.append(resp.status)
+        statuses.append(resp.status_code)
         _assert_cors(resp)
     assert statuses[-1] == 429
 
@@ -211,7 +211,7 @@ async def test_the_viewer_can_read_retry_after_on_a_busy_page(client):
     for _ in range(gfs_public.LISTING_MAX_PER_MINUTE):
         await client.get("/gfs/pages/spaces/nope", headers={"Origin": ORIGIN})
     resp = await client.get("/gfs/pages/spaces/nope", headers={"Origin": ORIGIN})
-    assert resp.status == 429
+    assert resp.status_code == 429
     _assert_cors(resp)
     assert resp.headers["Access-Control-Expose-Headers"] == "Retry-After"
     assert 1 <= int(resp.headers["Retry-After"]) <= 60

@@ -9,7 +9,6 @@ import os
 import time
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair, sign_ed25519
 from socialhome.global_server import moment_media as gmm
@@ -23,6 +22,7 @@ from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.repositories import SqliteGfsMomentMediaRepo
 from socialhome.global_server.server import create_gfs_app
 from socialhome.moment_public_media import MAX_BLOB_BYTES, blob_id_of, seal_media
+from tests.http_harness import serve
 
 ITEM = os.urandom(32)
 
@@ -38,7 +38,7 @@ async def client(tmp_dir):
             instance_id="gfs-test",
         )
     )
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         tc._app = app
         yield tc
 
@@ -74,7 +74,7 @@ async def author(client):
     r = await client.post(
         "/gfs/moments/users/register", json={**body, "signature": _sign(kp, body)}
     )
-    assert r.status == 201
+    assert r.status_code == 201
     return kp
 
 
@@ -114,17 +114,17 @@ async def test_upload_once_fetch_anywhere(client, author):
     blob = _blob()
     bid = blob_id_of(blob)
     r = await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid)
     )
-    assert r.status == 201
+    assert r.status_code == 201
     # Re-uploading the same bytes (another retry) is a no-op.
     r = await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     g = await client.get(f"/gfs/moments/media/{bid}")
-    assert g.status == 200
-    assert await g.read() == blob
+    assert g.status_code == 200
+    assert g.content == blob
     assert g.headers["Access-Control-Allow-Origin"] == "*"
     assert "immutable" in g.headers["Cache-Control"]
     assert g.headers["Content-Type"] == "application/octet-stream"
@@ -135,10 +135,10 @@ async def test_the_body_must_match_its_address(client, author):
     blob = _blob()
     wrong = blob_id_of(b"other")
     r = await client.put(
-        f"/gfs/moments/media/{wrong}", data=blob, headers=_headers(author, wrong)
+        f"/gfs/moments/media/{wrong}", content=blob, headers=_headers(author, wrong)
     )
-    assert r.status == 422
-    assert (await client.get(f"/gfs/moments/media/{wrong}")).status == 404
+    assert r.status_code == 422
+    assert (await client.get(f"/gfs/moments/media/{wrong}")).status_code == 404
 
 
 async def test_only_the_authors_household_may_upload(client, author):
@@ -147,14 +147,14 @@ async def test_only_the_authors_household_may_upload(client, author):
     bid = blob_id_of(blob)
     r = await client.put(
         f"/gfs/moments/media/{bid}",
-        data=blob,
+        content=blob,
         headers=_headers(other, bid, iid="inst-other"),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     forged = _headers(author, bid)
     forged["X-SH-Signature"] = _headers(other, bid)["X-SH-Signature"]
-    r = await client.put(f"/gfs/moments/media/{bid}", data=blob, headers=forged)
-    assert r.status == 401
+    r = await client.put(f"/gfs/moments/media/{bid}", content=blob, headers=forged)
+    assert r.status_code == 401
 
 
 @pytest.mark.parametrize(
@@ -169,27 +169,27 @@ async def test_stale_or_out_of_range_uploads_are_refused(client, author, over):
     blob = _blob()
     bid = blob_id_of(blob)
     r = await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid, **over)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid, **over)
     )
-    assert r.status in (401, 422)
+    assert r.status_code in (401, 422)
 
 
 async def test_a_blob_that_is_no_padded_bucket_is_refused(client, author):
     blob = os.urandom(1000)  # not a bucket size
     bid = blob_id_of(blob)
     r = await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_an_oversized_body_is_refused(client, author):
     blob = b"\0" * (MAX_BLOB_BYTES + 1)
     bid = blob_id_of(blob)
     r = await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid)
     )
-    assert r.status == 413
+    assert r.status_code == 413
 
 
 async def test_an_authors_storage_is_capped(client, author, monkeypatch):
@@ -197,17 +197,17 @@ async def test_an_authors_storage_is_capped(client, author, monkeypatch):
     first = _blob()
     r = await client.put(
         f"/gfs/moments/media/{blob_id_of(first)}",
-        data=first,
+        content=first,
         headers=_headers(author, blob_id_of(first)),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     second = _blob(b"y" * 1000)
     r = await client.put(
         f"/gfs/moments/media/{blob_id_of(second)}",
-        data=second,
+        content=second,
         headers=_headers(author, blob_id_of(second)),
     )
-    assert r.status == 429
+    assert r.status_code == 429
 
 
 async def test_uploads_per_hour_are_capped(client, author, monkeypatch):
@@ -216,10 +216,10 @@ async def test_uploads_per_hour_are_capped(client, author, monkeypatch):
         blob = _blob(bytes([i]) * 100)
         r = await client.put(
             f"/gfs/moments/media/{blob_id_of(blob)}",
-            data=blob,
+            content=blob,
             headers=_headers(author, blob_id_of(blob)),
         )
-        assert r.status == expected
+        assert r.status_code == expected
 
 
 async def test_the_author_deletes_and_expiry_sweeps(client, author):
@@ -227,26 +227,26 @@ async def test_the_author_deletes_and_expiry_sweeps(client, author):
     blob = _blob()
     bid = blob_id_of(blob)
     await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid)
     )
     body = {"instance_id": "inst-author", "author_user_id": "u-author", "blob_id": bid}
     r = await client.post(
         f"/gfs/moments/media/{bid}/delete",
         json={**body, "signature": _sign(author, body)},
     )
-    assert r.status == 200 and (await r.json()) == {"deleted": True}
-    assert (await client.get(f"/gfs/moments/media/{bid}")).status == 404
+    assert r.status_code == 200 and r.json() == {"deleted": True}
+    assert (await client.get(f"/gfs/moments/media/{bid}")).status_code == 404
     # Expiry: a blob past its moment's life goes on the next sweep.
     soon = int(time.time()) + 60
     blob2 = _blob(b"z" * 10)
     bid2 = blob_id_of(blob2)
     await client.put(
         f"/gfs/moments/media/{bid2}",
-        data=blob2,
+        content=blob2,
         headers=_headers(author, bid2, expires=soon),
     )
     assert await store.prune_expired(soon + 1) == 1
-    assert (await client.get(f"/gfs/moments/media/{bid2}")).status == 404
+    assert (await client.get(f"/gfs/moments/media/{bid2}")).status_code == 404
 
 
 async def test_another_household_cannot_delete(client, author):
@@ -254,39 +254,39 @@ async def test_another_household_cannot_delete(client, author):
     blob = _blob()
     bid = blob_id_of(blob)
     await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid)
     )
     body = {"instance_id": "inst-other", "author_user_id": "u-author", "blob_id": bid}
     r = await client.post(
         f"/gfs/moments/media/{bid}/delete",
         json={**body, "signature": _sign(other, body)},
     )
-    assert r.status == 403
-    assert (await client.get(f"/gfs/moments/media/{bid}")).status == 200
+    assert r.status_code == 403
+    assert (await client.get(f"/gfs/moments/media/{bid}")).status_code == 200
 
 
 async def test_deregistering_drops_the_authors_blobs(client, author):
     blob = _blob()
     bid = blob_id_of(blob)
     await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid)
     )
     body = {"user_id": "u-author", "instance_id": "inst-author"}
     r = await client.post(
         "/gfs/moments/users/u-author/deregister",
         json={**body, "signature": _sign(author, body)},
     )
-    assert r.status == 200
-    assert (await client.get(f"/gfs/moments/media/{bid}")).status == 404
+    assert r.status_code == 200
+    assert (await client.get(f"/gfs/moments/media/{bid}")).status_code == 404
 
 
 async def test_a_bad_address_is_a_plain_404(client):
     for path in ("not-hex", "A" * 64, "0" * 64):
-        assert (await client.get(f"/gfs/moments/media/{path}")).status == 404
+        assert (await client.get(f"/gfs/moments/media/{path}")).status_code == 404
 
 
 async def test_info_advertises_encrypted_moment_media(client):
-    info = await (await client.get("/gfs/info")).json()
+    info = (await client.get("/gfs/info")).json()
     assert info["capabilities"]["encrypted_moment_media"] is True
 
 
@@ -315,11 +315,11 @@ async def test_moment_blobs_are_not_served_by_the_public_media_mount(client, aut
     blob = _blob()
     bid = blob_id_of(blob)
     r = await client.put(
-        f"/gfs/moments/media/{bid}", data=blob, headers=_headers(author, bid)
+        f"/gfs/moments/media/{bid}", content=blob, headers=_headers(author, bid)
     )
-    assert r.status == 201
-    assert (await client.get(f"/gfs/moments/media/{bid}")).status == 200
-    assert (await client.get(f"/media/moments/{bid}")).status == 404
+    assert r.status_code == 201
+    assert (await client.get(f"/gfs/moments/media/{bid}")).status_code == 200
+    assert (await client.get(f"/media/moments/{bid}")).status_code == 404
 
 
 async def test_the_media_route_serves_only_the_configured_branding_file(
@@ -335,11 +335,11 @@ async def test_the_media_route_serves_only_the_configured_branding_file(
     (media / "link.png").symlink_to(tmp_dir / "gfs.db")
     admin = client._app[gfs_admin_repo_key]
     # Nothing configured: nothing served.
-    assert (await client.get("/media/hero.webp")).status == 404
+    assert (await client.get("/media/hero.webp")).status_code == 404
     await admin.set_config("header_image_file", "hero.webp")
     r = await client.get("/media/hero.webp")
-    assert r.status == 200
-    assert await r.read() == b"RIFFwebp"
+    assert r.status_code == 200
+    assert r.content == b"RIFFwebp"
     for path in (
         "/media/other.webp",
         "/media/link.png",
@@ -347,7 +347,7 @@ async def test_the_media_route_serves_only_the_configured_branding_file(
         "/media/moments",
         "/media/%2E%2E/gfs.db",
     ):
-        assert (await client.get(path)).status == 404, path
+        assert (await client.get(path)).status_code == 404, path
     # A configured name that is a symlink is still refused.
     await admin.set_config("header_image_file", "link.png")
-    assert (await client.get("/media/link.png")).status == 404
+    assert (await client.get("/media/link.png")).status_code == 404
