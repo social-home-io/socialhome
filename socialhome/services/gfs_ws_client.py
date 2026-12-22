@@ -43,6 +43,7 @@ from wirehawk import (
     TLSError,
     WebSocketConfig,
     WebSocketError,
+    WebSocketHandshakeError,
     WirehawkError,
     WSMsgType,
 )
@@ -373,11 +374,18 @@ class GfsWebSocketClient:
                     self._gfs_url,
                     self.last_auth_error,
                 )
+            except WebSocketHandshakeError as exc:
+                # The GFS answered and refused the upgrade: not "down" but
+                # a proxy or a setup to fix, so it keeps its traceback.
+                log.info(
+                    "gfs.ws.client: connection to %s failed: refused with HTTP %s",
+                    self._gfs_url,
+                    exc.status_code,
+                    exc_info=True,
+                )
             except _GFS_UNREACHABLE as exc:
                 # A GFS that is down or unreachable is an expected state —
-                # one line, no traceback (the loop retries with backoff). A
-                # refused upgrade (wirehawk's ``ProtocolError``) is not: it
-                # keeps its traceback below.
+                # one line, no traceback (the loop retries with backoff).
                 log.info(
                     "gfs.ws.client: connection to %s failed: %s: %s",
                     self._gfs_url,

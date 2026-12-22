@@ -26,11 +26,10 @@ import time
 from collections.abc import AsyncIterable, Mapping
 from urllib.parse import quote
 
-import aiohttp
-from wirehawk import WebSocketConfig, WirehawkError
+from wirehawk import TotalTimeout, WebSocketConfig, WirehawkError
 from wirehawk.client import AsyncClient
 
-from ...http_client import response_json, total_timeout
+from ...http_client import new_client, response_json, total_timeout
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +51,8 @@ _WS_MAX_MSG_SIZE = 64 * 1024 * 1024
 #: One entity state is small and local — a hung Home Assistant must not
 #: hold an admin request for the client's 5-minute default.
 _STATE_TIMEOUT = total_timeout(10)
+#: One speech-to-text call, the whole recording included.
+_STT_TIMEOUT = total_timeout(30)
 
 
 class HaClient:
@@ -453,15 +454,16 @@ class HaClient:
         """``POST /api/stt/{entity_id}`` with a chunked PCM16 body.
 
         The body is sent with ``Transfer-Encoding: chunked`` so HA starts
-        consuming bytes before we finish reading from the browser. wirehawk
-        has no streamed request body yet, so this one call rides its own
-        short-lived aiohttp client (no proxy from the environment, like
-        every client here). Returns the parsed response body or ``None`` on
-        error.
+        consuming bytes before we finish reading from the browser. The call
+        has its own short-lived client: a streamed body cannot be sent again
+        when a kept-alive connection turns out to be closed. Returns the
+        parsed response body or ``None`` on error; raises ``TimeoutError``
+        when HA did not answer within :data:`_STT_TIMEOUT`.
         """
         url = f"{self._base_url}/api/stt/{entity_id}"
         headers = self._headers(
             {
+                "Content-Type": "application/octet-stream",
                 "X-Speech-Content": (
                     f"format=wav; codec=pcm; sample_rate={sample_rate}; "
                     f"bit_rate=16; channel={channels}; language={language}"
@@ -469,23 +471,17 @@ class HaClient:
             }
         )
         try:
-            async with (
-                aiohttp.ClientSession(
-                    trust_env=False, timeout=aiohttp.ClientTimeout(total=30)
-                ) as session,
-                session.post(url, headers=headers, data=audio) as resp,
-            ):
-                if resp.status not in (200, 201):
-                    log.debug(
-                        "ha_client: stt %s -> HTTP %d",
-                        entity_id,
-                        resp.status,
-                    )
-                    return None
-                return await resp.json(content_type=None)
-        except aiohttp.ClientError as exc:
+            async with new_client(timeout=_STT_TIMEOUT) as client:
+                resp = await client.post(url, headers=headers, content=audio)
+        except TotalTimeout:
+            raise
+        except WirehawkError as exc:
             log.debug("ha_client: stt %s failed: %s", entity_id, exc)
             return None
+        if resp.status_code not in (200, 201):
+            log.debug("ha_client: stt %s -> HTTP %d", entity_id, resp.status_code)
+            return None
+        return response_json(resp, check_type=False)
 
 
 def build_ha_client(
