@@ -239,10 +239,14 @@ async def test_require_auth_skips_public_paths():
 
 @pytest.mark.parametrize(
     "raw_path",
-    ["/api/apps/x%2Fbundle%2Fy/store", "/api/spaces/x%2Fcalendar%2Fexport.ics"],
+    [
+        "/api/apps/x%2Fbundle%2Fy/store",
+        "/api/spaces/x%2Fcalendar%2Fexport.ics",
+        "/api%2Fme",
+    ],
 )
 async def test_an_encoded_slash_does_not_make_a_path_public(raw_path):
-    """The path routes to the app named ``x/bundle/y``, not to a bundle."""
+    """An app named ``x/bundle/y`` is no bundle, ``/api%2Fme`` no SPA page."""
 
     class NullStrategy:
         async def authenticate(self, request):

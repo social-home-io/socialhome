@@ -195,7 +195,10 @@ def require_auth(
         request: web.AsyncRequest,
         handler: Callable[[web.AsyncRequest], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
-        if _is_public(segmented_path(request)):
+        # Public in both readings of an encoded slash: neither ``/api%2Fme``
+        # (one segment, no ``/api/`` path) nor ``/api/apps/x%2Fbundle%2Fy`` (an
+        # app id, no bundle) opens a path that needs a session.
+        if _is_public(request.path) and _is_public(segmented_path(request)):
             return await handler(request)
 
         ctx = await strategy.authenticate(request)
