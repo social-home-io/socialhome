@@ -427,6 +427,23 @@ async def test_signed_url_for_user_picture(client):
     assert r.status_code != 401
 
 
+async def test_a_cover_signature_does_not_open_a_space(client):
+    """Regression: ``/api/spaces/s1%2Fcover`` read as the cover of ``s1`` for
+    the signature, but reached the handler of the space ``s1/cover``."""
+    signed = client.app[media_signer_key].sign("/api/spaces/s1/cover")
+    r = await client.get(signed)
+    assert r.status_code == 404  # signed in, no such cover
+    r = await client.get(signed.replace("s1/cover", "s1%2Fcover"))
+    assert r.status_code == 401
+
+
+async def test_a_signed_url_may_carry_an_escaped_character(client):
+    """A browser or a proxy may escape an id; the signature still counts."""
+    signed = client.app[media_signer_key].sign("/api/users/@ann lee/picture")
+    r = await client.get(signed.replace("@ann lee", "%40ann%20lee"))
+    assert r.status_code == 404  # signed in, no such picture
+
+
 # ── Sandboxed media responses ────────────────────────────────────────────
 
 _SVG_WITH_SCRIPT = (

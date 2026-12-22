@@ -382,7 +382,14 @@ class SignedMediaStrategy:
         self._compiled_patterns = tuple(re.compile(p) for p in _SIGNED_PATH_PATTERNS)
 
     async def authenticate(self, request: web.AsyncRequest) -> AuthContext | None:
-        if not any(p.match(request.path) for p in self._compiled_patterns):
+        # A media path in both readings of an encoded slash, as in
+        # :func:`require_auth`: ``/api/spaces/x%2Fcover`` routes to the space
+        # named ``x/cover``, so the signature of the cover of ``x`` must not
+        # open it.
+        if not all(
+            any(p.match(path) for p in self._compiled_patterns)
+            for path in (request.path, segmented_path(request))
+        ):
             return None
         signer: MediaUrlSigner | None = request.app.state.get(media_signer_key)
         if signer is None:
