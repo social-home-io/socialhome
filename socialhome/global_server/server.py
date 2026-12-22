@@ -274,19 +274,43 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
       answers itself (400 / 413 / 431 …), which skip
       ``on_response_prepare``.
 
-    The body-read and write timeouts stay wirehawk's 60 s: both are idle
-    timeouts (no byte for 60 s), so a long highlight relay stream that keeps
-    moving is never cut, and a handler that is slow to read is not the
-    client's idle time.
+    * ``[http]`` (:class:`~.config.HttpServerConfig`) — the connection cap,
+      listen backlog, threads, timeouts, HTTP/2 and the access-log switch;
+      its defaults are wirehawk's. The body-read and write timeouts are idle
+      timeouts (no byte for that long), so a long highlight relay stream
+      that keeps moving is never cut.
+
+    Fixed here, never from the config: one worker process (the in-memory
+    registries), the body cap, no compression (BREACH), no debug
+    tracebacks, the error headers and the JSON codec.
     """
+    http = config.http
     return web.ServerConfig(
-        listen=(web.ListenConfig(host=config.host, port=config.port),),
+        listen=(
+            web.ListenConfig(host=config.host, port=config.port, backlog=http.backlog),
+        ),
         limits=web.ServerLimits(
-            max_body_size=DEFAULT_JSON_MAX_BYTES, inline_body_limit=0
+            max_body_size=DEFAULT_JSON_MAX_BYTES,
+            inline_body_limit=0,
+            max_connections=http.max_connections,
+        ),
+        timeouts=web.ServerTimeouts(
+            keepalive=http.keepalive_timeout,
+            request_header=http.request_header_timeout,
+            body_read=http.body_read_timeout,
+            write=http.write_timeout,
+            shutdown_grace=http.shutdown_grace,
+        ),
+        http2=web.HTTP2Config(
+            enabled=http.http2,
+            max_concurrent_streams=http.http2_max_concurrent_streams,
+        ),
+        execution=web.ExecutionConfig(
+            io_threads=http.io_threads, file_threads=http.file_threads
         ),
         json=JSONCodec(option=nbjson.OPT_NON_STR_KEYS),
         access_log=web.AccessLogConfig(
-            enabled=True, formatter=redacting_access_log_formatter
+            enabled=http.access_log, formatter=redacting_access_log_formatter
         ),
         error_headers=SECURITY_HEADERS,
     )
@@ -911,7 +935,8 @@ def main() -> None:
         config.port,
         config.base_url,
     )
-    # The app's ``ServerConfig`` (:func:`gfs_server_config`) carries the
-    # redacting access log, the body cap and the error headers; run_app only
-    # sets the listen address.
-    web.run_app(create_gfs_app(config), host=config.host, port=config.port)
+    # The app's own ``ServerConfig`` (:func:`gfs_server_config`) drives the
+    # whole server, its listener included: ``run_app(host=, port=)`` would
+    # rebuild the listener and drop the rest of it (``backlog``).
+    app = create_gfs_app(config)
+    web.run_app(app, config=app.config)

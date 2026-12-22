@@ -36,7 +36,8 @@ Reference material for running and understanding Social Home.
 - **[operations/gfs-cluster.md](./operations/gfs-cluster.md)** — Running
   a GFS as several nodes on one database behind a load balancer: the
   `[cluster] route_tag` and the HAProxy rules that keep a public-highlight
-  viewing session on the node that holds it.
+  viewing session on the node that holds it; also the GFS's `[http]`
+  server settings.
 - **[display-api/](./display-api/README.md)** — The wall-panel JSON API
   (`/api/display/v1/`): versioning, JSON Schemas, fixtures, emoji
   attribution.

@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from wirehawk import web
 from wirehawk.client import AsyncClient
 
+from socialhome.access_log import redacting_access_log_formatter
 from socialhome.capabilities_sig import (
     CAPS_SIG_SUITE_ED25519,
     UnsupportedCapsSigSuite,
@@ -31,8 +32,9 @@ from socialhome.global_server.app_keys import (
     gfs_fed_repo_key,
     gfs_token_service_key,
 )
-from socialhome.global_server.config import GfsConfig
+from socialhome.global_server.config import GfsConfig, HttpServerConfig
 from socialhome.global_server.domain import ClientInstance
+from socialhome.hardening import DEFAULT_JSON_MAX_BYTES, SECURITY_HEADERS
 from socialhome.moment_public_media import MAX_BLOB_BYTES
 from tests.http_harness import AsyncTestClient
 
@@ -552,6 +554,41 @@ def _toml(tmp_path, *, host="127.0.0.1", port=7654):
     return p
 
 
+class _FakeApp:
+    """Stands in for the GFS app in ``main()``: only its server config."""
+
+    def __init__(self, cfg: GfsConfig) -> None:
+        self.config = server.gfs_server_config(cfg)
+
+
+def _bound(app, **kw) -> dict:
+    """What ``run_app`` would bind: ``main()`` hands it the app's own
+    config, never ``host=`` / ``port=`` (which rebuild the listener and
+    drop everything else on it, ``backlog`` included)."""
+    assert kw == {"config": app.config}
+    (listen,) = kw["config"].listen
+    return {"host": listen.host, "port": listen.port}
+
+
+def test_main_keeps_the_configured_listener(tmp_path, monkeypatch):
+    p = _toml(tmp_path, host="127.0.0.1", port=7654)
+    with p.open("a") as f:
+        f.write("[http]\nbacklog = 4096\n")
+    for var in ("GFS_HOST", "GFS_PORT"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(
+        server.sys, "argv", ["socialhome-global-server", "--config", str(p)]
+    )
+    captured: dict = {}
+    monkeypatch.setattr(server, "create_gfs_app", _FakeApp)
+    monkeypatch.setattr(
+        server.web, "run_app", lambda app, **kw: captured.update(config=kw["config"])
+    )
+    server.main()
+    (listen,) = captured["config"].listen
+    assert (listen.host, listen.port, listen.backlog) == ("127.0.0.1", 7654, 4096)
+
+
 def test_main_binds_config_host_port_without_env(tmp_path, monkeypatch):
     """With a --config TOML and no GFS_* env set, main() binds the
     file's host/port — the core #563 regression."""
@@ -569,11 +606,11 @@ def test_main_binds_config_host_port_without_env(tmp_path, monkeypatch):
         server.sys, "argv", ["socialhome-global-server", "--config", str(p)]
     )
     captured: dict = {}
-    monkeypatch.setattr(server, "create_gfs_app", lambda cfg: object())
+    monkeypatch.setattr(server, "create_gfs_app", _FakeApp)
     monkeypatch.setattr(
         server.web,
         "run_app",
-        lambda app, host=None, port=None, **_kw: captured.update(host=host, port=port),
+        lambda app, **kw: captured.update(_bound(app, **kw)),
     )
     server.main()
     assert captured == {"host": "127.0.0.1", "port": 7654}
@@ -589,11 +626,11 @@ def test_main_env_overrides_config_host_port(tmp_path, monkeypatch):
         server.sys, "argv", ["socialhome-global-server", "--config", str(p)]
     )
     captured: dict = {}
-    monkeypatch.setattr(server, "create_gfs_app", lambda cfg: object())
+    monkeypatch.setattr(server, "create_gfs_app", _FakeApp)
     monkeypatch.setattr(
         server.web,
         "run_app",
-        lambda app, host=None, port=None, **_kw: captured.update(host=host, port=port),
+        lambda app, **kw: captured.update(_bound(app, **kw)),
     )
     server.main()
     assert captured == {"host": "127.0.0.1", "port": 5555}
@@ -721,6 +758,117 @@ async def test_a_request_reaches_the_gfs_before_its_body_does(tmp_path):
     assert line.split()[1] == b"404"
 
 
+def test_http_defaults_give_the_server_wirehawks_own_settings():
+    """No ``[http]`` table: the server runs exactly as before it existed."""
+    got = server.gfs_server_config(GfsConfig())
+    plain = web.ServerConfig()
+    assert got.timeouts == plain.timeouts
+    assert got.execution == plain.execution
+    assert got.http2 == plain.http2
+    assert got.limits.max_connections == plain.limits.max_connections
+    assert got.listen[0].backlog == plain.listen[0].backlog
+    assert got.access_log.enabled is True
+
+
+def test_every_http_key_reaches_the_server_config():
+    cfg = replace(
+        GfsConfig(host="127.0.0.2", port=9100),
+        http=HttpServerConfig(
+            max_connections=0,
+            backlog=4096,
+            io_threads=2,
+            file_threads=8,
+            keepalive_timeout=30.0,
+            request_header_timeout=2.5,
+            body_read_timeout=90.0,
+            write_timeout=45.5,
+            shutdown_grace=0.0,
+            http2=False,
+            http2_max_concurrent_streams=64,
+            access_log=False,
+        ),
+    )
+    got = server.gfs_server_config(cfg)
+    (listen,) = got.listen
+    assert (listen.host, listen.port, listen.backlog) == ("127.0.0.2", 9100, 4096)
+    assert got.limits.max_connections == 0
+    assert (got.execution.io_threads, got.execution.file_threads) == (2, 8)
+    t = got.timeouts
+    assert (t.keepalive, t.request_header, t.body_read, t.write) == (
+        30.0,
+        2.5,
+        90.0,
+        45.5,
+    )
+    assert t.shutdown_grace == 0.0
+    assert (got.http2.enabled, got.http2.max_concurrent_streams) == (False, 64)
+    # Off is only off: the redacting formatter stays attached.
+    assert got.access_log.enabled is False
+    assert got.access_log.formatter is redacting_access_log_formatter
+    # Never configurable.
+    assert got.workers.processes == 1
+    assert got.limits.max_body_size == DEFAULT_JSON_MAX_BYTES
+    assert got.compression.enabled is False
+    assert got.debug is False
+    assert dict(got.error_headers) == dict(SECURITY_HEADERS)
+
+
+async def test_request_header_timeout_cuts_a_slow_client(tmp_path):
+    """``[http] request_header_timeout`` takes effect on a real server: a
+    client that never finishes its headers is dropped after it."""
+    cfg = replace(
+        GfsConfig(base_url="http://127.0.0.1:8765", data_dir=str(tmp_path)),
+        http=HttpServerConfig(request_header_timeout=1.0),
+    )
+    app = create_gfs_app(cfg)
+    async with AsyncTestClient(app) as tc:
+        rd, wr = await asyncio.open_connection(tc.server.host, tc.server.port)
+        try:
+            wr.write(b"GET /healthz HTTP/1.1\r\nHost: gfs.test\r\n")
+            await wr.drain()
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            try:
+                rest = await asyncio.wait_for(rd.read(), 5)
+            except ConnectionResetError:
+                rest = b""
+            took = loop.time() - started
+        finally:
+            wr.close()
+    assert b"200" not in rest
+    assert 0.8 <= took < 4
+
+
+async def test_max_connections_closes_one_connection_too_many(tmp_path):
+    """``[http] max_connections`` takes effect on a real server: past it, a
+    new connection is closed without an answer. (The parser's floor is 64;
+    the dataclass is built directly to keep the test small.)"""
+    cfg = replace(
+        GfsConfig(base_url="http://127.0.0.1:8765", data_dir=str(tmp_path)),
+        http=HttpServerConfig(max_connections=2),
+    )
+    app = create_gfs_app(cfg)
+    async with AsyncTestClient(app) as tc:
+        conns = [
+            await asyncio.open_connection(tc.server.host, tc.server.port)
+            for _ in range(3)
+        ]
+        try:
+            lines = []
+            for rd, wr in conns:
+                wr.write(b"GET /healthz HTTP/1.1\r\nHost: gfs.test\r\n\r\n")
+                await wr.drain()
+                try:
+                    lines.append(await asyncio.wait_for(rd.readline(), 5))
+                except ConnectionResetError:
+                    lines.append(b"")
+        finally:
+            for _rd, wr in conns:
+                wr.close()
+    assert [line.split()[1:2] for line in lines[:2]] == [[b"200"], [b"200"]]
+    assert lines[2] == b""
+
+
 def test_the_server_never_buffers_a_body_before_the_handler():
     limits = server.gfs_server_config(GfsConfig()).limits
     assert limits.inline_body_limit == 0
@@ -798,9 +946,9 @@ async def test_gfs_run_app_access_log_never_records_secrets(
     monkeypatch.setattr(server.sys, "argv", ["socialhome-global-server"])
     server.main()
 
-    # run_app only sets the listen address; the rest is the app's config.
-    assert captured["kwargs"] == {"host": "127.0.0.1", "port": 0}
+    # run_app gets the app's own config, listener included.
     app = captured["app"]
+    assert captured["kwargs"] == {"config": app.config}
     assert app.config.access_log.enabled, "GFS runs without an access log"
     srv = app.make_async_server(
         replace(app.config, listen=(web.ListenConfig(host="127.0.0.1", port=0),))

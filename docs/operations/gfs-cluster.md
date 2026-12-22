@@ -393,6 +393,69 @@ recipient" (the same uniform `202`). Households use mailboxes only from
 redesign PR 2 on, and only where `/gfs/info` signs `envelope_mailbox`, so
 upgrade every node before rolling out a household release that uses them.
 
+## HTTP server settings (`[http]`)
+
+The optional `[http]` table tunes the GFS's HTTP server (wirehawk). Every
+key is optional; an absent table or key gives wirehawk's own default,
+which is what the values below show. It is file-only: no `GFS_HTTP_*`
+environment variables.
+
+```toml
+[http]
+max_connections = 10000         # open connections; 0 = unlimited
+backlog = 1024                  # listen queue
+io_threads = 0                  # native I/O threads; 0 = automatic (up to 4)
+file_threads = 4                # threads sending static files
+keepalive_timeout = 75          # idle keep-alive connection, seconds
+request_header_timeout = 30     # to send the request headers, seconds
+body_read_timeout = 60          # no request-body byte for this long, seconds
+write_timeout = 60              # no response byte written for this long, seconds
+shutdown_grace = 10             # for in-flight requests on stop, seconds
+http2 = true                    # HTTP/2 (h2c prior knowledge on a plain listener)
+http2_max_concurrent_streams = 128
+access_log = true               # one redacted line per request
+```
+
+A value out of its bounds, of the wrong type (a string, a bool for a
+number, `nan`, `inf`) or an unknown key stops startup with an error that
+names `[http]` and the key; nothing is clamped. Timeouts take a TOML
+integer or float.
+
+| Key | Bounds | Why these bounds |
+|---|---|---|
+| `max_connections` | 0, or 64 – 1 000 000 | Every connected household holds a WebSocket open, so this caps households as well as visitors. Below 64 a handful of households, the admin page and cluster peers fill it; above a million is past Linux's default per-process file limit (`nr_open`). Past the cap a new connection is closed as soon as it is accepted. |
+| `backlog` | 16 – 65 535 | The kernel also caps it at `net.core.somaxconn`; 65 535 is that setting's historical ceiling. |
+| `io_threads` | 0 – 64 | 0 picks min(4, CPUs). More threads than cores only adds switching. |
+| `file_threads` | 1 – 64 | Static files (admin UI, public page assets) are small; wirehawk needs at least one. |
+| `keepalive_timeout` | 1 – 3600 s | 0 would close every connection after one request. An hour is long enough for any client that means to come back. |
+| `request_header_timeout` | 1 – 300 s | The slow-headers (slowloris) guard: under a second fails slow mobile links, over five minutes protects nothing. |
+| `body_read_timeout` | 1 – 3600 s | An idle timeout (no byte for that long), not a total, so long uploads that keep moving are never cut. The routes' own progress windows (space media: 64 KiB per 5 s) still apply on top. |
+| `write_timeout` | 1 – 3600 s | Idle, like the body read: a highlight relay stream that keeps moving is never cut. |
+| `shutdown_grace` | 0 – 600 s | 0 stops at once. Keep it **below the container's stop timeout** (Docker's default is 10 s, `docker stop -t` / `stop_grace_period` raise it), or the container is killed before the grace ends. |
+| `http2_max_concurrent_streams` | 1 – 1024 | At least one stream; past 1024 one connection could hold more requests than a household ever needs. |
+
+`max_connections` only helps if the process may open that many files: set
+the file descriptor limit high enough (`ulimit -n`, Docker's
+`--ulimit nofile=…`, systemd's `LimitNOFILE=`), with room for the database
+and outbound connections.
+
+`access_log = false` only turns the log off; when on, the redacting
+formatter (invite, share and revoke tokens never reach the log) is always
+used.
+
+Not configurable, on purpose:
+
+- **Worker processes.** The WebSocket registries, rate limiters, relay
+  sessions and public-highlight sessions live in the memory of one
+  process; a second process would split them. Scale out with `[cluster]`
+  (this page).
+- **The request body cap.** The protocol and the per-route limits define
+  it (1 MiB by default, more on the routes that need it).
+- **Debug tracebacks, the error / security headers and the JSON codec.**
+- **TLS and HTTP/3.** A reverse proxy terminates TLS.
+- **Response compression.** Pages that carry secrets (invite and pairing
+  tokens) would be open to BREACH-style attacks.
+
 ## Client addresses behind a CDN
 
 Every per-client limit keys on the address the GFS resolves for a request

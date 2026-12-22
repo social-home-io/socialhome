@@ -596,9 +596,10 @@ def test_main_runtime_path_calls_run_app(tmp_path, monkeypatch):
     # Stub out run_app so we don't actually bind a port.
     called = {}
 
-    def _fake_run_app(app, *, host, port):
-        called["host"] = host
-        called["port"] = port
+    def _fake_run_app(app, *, config):
+        (listen,) = config.listen
+        called["host"] = listen.host
+        called["port"] = listen.port
 
     monkeypatch.setattr(
         "socialhome.global_server.server.web.run_app",

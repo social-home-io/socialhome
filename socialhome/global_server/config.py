@@ -41,10 +41,12 @@ pull in any core services.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from socialhome.config import PROJECT_PINNED_VIEWER_URL
 from socialhome.db.database import DEFAULT_WRITE_BATCH_WINDOW_MS
@@ -428,6 +430,141 @@ _CHANNEL_RING_BOUNDS: dict[str, tuple[int, int]] = {
 }
 
 
+@dataclass(slots=True, frozen=True)
+class HttpServerConfig:
+    """``[http]``: the HTTP server's own settings. The defaults are
+    wirehawk's, so an absent table (or key) runs the server as before the
+    table existed. :func:`~.server.gfs_server_config` is the one place that
+    maps them onto wirehawk's ``ServerConfig``. File-only: no env bindings.
+
+    * ``max_connections`` — open connections (TLS handshakes included) the
+      server holds; one more is closed as soon as it is accepted. ``0`` = unlimited (then only
+      the file descriptor limit applies). Every connected household holds a
+      WebSocket open, so this caps households as well as visitors.
+    * ``backlog`` — the listen queue of connections not yet accepted.
+    * ``io_threads`` — native I/O threads (``0`` = automatic, up to 4);
+      ``file_threads`` — threads sending static files.
+    * ``keepalive_timeout`` / ``request_header_timeout`` /
+      ``body_read_timeout`` / ``write_timeout`` — seconds; the body and
+      write timeouts are idle timeouts (no byte for that long), not totals.
+    * ``shutdown_grace`` — seconds in-flight requests get on shutdown.
+    * ``http2`` / ``http2_max_concurrent_streams`` — HTTP/2 (h2c on a plain
+      listener) and its streams per connection.
+    * ``access_log`` — on or off; the redacting formatter
+      (:func:`socialhome.access_log.redacting_access_log_formatter`) is
+      always the one used.
+
+    Deliberately NOT configurable:
+
+    * worker processes — the WebSocket registries, rate limiters, relay
+      sessions and public-highlight sessions live in this process's memory;
+      a second process would split them. Scale out with ``[cluster]``.
+    * the request body cap — the protocol and the per-route limits define
+      it, not the operator.
+    * debug tracebacks, the error / security headers and the JSON codec.
+    * TLS and HTTP/3 — a reverse proxy terminates TLS.
+    * response compression — pages that carry secrets (invite and pairing
+      tokens) would be open to BREACH-style attacks.
+    """
+
+    max_connections: int = 10_000
+    backlog: int = 1024
+    io_threads: int = 0
+    file_threads: int = 4
+    keepalive_timeout: float = 75.0
+    request_header_timeout: float = 30.0
+    body_read_timeout: float = 60.0
+    write_timeout: float = 60.0
+    shutdown_grace: float = 10.0
+    http2: bool = True
+    http2_max_concurrent_streams: int = 128
+    access_log: bool = True
+
+    @classmethod
+    def parse(cls, table: dict) -> HttpServerConfig:
+        """From an ``[http]`` table (absent keys keep the defaults).
+        :class:`ValueError` names the section and the bad key; a value out
+        of range is refused, never clamped."""
+        unknown = sorted(
+            set(table) - set(_HTTP_INT_BOUNDS) - set(_HTTP_SECONDS_BOUNDS) - _HTTP_BOOLS
+        )
+        if unknown:
+            raise ValueError(f"[http] unknown key(s): {', '.join(unknown)}")
+        values: dict[str, Any] = {}
+        for key, raw in table.items():
+            if key in _HTTP_BOOLS:
+                if not isinstance(raw, bool):
+                    raise ValueError(f"[http] {key} must be true or false, got {raw!r}")
+                values[key] = raw
+            elif key in _HTTP_SECONDS_BOUNDS:
+                lo, hi = _HTTP_SECONDS_BOUNDS[key]
+                values[key] = _toml_seconds("http", key, raw, lo, hi)
+            else:
+                lo, hi = _HTTP_INT_BOUNDS[key]
+                value = _toml_int("http", key, raw)
+                if key == "max_connections" and value == 0:
+                    values[key] = 0  # unlimited
+                    continue
+                if not lo <= value <= hi:
+                    zero = " (or 0, unlimited)" if key == "max_connections" else ""
+                    raise ValueError(
+                        f"[http] {key} must be {lo}..{hi}{zero}, got {value}"
+                    )
+                values[key] = value
+        return replace(cls(), **values)
+
+
+#: ``[http]`` integer keys and their inclusive bounds (the reasons are in
+#: docs/operations/gfs-cluster.md, "HTTP server settings").
+#: ``max_connections`` also takes ``0`` (unlimited).
+_HTTP_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "max_connections": (64, 1_000_000),
+    "backlog": (16, 65_535),
+    "io_threads": (0, 64),
+    "file_threads": (1, 64),
+    "http2_max_concurrent_streams": (1, 1_024),
+}
+
+#: ``[http]`` timeouts in seconds and their inclusive bounds. Only
+#: ``shutdown_grace`` may be 0 (stop at once).
+_HTTP_SECONDS_BOUNDS: dict[str, tuple[float, float]] = {
+    "keepalive_timeout": (1.0, 3_600.0),
+    "request_header_timeout": (1.0, 300.0),
+    "body_read_timeout": (1.0, 3_600.0),
+    "write_timeout": (1.0, 3_600.0),
+    "shutdown_grace": (0.0, 600.0),
+}
+
+_HTTP_BOOLS: frozenset[str] = frozenset({"http2", "access_log"})
+
+
+def _toml_int(section: str, key: str, raw: object) -> int:
+    """A TOML integer — never a bool, a float or a string."""
+    value = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+    if value is None:
+        raise ValueError(f"[{section}] {key} must be an integer, got {raw!r}")
+    return value
+
+
+def _toml_seconds(section: str, key: str, raw: object, lo: float, hi: float) -> float:
+    """A TOML int or float of seconds, finite and within ``lo..hi``."""
+    number = (
+        float(raw)
+        if isinstance(raw, int | float) and not isinstance(raw, bool)
+        else None
+    )
+    if number is None:
+        raise ValueError(f"[{section}] {key} must be a number of seconds, got {raw!r}")
+    value = number
+    if not math.isfinite(value):
+        raise ValueError(f"[{section}] {key} must be a finite number, got {raw!r}")
+    if not lo <= value <= hi:
+        raise ValueError(
+            f"[{section}] {key} must be {lo:g}..{hi:g} seconds, got {raw!r}"
+        )
+    return value
+
+
 #: The integer ``[envelope_relay]`` media keys and their inclusive bounds. The
 #: per-recipient queue holds at least one frame (528 KiB) and at most 1 GiB.
 _ENVELOPE_MEDIA_BOUNDS: dict[str, tuple[int, int]] = {
@@ -609,6 +746,9 @@ class GfsConfig:
     # [channel_ring] — the per-channel ring (``GFS_CHANNEL_RING_*``, v_97).
     channel_ring: ChannelRingConfig = ChannelRingConfig()
 
+    # [http] — the HTTP server's own settings (file-only, no env).
+    http: HttpServerConfig = HttpServerConfig()
+
     # Loaded-from path, for audit + --set-password write-back.
     source_path: str = ""
 
@@ -643,6 +783,7 @@ class GfsConfig:
         space_media = data.get("space_media", {})
         envelope_relay = data.get("envelope_relay", {})
         channel_ring = data.get("channel_ring", {})
+        http = data.get("http", {})
         default_stun = ("stun:stun.l.google.com:19302",)
         cfg = cls(
             host=str(server.get("host") or "0.0.0.0"),
@@ -720,6 +861,7 @@ class GfsConfig:
             envelope_media=EnvelopeMediaConfig.parse(envelope_relay),
             envelope_mailbox=EnvelopeMailboxConfig.parse(envelope_relay),
             channel_ring=ChannelRingConfig.parse(channel_ring),
+            http=HttpServerConfig.parse(http),
             source_path=str(p),
         )
         if not cfg.base_url:
@@ -1307,6 +1449,26 @@ max_items             = 131072
 durable_ttl_seconds   = 86400         # 24 h
 ephemeral_ttl_seconds = 900           # 15 min
 server_max_bytes      = 8589934592    # 8 GiB
+
+[http]
+# The HTTP server's own settings; every key is optional and the values
+# shown are the defaults. A bad value stops startup. No env overrides.
+# Not here on purpose: worker processes (scale out with [cluster]), the
+# request body cap, TLS / HTTP/3 (the reverse proxy's job) and response
+# compression (BREACH). Bounds and reasons: docs/operations/gfs-cluster.md,
+# "HTTP server settings".
+# max_connections = 10000          # open connections, 0 = unlimited (64 – 1000000); raise the fd limit too
+# backlog = 1024                   # listen queue (16 – 65535)
+# io_threads = 0                   # native I/O threads, 0 = automatic (0 – 64)
+# file_threads = 4                 # threads sending static files (1 – 64)
+# keepalive_timeout = 75           # idle keep-alive connection, seconds (1 – 3600)
+# request_header_timeout = 30      # to send the request headers, seconds (1 – 300)
+# body_read_timeout = 60           # no request-body byte for this long, seconds (1 – 3600)
+# write_timeout = 60               # no response byte written for this long, seconds (1 – 3600)
+# shutdown_grace = 10              # for in-flight requests on stop, seconds (0 – 600); below the container stop timeout
+# http2 = true                     # HTTP/2 (h2c on a plain listener)
+# http2_max_concurrent_streams = 128  # streams per HTTP/2 connection (1 – 1024)
+# access_log = true                # one redacted line per request
 """
 
 

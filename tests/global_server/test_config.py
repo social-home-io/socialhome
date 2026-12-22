@@ -12,6 +12,7 @@ from socialhome.global_server.config import (
     DEFAULT_TURN_TTL_SECONDS,
     EXAMPLE_TOML,
     GfsConfig,
+    HttpServerConfig,
     SpaceMediaOnDemandConfig,
     set_password_in_toml,
     write_example_config,
@@ -1101,3 +1102,125 @@ def test_the_example_config_carries_the_channel_ring_defaults(tmp_dir):
     assert "[channel_ring]" in text
     p.write_text(text.replace('base_url = ""', 'base_url = "https://g.example"'))
     assert GfsConfig.from_toml(p).channel_ring == GfsConfig().channel_ring
+
+
+# ── [http] — the HTTP server's own settings ─────────────────────────────
+
+
+def _http_toml(tmp_dir, lines: str) -> Path:
+    p = tmp_dir / "global_server.toml"
+    p.write_text(f'[server]\nbase_url = "https://g.example"\n[http]\n{lines}\n')
+    return p
+
+
+def test_http_defaults_are_wirehawks_own():
+    """An absent ``[http]`` table runs the server as the switch to wirehawk
+    did: wirehawk's own defaults."""
+    h = GfsConfig().http
+    assert h == HttpServerConfig()
+    assert (h.max_connections, h.backlog) == (10_000, 1024)
+    assert (h.io_threads, h.file_threads) == (0, 4)
+    assert (h.keepalive_timeout, h.request_header_timeout) == (75.0, 30.0)
+    assert (h.body_read_timeout, h.write_timeout, h.shutdown_grace) == (
+        60.0,
+        60.0,
+        10.0,
+    )
+    assert (h.http2, h.http2_max_concurrent_streams) == (True, 128)
+    assert h.access_log is True
+
+
+def test_an_absent_http_table_or_key_keeps_the_defaults(tmp_dir):
+    p = tmp_dir / "global_server.toml"
+    p.write_text('[server]\nbase_url = "https://g.example"\n')
+    assert GfsConfig.from_toml(p).http == HttpServerConfig()
+    p = _http_toml(tmp_dir, "max_connections = 500")
+    h = GfsConfig.from_toml(p).http
+    assert h.max_connections == 500
+    assert h.backlog == HttpServerConfig().backlog
+
+
+def test_every_http_key_loads_from_toml(tmp_dir):
+    p = _http_toml(
+        tmp_dir,
+        "max_connections = 0\nbacklog = 4096\nio_threads = 2\nfile_threads = 8\n"
+        "keepalive_timeout = 30\nrequest_header_timeout = 2.5\n"
+        "body_read_timeout = 90\nwrite_timeout = 45.5\nshutdown_grace = 0\n"
+        "http2 = false\nhttp2_max_concurrent_streams = 64\naccess_log = false",
+    )
+    h = GfsConfig.from_toml(p).http
+    assert h == HttpServerConfig(
+        max_connections=0,
+        backlog=4096,
+        io_threads=2,
+        file_threads=8,
+        keepalive_timeout=30.0,
+        request_header_timeout=2.5,
+        body_read_timeout=90.0,
+        write_timeout=45.5,
+        shutdown_grace=0.0,
+        http2=False,
+        http2_max_concurrent_streams=64,
+        access_log=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("lines", "match"),
+    [
+        ("max_connection = 10", r"\[http\] unknown key\(s\): max_connection"),
+        ("workers = 4", r"\[http\] unknown key\(s\): workers"),
+        ("max_body_size = 1", r"\[http\] unknown key\(s\): max_body_size"),
+        ("max_connections = 10", r"\[http\] max_connections"),
+        ("max_connections = 2000000", r"\[http\] max_connections"),
+        ("max_connections = -1", r"\[http\] max_connections"),
+        ("backlog = 1", r"\[http\] backlog"),
+        ("backlog = 100000", r"\[http\] backlog"),
+        ("io_threads = 65", r"\[http\] io_threads"),
+        ("file_threads = 0", r"\[http\] file_threads"),
+        ("keepalive_timeout = 0", r"\[http\] keepalive_timeout"),
+        ("request_header_timeout = 0", r"\[http\] request_header_timeout"),
+        ("request_header_timeout = 301", r"\[http\] request_header_timeout"),
+        ("body_read_timeout = 0", r"\[http\] body_read_timeout"),
+        ("write_timeout = 0.0", r"\[http\] write_timeout"),
+        ("shutdown_grace = -1", r"\[http\] shutdown_grace"),
+        ("shutdown_grace = 3601", r"\[http\] shutdown_grace"),
+        ("http2_max_concurrent_streams = 0", r"\[http\] http2_max_concurrent_streams"),
+        # Wrong types: never coerced.
+        ("max_connections = true", r"\[http\] max_connections"),
+        ('max_connections = "100"', r"\[http\] max_connections"),
+        ("max_connections = 100.0", r"\[http\] max_connections"),
+        ("keepalive_timeout = true", r"\[http\] keepalive_timeout"),
+        ('keepalive_timeout = "75"', r"\[http\] keepalive_timeout"),
+        ("keepalive_timeout = nan", r"\[http\] keepalive_timeout"),
+        ("keepalive_timeout = inf", r"\[http\] keepalive_timeout"),
+        ("shutdown_grace = -inf", r"\[http\] shutdown_grace"),
+        ('http2 = "yes"', r"\[http\] http2"),
+        ("access_log = 1", r"\[http\] access_log"),
+    ],
+)
+def test_a_bad_http_value_refuses_to_start(tmp_dir, lines, match):
+    """A bad value stops startup, naming the section and key; it is never
+    clamped into range."""
+    with pytest.raises(ValueError, match=match):
+        GfsConfig.from_toml(_http_toml(tmp_dir, lines))
+
+
+def test_http_has_no_env_bindings(tmp_dir, monkeypatch):
+    """The ``[http]`` table is file-owned: no ``GFS_HTTP_*`` env var."""
+    p = _http_toml(tmp_dir, "max_connections = 500")
+    monkeypatch.setenv("GFS_HTTP_MAX_CONNECTIONS", "900")
+    assert GfsConfig.load(p).http.max_connections == 500
+
+
+def test_the_example_config_carries_the_http_defaults(tmp_dir):
+    """The example lists every ``[http]`` key, commented out, and loads to
+    the defaults."""
+    p = tmp_dir / "example.toml"
+    write_example_config(p)
+    text = p.read_text()
+    assert "[http]" in text
+    for key in HttpServerConfig.__dataclass_fields__:
+        assert f"# {key} = " in text, key
+    p.write_text(text.replace('base_url = ""', 'base_url = "https://g.example"'))
+    assert GfsConfig.from_toml(p).http == HttpServerConfig()
