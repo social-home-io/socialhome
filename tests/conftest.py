@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
@@ -389,6 +389,7 @@ from socialhome.services.feed_service import FeedService
 from socialhome.services.space_service import SpaceService
 from socialhome.services.user_service import UserService
 from tests import migration_chain
+from tests.http_harness import AsyncTestClient
 from tests.migration_template import MigrationTemplateCache
 
 #: Release-blocker guard for ``security``-marked tests and the CI shard
@@ -498,13 +499,15 @@ def _fast_test_databases():
 
 
 @pytest.fixture
-async def aiohttp_client(aiohttp_client):
-    """``aiohttp_client`` that returns once the app's startup sends are done.
+async def app_client() -> AsyncIterator[Callable[..., Awaitable[AsyncTestClient]]]:
+    """Start an app (or an :class:`AsyncTestServer`) and hand back its test
+    client, once the app's startup sends are done; all are stopped at
+    teardown.
 
     ``on_startup`` starts the peer-facing startup steps (the capabilities
     announcement, the re-sync request after an upgrade) in a background
     task, ``StartupAnnouncer``, so a household listens at once. A test that
-    seeds confirmed peers after ``await aiohttp_client(app)`` and records
+    seeds confirmed peers after ``await app_client(app)`` and records
     ``FederationService.send_*`` raced that task: on a loaded runner it
     listed the test's peers and its ``INSTANCE_CAPABILITIES_UPDATED`` /
     ``INSTANCE_RESYNC_REQUEST`` landed in the recording. Three protocol
@@ -512,18 +515,24 @@ async def aiohttp_client(aiohttp_client):
     test instead of per fixture (``tests/test_startup_settled.py``).
 
     Apps without the announcer (a bare ``web.Application``, the GFS) are
-    handed through unchanged.
+    handed through unchanged. Keyword arguments are client options
+    (``cookie_jar=False``, ``follow_redirects=False``, ...).
     """
+    clients: list[AsyncTestClient] = []
 
-    async def _client(app_or_server, *args, **kwargs):
-        client = await aiohttp_client(app_or_server, *args, **kwargs)
-        app = getattr(client.server, "app", None)
+    async def _client(app_or_server, **kwargs) -> AsyncTestClient:
+        client = AsyncTestClient(app_or_server, **kwargs)
+        await client.start()
+        clients.append(client)
+        app = client.app
         announcer = app.get(startup_announcer_key) if app is not None else None
         if announcer is not None:
             await announcer.wait()
         return client
 
-    return _client
+    yield _client
+    while clients:
+        await clients.pop().close()
 
 
 @pytest.fixture
