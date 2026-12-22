@@ -105,13 +105,18 @@ async def _wait(predicate, timeout: float = 5.0) -> None:
     raise AssertionError("condition never held")
 
 
+async def _connected(server, mailbox_id: str) -> bool:
+    return server.app[gfs_mailbox_ws_registry_key].is_connected(mailbox_id)
+
+
 async def test_register_on_a_claim_on_b_live_frames_posted_on_a(nodes):
     a, b, session = nodes
     keys = derive_mailbox_keys(b"\x05" * 32, GFS_ID, 800830)
     tickets = await _ticket_cache(a.app, session, _url(a), batch=1)
     await register_mailbox(session, _url(a), keys, GFS_ID, tickets=tickets)
     async with MailboxClaim(session, _url(b), keys, GFS_ID) as claim:
-        assert b.app[gfs_mailbox_ws_registry_key].is_connected(keys.mailbox_id)
+        # "claimed" is sent just before the socket is registered.
+        await _wait(lambda: _connected(b, keys.mailbox_id))
         assert not a.app[gfs_mailbox_ws_registry_key].is_connected(keys.mailbox_id)
         await _post(session, a, json={"to_instance": keys.mailbox_id, "sealed": SEALED})
         assert await claim.receive(timeout=5) == {"type": "envelope", "sealed": SEALED}
