@@ -5,7 +5,6 @@ import pathlib
 from types import SimpleNamespace
 
 import pytest
-import yarl
 from PIL import Image
 
 # Registers the HEIF opener, so ``_picture("HEIF")`` can write one.
@@ -50,14 +49,14 @@ async def media_file(client):
 async def test_get_nonexistent_media_404(client):
     """GET /api/media/nonexistent returns 404 when authed."""
     r = await client.get("/api/media/nonexistent.webp", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_get_with_bearer_token_succeeds(client, media_file):
     """Bearer auth still works for media — fetch() callers rely on it."""
     r = await client.get(media_file, headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.read()
+    assert r.status_code == 200
+    body = r.content
     assert body.startswith(b"\x52\x49\x46\x46")  # "RIFF"
 
 
@@ -67,7 +66,7 @@ async def test_get_with_valid_signature_succeeds(client, media_file):
     signer = client.app[media_signer_key]
     signed = signer.sign(media_file)
     r = await client.get(signed)  # no Authorization header
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_get_with_tampered_signature_401(client, media_file):
@@ -80,7 +79,7 @@ async def test_get_with_tampered_signature_401(client, media_file):
     else:
         tampered = signed[:-1] + "A"
     r = await client.get(tampered)
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_with_expired_signature_401(client, media_file):
@@ -89,13 +88,13 @@ async def test_get_with_expired_signature_401(client, media_file):
     # Sign with a 1-second TTL using ``now`` far in the past.
     signed = signer.sign(media_file, ttl=1, now=1)
     r = await client.get(signed)
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_without_any_auth_401(client, media_file):
     """Plain canonical URL with no auth headers and no sig → 401."""
     r = await client.get(media_file)
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def _upload_file(
@@ -123,7 +122,7 @@ async def _upload_file(
     payload = b"\r\n".join(parts)
     return await client.post(
         "/api/media/upload",
-        data=payload,
+        content=payload,
         headers={
             **_auth(client._tok),
             "Content-Type": f"multipart/form-data; boundary={boundary}",
@@ -140,8 +139,8 @@ async def test_upload_file_passthrough_pdf(client):
         body=pdf_bytes,
         content_type="application/pdf",
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     # ``url`` shape is ``api/media/<hex>.pdf`` — verify extension
     # preservation + sanitised hex filename.
     assert body["url"].startswith("api/media/")
@@ -160,7 +159,7 @@ async def test_upload_file_rejects_executable_ext(client):
         body=b"MZ\x90" + b"\x00" * 50,
         content_type="application/x-msdownload",
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_upload_file_rejects_too_large(client):
@@ -174,7 +173,7 @@ async def test_upload_file_rejects_too_large(client):
         body=too_big,
         content_type="application/octet-stream",
     )
-    assert r.status == 413
+    assert r.status_code == 413
 
 
 async def test_upload_image_still_transcodes(client):
@@ -197,8 +196,8 @@ async def test_upload_image_still_transcodes(client):
         body=buf.getvalue(),
         content_type="image/webp",
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["filename"].endswith(".webp")
 
 
@@ -232,8 +231,8 @@ async def test_upload_picture_with_unknown_type_is_converted(
     r = await _upload_file(
         client, filename=filename, body=_picture(fmt), content_type=content_type
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["filename"].endswith(".webp")
     stored = pathlib.Path(client.app[config_key].media_path) / body["filename"]
     with Image.open(stored) as img:
@@ -247,8 +246,8 @@ async def test_upload_unknown_iso_media_file_is_not_taken_for_a_picture(client):
     r = await _upload_file(
         client, filename="clip", body=body, content_type="application/octet-stream"
     )
-    assert r.status == 201
-    assert not (await r.json())["filename"].endswith(".webp")
+    assert r.status_code == 201
+    assert not r.json()["filename"].endswith(".webp")
 
 
 async def test_upload_file_extension_sanitised(client):
@@ -259,8 +258,8 @@ async def test_upload_file_extension_sanitised(client):
         body=b"\x1f\x8b\x08" + b"\x00" * 100,
         content_type="application/gzip",
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     # Extension picked from the original (lowercased, alnum-only)
     # — ``.gz`` is what ``_sanitise_file_ext`` returns from
     # ``Path('...').suffix``.
@@ -275,8 +274,8 @@ async def test_upload_file_no_extension(client):
         body=b"hello world",
         content_type="application/octet-stream",
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     # No extension — pure hex.
     assert "." not in body["filename"]
 
@@ -287,13 +286,13 @@ async def test_upload_missing_file_field_400(client):
     payload = f"--{boundary}--\r\n".encode()
     r = await client.post(
         "/api/media/upload",
-        data=payload,
+        content=payload,
         headers={
             **_auth(client._tok),
             "Content-Type": f"multipart/form-data; boundary={boundary}",
         },
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_upload_non_multipart_400(client):
@@ -303,7 +302,7 @@ async def test_upload_non_multipart_400(client):
         json={"foo": "bar"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_get_media_path_traversal_400(client):
@@ -315,7 +314,7 @@ async def test_get_media_path_traversal_400(client):
     # 400 or 404 both prove the route didn't read outside media_dir;
     # the path-traversal guard rejects anything with ``/`` or
     # leading ``.``.
-    assert r.status in (400, 404)
+    assert r.status_code in (400, 404)
 
 
 async def test_upload_video_is_async(client):
@@ -338,8 +337,8 @@ async def test_upload_video_is_async(client):
         body=b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 200,
         content_type="video/mp4",
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["media_status"] == "processing"
     assert body["url"].startswith("api/media/")
     assert body["url"].endswith(".webm")
@@ -396,8 +395,8 @@ async def test_upload_video_flush_produces_file(client, monkeypatch):
         body=b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 200,
         content_type="video/mp4",
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     out_name = body["filename"]
     thumb_name = body["thumbnail_url"].rsplit("/", 1)[-1]
 
@@ -425,7 +424,7 @@ async def test_signed_url_for_user_picture(client):
     signed = signer.sign(canonical)
     r = await client.get(signed)
     # 404 (no picture set) or 200 (rare) both prove auth passed.
-    assert r.status != 401
+    assert r.status_code != 401
 
 
 # ── Sandboxed media responses ────────────────────────────────────────────
@@ -445,7 +444,7 @@ def _store(client, name: str, data: bytes) -> str:
 
 async def test_media_response_carries_sandbox_csp(client, media_file):
     r = await client.get(media_file, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
     assert "sandbox" in r.headers["Content-Security-Policy"]
     assert r.headers["X-Content-Type-Options"] == "nosniff"
@@ -454,7 +453,7 @@ async def test_media_response_carries_sandbox_csp(client, media_file):
 async def test_jpeg_still_served_inline_as_image(client):
     url = _store(client, "photo.jpg", b"\xff\xd8\xff\xe0fakejpeg")
     r = await client.get(url, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Content-Type"] == "image/jpeg"
     assert r.headers["Content-Disposition"] == 'inline; filename="photo.jpg"'
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
@@ -475,11 +474,11 @@ async def test_script_capable_files_download_as_octet_stream(client, name, data)
     render on the app origin (the bearer token is in localStorage)."""
     url = _store(client, name, data)
     r = await client.get(url, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Content-Type"] == "application/octet-stream"
     assert r.headers["Content-Disposition"] == f'attachment; filename="{name}"'
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
-    assert await r.read() == data
+    assert r.content == data
 
 
 async def test_video_is_inline_without_sandbox_so_it_plays(client):
@@ -509,12 +508,12 @@ async def test_video_is_inline_without_sandbox_so_it_plays(client):
 async def test_server_written_audio_and_video_play_inline(client, name, data, mime):
     url = _store(client, name, data)
     r = await client.get(url, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Content-Type"] == mime
     assert r.headers["Content-Disposition"] == f'inline; filename="{name}"'
     assert r.headers["Content-Security-Policy"] == PLAYABLE_MEDIA_CSP
     assert "form-action 'none'" in r.headers["Content-Security-Policy"]
-    assert await r.read() == data
+    assert r.content == data
 
 
 @pytest.mark.parametrize(
@@ -526,7 +525,7 @@ async def test_foreign_audio_and_video_download_sandboxed(client, name):
     the server itself writes play unsandboxed."""
     url = _store(client, name, b"\x00\x01")
     r = await client.get(url, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Content-Type"] == "application/octet-stream"
     assert r.headers["Content-Disposition"] == f'attachment; filename="{name}"'
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
@@ -549,7 +548,7 @@ async def test_user_picture_carries_sandbox_csp(client):
     r = await client.get(
         f"/api/users/{client._uid}/picture", headers=_auth(client._tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Content-Type"] == "image/webp"
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
 
@@ -632,23 +631,23 @@ async def test_a_missing_space_file_is_fetched_from_the_gfs_on_view(
         client, monkeypatch, name="gfs1.webp", data=data
     )
     r = await client.get(f"/api/media/{local}", headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.read() == data
+    assert r.status_code == 200
+    assert r.content == data
     media_dir = pathlib.Path(client.app[config_key].media_path)
     assert (media_dir / local).read_bytes() == data
     assert not (media_dir / "gfs1.webp").exists()
     # The author's name is never served from the GFS.
     r = await client.get("/api/media/gfs1.webp", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
     # Served from disk from now on.
     r = await client.get(f"/api/media/{local}", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert gfs.fetches == 1
 
 
 async def test_a_missing_file_without_a_ref_stays_404(client):
     r = await client.get("/api/media/nobody.webp", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_a_file_the_viewer_may_not_open_is_never_fetched(client, monkeypatch):
@@ -664,7 +663,7 @@ async def test_a_file_the_viewer_may_not_open_is_never_fetched(client, monkeypat
 
     monkeypatch.setattr(type(gallery), "may_open_file", _deny)
     r = await client.get(f"/api/media/{local}", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
     assert gfs.fetches == 0
 
 
@@ -679,12 +678,11 @@ async def test_a_percent_encoded_media_name_is_never_served(client):
     (media_dir / "abc.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
     for raw in ("/api/media/%64m-x.webp", "/api/media/ab%63.webp"):
         # Sent exactly as written (a browser keeps the escape too).
-        url = client.make_url("/").join(yarl.URL(raw, encoded=True))
-        r = await client.session.get(url, headers=_auth(client._tok))
-        assert r.status == 404, raw
+        r = await client.get(raw, headers=_auth(client._tok))
+        assert r.status_code == 404, raw
     # The plain name still works.
     r = await client.get("/api/media/abc.webp", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_a_dm_attachment_opens_only_for_someone_in_the_conversation(client):
@@ -703,7 +701,7 @@ async def test_a_dm_attachment_opens_only_for_someone_in_the_conversation(client
         (f"api/media/{name}",),
     )
     r = await client.get(f"/api/media/{name}", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_a_missing_content_file_is_asked_for(client, monkeypatch):
@@ -720,7 +718,7 @@ async def test_a_missing_content_file_is_asked_for(client, monkeypatch):
     monkeypatch.setattr(type(wanted), "schedule", lambda self, name: asked.append(name))
     name = "sc-" + "a" * 40 + ".webp"
     r = await client.get(f"/api/media/{name}", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
     assert asked == [name]
 
 
@@ -734,5 +732,5 @@ async def test_a_viewed_space_file_is_stamped_for_the_sync_budget(client, monkey
     fetcher = client.app[space_media_gfs_fetcher_key]
     assert (await fetcher._refs.get(local)).viewed_at is None
     r = await client.get(f"/api/media/{local}", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert (await fetcher._refs.get(local)).viewed_at is not None

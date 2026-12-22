@@ -13,7 +13,6 @@ from pathlib import Path
 from types import MappingProxyType
 
 import pytest
-from aiohttp.test_utils import TestServer
 
 from socialhome import config as config_mod
 from socialhome.app import create_app
@@ -26,13 +25,14 @@ from socialhome.global_server.app_keys import gfs_admin_repo_key, gfs_fed_repo_k
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
 from socialhome.services import gfs_connection_service
+from tests.http_harness import AsyncTestServer
 
 from .conftest import _auth
 
 PATH = "/api/gfs/connections/default"
 
 
-async def _gfs(aiohttp_client, tmp_dir: Path, *, open_signup: bool = True):
+async def _gfs(app_client, tmp_dir: Path, *, open_signup: bool = True):
     data = tmp_dir / "gfs"
     data.mkdir(exist_ok=True)
     # Served at exactly its configured base_url: the household demands proof
@@ -46,13 +46,13 @@ async def _gfs(aiohttp_client, tmp_dir: Path, *, open_signup: bool = True):
         instance_id="gfs-default",
         open_signup=open_signup,
     )
-    return await aiohttp_client(
-        TestServer(create_gfs_app(cfg), host="127.0.0.1", port=port)
+    return await app_client(
+        AsyncTestServer(create_gfs_app(cfg), host="127.0.0.1", port=port)
     )
 
 
 def _url(tc) -> str:
-    return str(tc.make_url("")).rstrip("/")
+    return tc.server.base_url
 
 
 def _free_port() -> int:
@@ -62,7 +62,7 @@ def _free_port() -> int:
 
 
 async def _household(
-    aiohttp_client,
+    app_client,
     tmp_dir: Path,
     *,
     default_url: str,
@@ -91,7 +91,7 @@ async def _household(
         platform_options=options,
         **cfg_extra,
     )
-    tc = await aiohttp_client(create_app(cfg))
+    tc = await app_client(create_app(cfg))
     db = tc.app[db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -125,13 +125,13 @@ MEMBER = _auth("bob-tok")
 # ─── GET ─────────────────────────────────────────────────────────────
 
 
-async def test_get_offers_the_default_gfs(aiohttp_client, tmp_dir):
+async def test_get_offers_the_default_gfs(app_client, tmp_dir):
     home = await _household(
-        aiohttp_client, tmp_dir, default_url="https://gfs.social-home.io"
+        app_client, tmp_dir, default_url="https://gfs.social-home.io"
     )
     r = await home.get(PATH, headers=ADMIN)
-    assert r.status == 200
-    assert await r.json() == {
+    assert r.status_code == 200
+    assert r.json() == {
         "url": "https://gfs.social-home.io",
         "available": True,
         "reason": None,
@@ -139,46 +139,46 @@ async def test_get_offers_the_default_gfs(aiohttp_client, tmp_dir):
     }
 
 
-async def test_get_empty_default_url_hides_the_step(aiohttp_client, tmp_dir):
-    home = await _household(aiohttp_client, tmp_dir, default_url="")
-    body = await (await home.get(PATH, headers=ADMIN)).json()
+async def test_get_empty_default_url_hides_the_step(app_client, tmp_dir):
+    home = await _household(app_client, tmp_dir, default_url="")
+    body = (await home.get(PATH, headers=ADMIN)).json()
     assert body["available"] is False
     assert body["reason"] == "disabled"
     assert body["url"] == ""
 
 
-async def test_get_offers_the_step_without_an_external_url(aiohttp_client, tmp_dir):
+async def test_get_offers_the_step_without_an_external_url(app_client, tmp_dir):
     """GFS registration needs no household address: on the Home Assistant
     add-on the External URL doesn't exist at onboarding time, and the step
     must still be offered."""
     home = await _household(
-        aiohttp_client,
+        app_client,
         tmp_dir,
         default_url="https://gfs.social-home.io",
         external_url=None,
     )
-    body = await (await home.get(PATH, headers=ADMIN)).json()
+    body = (await home.get(PATH, headers=ADMIN)).json()
     assert body["available"] is True
     assert body["reason"] is None
 
 
-async def test_get_is_admin_only(aiohttp_client, tmp_dir):
+async def test_get_is_admin_only(app_client, tmp_dir):
     home = await _household(
-        aiohttp_client, tmp_dir, default_url="https://gfs.social-home.io"
+        app_client, tmp_dir, default_url="https://gfs.social-home.io"
     )
-    assert (await home.get(PATH, headers=MEMBER)).status == 403
-    assert (await home.get(PATH)).status == 401
+    assert (await home.get(PATH, headers=MEMBER)).status_code == 403
+    assert (await home.get(PATH)).status_code == 401
 
 
 # ─── POST ────────────────────────────────────────────────────────────
 
 
-async def test_post_connects_through_open_signup(aiohttp_client, tmp_dir):
-    gfs = await _gfs(aiohttp_client, tmp_dir)
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
+async def test_post_connects_through_open_signup(app_client, tmp_dir):
+    gfs = await _gfs(app_client, tmp_dir)
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["status"] == "active"
     assert body["inbox_url"] == _url(gfs)
     assert "public_key" not in body
@@ -189,53 +189,51 @@ async def test_post_connects_through_open_signup(aiohttp_client, tmp_dir):
     assert instances[0].display_name == "Alpha House"
 
     # It now shows in the list, and GET reports it (no second offer).
-    listed = await (await home.get("/api/gfs/connections", headers=ADMIN)).json()
+    listed = (await home.get("/api/gfs/connections", headers=ADMIN)).json()
     assert [c["id"] for c in listed] == [body["id"]]
-    state = await (await home.get(PATH, headers=ADMIN)).json()
+    state = (await home.get(PATH, headers=ADMIN)).json()
     assert state["available"] is False
     assert state["reason"] == "already_connected"
     assert state["connection"]["status"] == "active"
 
     again = await home.post(PATH, headers=ADMIN)
-    assert again.status == 409
-    assert (await again.json())["error"]["code"] == "ALREADY_CONNECTED"
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "ALREADY_CONNECTED"
 
 
-async def test_post_is_pending_when_the_gfs_approves_households(
-    aiohttp_client, tmp_dir
-):
-    gfs = await _gfs(aiohttp_client, tmp_dir)
+async def test_post_is_pending_when_the_gfs_approves_households(app_client, tmp_dir):
+    gfs = await _gfs(app_client, tmp_dir)
     await gfs.server.app[gfs_admin_repo_key].set_config("auto_accept_clients", "0")
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 201
-    assert (await r.json())["status"] == "pending"
-    state = await (await home.get(PATH, headers=ADMIN)).json()
+    assert r.status_code == 201
+    assert r.json()["status"] == "pending"
+    state = (await home.get(PATH, headers=ADMIN)).json()
     assert state["connection"]["status"] == "pending"
 
 
-async def test_post_signup_closed(aiohttp_client, tmp_dir):
-    gfs = await _gfs(aiohttp_client, tmp_dir, open_signup=False)
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
+async def test_post_signup_closed(app_client, tmp_dir):
+    gfs = await _gfs(app_client, tmp_dir, open_signup=False)
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "GFS_SIGNUP_CLOSED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "GFS_SIGNUP_CLOSED"
     assert await gfs.server.app[gfs_fed_repo_key].list_instances() == []
 
 
-async def test_post_again_right_after_is_not_busy(aiohttp_client, tmp_dir):
+async def test_post_again_right_after_is_not_busy(app_client, tmp_dir):
     """Regression (community event): the GFS used to hand one token per
     address per 30 s, so a second sign-up from the same network right after
     (here: reconnecting after a disconnect) was 'busy'. It connects now."""
-    gfs = await _gfs(aiohttp_client, tmp_dir)
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
-    first = await (await home.post(PATH, headers=ADMIN)).json()
+    gfs = await _gfs(app_client, tmp_dir)
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
+    first = (await home.post(PATH, headers=ADMIN)).json()
     await home.delete(f"/api/gfs/connections/{first['id']}", headers=ADMIN)
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
-async def test_post_gfs_busy(aiohttp_client, tmp_dir, monkeypatch):
+async def test_post_gfs_busy(app_client, tmp_dir, monkeypatch):
     """The GFS has no token to give (its live-code cap is reached): codes
     hold their place for 10 minutes, so the GFS asks for a wait longer than
     the household sits out in-request — 'busy' at once, not a minute of
@@ -247,130 +245,126 @@ async def test_post_gfs_busy(aiohttp_client, tmp_dir, monkeypatch):
 
     monkeypatch.setattr(gfs_connection_service.asyncio, "sleep", _sleep)
     monkeypatch.setattr(public, "PAIR_TOKEN_MAX_LIVE_PER_CLIENT", 0)
-    gfs = await _gfs(aiohttp_client, tmp_dir)
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
+    gfs = await _gfs(app_client, tmp_dir)
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 503
-    assert (await r.json())["error"]["code"] == "GFS_BUSY"
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "GFS_BUSY"
     assert (
         public.PAIR_TOKEN_CAP_RETRY_S > gfs_connection_service.SIGNUP_RETRY_MAX_WAIT_S
     )
     assert waited == []
 
 
-async def test_post_gfs_unreachable(aiohttp_client, tmp_dir):
+async def test_post_gfs_unreachable(app_client, tmp_dir):
     home = await _household(
-        aiohttp_client, tmp_dir, default_url=f"http://127.0.0.1:{_free_port()}"
+        app_client, tmp_dir, default_url=f"http://127.0.0.1:{_free_port()}"
     )
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 502
-    assert (await r.json())["error"]["code"] == "GFS_UNREACHABLE"
+    assert r.status_code == 502
+    assert r.json()["error"]["code"] == "GFS_UNREACHABLE"
 
 
-async def test_post_insecure_default_url(aiohttp_client, tmp_dir):
-    home = await _household(
-        aiohttp_client, tmp_dir, default_url="http://gfs.example.org"
-    )
+async def test_post_insecure_default_url(app_client, tmp_dir):
+    home = await _household(app_client, tmp_dir, default_url="http://gfs.example.org")
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "GFS_PAIRING_FAILED"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "GFS_PAIRING_FAILED"
 
 
-async def test_post_disabled(aiohttp_client, tmp_dir):
-    home = await _household(aiohttp_client, tmp_dir, default_url="")
+async def test_post_disabled(app_client, tmp_dir):
+    home = await _household(app_client, tmp_dir, default_url="")
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 404
-    assert (await r.json())["error"]["code"] == "GFS_DEFAULT_DISABLED"
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "GFS_DEFAULT_DISABLED"
 
 
-async def test_post_connects_without_an_external_url(aiohttp_client, tmp_dir):
+async def test_post_connects_without_an_external_url(app_client, tmp_dir):
     """The regression: a household with no External URL (the HA add-on at
     onboarding time) registers with the real GFS — no ``NOT_CONFIGURED``."""
-    gfs = await _gfs(aiohttp_client, tmp_dir)
+    gfs = await _gfs(app_client, tmp_dir)
     home = await _household(
-        aiohttp_client, tmp_dir, default_url=_url(gfs), external_url=None
+        app_client, tmp_dir, default_url=_url(gfs), external_url=None
     )
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 201, await r.text()
-    assert (await r.json())["status"] == "active"
+    assert r.status_code == 201, r.text
+    assert r.json()["status"] == "active"
     instances = await gfs.server.app[gfs_fed_repo_key].list_instances()
     assert [i.display_name for i in instances] == ["Alpha House"]
 
 
 @pytest.mark.parametrize("headers", [MEMBER, {}])
-async def test_post_is_admin_only(aiohttp_client, tmp_dir, headers):
-    gfs = await _gfs(aiohttp_client, tmp_dir)
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
+async def test_post_is_admin_only(app_client, tmp_dir, headers):
+    gfs = await _gfs(app_client, tmp_dir)
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
     r = await home.post(PATH, headers=headers)
-    assert r.status in (401, 403)
+    assert r.status_code in (401, 403)
     assert await gfs.server.app[gfs_fed_repo_key].list_instances() == []
 
 
-async def test_post_refuses_a_gfs_that_is_not_the_pinned_one(aiohttp_client, tmp_dir):
-    gfs = await _gfs(aiohttp_client, tmp_dir)
+async def test_post_refuses_a_gfs_that_is_not_the_pinned_one(app_client, tmp_dir):
+    gfs = await _gfs(app_client, tmp_dir)
     home = await _household(
-        aiohttp_client,
+        app_client,
         tmp_dir,
         default_url=_url(gfs),
         gfs_default_instance_id="gfs-real",
     )
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "GFS_IDENTITY_MISMATCH"
     assert "doesn't look like the Social Home GFS" in body["error"]["detail"]
     assert await gfs.server.app[gfs_fed_repo_key].list_instances() == []
 
 
-async def test_post_accepts_the_pinned_gfs(aiohttp_client, tmp_dir):
-    gfs = await _gfs(aiohttp_client, tmp_dir)
+async def test_post_accepts_the_pinned_gfs(app_client, tmp_dir):
+    gfs = await _gfs(app_client, tmp_dir)
     home = await _household(
-        aiohttp_client,
+        app_client,
         tmp_dir,
         default_url=_url(gfs),
         gfs_default_instance_id="gfs-default",
     )
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 201
+    assert r.status_code == 201
 
 
 # ─── The shipped project-GFS key pin ─────────────────────────────────────
 
 
-async def test_shipped_key_pin_refuses_an_impostor(
-    aiohttp_client, tmp_dir, monkeypatch
-):
+async def test_shipped_key_pin_refuses_an_impostor(app_client, tmp_dir, monkeypatch):
     """Treat the test GFS as if it sat at the shipped URL: its (random) key is
     not the project key, so the connect is refused and nothing registers."""
-    gfs = await _gfs(aiohttp_client, tmp_dir)
+    gfs = await _gfs(app_client, tmp_dir)
     monkeypatch.setattr(config_mod, "PROJECT_GFS_URL", _url(gfs))
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "GFS_IDENTITY_MISMATCH"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "GFS_IDENTITY_MISMATCH"
     assert await gfs.server.app[gfs_fed_repo_key].list_instances() == []
 
 
 async def test_shipped_key_pin_accepts_the_matching_key(
-    aiohttp_client, tmp_dir, monkeypatch
+    app_client, tmp_dir, monkeypatch
 ):
-    gfs = await _gfs(aiohttp_client, tmp_dir)
-    info = await (await gfs.get("/gfs/info")).json()
+    gfs = await _gfs(app_client, tmp_dir)
+    info = (await gfs.get("/gfs/info")).json()
     monkeypatch.setattr(config_mod, "PROJECT_GFS_URL", _url(gfs))
     monkeypatch.setattr(
         config_mod, "PROJECT_GFS_PUBLIC_KEY", info["public_key"].upper()
     )
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 201
+    assert r.status_code == 201
     assert len(await gfs.server.app[gfs_fed_repo_key].list_instances()) == 1
 
 
-async def test_overridden_url_without_a_key_is_tofu(aiohttp_client, tmp_dir):
+async def test_overridden_url_without_a_key_is_tofu(app_client, tmp_dir):
     """An operator's own default URL with no key set: no pin (TOFU, like a QR
     scan) — the shipped project key never applies to someone else's GFS."""
-    gfs = await _gfs(aiohttp_client, tmp_dir)
-    home = await _household(aiohttp_client, tmp_dir, default_url=_url(gfs))
+    gfs = await _gfs(app_client, tmp_dir)
+    home = await _household(app_client, tmp_dir, default_url=_url(gfs))
     assert home.app[config_key].gfs_default_pin() == ("", "")
     r = await home.post(PATH, headers=ADMIN)
-    assert r.status == 201
+    assert r.status_code == 201

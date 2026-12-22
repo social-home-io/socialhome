@@ -20,14 +20,14 @@ from .conftest import _auth
 async def test_peer_spaces_empty(client):
     """Empty peer directory returns an empty list."""
     r = await client.get("/api/peer_spaces", headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_peer_spaces_unauth(client):
     """Without auth returns 401."""
     r = await client.get("/api/peer_spaces")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_peer_spaces_age_filter_branch(client):
@@ -40,7 +40,7 @@ async def test_peer_spaces_age_filter_branch(client):
         (client._uid,),
     )
     r = await client.get("/api/peer_spaces", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ── calendar_export ────────────────────────────────────────────────
@@ -55,14 +55,14 @@ async def test_calendar_ics_empty(client):
         json={"name": "Test Cal", "color": "#f0f", "timezone": "UTC"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    cid = (await r.json())["id"]
+    assert r.status_code == 201
+    cid = r.json()["id"]
     r = await client.get(
         f"/api/calendar/{cid}/export.ics",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.text()
+    assert r.status_code == 200
+    body = r.text
     assert body.startswith("BEGIN:VCALENDAR")
     assert body.endswith("END:VCALENDAR\r\n")
 
@@ -74,7 +74,7 @@ async def test_calendar_ics_with_event(client):
         json={"name": "Family", "color": "#123", "timezone": "UTC"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     now = datetime.now(UTC)
     r = await client.post(
         f"/api/calendars/{cid}/events",
@@ -86,13 +86,13 @@ async def test_calendar_ics_with_event(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     r = await client.get(
         f"/api/calendar/{cid}/export.ics",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.text()
+    assert r.status_code == 200
+    body = r.text
     assert "BEGIN:VEVENT" in body
     assert "END:VEVENT" in body
     # iCal escape rules — comma + backslash must be escaped.
@@ -111,8 +111,8 @@ async def test_storage_quota_put_admin(client):
         json={"quota_bytes": 5 * 1024 * 1024 * 1024},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["quota_bytes"] == 5 * 1024 * 1024 * 1024
 
 
@@ -123,8 +123,8 @@ async def test_storage_quota_put_zero_disables(client):
         json={"quota_bytes": 0},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["quota_bytes"] == 0
 
 
@@ -135,7 +135,7 @@ async def test_storage_quota_put_missing_returns_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_storage_quota_put_negative_returns_422(client):
@@ -145,7 +145,7 @@ async def test_storage_quota_put_negative_returns_422(client):
         json={"quota_bytes": -1},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_storage_quota_put_non_int_returns_422(client):
@@ -155,7 +155,7 @@ async def test_storage_quota_put_non_int_returns_422(client):
         json={"quota_bytes": "not-an-int"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_storage_quota_put_non_admin_returns_403(client):
@@ -171,7 +171,7 @@ async def test_storage_quota_put_non_admin_returns_403(client):
         json={"quota_bytes": 0},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ── users PATCH preferences + bio ──────────────────────────────────
@@ -184,7 +184,7 @@ async def test_me_patch_preferences(client):
         json={"preferences": {"theme": "dark", "density": "compact"}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_me_patch_display_name(client):
@@ -194,15 +194,15 @@ async def test_me_patch_display_name(client):
         json={"display_name": "Admin 2"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["display_name"] == "Admin 2"
 
 
 async def test_me_patch_empty_body_returns_current(client):
     """PATCH /api/me with no recognised fields returns current profile."""
     r = await client.patch("/api/me", json={}, headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ── notifications + health ─────────────────────────────────────────
@@ -210,7 +210,7 @@ async def test_me_patch_empty_body_returns_current(client):
 
 async def test_notifications_empty(client):
     r = await client.get("/api/notifications", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_notifications_unread_count(client):
@@ -218,11 +218,11 @@ async def test_notifications_unread_count(client):
         "/api/notifications/unread-count",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert "count" in body or "unread" in body or isinstance(body, (int, dict))
 
 
 async def test_health_detailed(client):
     r = await client.get("/healthz", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200

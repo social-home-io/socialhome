@@ -9,13 +9,13 @@ from .conftest import _auth
 
 async def test_get_preferences_requires_auth(client):
     r = await client.get("/api/household/preferences")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_preferences_returns_defaults(client):
     r = await client.get("/api/household/preferences", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["household_name"] == "Home"
     assert body["feat_feed"] is True
     assert body["feat_presence"] is True
@@ -29,22 +29,22 @@ async def test_put_preferences_toggles_timetable(client):
         json={"toggles": {"feat_timetable": False}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["feat_timetable"] is False
+    assert r.status_code == 200
+    assert r.json()["feat_timetable"] is False
     r = await client.get("/api/household/preferences", headers=_auth(client._tok))
-    assert (await r.json())["feat_timetable"] is False
+    assert r.json()["feat_timetable"] is False
 
 
 async def test_put_preferences_toggles_household_chat(client):
     r = await client.get("/api/household/preferences", headers=_auth(client._tok))
-    assert (await r.json())["feat_household_chat"] is True
+    assert r.json()["feat_household_chat"] is True
     r = await client.put(
         "/api/household/preferences",
         json={"toggles": {"feat_household_chat": False}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["feat_household_chat"] is False
+    assert r.status_code == 200
+    assert r.json()["feat_household_chat"] is False
 
 
 async def test_put_preferences_admin_renames_household(client):
@@ -53,8 +53,8 @@ async def test_put_preferences_admin_renames_household(client):
         json={"household_name": "Pascal's Place"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["household_name"] == "Pascal's Place"
+    assert r.status_code == 200
+    assert r.json()["household_name"] == "Pascal's Place"
 
 
 async def test_put_preferences_admin_toggles_feature(client):
@@ -63,8 +63,8 @@ async def test_put_preferences_admin_toggles_feature(client):
         json={"toggles": {"feat_pages": False}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["feat_pages"] is False
+    assert r.status_code == 200
+    assert r.json()["feat_pages"] is False
 
 
 async def test_put_preferences_non_admin_403(client):
@@ -84,16 +84,16 @@ async def test_put_preferences_non_admin_403(client):
         json={"household_name": "Hijack"},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_put_preferences_bad_json_400(client):
     r = await client.put(
         "/api/household/preferences",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_put_preferences_invalid_value_422(client):
@@ -102,7 +102,7 @@ async def test_put_preferences_invalid_value_422(client):
         json={"toggles": {"feat_feed": "not-a-bool"}},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_put_preferences_empty_name_422(client):
@@ -111,7 +111,7 @@ async def test_put_preferences_empty_name_422(client):
         json={"household_name": ""},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── Cross-route enforcement for presence + gallery (§18) ────────────────
@@ -129,14 +129,14 @@ async def _disable(client, **toggles):
         json={"toggles": toggles},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_disabled_presence_blocks_get(client):
     await _disable(client, feat_presence=False)
     r = await client.get("/api/presence", headers=_auth(client._tok))
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "FEATURE_DISABLED"
     assert body["error"]["section"] == "presence"
 
@@ -144,8 +144,8 @@ async def test_disabled_presence_blocks_get(client):
 async def test_disabled_gallery_blocks_list_albums(client):
     await _disable(client, feat_gallery=False)
     r = await client.get("/api/gallery/albums", headers=_auth(client._tok))
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "FEATURE_DISABLED"
     assert body["error"]["section"] == "gallery"
 
@@ -172,13 +172,13 @@ async def _add_member(client, username: str = "bob") -> str:
 
 async def _chat(client, tok: str) -> dict:
     r = await client.get("/api/household/chat", headers=_auth(tok))
-    assert r.status == 200
-    return await r.json()
+    assert r.status_code == 200
+    return r.json()
 
 
 async def test_household_chat_requires_auth(client):
     r = await client.get("/api/household/chat")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_household_chat_is_created_once_for_everyone(client):
@@ -200,43 +200,43 @@ async def test_household_members_talk_through_the_conversation_routes(client):
         json={"content": "dinner at 7"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    mid = (await r.json())["id"]
+    assert r.status_code == 201
+    mid = r.json()["id"]
     assert (await _chat(client, bob))["unread"] == 1
     r = await client.get(f"/api/conversations/{cid}/messages", headers=_auth(bob))
-    assert r.status == 200
-    assert [m["content"] for m in await r.json()] == ["dinner at 7"]
+    assert r.status_code == 200
+    assert [m["content"] for m in r.json()] == ["dinner at 7"]
     r = await client.put(
         f"/api/conversations/{cid}/messages/{mid}/reactions/%F0%9F%91%8D",
         headers=_auth(bob),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.patch(
         f"/api/conversations/{cid}/messages/{mid}",
         json={"content": "dinner at 8"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(f"/api/conversations/{cid}/members", headers=_auth(bob))
-    assert r.status == 200
-    assert {m["username"] for m in await r.json()} >= {"admin", "bob"}
+    assert r.status_code == 200
+    assert {m["username"] for m in r.json()} >= {"admin", "bob"}
     r = await client.put(
         f"/api/conversations/{cid}/notif-prefs",
         json={"level": "mentions"},
         headers=_auth(bob),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(f"/api/conversations/{cid}/notif-prefs", headers=_auth(bob))
-    assert (await r.json())["level"] == "mentions"
+    assert r.json()["level"] == "mentions"
     r = await client.post(f"/api/conversations/{cid}/read", headers=_auth(bob))
-    assert r.status == 200
+    assert r.status_code == 200
     after = await _chat(client, bob)
     assert after["unread"] == 0 and after["notif_level"] == "mentions"
     assert after["last_read_at"]
     r = await client.delete(
         f"/api/conversations/{cid}/messages/{mid}", headers=_auth(client._tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_household_chat_stays_out_of_the_inbox_and_badge(client):
@@ -248,11 +248,11 @@ async def test_household_chat_stays_out_of_the_inbox_and_badge(client):
         headers=_auth(client._tok),
     )
     r = await client.get("/api/conversations", headers=_auth(bob))
-    assert r.status == 200
-    assert cid not in {c["id"] for c in await r.json()}
+    assert r.status_code == 200
+    assert cid not in {c["id"] for c in r.json()}
     r = await client.get("/api/me/corner", headers=_auth(bob))
-    assert r.status == 200
-    assert (await r.json())["unread_conversations"] == 0
+    assert r.status_code == 200
+    assert r.json()["unread_conversations"] == 0
 
 
 async def test_household_chat_management_routes_are_not_found(client):
@@ -269,7 +269,7 @@ async def test_household_chat_management_routes_are_not_found(client):
     ]
     for call in calls:
         r = await call
-        assert r.status == 404
+        assert r.status_code == 404
 
 
 async def test_household_chat_off_hides_it_and_refuses_writes(client):
@@ -295,21 +295,21 @@ async def test_household_chat_off_hides_it_and_refuses_writes(client):
         json={"content": "nope"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get(
         f"/api/conversations/{cid}/messages", headers=_auth(client._tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.put(
         "/api/household/preferences",
         json={"toggles": {"feat_household_chat": True}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(
         f"/api/conversations/{cid}/messages", headers=_auth(client._tok)
     )
-    assert [m["content"] for m in await r.json()] == ["kept"]
+    assert [m["content"] for m in r.json()] == ["kept"]
 
 
 async def test_inactive_account_cannot_read_the_household_chat(client):
@@ -317,7 +317,7 @@ async def test_inactive_account_cannot_read_the_household_chat(client):
     cid = (await _chat(client, client._tok))["conversation_id"]
     await client._db.enqueue("UPDATE users SET state='inactive' WHERE username='bob'")
     r = await client.get(f"/api/conversations/{cid}/messages", headers=_auth(bob))
-    assert r.status in (401, 403)
+    assert r.status_code in (401, 403)
 
 
 # ─── Household spaces: everyone in the home is a member ──────────────────
@@ -353,8 +353,8 @@ async def _local_user(client, username: str, *, active: bool = True) -> dict:
 
 async def _create_space(client, headers, **body) -> dict:
     r = await client.post("/api/spaces", json={"name": "S", **body}, headers=headers)
-    assert r.status == 201, await r.text()
-    return await r.json()
+    assert r.status_code == 201, r.text
+    return r.json()
 
 
 async def _member_ids(client, sid: str) -> set[str]:
@@ -366,8 +366,8 @@ async def _member_ids(client, sid: str) -> set[str]:
 
 async def _directory(client, headers) -> dict[str, dict]:
     r = await client.get("/api/household/spaces", headers=headers)
-    assert r.status == 200, await r.text()
-    return {row["space_id"]: row for row in await r.json()}
+    assert r.status_code == 200, r.text
+    return {row["space_id"]: row for row in r.json()}
 
 
 async def _new_user(client, username: str) -> str:
@@ -377,13 +377,13 @@ async def _new_user(client, username: str) -> str:
         json={"username": username, "password": "correct-horse"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["user_id"]
+    assert r.status_code == 201, r.text
+    return r.json()["user_id"]
 
 
 async def test_household_directory_requires_auth(client):
     r = await client.get("/api/household/spaces")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_creating_a_household_space_seats_everyone_at_home(client):
@@ -398,14 +398,14 @@ async def test_creating_a_household_space_seats_everyone_at_home(client):
         join_mode="request",
     )
     r = await client.get(f"/api/spaces/{space['id']}", headers=_auth(client._tok))
-    assert (await r.json())["join_mode"] == "open"
+    assert r.json()["join_mode"] == "open"
     members = await _member_ids(client, space["id"])
     assert members == {client._uid, ben["user_id"], cleo["user_id"]}
     assert gone["user_id"] not in members
     # The seats are real: ben reads the member list.
     r = await client.get(f"/api/spaces/{space['id']}/members", headers=ben["headers"])
-    assert r.status == 200
-    assert len(await r.json()) == 3
+    assert r.status_code == 200
+    assert len(r.json()) == 3
 
 
 async def test_a_new_user_is_seated_in_household_spaces_only(client):
@@ -422,7 +422,7 @@ async def test_a_member_who_left_a_household_space_stays_out(client):
     r = await client.delete(
         f"/api/spaces/{home['id']}/members/{ben['user_id']}", headers=ben["headers"]
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _new_user(client, "dora")
     assert ben["user_id"] not in await _member_ids(client, home["id"])
     # …and finds it again under Browse › Your household, joinable at once.
@@ -432,8 +432,8 @@ async def test_a_member_who_left_a_household_space_stays_out(client):
     r = await client.post(
         f"/api/spaces/{home['id']}/join-requests", json={}, headers=ben["headers"]
     )
-    assert r.status == 201
-    assert (await r.json())["joined"] is True
+    assert r.status_code == 201
+    assert r.json()["joined"] is True
     assert ben["user_id"] in await _member_ids(client, home["id"])
 
 
@@ -480,7 +480,7 @@ async def test_household_directory_hides_bans_and_foreign_household_spaces(clien
         json={"user_id": ben["user_id"]},
         headers=admin,
     )
-    assert r.status in (200, 201, 204), await r.text()
+    assert r.status_code in (200, 201, 204), r.text
     # A household-tier stub another household hosts.
     await client._db.enqueue(
         "INSERT INTO spaces(id, name, owner_instance_id, owner_username,"

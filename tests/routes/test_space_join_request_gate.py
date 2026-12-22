@@ -76,8 +76,8 @@ async def test_a_public_space_in_request_mode_files_a_request(seeded):  # noqa: 
     client, hdr = seeded
     sid = await _create_space(client, hdr, "public", "request")
     r = await _ask(client, sid, hdr["guest"])
-    assert r.status == 201, await r.text()
-    assert (await r.json())["joined"] is False
+    assert r.status_code == 201, r.text
+    assert r.json()["joined"] is False
     assert await _filed(client, sid) == 1
 
 
@@ -87,8 +87,8 @@ async def test_a_public_invite_only_space_says_so(seeded):  # noqa: F811
     client, hdr = seeded
     sid = await _create_space(client, hdr, "public", "invite_only")
     r = await _ask(client, sid, hdr["guest"])
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "INVITE_ONLY"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "INVITE_ONLY"
 
 
 async def test_a_household_space_hosted_here_seats_who_left(seeded):  # noqa: F811
@@ -96,8 +96,8 @@ async def test_a_household_space_hosted_here_seats_who_left(seeded):  # noqa: F8
     sid = await _create_space(client, hdr, "household", "open")
     await _leave(client, hdr, sid)
     r = await _ask(client, sid, hdr["guest"])
-    assert r.status == 201, await r.text()
-    assert (await r.json())["joined"] is True
+    assert r.status_code == 201, r.text
+    assert r.json()["joined"] is True
 
 
 async def test_a_protected_minor_below_the_age_gate_gets_the_same_403(seeded):  # noqa: F811
@@ -119,8 +119,8 @@ async def test_a_member_asking_again_is_told_already_member(seeded):  # noqa: F8
     client, hdr = seeded
     sid = await _create_space(client, hdr, "private", "request")
     r = await _ask(client, sid, hdr["owner"])
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "ALREADY_MEMBER"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "ALREADY_MEMBER"
 
 
 # ── Answering a request: "Needs you" (D12) ────────────────────────────
@@ -130,8 +130,8 @@ async def _needs_you(client, headers: dict) -> list[dict]:
     # The rows are written by the delivery worker, after the request returns.
     await client.app[notification_delivery_key].drain()
     r = await client.get("/api/notifications/needs-you", headers=headers)
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     assert body["count"] == len(body["items"])
     return body["items"]
 
@@ -139,7 +139,7 @@ async def _needs_you(client, headers: dict) -> list[dict]:
 async def test_a_request_is_pinned_for_the_admin_until_answered(seeded):  # noqa: F811
     client, hdr = seeded
     sid = await _create_space(client, hdr, "public", "request")
-    rid = (await (await _ask(client, sid, hdr["guest"])).json())["request_id"]
+    rid = ((await _ask(client, sid, hdr["guest"])).json())["request_id"]
     [item] = await _needs_you(client, hdr["owner"])
     assert item["type"] == "space_join_requested"
     assert item["object_key"] == f"join_request:{rid}"
@@ -149,10 +149,10 @@ async def test_a_request_is_pinned_for_the_admin_until_answered(seeded):  # noqa
     r = await client.post(
         f"/api/spaces/{sid}/join-requests/{rid}/deny", headers=hdr["owner"]
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await _needs_you(client, hdr["owner"]) == []
     # The timeline row says who handled it.
-    rows = await (await client.get("/api/notifications", headers=hdr["owner"])).json()
+    rows = (await client.get("/api/notifications", headers=hdr["owner"])).json()
     [row] = [n for n in rows if n["object_key"] == f"join_request:{rid}"]
     assert row["params"]["handled"]["outcome"] == "declined"
     assert row["read_at"] is not None
@@ -161,12 +161,14 @@ async def test_a_request_is_pinned_for_the_admin_until_answered(seeded):  # noqa
 async def test_a_second_answer_hears_who_got_there_first(seeded):  # noqa: F811
     client, hdr = seeded
     sid = await _create_space(client, hdr, "public", "request")
-    rid = (await (await _ask(client, sid, hdr["guest"])).json())["request_id"]
+    rid = ((await _ask(client, sid, hdr["guest"])).json())["request_id"]
     url = f"/api/spaces/{sid}/join-requests/{rid}"
-    assert (await client.post(f"{url}/approve", headers=hdr["owner"])).status == 200
+    assert (
+        await client.post(f"{url}/approve", headers=hdr["owner"])
+    ).status_code == 200
     r = await client.post(f"{url}/deny", headers=hdr["owner"])
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"]["code"] == "JOIN_REQUEST_HANDLED"
     assert body["error"]["params"]["status"] == "approved"
 
@@ -176,16 +178,16 @@ async def test_nobody_but_an_admin_declines_a_request(seeded):  # noqa: F811
     of) anyone's request."""
     client, hdr = seeded
     sid = await _create_space(client, hdr, "public", "request")
-    rid = (await (await _ask(client, sid, hdr["guest"])).json())["request_id"]
+    rid = ((await _ask(client, sid, hdr["guest"])).json())["request_id"]
     r = await client.post(
         f"/api/spaces/{sid}/join-requests/{rid}/deny", headers=hdr["follower"]
     )
-    assert r.status == 403
+    assert r.status_code == 403
     # Through another space's URL the request does not exist.
     r = await client.post(
         f"/api/spaces/sp-glob/join-requests/{rid}/deny", headers=hdr["owner"]
     )
-    assert r.status == 404
+    assert r.status_code == 404
     row = await client._db.fetchone(
         "SELECT status FROM space_join_requests WHERE id=?", (rid,)
     )
@@ -225,7 +227,7 @@ async def _flag(client, flag: str, sid: str, rid: str) -> None:
 async def _plain(client, hdr: dict) -> tuple[str, str]:
     """A pending request of the guest with nothing unusual about it."""
     sid = await _create_space(client, hdr, "public", "request")
-    rid = (await (await _ask(client, sid, hdr["guest"])).json())["request_id"]
+    rid = ((await _ask(client, sid, hdr["guest"])).json())["request_id"]
     return sid, rid
 
 
@@ -254,8 +256,8 @@ async def test_a_one_tap_approval_of_a_flagged_request_is_refused(seeded, flag):
     client, hdr = seeded
     sid, rid = await _flagged(client, hdr, flag)
     r = await _approve(client, hdr, sid, rid, json={"via": "inline"})
-    assert r.status == 409, await r.text()
-    error = (await r.json())["error"]
+    assert r.status_code == 409, r.text
+    error = r.json()["error"]
     assert error["code"] == "REVIEW_REQUIRED"
     assert error["params"]["flags"] == flag
     # Nothing changed: the request still waits for the review page.
@@ -268,20 +270,20 @@ async def test_every_flag_is_named(seeded):  # noqa: F811
     for flag in ("admin", "age"):
         await _flag(client, flag, sid, rid)
     r = await _approve(client, hdr, sid, rid, json={"via": "inline"})
-    assert r.status == 409, await r.text()
-    assert (await r.json())["error"]["params"]["flags"] == "admin,age,edge"
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["params"]["flags"] == "admin,age,edge"
 
 
 async def test_the_flags_come_from_the_server_never_the_client(seeded):  # noqa: F811
     client, hdr = seeded
     sid, rid = await _flagged(client, hdr, "edge")
     r = await _approve(client, hdr, sid, rid, json={"via": "inline", "flags": []})
-    assert r.status == 409, await r.text()
-    assert (await r.json())["error"]["params"]["flags"] == "edge"
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["params"]["flags"] == "edge"
     # A plain request is one tap, whatever flags the client claims.
     sid, rid = await _plain(client, hdr)
     r = await _approve(client, hdr, sid, rid, json={"via": "inline", "flags": ["edge"]})
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await _status(client, rid) == "approved"
 
 
@@ -289,8 +291,8 @@ async def test_a_plain_request_is_approved_with_one_tap(seeded):  # noqa: F811
     client, hdr = seeded
     sid, rid = await _plain(client, hdr)
     r = await _approve(client, hdr, sid, rid, json={"via": "inline"})
-    assert r.status == 200, await r.text()
-    assert (await r.json())["status"] == "approved"
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "approved"
     assert await _needs_you(client, hdr["owner"]) == []
 
 
@@ -300,7 +302,7 @@ async def test_the_review_page_approves_a_flagged_request(seeded, body):  # noqa
     sid, rid = await _flagged(client, hdr, "edge")
     kw = {} if body is None else {"json": body}
     r = await _approve(client, hdr, sid, rid, **kw)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await _status(client, rid) == "approved"
 
 
@@ -314,7 +316,7 @@ async def test_a_flagged_request_is_still_declined_with_one_tap(seeded):  # noqa
         json={"via": "inline"},
         headers=hdr["owner"],
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await _status(client, rid) == "denied"
 
 
@@ -323,10 +325,10 @@ async def test_an_unknown_via_is_refused(seeded, via):  # noqa: F811
     client, hdr = seeded
     sid, rid = await _plain(client, hdr)
     r = await _approve(client, hdr, sid, rid, json={"via": via})
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
     assert await _status(client, rid) == "pending"
     r = await _approve(client, hdr, sid, rid, json=["inline"])
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
     assert await _status(client, rid) == "pending"
 
 
@@ -335,7 +337,7 @@ async def test_an_answered_request_still_hears_who_won_before_the_flags(seeded):
     approved answers ``JOIN_REQUEST_HANDLED``, not ``REVIEW_REQUIRED``."""
     client, hdr = seeded
     sid, rid = await _flagged(client, hdr, "edge")
-    assert (await _approve(client, hdr, sid, rid)).status == 200
+    assert (await _approve(client, hdr, sid, rid)).status_code == 200
     r = await _approve(client, hdr, sid, rid, json={"via": "inline"})
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "JOIN_REQUEST_HANDLED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "JOIN_REQUEST_HANDLED"

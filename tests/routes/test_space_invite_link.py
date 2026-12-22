@@ -83,44 +83,44 @@ async def _resolve(client, url):
 async def test_connected_gfs_link_resolves_to_its_code(client, fake_gfs):
     await _connect(client, _base(fake_gfs))
     r = await _resolve(client, f"{_base(fake_gfs)}/join/live-token")
-    assert r.status == 200
-    assert await r.json() == {"invite_code": CODE}
+    assert r.status_code == 200
+    assert r.json() == {"invite_code": CODE}
     assert fake_gfs.seen == [{"token": "live-token"}]
 
 
 async def test_trailing_slash_on_the_stored_url_still_matches(client, fake_gfs):
     await _connect(client, _base(fake_gfs) + "/")
     r = await _resolve(client, f"{_base(fake_gfs)}/join/live-token")
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_dead_invite_is_404(client, fake_gfs):
     await _connect(client, _base(fake_gfs))
     r = await _resolve(client, f"{_base(fake_gfs)}/join/revoked")
-    assert r.status == 404
-    assert (await r.json())["error"]["code"] == "INVITE_LINK_EXPIRED"
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "INVITE_LINK_EXPIRED"
 
 
 async def test_redirect_is_not_followed(client, fake_gfs):
     await _connect(client, _base(fake_gfs))
     r = await _resolve(client, f"{_base(fake_gfs)}/join/moved")
-    assert r.status == 502
-    assert (await r.json())["error"]["code"] == "INVITE_LINK_UNREACHABLE"
+    assert r.status_code == 502
+    assert r.json()["error"]["code"] == "INVITE_LINK_UNREACHABLE"
     assert len(fake_gfs.seen) == 1
 
 
 async def test_an_answer_that_is_not_an_invite_code_is_not_passed_on(client, fake_gfs):
     await _connect(client, _base(fake_gfs))
     r = await _resolve(client, f"{_base(fake_gfs)}/join/garbage")
-    assert r.status == 502
+    assert r.status_code == 502
 
 
 async def test_loopback_gfs_we_are_not_connected_to_is_refused(client, fake_gfs):
     # Same server, but not a connection of this household: refused before
     # any request (http, and loopback).
     r = await _resolve(client, f"{_base(fake_gfs)}/join/live-token")
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "INVITE_LINK_REFUSED"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVITE_LINK_REFUSED"
     assert fake_gfs.seen == []
 
 
@@ -157,20 +157,21 @@ async def test_loopback_gfs_we_are_not_connected_to_is_refused(client, fake_gfs)
 )
 async def test_refused_links(client, url):
     r = await _resolve(client, url)
-    assert r.status == 422, url
-    assert (await r.json())["error"]["code"] == "INVITE_LINK_REFUSED"
+    assert r.status_code == 422, url
+    assert r.json()["error"]["code"] == "INVITE_LINK_REFUSED"
 
 
 async def test_needs_a_signed_in_member(client):
     r = await client.post(
         "/api/spaces/invite-link", json={"url": "https://gfs.example.org/join/t"}
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_rate_limited_per_user(client):
     codes = [
-        (await _resolve(client, "https://127.0.0.1/join/tok")).status for _ in range(11)
+        (await _resolve(client, "https://127.0.0.1/join/tok")).status_code
+        for _ in range(11)
     ]
     assert codes[:10] == [422] * 10
     assert codes[10] == 429

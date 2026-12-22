@@ -9,42 +9,42 @@ from .conftest import _auth
 
 async def test_get_album_unauth_401(client):
     r = await client.get("/api/gallery/albums/x")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_update_album_unauth_401(client):
     r = await client.patch("/api/gallery/albums/x", json={})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_delete_album_unauth_401(client):
     r = await client.delete("/api/gallery/albums/x")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_set_retention_unauth_401(client):
     r = await client.post("/api/gallery/albums/x/retention", json={})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_list_items_unauth_401(client):
     r = await client.get("/api/gallery/albums/x/items")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_upload_item_unauth_401(client):
-    r = await client.post("/api/gallery/albums/x/items", data=b"")
-    assert r.status == 401
+    r = await client.post("/api/gallery/albums/x/items", content=b"")
+    assert r.status_code == 401
 
 
 async def test_delete_item_unauth_401(client):
     r = await client.delete("/api/gallery/items/x")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_create_space_album_unauth_401(client):
     r = await client.post("/api/spaces/sp-1/gallery/albums", json={"name": "X"})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── Edge cases ─────────────────────────────────────────────────────────
@@ -62,7 +62,7 @@ async def test_create_space_album_non_member_403(client):
         json={"name": "Hijack"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_create_album_too_long_name_422(client):
@@ -71,7 +71,7 @@ async def test_create_album_too_long_name_422(client):
         json={"name": "x" * 200},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_update_album_unknown_404(client):
@@ -80,7 +80,7 @@ async def test_update_album_unknown_404(client):
         json={"name": "Renamed"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_set_retention_unknown_404(client):
@@ -89,7 +89,7 @@ async def test_set_retention_unknown_404(client):
         json={"retention_exempt": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_set_retention_no_body_treated_as_false(client):
@@ -99,25 +99,25 @@ async def test_set_retention_no_body_treated_as_false(client):
         json={"name": "X"},
         headers=_auth(client._tok),
     )
-    aid = (await r.json())["id"]
+    aid = r.json()["id"]
     r = await client.post(
         f"/api/gallery/albums/{aid}/retention",
-        data="not-json",
+        content="not-json",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
     # Bad JSON → still treated as empty dict → retention_exempt=false.
-    assert r.status == 200
-    assert (await r.json())["retention_exempt"] is False
+    assert r.status_code == 200
+    assert r.json()["retention_exempt"] is False
 
 
 async def test_upload_item_no_body_422_or_404(client):
     """Empty multipart → 422 (missing file) or 404 (album missing)."""
     r = await client.post(
         "/api/gallery/albums/missing/items",
-        data=b"",
+        content=b"",
         headers={**_auth(client._tok), "Content-Type": "image/jpeg"},
     )
-    assert r.status in (404, 422)
+    assert r.status_code in (404, 422)
 
 
 async def test_list_items_pagination_query_params(client):
@@ -127,17 +127,17 @@ async def test_list_items_pagination_query_params(client):
         json={"name": "X"},
         headers=_auth(client._tok),
     )
-    aid = (await r.json())["id"]
+    aid = r.json()["id"]
     r = await client.get(
         f"/api/gallery/albums/{aid}/items?limit=10&before=2099-01-01",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(
         f"/api/gallery/albums/{aid}/items?limit=not-a-number",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_list_albums_invalid_limit_falls_back(client):
@@ -145,7 +145,7 @@ async def test_list_albums_invalid_limit_falls_back(client):
         "/api/gallery/albums?limit=not-a-number",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_list_space_albums_invalid_limit_falls_back(client):
@@ -164,4 +164,4 @@ async def test_list_space_albums_invalid_limit_falls_back(client):
         "/api/spaces/sp-y/gallery/albums?limit=garbage",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200

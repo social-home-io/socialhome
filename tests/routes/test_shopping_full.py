@@ -7,30 +7,30 @@ async def test_shopping_full_lifecycle(client):
     """Add → list → complete → uncomplete → clear → delete."""
     h = _auth(client._tok)
     r = await client.post("/api/shopping", json={"text": "Milk"}, headers=h)
-    assert r.status == 201
-    item = await r.json()
+    assert r.status_code == 201
+    item = r.json()
 
     r = await client.post("/api/shopping", json={"text": "Bread"}, headers=h)
-    assert r.status == 201
+    assert r.status_code == 201
 
     r = await client.get("/api/shopping", headers=h)
-    assert r.status == 200
-    assert len(await r.json()) >= 2
+    assert r.status_code == 200
+    assert len(r.json()) >= 2
 
     r = await client.patch(f"/api/shopping/{item['id']}/complete", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.patch(f"/api/shopping/{item['id']}/uncomplete", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.patch(f"/api/shopping/{item['id']}/complete", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.post("/api/shopping/clear-completed", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
 
     # Remaining item
-    items = await (await client.get("/api/shopping", headers=h)).json()
+    items = (await client.get("/api/shopping", headers=h)).json()
     for i in items:
         await client.delete(f"/api/shopping/{i['id']}", headers=h)
 
@@ -45,7 +45,7 @@ async def test_shopping_store_rename_cascades_to_items(client):
         json={"text": "Milk", "store": "Aldi"},
         headers=h,
     )
-    milk = await r.json()
+    milk = r.json()
     await client.post(
         "/api/shopping",
         json={"text": "Eggs", "store": "Aldi"},
@@ -57,15 +57,15 @@ async def test_shopping_store_rename_cascades_to_items(client):
         json={"name": "Coop"},
         headers=h,
     )
-    assert r.status == 200
-    assert (await r.json())["new_name"] == "Coop"
+    assert r.status_code == 200
+    assert r.json()["new_name"] == "Coop"
 
-    stores = await (await client.get("/api/shopping/stores", headers=h)).json()
+    stores = (await client.get("/api/shopping/stores", headers=h)).json()
     names = [s["name"] for s in stores]
     assert "Aldi" not in names
     assert "Coop" in names
 
-    items = await (await client.get("/api/shopping", headers=h)).json()
+    items = (await client.get("/api/shopping", headers=h)).json()
     for i in items:
         if i["id"] == milk["id"]:
             assert i["store"] == "Coop"
@@ -78,7 +78,7 @@ async def test_shopping_store_rename_missing_returns_404(client):
         json={"name": "Coop"},
         headers=h,
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_shopping_store_rename_collision_merges(client):
@@ -101,8 +101,8 @@ async def test_shopping_store_rename_collision_merges(client):
         json={"name": "Migros"},
         headers=h,
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["merged"] is True
     assert body["moved_items"] == 1
 
@@ -124,12 +124,12 @@ async def test_shopping_store_delete_clears_items_and_returns_count(client):
     )
 
     r = await client.delete("/api/shopping/stores/Aldi", headers=h)
-    assert r.status == 200
-    assert (await r.json())["cleared"] == 2
+    assert r.status_code == 200
+    assert r.json()["cleared"] == 2
 
-    stores = await (await client.get("/api/shopping/stores", headers=h)).json()
+    stores = (await client.get("/api/shopping/stores", headers=h)).json()
     assert "Aldi" not in [s["name"] for s in stores]
-    items = await (await client.get("/api/shopping", headers=h)).json()
+    items = (await client.get("/api/shopping", headers=h)).json()
     for i in items:
         assert i["store"] is None
 
@@ -139,5 +139,5 @@ async def test_shopping_store_delete_missing_is_zero_not_404(client):
     no-op delete on an unknown name returns 200 with cleared=0."""
     h = _auth(client._tok)
     r = await client.delete("/api/shopping/stores/Ghost", headers=h)
-    assert r.status == 200
-    assert (await r.json())["cleared"] == 0
+    assert r.status_code == 200
+    assert r.json()["cleared"] == 0

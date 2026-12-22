@@ -13,8 +13,8 @@ from .conftest import _auth
 async def test_list_presence(client):
     """GET /api/presence returns the presence list."""
     r = await client.get("/api/presence", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body, list)
 
 
@@ -22,8 +22,8 @@ async def test_list_presence_includes_online_status_fields(client):
     """Each row must carry the session-presence triple so the SPA can
     render the green/amber dot without an extra round-trip."""
     r = await client.get("/api/presence", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     if not body:  # household with no presence rows yet — still a valid response
         return
     row = body[0]
@@ -51,7 +51,7 @@ async def test_update_location_spec_compliant_payload_returns_204(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
     row = await client._db.fetchone(
         "SELECT latitude, longitude, gps_accuracy_m, zone_name, state "
@@ -76,7 +76,7 @@ async def test_update_location_zone_name_home_derives_home_state(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     row = await client._db.fetchone(
         "SELECT state FROM presence WHERE username=?",
         ("admin",),
@@ -94,7 +94,7 @@ async def test_update_location_named_zone_derives_zone_state(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     row = await client._db.fetchone(
         "SELECT state, zone_name FROM presence WHERE username=?",
         ("admin",),
@@ -113,7 +113,7 @@ async def test_update_location_null_zone_derives_away_state(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     row = await client._db.fetchone(
         "SELECT state FROM presence WHERE username=?",
         ("admin",),
@@ -137,7 +137,7 @@ async def test_update_location_explicit_state_overrides_derivation(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     row = await client._db.fetchone(
         "SELECT state FROM presence WHERE username=?",
         ("admin",),
@@ -158,7 +158,7 @@ async def test_update_location_accuracy_gate_nulls_coords(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     row = await client._db.fetchone(
         "SELECT latitude, longitude, zone_name FROM presence WHERE username=?",
         ("admin",),
@@ -177,7 +177,7 @@ async def test_update_location_missing_username_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_update_location_admin_can_push_for_other_user(client):
@@ -203,7 +203,7 @@ async def test_update_location_admin_can_push_for_other_user(client):
         json={"username": "lily", "zone_name": "home"},
         headers=_auth(client._tok),  # admin token from conftest
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_update_location_non_admin_self_push_allowed(client):
@@ -233,7 +233,7 @@ async def test_update_location_non_admin_self_push_allowed(client):
         json={"username": "bob", "zone_name": "home"},
         headers=_auth(raw),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_update_location_non_admin_cross_user_push_403(client):
@@ -268,7 +268,7 @@ async def test_update_location_non_admin_cross_user_push_403(client):
         json={"username": "lily", "zone_name": "home"},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_presence_drops_blocked_household_member(client):
@@ -284,7 +284,7 @@ async def test_presence_drops_blocked_household_member(client):
         headers=_auth(client._tok),
     )
     # Without a block, bob is in the list.
-    body = await (await client.get("/api/presence", headers=_auth(client._tok))).json()
+    body = (await client.get("/api/presence", headers=_auth(client._tok))).json()
     assert any(p["user_id"] == "uid-bob-presence" for p in body)
     # After admin blocks bob, bob disappears for admin.
     r = await client.post(
@@ -292,8 +292,8 @@ async def test_presence_drops_blocked_household_member(client):
         json={"user_id": "uid-bob-presence"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await (await client.get("/api/presence", headers=_auth(client._tok))).json()
+    assert r.status_code == 201
+    body = (await client.get("/api/presence", headers=_auth(client._tok))).json()
     assert not any(p["user_id"] == "uid-bob-presence" for p in body)
 
 
@@ -306,8 +306,8 @@ async def test_update_location_unknown_username_404(client):
         json={"username": "nobody", "zone_name": "home"},
         headers=_auth(client._tok),  # admin token from conftest
     )
-    assert r.status == 404
-    body = await r.json()
+    assert r.status_code == 404
+    body = r.json()
     assert body["error"]["code"] == "NOT_FOUND"
 
 
@@ -324,7 +324,7 @@ async def test_list_presence_carries_status(client):
         },
         headers=_auth(client._tok),
     )
-    rows = await (await client.get("/api/presence", headers=_auth(client._tok))).json()
+    rows = (await client.get("/api/presence", headers=_auth(client._tok))).json()
     assert [r["status"] for r in rows if r["username"] == "admin"] == [None]
 
     r = await client.patch(
@@ -332,8 +332,8 @@ async def test_list_presence_carries_status(client):
         json={"status_emoji": "🎧", "status_text": "Focus", "status_clear_after": "1h"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    rows = await (await client.get("/api/presence", headers=_auth(client._tok))).json()
+    assert r.status_code == 200
+    rows = (await client.get("/api/presence", headers=_auth(client._tok))).json()
     (status,) = [r["status"] for r in rows if r["username"] == "admin"]
     assert status["emoji"] == "🎧" and status["text"] == "Focus"
     assert status["expires_at"] is not None
@@ -354,7 +354,7 @@ async def test_list_presence_hides_expired_status(client):
         "UPDATE users SET status_text='old', "
         "status_expires_at='2000-01-01T00:00:00+00:00' WHERE username='admin'"
     )
-    rows = await (await client.get("/api/presence", headers=_auth(client._tok))).json()
+    rows = (await client.get("/api/presence", headers=_auth(client._tok))).json()
     assert [r["status"] for r in rows if r["username"] == "admin"] == [None]
 
 
@@ -370,7 +370,7 @@ async def test_list_presence_carries_signed_picture_and_updated_at(client):
         json={"username": "admin", "latitude": 1.0, "longitude": 2.0},
         headers=_auth(client._tok),
     )
-    rows = await (await client.get("/api/presence", headers=_auth(client._tok))).json()
+    rows = (await client.get("/api/presence", headers=_auth(client._tok))).json()
     (row,) = [r for r in rows if r["username"] == "admin"]
     url = row["picture_url"]
     assert url.startswith(f"api/users/{row['user_id']}/picture?v=feedbeef")
@@ -405,12 +405,12 @@ async def test_the_location_limit_counts_per_person_posted(client):
         await _add_user(client, name)
     for _ in range(10):
         for name in people:
-            assert (await _post_fix(client, name)).status == 204
+            assert (await _post_fix(client, name)).status_code == 204
     r = await _post_fix(client, "anna")
-    assert r.status == 429
+    assert r.status_code == 429
     # Someone else still has their own 10.
     await _add_user(client, "eve")
-    assert (await _post_fix(client, "eve")).status == 204
+    assert (await _post_fix(client, "eve")).status_code == 204
 
 
 async def test_a_token_posts_only_for_people_in_its_own_household(client):
@@ -428,7 +428,7 @@ async def test_a_token_posts_only_for_people_in_its_own_household(client):
         ("uid-remote", "peer-x", "remote", "Remote"),
     )
     for name in ("remote", "uid-remote", "nobody"):
-        assert (await _post_fix(client, name)).status == 404
+        assert (await _post_fix(client, name)).status_code == 404
 
 
 async def test_presence_rows_say_since_when(client):
@@ -436,10 +436,10 @@ async def test_presence_rows_say_since_when(client):
     last changed — next to ``updated_at`` (the last fix)."""
     await _post_fix(client, "admin")
     r = await client.get("/api/presence", headers=_auth(client._tok))
-    (row,) = [p for p in await r.json() if p["username"] == "admin"]
+    (row,) = [p for p in r.json() if p["username"] == "admin"]
     assert row["located_since"] is not None
     first = row["located_since"]
     await _post_fix(client, "admin")
     r = await client.get("/api/presence", headers=_auth(client._tok))
-    (row,) = [p for p in await r.json() if p["username"] == "admin"]
+    (row,) = [p for p in r.json() if p["username"] == "admin"]
     assert row["located_since"] == first

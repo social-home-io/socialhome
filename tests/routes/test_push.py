@@ -13,15 +13,15 @@ _VALID_SUB = {
 
 async def test_vapid_public_key_returns_string(client):
     r = await client.get("/api/push/vapid_public_key", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body["public_key"], str)
     assert len(body["public_key"]) > 20
 
 
 async def test_vapid_public_key_requires_auth(client):
     r = await client.get("/api/push/vapid_public_key")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_subscribe_creates_subscription(client):
@@ -30,8 +30,8 @@ async def test_subscribe_creates_subscription(client):
         json=_VALID_SUB,
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["id"].startswith("sub-")
 
 
@@ -41,7 +41,7 @@ async def test_subscribe_missing_endpoint_returns_422(client):
         json={"keys": {"p256dh": "x", "auth": "y"}},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_subscribe_missing_keys_returns_422(client):
@@ -50,7 +50,7 @@ async def test_subscribe_missing_keys_returns_422(client):
         json={"endpoint": "https://x/y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_list_subscriptions_excludes_secret_fields(client):
@@ -59,10 +59,10 @@ async def test_list_subscriptions_excludes_secret_fields(client):
         json=_VALID_SUB,
         headers=_auth(client._tok),
     )
-    sub_id = (await r.json())["id"]
+    sub_id = r.json()["id"]
     r = await client.get("/api/push/subscriptions", headers=_auth(client._tok))
-    assert r.status == 200
-    items = await r.json()
+    assert r.status_code == 200
+    items = r.json()
     item = next(i for i in items if i["id"] == sub_id)
     # Sensitive fields must NOT appear in the response.
     assert "endpoint" not in item
@@ -78,12 +78,12 @@ async def test_unsubscribe_removes_subscription(client):
         json=_VALID_SUB,
         headers=_auth(client._tok),
     )
-    sub_id = (await r.json())["id"]
+    sub_id = r.json()["id"]
     r = await client.delete(f"/api/push/subscribe/{sub_id}", headers=_auth(client._tok))
-    assert r.status == 204
+    assert r.status_code == 204
     # Second delete is 404.
     r = await client.delete(f"/api/push/subscribe/{sub_id}", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_client_chosen_id_round_trips_subscribe_then_delete(client):
@@ -95,16 +95,16 @@ async def test_client_chosen_id_round_trips_subscribe_then_delete(client):
     r = await client.post(
         "/api/push/subscribe", json={**_VALID_SUB, "id": sub_id}, headers=h
     )
-    assert r.status == 201
-    assert (await r.json())["id"] == sub_id
+    assert r.status_code == 201
+    assert r.json()["id"] == sub_id
     r = await client.get("/api/push/subscriptions", headers=h)
-    assert [s["id"] for s in await r.json()] == [sub_id]
+    assert [s["id"] for s in r.json()] == [sub_id]
     r = await client.delete(f"/api/push/subscribe/{sub_id}", headers=h)
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get("/api/push/subscriptions", headers=h)
-    assert await r.json() == []
+    assert r.json() == []
 
 
 async def test_unsubscribe_unknown_id_404(client):
     r = await client.delete("/api/push/subscribe/missing", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404

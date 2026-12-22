@@ -71,8 +71,8 @@ async def test_resolve_conflict_mine(client):
         json={"resolution": "mine"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert data["ok"] is True
     assert data["content"] == "mine-version"
 
@@ -84,8 +84,8 @@ async def test_resolve_conflict_theirs(client):
         json={"resolution": "theirs"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["content"] == "theirs-version"
+    assert r.status_code == 200
+    assert r.json()["content"] == "theirs-version"
 
 
 async def test_resolve_conflict_merged_applies_body(client):
@@ -95,8 +95,8 @@ async def test_resolve_conflict_merged_applies_body(client):
         json={"resolution": "merged_content", "content": "joined!"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["content"] == "joined!"
+    assert r.status_code == 200
+    assert r.json()["content"] == "joined!"
 
 
 async def test_resolve_conflict_missing_content_422(client):
@@ -106,7 +106,7 @@ async def test_resolve_conflict_missing_content_422(client):
         json={"resolution": "merged_content"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_resolve_conflict_unknown_resolution_422(client):
@@ -116,7 +116,7 @@ async def test_resolve_conflict_unknown_resolution_422(client):
         json={"resolution": "nope"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_resolve_conflict_no_active_conflict_409(client):
@@ -129,17 +129,17 @@ async def test_resolve_conflict_no_active_conflict_409(client):
         json={"resolution": "mine"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
+    assert r.status_code == 409
 
 
 async def test_resolve_conflict_bad_json_400(client):
     await _seed_space(client)
     r = await client.post(
         "/api/spaces/sp-1/pages/ghost/resolve-conflict",
-        data="not-json",
+        content="not-json",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_a_subscriber_cannot_write_space_pages(client):
@@ -164,12 +164,12 @@ async def test_a_subscriber_cannot_write_space_pages(client):
         ),
     ]
     for attempt in attempts:
-        assert (await attempt).status == 403
+        assert (await attempt).status_code == 403
     current = await client.app[page_repo_key].get_space_page(page.id, space_id="sp-1")
     assert current.content == "mine-version"
     # Reading stays open.
     r = await client.get(f"{base}/{page.id}", headers=headers)
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_resolve_conflict_requires_space_membership(client):
@@ -180,7 +180,7 @@ async def test_resolve_conflict_requires_space_membership(client):
         json={"resolution": "theirs"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     current = await client.app[page_repo_key].get_space_page(page.id, space_id="sp-1")
     assert current.content == "mine-version"
 
@@ -193,8 +193,8 @@ async def test_get_shows_the_conflict_and_the_list_flags_it(client):
     r = await client.get(
         f"/api/spaces/sp-1/pages/{page.id}", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert data["in_conflict"] is True
     conflict = data["conflict"]
     assert conflict["current_hash"] == version_hash("t", "mine-version")
@@ -204,7 +204,7 @@ async def test_get_shows_the_conflict_and_the_list_flags_it(client):
     ]
     assert all(s["hash"].startswith("sha256:") and s["at"] for s in conflict["sides"])
     r = await client.get("/api/spaces/sp-1/pages", headers=_auth(client._tok))
-    assert [(p["id"], p["in_conflict"]) for p in await r.json()] == [(page.id, True)]
+    assert [(p["id"], p["in_conflict"]) for p in r.json()] == [(page.id, True)]
 
 
 async def test_get_without_a_conflict(client):
@@ -214,7 +214,7 @@ async def test_get_without_a_conflict(client):
     r = await client.get(
         f"/api/spaces/sp-1/pages/{page.id}", headers=_auth(client._tok)
     )
-    data = await r.json()
+    data = r.json()
     assert (data["in_conflict"], data["conflict"]) == (False, None)
 
 
@@ -226,8 +226,8 @@ async def test_patch_while_conflicted_is_allowed(client):
         json={"content": "my edit"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
-    data = await r.json()
+    assert r.status_code == 200, r.text
+    data = r.json()
     assert data["content"] == "my edit"
     assert (data["seq"], data["base_seq"], data["pending"]) == (2, None, False)
     assert await client.app[page_conflict_service_key].has_active_conflict(
@@ -246,8 +246,8 @@ async def test_resolve_with_stale_sides_is_409(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 409
-    err = (await r.json())["error"]
+    assert r.status_code == 409
+    err = r.json()["error"]
     assert err["code"] == "STALE"
     assert len(err["sides"]) == 2
     assert await client.app[page_conflict_service_key].has_active_conflict(
@@ -269,8 +269,8 @@ async def test_resolve_by_side_emits_the_sequenced_version(client):
         json={"resolution": "side", "side": sides[1], "sides": sides},
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
-    data = await r.json()
+    assert r.status_code == 200, r.text
+    data = r.json()
     assert data["content"] == "theirs-version"
     assert data["page"]["id"] == page.id
     (event,) = seen
@@ -284,7 +284,7 @@ async def test_resolve_by_side_emits_the_sequenced_version(client):
         json={"content": "after"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_resolve_side_needs_a_side_and_sides_a_list(client):
@@ -299,7 +299,7 @@ async def test_resolve_side_needs_a_side_and_sides_a_list(client):
             json=body,
             headers=_auth(client._tok),
         )
-        assert r.status == 422, body
+        assert r.status_code == 422, body
 
 
 async def test_resolve_conflict_with_text_over_the_page_limit_is_413(
@@ -315,8 +315,8 @@ async def test_resolve_conflict_with_text_over_the_page_limit_is_413(
         json={"resolution": "merged_content", "content": "x" * 5000},
         headers=_auth(client._tok),
     )
-    assert r.status == 413
-    error = (await r.json())["error"]
+    assert r.status_code == 413
+    error = r.json()["error"]
     assert error["code"] == "SPACE_ITEM_TOO_LARGE"
     assert error["params"] == {"max_kb": 3}
     stored = await client.app[page_repo_key].get_space_page(page.id, space_id="sp-1")
@@ -327,4 +327,4 @@ async def test_resolve_conflict_with_text_over_the_page_limit_is_413(
         json={"resolution": "merged_content", "content": "joined!"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200

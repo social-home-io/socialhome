@@ -32,8 +32,8 @@ async def _space(client, sid: str = "sp1", space_type: str = "household") -> str
 
 async def _settings(client) -> dict:
     r = await client.get("/api/me/notification-settings", headers=_auth(client._tok))
-    assert r.status == 200, await r.text()
-    return await r.json()
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 # ── Kinds ─────────────────────────────────────────────────────────────
@@ -68,8 +68,8 @@ async def test_a_kind_choice_is_saved(client):
         json={"kind": "reactions", "choice": "push"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    kinds = {k["kind"]: k["choice"] for k in (await r.json())["kinds"]}
+    assert r.status_code == 200
+    kinds = {k["kind"]: k["choice"] for k in r.json()["kinds"]}
     assert kinds["reactions"] == "push"
     after = {k["kind"]: k["choice"] for k in (await _settings(client))["kinds"]}
     assert after["reactions"] == "push"
@@ -85,12 +85,12 @@ async def test_a_choice_a_kind_does_not_offer_is_refused(client):
         r = await client.patch(
             "/api/me/notification-settings", json=body, headers=_auth(client._tok)
         )
-        assert r.status == 422, body
+        assert r.status_code == 422, body
 
 
 async def test_settings_need_a_login(client):
     r = await client.get("/api/me/notification-settings")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ── Space levels with a duration (D9) ─────────────────────────────────
@@ -103,15 +103,15 @@ async def test_nothing_for_a_while_then_back_to_the_level_before(client):
         json={"level": "muted", "duration": "8h"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["level"] == "muted"
     assert body["then_level"] == "mentions"  # the public-space default
     assert body["default_level"] == "mentions"
     until = datetime.fromisoformat(body["muted_until"])
     assert 7.9 * 3600 < (until - datetime.now(UTC)).total_seconds() <= 8 * 3600
     r = await client.get(f"/api/spaces/{sid}/notif-prefs", headers=_auth(client._tok))
-    assert (await r.json())["level"] == "muted"
+    assert r.json()["level"] == "muted"
     changed = (await _settings(client))["changed"]
     assert [(c["target"], c["id"], c["level"], c["then_level"]) for c in changed] == [
         ("space", sid, "muted", "mentions")
@@ -122,7 +122,7 @@ async def test_nothing_for_a_while_then_back_to_the_level_before(client):
         json={"level": "mentions"},
         headers=_auth(client._tok),
     )
-    assert (await r.json())["muted_until"] is None
+    assert r.json()["muted_until"] is None
     assert (await _settings(client))["changed"] == []
 
 
@@ -133,7 +133,7 @@ async def test_nothing_without_a_duration_is_until_turned_back_on(client):
         json={"level": "muted"},
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert (body["level"], body["muted_until"], body["then_level"]) == (
         "muted",
         MUTED_FOREVER,
@@ -151,7 +151,7 @@ async def test_a_bad_duration_is_refused(client):
         r = await client.put(
             f"/api/spaces/{sid}/notif-prefs", json=body, headers=_auth(client._tok)
         )
-        assert r.status == 422, body
+        assert r.status_code == 422, body
 
 
 async def test_a_level_off_the_default_is_listed(client):
@@ -177,8 +177,8 @@ async def _feed_post(client, content: str = "Flohmarkt am Samstag") -> str:
         json={"type": "text", "content": content},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 async def test_mute_a_post_lists_it_and_unmute_takes_it_off(client):
@@ -189,7 +189,7 @@ async def test_mute_a_post_lists_it_and_unmute_takes_it_off(client):
         json={"object_key": key},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     changed = (await _settings(client))["changed"]
     assert [(c["target"], c["id"], c["snippet"]) for c in changed] == [
         ("post", key, "Flohmarkt am Samstag")
@@ -198,7 +198,7 @@ async def test_mute_a_post_lists_it_and_unmute_takes_it_off(client):
         f"/api/me/notification-settings/muted-posts/{quote(key, safe='')}",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert (await _settings(client))["changed"] == []
 
 
@@ -214,7 +214,7 @@ async def test_only_a_real_post_can_be_muted(client):
             json={"object_key": key},
             headers=_auth(client._tok),
         )
-        assert r.status == status, key
+        assert r.status_code == status, key
 
 
 async def test_a_space_post_outside_your_spaces_can_not_be_muted(client):
@@ -232,7 +232,7 @@ async def test_a_space_post_outside_your_spaces_can_not_be_muted(client):
         json={"object_key": "space_post:sp-x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_unmuting_what_was_not_muted_is_fine(client):
@@ -240,4 +240,4 @@ async def test_unmuting_what_was_not_muted_is_fine(client):
         "/api/me/notification-settings/muted-posts/post%3Anope",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200

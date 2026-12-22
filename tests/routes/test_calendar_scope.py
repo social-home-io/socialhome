@@ -9,6 +9,7 @@ subscribers are 403 — in a non-archived space (403). The household
 calendar rows, never a space event (404).
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -65,8 +66,8 @@ async def _create_event(client, sid: str, headers: dict, **extra) -> str:
         },
         headers=headers,
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 async def _event_rows(client, sid: str) -> list[tuple]:
@@ -107,9 +108,9 @@ async def test_space_event_from_another_space_is_404_and_untouched(client):
         json={"summary": "pwned", "capacity": 0},
         headers=bob,
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.delete(f"/api/spaces/sp-a/calendar/events/{eid}", headers=bob)
-    assert r.status == 404
+    assert r.status_code == 404
     assert await _event_rows(client, "sp-b") == before
     assert len(before) == 1
 
@@ -117,8 +118,8 @@ async def test_space_event_from_another_space_is_404_and_untouched(client):
 async def test_space_event_listing_is_scoped_to_the_path_space(client):
     bob, _eid = await _cross_space_env(client)
     r = await client.get(f"/api/spaces/sp-a/calendar/events?{_window()}", headers=bob)
-    assert r.status == 200
-    assert [e["id"] for e in await r.json()] == []
+    assert r.status_code == 200
+    assert [e["id"] for e in r.json()] == []
 
 
 # ─── Non-member reads ────────────────────────────────────────────────────
@@ -127,11 +128,11 @@ async def test_space_event_listing_is_scoped_to_the_path_space(client):
 async def test_space_event_list_non_member_403(client):
     bob, _eid = await _cross_space_env(client)
     r = await client.get(f"/api/spaces/sp-b/calendar/events?{_window()}", headers=bob)
-    assert r.status == 403
-    assert "Space B party" not in await r.text()
+    assert r.status_code == 403
+    assert "Space B party" not in r.text
     # Membership is checked before the query-param / feature checks.
     r = await client.get("/api/spaces/sp-b/calendar/events", headers=bob)
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_event_list_member_200(client):
@@ -140,8 +141,8 @@ async def test_space_event_list_member_200(client):
     r = await client.get(
         f"/api/spaces/sp-b/calendar/events?{_window()}", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert [e["id"] for e in await r.json()] == [eid]
+    assert r.status_code == 200
+    assert [e["id"] for e in r.json()] == [eid]
 
 
 async def test_space_event_list_feature_off_403(client):
@@ -150,26 +151,26 @@ async def test_space_event_list_feature_off_403(client):
     r = await client.get(
         f"/api/spaces/sp-b/calendar/events?{_window()}", headers=_auth(client._tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_rsvp_list_non_member_404(client):
     bob, eid = await _cross_space_env(client)
     r = await client.get(f"/api/calendars/events/{eid}/rsvps", headers=bob)
-    assert r.status == 404
-    assert client._uid not in await r.text()
+    assert r.status_code == 404
+    assert client._uid not in r.text
 
 
 async def test_rsvp_list_unknown_event_404(client):
     r = await client.get("/api/calendars/events/nope/rsvps", headers=_auth(client._tok))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_event_read_non_member_404(client):
     bob, eid = await _cross_space_env(client)
     r = await client.get(f"/api/calendars/events/{eid}", headers=bob)
-    assert r.status == 404
-    assert "Space B party" not in await r.text()
+    assert r.status_code == 404
+    assert "Space B party" not in r.text
 
 
 def _id_only_calls(client, eid: str, headers: dict) -> list:
@@ -205,9 +206,9 @@ async def test_id_only_event_routes_are_no_existence_oracle(client):
         strict=True,
     ):
         r_real, r_ghost = await real, await ghost
-        assert r_real.status == 404, (r_real.method, r_real.url, await r_real.text())
-        assert r_ghost.status == 404
-        assert await r_real.json() == await r_ghost.json()
+        assert r_real.status_code == 404, (r_real.method, r_real.url, r_real.text)
+        assert r_ghost.status_code == 404
+        assert r_real.json() == r_ghost.json()
     assert await _event_rows(client, "sp-b") == rows_before
     assert await _rsvp_rows(client) == rsvps_before
 
@@ -227,11 +228,11 @@ async def _subscriber_env(client):
 async def test_space_calendar_subscriber_reads_but_never_writes(client):
     carol, eid = await _subscriber_env(client)
     r = await client.get(f"/api/spaces/sp-b/calendar/events?{_window()}", headers=carol)
-    assert r.status == 200
-    assert [e["id"] for e in await r.json()] == [eid]
+    assert r.status_code == 200
+    assert [e["id"] for e in r.json()] == [eid]
     assert (
         await client.get(f"/api/calendars/events/{eid}", headers=carol)
-    ).status == 200
+    ).status_code == 200
     events_before = await _event_rows(client, "sp-b")
     rsvps_before = await _rsvp_rows(client)
     start = datetime.now(UTC) + timedelta(hours=5)
@@ -258,7 +259,7 @@ async def test_space_calendar_subscriber_reads_but_never_writes(client):
     ]
     for req in writes:
         r = await req
-        assert r.status == 403, await r.text()
+        assert r.status_code == 403, r.text
     assert await _event_rows(client, "sp-b") == events_before
     assert await _rsvp_rows(client) == rsvps_before
 
@@ -276,8 +277,8 @@ async def test_subscriber_cannot_approve_even_as_event_creator(client):
         json={"status": "going"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["counts"]["requested"] == 1
+    assert r.status_code == 200
+    assert r.json()["counts"]["requested"] == 1
     await client._db.enqueue(
         "UPDATE space_members SET role='subscriber'"
         " WHERE space_id='sp-b' AND user_id='carol-id'"
@@ -288,7 +289,7 @@ async def test_subscriber_cannot_approve_even_as_event_creator(client):
         json={"user_id": client._uid, "action": "approve"},
         headers=carol,
     )
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
     assert await _rsvp_rows(client) == rsvps_before
 
 
@@ -297,8 +298,8 @@ async def test_subscriber_rsvp_refusal_names_rsvp(client):
     r = await client.post(
         f"/api/calendars/events/{eid}/rsvp", json={"status": "going"}, headers=carol
     )
-    assert r.status == 403
-    text = await r.text()
+    assert r.status_code == 403
+    text = r.text
     assert "RSVP" in text
     assert "edit the calendar" not in text
 
@@ -307,14 +308,14 @@ async def test_subscriber_can_manage_own_reminders(client):
     carol, eid = await _subscriber_env(client)
     base = f"/api/calendars/events/{eid}/reminders"
     r = await client.post(base, json={"minutes_before": 15}, headers=carol)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     r = await client.get(base, headers=carol)
-    assert r.status == 200
-    assert [m["minutes_before"] for m in (await r.json())["reminders"]] == [15]
+    assert r.status_code == 200
+    assert [m["minutes_before"] for m in r.json()["reminders"]] == [15]
     r = await client.delete(f"{base}?minutes_before=15", headers=carol)
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(base, headers=carol)
-    assert (await r.json())["reminders"] == []
+    assert r.json()["reminders"] == []
 
 
 async def test_reminder_offsets_and_count_are_bounded(client):
@@ -324,23 +325,28 @@ async def test_reminder_offsets_and_count_are_bounded(client):
     carol, eid = await _subscriber_env(client)
     base = f"/api/calendars/events/{eid}/reminders"
     for bad in (10**20, 525_601, -1):
-        r = await client.post(base, json={"minutes_before": bad}, headers=carol)
-        assert r.status == 422, (bad, await r.text())
+        # Raw JSON: 10**20 is past the 64-bit integers the client encodes.
+        r = await client.post(
+            base,
+            content=json.dumps({"minutes_before": bad}),
+            headers={**carol, "Content-Type": "application/json"},
+        )
+        assert r.status_code == 422, (bad, r.text)
     # Removing an offset no reminder can have is a no-op, not a 500.
     r = await client.delete(f"{base}?minutes_before={10**20}", headers=carol)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.post(base, json={"minutes_before": 525_600}, headers=carol)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     for m in range(1, 10):
         r = await client.post(base, json={"minutes_before": m}, headers=carol)
-        assert r.status == 201, (m, await r.text())
+        assert r.status_code == 201, (m, r.text)
     r = await client.post(base, json={"minutes_before": 42}, headers=carol)
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
     # An existing one is still updated.
     r = await client.post(base, json={"minutes_before": 5}, headers=carol)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     r = await client.get(base, headers=carol)
-    assert len((await r.json())["reminders"]) == 10
+    assert len(r.json()["reminders"]) == 10
 
 
 async def test_space_calendar_member_writes_are_allowed(client):
@@ -354,14 +360,14 @@ async def test_space_calendar_member_writes_are_allowed(client):
         json={"summary": "Renamed"},
         headers=bob,
     )
-    assert r.status == 200
-    assert (await r.json())["summary"] == "Renamed"
+    assert r.status_code == 200
+    assert r.json()["summary"] == "Renamed"
     r = await client.post(
         f"/api/calendars/events/{eid}/rsvp", json={"status": "going"}, headers=admin
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.delete(f"/api/spaces/sp-b/calendar/events/{eid}", headers=bob)
-    assert r.status == 200
+    assert r.status_code == 200
     # A content-free tombstone stays (migration 0085); its RSVPs are gone.
     assert await _event_rows(client, "sp-b") == [(eid, "sp-b", "", "", None)]
     assert await _rsvp_rows(client) == []
@@ -406,13 +412,13 @@ async def test_archived_space_calendar_is_read_only(client):
     ]
     for req in writes:
         r = await req
-        assert r.status == 403, await r.text()
+        assert r.status_code == 403, r.text
     assert await _event_rows(client, "sp-b") == events_before
     assert await _rsvp_rows(client) == rsvps_before
     # Reads keep working on an archived space.
     r = await client.get(f"/api/spaces/sp-b/calendar/events?{_window()}", headers=admin)
-    assert r.status == 200
-    assert [e["id"] for e in await r.json()] == [eid]
+    assert r.status_code == 200
+    assert [e["id"] for e in r.json()] == [eid]
 
 
 # ─── Household endpoint never reaches a space event ─────────────────────
@@ -426,9 +432,9 @@ async def test_household_event_endpoint_on_space_event_is_404(client):
     r = await client.patch(
         f"/api/calendars/events/{eid}", json={"summary": "pwned"}, headers=admin
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.delete(f"/api/calendars/events/{eid}", headers=admin)
-    assert r.status == 404
+    assert r.status_code == 404
     assert await _event_rows(client, "sp-b") == before
 
 
@@ -439,7 +445,7 @@ async def test_household_member_may_edit_another_members_personal_event(client):
     admin = _auth(client._tok)
     bob = await _add_user(client, "bob", "bob-id")
     r = await client.post("/api/calendars", json={"name": "Admin"}, headers=admin)
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     start = datetime.now(UTC) + timedelta(hours=1)
     r = await client.post(
         f"/api/calendars/{cid}/events",
@@ -450,13 +456,13 @@ async def test_household_member_may_edit_another_members_personal_event(client):
         },
         headers=admin,
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     r = await client.patch(
         f"/api/calendars/events/{eid}", json={"summary": "Moved"}, headers=bob
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.delete(f"/api/calendars/events/{eid}", headers=bob)
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ─── Host approval + pending list ────────────────────────────────────────
@@ -469,9 +475,9 @@ async def test_pending_list_plain_member_403(client):
     bob = await _add_user(client, "bob", "bob-id")
     await _seed_space(client, "sp-b", "bob-id", "member")
     r = await client.get(f"/api/calendars/events/{eid}/pending", headers=bob)
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get(f"/api/calendars/events/{eid}/pending", headers=admin)
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ─── Accepted remote invites ─────────────────────────────────────────────
@@ -499,16 +505,16 @@ async def test_remote_invite_member_can_rsvp(client):
     await _seed_space(client, "sp-b", "dave-id", "member")
     rsvp = f"/api/calendars/events/{eid}/rsvp"
     r = await client.post(rsvp, json={"status": "going"}, headers=dave)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert ("dave-id", "going") in [(u, st) for _e, u, st in await _rsvp_rows(client)]
     r = await client.delete(rsvp, headers=dave)
-    assert r.status == 200
+    assert r.status_code == 200
     assert "dave-id" not in [u for _e, u, _st in await _rsvp_rows(client)]
     await client._db.enqueue("UPDATE spaces SET archived=1 WHERE id='sp-b'")
     r = await client.post(rsvp, json={"status": "going"}, headers=dave)
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.delete(rsvp, headers=dave)
-    assert r.status == 403
+    assert r.status_code == 403
     assert "dave-id" not in [u for _e, u, _st in await _rsvp_rows(client)]
 
 
@@ -524,7 +530,7 @@ async def test_accepted_invite_without_membership_grants_nothing(client):
     rsvps_before = await _rsvp_rows(client)
     for req in _id_only_calls(client, eid, dave):
         r = await req
-        assert r.status == 404, (r.method, r.url, await r.text())
+        assert r.status_code == 404, (r.method, r.url, r.text)
     assert await _rsvp_rows(client) == rsvps_before
 
 
@@ -536,24 +542,24 @@ async def test_ics_export_and_feed_honour_calendar_feature(client):
     await _seed_space(client, "sp-b", client._uid, "owner")
     eid = await _create_event(client, "sp-b", admin)
     r = await client.post("/api/spaces/sp-b/calendar/feed-token", headers=admin)
-    assert r.status == 201
-    token = (await r.json())["token"]
+    assert r.status_code == 201
+    token = r.json()["token"]
     feed = f"/api/spaces/sp-b/calendar/export.ics?token={token}"
     assert (
         await client.get(f"/api/calendars/events/{eid}/export.ics", headers=admin)
-    ).status == 200
-    assert (await client.get(feed)).status == 200
+    ).status_code == 200
+    assert (await client.get(feed)).status_code == 200
     await client._db.enqueue("UPDATE spaces SET feature_calendar=0 WHERE id='sp-b'")
     r = await client.get(f"/api/calendars/events/{eid}/export.ics", headers=admin)
-    assert r.status == 403
-    assert (await client.get(feed)).status == 403
+    assert r.status_code == 403
+    assert (await client.get(feed)).status_code == 403
     r = await client.post("/api/spaces/sp-b/calendar/feed-token", headers=admin)
-    assert r.status == 403
+    assert r.status_code == 403
     # Revoking still works with the feature off (a leaked token can be killed).
     r = await client.delete("/api/spaces/sp-b/calendar/feed-token", headers=admin)
-    assert r.status == 200
+    assert r.status_code == 200
     await client._db.enqueue("UPDATE spaces SET feature_calendar=1 WHERE id='sp-b'")
-    assert (await client.get(feed)).status == 401
+    assert (await client.get(feed)).status_code == 401
 
 
 async def test_event_read_carries_can_rsvp_hint(client):
@@ -564,13 +570,13 @@ async def test_event_read_carries_can_rsvp_hint(client):
     await _seed_space(client, "sp-b", "carol-id", "subscriber")
     eid = await _create_event(client, "sp-b", admin)
     r = await client.get(f"/api/calendars/events/{eid}", headers=admin)
-    assert (await r.json())["can_rsvp"] is True
+    assert r.json()["can_rsvp"] is True
     r = await client.get(f"/api/calendars/events/{eid}", headers=carol)
-    assert r.status == 200
-    assert (await r.json())["can_rsvp"] is False
+    assert r.status_code == 200
+    assert r.json()["can_rsvp"] is False
     await client._db.enqueue("UPDATE spaces SET archived=1 WHERE id='sp-b'")
     r = await client.get(f"/api/calendars/events/{eid}", headers=admin)
-    assert (await r.json())["can_rsvp"] is False
+    assert r.json()["can_rsvp"] is False
 
 
 async def test_ics_feed_of_a_banned_users_leftover_seat_is_refused(client):
@@ -580,14 +586,14 @@ async def test_ics_feed_of_a_banned_users_leftover_seat_is_refused(client):
     admin = _auth(client._tok)
     await _seed_space(client, "sp-b", client._uid, "owner")
     r = await client.post("/api/spaces/sp-b/calendar/feed-token", headers=admin)
-    token = (await r.json())["token"]
+    token = r.json()["token"]
     feed = f"/api/spaces/sp-b/calendar/export.ics?token={token}"
-    assert (await client.get(feed)).status == 200
+    assert (await client.get(feed)).status_code == 200
     await client._db.enqueue(
         "INSERT INTO space_bans(space_id, user_id, banned_by) VALUES('sp-b', ?, 'x')",
         (client._uid,),
     )
-    assert (await client.get(feed)).status == 401
+    assert (await client.get(feed)).status_code == 401
 
 
 async def test_approving_a_request_that_is_not_there_echoes_nothing(client):
@@ -600,8 +606,8 @@ async def test_approving_a_request_that_is_not_there_echoes_nothing(client):
         json={"user_id": "nobody-id", "action": "approve"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404, await r.text()
-    assert (await r.json())["error"] == {
+    assert r.status_code == 404, r.text
+    assert r.json()["error"] == {
         "code": "NOT_FOUND",
         "detail": "Resource not found.",
     }
@@ -625,7 +631,7 @@ async def test_an_event_id_another_space_owns_is_a_logged_404(client, caplog):
         r = await client.post(
             "/api/spaces/sp-b/calendar/events", json=body, headers=_auth(client._tok)
         )
-    assert r.status == 404, await r.text()
+    assert r.status_code == 404, r.text
     assert "another space" in caplog.text
 
     eid = await _create_event(client, "sp-b", _auth(client._tok))
@@ -636,5 +642,5 @@ async def test_an_event_id_another_space_owns_is_a_logged_404(client, caplog):
             json={"summary": "renamed"},
             headers=_auth(client._tok),
         )
-    assert r.status == 404, await r.text()
+    assert r.status_code == 404, r.text
     assert "refused to save" in caplog.text

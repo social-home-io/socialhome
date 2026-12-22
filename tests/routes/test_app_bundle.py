@@ -116,8 +116,8 @@ async def test_runtime_returns_signed_entry_url(client):
         f"/api/apps/{_APP_ID}/runtime",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["app_id"] == _APP_ID
     assert body["name"] == "Chess App"
     assert "entry_url" in body
@@ -144,8 +144,8 @@ async def test_runtime_names_the_group_players_range(client):
     )
     await SqliteAppRepo(client._db).install(group)
     r = await client.get(f"/api/apps/{_APP_ID}/runtime", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["players"] == {"min": 3, "max": 30}
     assert body["tables"] is True
 
@@ -156,8 +156,8 @@ async def test_runtime_404_uninstalled(client):
         "/api/apps/com.example.notinstalled/runtime",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
-    body = await r.json()
+    assert r.status_code == 404
+    body = r.json()
     assert body["error"]["code"] == "NOT_FOUND"
 
 
@@ -177,8 +177,8 @@ async def test_runtime_403_disabled(client):
         f"/api/apps/{_APP_ID}/runtime",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "APP_NOT_ENABLED"
     assert body["error"]["name"] == "Chess App"
 
@@ -186,7 +186,7 @@ async def test_runtime_403_disabled(client):
 async def test_runtime_requires_auth(client):
     """GET /runtime without a bearer token → 401."""
     r = await client.get(f"/api/apps/{_APP_ID}/runtime")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ── AppBundleView tests ───────────────────────────────────────────────────
@@ -211,13 +211,13 @@ async def test_bundle_entry_served_with_valid_sig(client):
         f"/api/apps/{_APP_ID}/runtime",
         headers=_auth(client._tok),
     )
-    assert r_runtime.status == 200
-    entry_url = (await r_runtime.json())["entry_url"]
+    assert r_runtime.status_code == 200
+    entry_url = r_runtime.json()["entry_url"]
 
     # Fetch the bundle entry WITHOUT an Authorization header
     r = await client.get(entry_url)
-    assert r.status == 200
-    body = await r.read()
+    assert r.status_code == 200
+    body = r.content
     assert body == _INDEX_CONTENT
 
     # Security headers
@@ -244,10 +244,10 @@ async def test_bundle_opened_top_level_still_runs_sandboxed(client):
     r_runtime = await client.get(
         f"/api/apps/{_APP_ID}/runtime", headers=_auth(client._tok)
     )
-    entry_url = (await r_runtime.json())["entry_url"]
+    entry_url = r_runtime.json()["entry_url"]
     for url in (entry_url, f"/api/apps/{_APP_ID}/bundle/app.js"):
         r = await client.get(url)
-        assert r.status == 200
+        assert r.status_code == 200
         directives = [
             d.strip() for d in r.headers["Content-Security-Policy"].split(";")
         ]
@@ -277,8 +277,8 @@ async def test_bundle_rejects_without_sig_or_cookie(client):
     await _seed_app(client._db)
 
     r = await client.get(f"/api/apps/{_APP_ID}/bundle/app.js")
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "FORBIDDEN"
 
 
@@ -299,16 +299,16 @@ async def test_bundle_subresource_via_cookie(client):
         f"/api/apps/{_APP_ID}/runtime",
         headers=_auth(client._tok),
     )
-    entry_url = (await r_runtime.json())["entry_url"]
+    entry_url = r_runtime.json()["entry_url"]
 
     # Step 2: load the entry (sets cookie)
     r_entry = await client.get(entry_url)
-    assert r_entry.status == 200
+    assert r_entry.status_code == 200
 
     # Step 3: load app.js WITHOUT any query sig — cookie should authorize
     r_js = await client.get(f"/api/apps/{_APP_ID}/bundle/app.js")
-    assert r_js.status == 200
-    js_body = await r_js.read()
+    assert r_js.status_code == 200
+    js_body = r_js.content
     assert js_body == _JS_CONTENT
 
 
@@ -344,8 +344,8 @@ async def test_bundle_path_traversal_blocked(client):
     r1 = await client.get(
         f"/api/apps/{_APP_ID}/bundle/../../secret?exp={exp}&sig={sig}"
     )
-    assert r1.status != 200, (
-        f"traversal via '..' must not serve a file (got {r1.status})"
+    assert r1.status_code != 200, (
+        f"traversal via '..' must not serve a file (got {r1.status_code})"
     )
 
     # Case 2: percent-encoded traversal hits the handler's resolve() guard.
@@ -354,8 +354,8 @@ async def test_bundle_path_traversal_blocked(client):
     r2 = await client.get(
         f"/api/apps/{_APP_ID}/bundle/%2e%2e%2fsecret.txt?exp={exp}&sig={sig}"
     )
-    assert r2.status in (403, 404), (
-        f"percent-encoded traversal must be blocked (got {r2.status})"
+    assert r2.status_code in (403, 404), (
+        f"percent-encoded traversal must be blocked (got {r2.status_code})"
     )
 
 
@@ -375,8 +375,8 @@ async def test_bundle_expired_sig_rejected(client):
 
     entry_url = f"{prefix}index.html?exp={exp}&sig={sig}"
     r = await client.get(entry_url)
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "FORBIDDEN"
 
 
@@ -407,8 +407,8 @@ async def test_bundle_403_when_app_disabled_even_with_sig(client):
 
     # The signed URL must now be rejected.
     r = await client.get(f"{prefix}index.html?exp={exp}&sig={sig}")
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "FORBIDDEN"
 
 
@@ -437,8 +437,8 @@ async def test_bundle_cross_app_sig_rejected(client):
     # Use that sig on app B's bundle URL — must be rejected.
     prefix_b = f"/api/apps/{_APP_B_ID}/bundle/"
     r = await client.get(f"{prefix_b}index.html?exp={exp}&sig={sig}")
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "FORBIDDEN"
 
 
@@ -471,8 +471,8 @@ async def test_bundle_absolute_path_tail_blocked(client):
 
     for tail in traversal_tails:
         r = await client.get(f"{prefix}{tail}?exp={exp}&sig={sig}")
-        assert r.status in (403, 404), (
-            f"Traversal tail {tail!r} must be blocked; got status {r.status}"
+        assert r.status_code in (403, 404), (
+            f"Traversal tail {tail!r} must be blocked; got status {r.status_code}"
         )
 
 
@@ -504,7 +504,7 @@ async def _bundle_set_cookie(client, headers: dict[str, str] | None = None) -> s
         f"{_BUNDLE_PREFIX}index.html?exp={exp}&sig={sig}",
         headers=headers or {},
     )
-    assert r.status == 200
+    assert r.status_code == 200
     return r.headers.get("Set-Cookie", "")
 
 
@@ -592,10 +592,10 @@ async def test_bundle_tampered_bundle_path_returns_403(client):
 
     # The bundle GET must be rejected — the base dir escapes apps_root.
     r = await client.get(f"{prefix}index.html?exp={exp}&sig={sig}")
-    assert r.status == 403, (
-        f"tampered bundle_path escaping apps_root must return 403 (got {r.status})"
+    assert r.status_code == 403, (
+        f"tampered bundle_path escaping apps_root must return 403 (got {r.status_code})"
     )
-    body = await r.json()
+    body = r.json()
     assert body["error"]["code"] == "FORBIDDEN"
 
 
@@ -628,8 +628,8 @@ async def test_runtime_403_for_age_restricted_minor(client, monkeypatch):
         f"/api/apps/{_APP_ID}/runtime",
         headers={"Authorization": f"Bearer {client._tok}"},
     )
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "APP_AGE_RESTRICTED"
     assert "13+" in body["error"]["detail"]
 
@@ -656,6 +656,6 @@ async def test_runtime_200_for_unprotected_user_with_age_gate(client, monkeypatc
         f"/api/apps/{_APP_ID}/runtime",
         headers={"Authorization": f"Bearer {client._tok}"},
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert "entry_url" in body

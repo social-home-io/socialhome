@@ -51,13 +51,13 @@ async def _create(client, name="School", **kw):
 
 async def _created(client, name="School", **kw) -> dict:
     r = await _create(client, name, **kw)
-    assert r.status == 201, await r.text()
-    return await r.json()
+    assert r.status_code == 201, r.text
+    return r.json()
 
 
 async def _code(r, status: int) -> str:
-    assert r.status == status, await r.text()
-    return (await r.json())["error"]["code"]
+    assert r.status_code == status, r.text
+    return r.json()["error"]["code"]
 
 
 async def _mirror(client, *zones: ExternalHouseholdZone) -> None:
@@ -69,13 +69,13 @@ async def _mirror(client, *zones: ExternalHouseholdZone) -> None:
 
 async def test_list_empty(client):
     r = await client.get(_URL, headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.json() == {"zones": []}
+    assert r.status_code == 200
+    assert r.json() == {"zones": []}
 
 
 async def test_unauthenticated_is_401(client):
     r = await client.get(_URL)
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_admin_creates_and_member_lists(client):
@@ -95,15 +95,15 @@ async def test_admin_creates_and_member_lists(client):
 
     tok = await _member_token(client)
     r = await client.get(_URL, headers=_auth(tok))
-    assert r.status == 200
-    assert (await r.json())["zones"] == [z]
+    assert r.status_code == 200
+    assert r.json()["zones"] == [z]
 
 
 async def test_list_home_first(client):
     await _created(client, "Aunt")
     await _created(client, "Zuhause", is_home=True, latitude=52.52)
     r = await client.get(_URL, headers=_auth(client._tok))
-    names = [z["name"] for z in (await r.json())["zones"]]
+    names = [z["name"] for z in r.json()["zones"]]
     assert names == ["Zuhause", "Aunt"]
 
 
@@ -138,7 +138,7 @@ async def test_member_cannot_write(client):
 )
 async def test_invalid_fields_are_422(client, bad):
     r = await _create(client, **bad)
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
 
 
 async def test_name_taken_case_insensitive(client):
@@ -151,8 +151,8 @@ async def test_zone_cap(client):
     for i in range(MAX_HOUSEHOLD_ZONES):
         await _created(client, f"Z{i}")
     r = await _create(client, "One more")
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"]["code"] == "ZONE_LIMIT"
     assert body["error"]["params"] == {"max": MAX_HOUSEHOLD_ZONES}
 
@@ -160,10 +160,10 @@ async def test_zone_cap(client):
 async def test_bad_json_is_400(client):
     r = await client.post(
         _URL,
-        data="{",
+        content="{",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 # ─── update / delete ─────────────────────────────────────────────────────
@@ -176,8 +176,8 @@ async def test_patch_partial_tri_state(client):
         json={"radius_m": 300, "color": None, "name": "Big school"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
-    out = await r.json()
+    assert r.status_code == 200, r.text
+    out = r.json()
     assert out["radius_m"] == 300 and out["color"] is None
     assert out["icon"] == "🏫" and out["name"] == "Big school"
     assert out["created_at"] == z["created_at"]
@@ -195,15 +195,15 @@ async def test_patch_invalid_is_422(client):
     r = await client.patch(
         f"{_URL}/{z['id']}", json={"icon": "not emoji"}, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_delete(client):
     z = await _created(client)
     r = await client.delete(f"{_URL}/{z['id']}", headers=_auth(client._tok))
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get(_URL, headers=_auth(client._tok))
-    assert (await r.json())["zones"] == []
+    assert r.json()["zones"] == []
     r = await client.delete(f"{_URL}/{z['id']}", headers=_auth(client._tok))
     assert await _code(r, 404) == "NOT_FOUND"
 
@@ -212,7 +212,7 @@ async def test_only_one_home(client):
     old = await _created(client, "Old home", is_home=True)
     new = await _created(client, "New home", is_home=True, latitude=48.1)
     r = await client.get(_URL, headers=_auth(client._tok))
-    zones = (await r.json())["zones"]
+    zones = r.json()["zones"]
     assert [z["id"] for z in zones if z["is_home"]] == [new["id"]]
     assert zones[0]["id"] == new["id"]
     assert old["id"] in {z["id"] for z in zones}
@@ -241,7 +241,7 @@ async def test_external_zone_is_read_only(client):
         ),
     )
     r = await client.get(_URL, headers=_auth(client._tok))
-    [home] = (await r.json())["zones"]
+    [home] = r.json()["zones"]
     assert home["external_id"] == "zone.home" and home["read_only"] is True
     r = await client.patch(
         f"{_URL}/{home['id']}", json={"name": "X"}, headers=_auth(client._tok)
@@ -260,7 +260,7 @@ async def test_feature_off_is_403(client):
         json={"toggles": {"feat_presence": False}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(_URL, headers=_auth(client._tok))
     assert await _code(r, 403) == "FEATURE_DISABLED"
     r = await _create(client)
@@ -275,9 +275,9 @@ async def _push(client, **body) -> dict:
     r = await client.post(
         "/api/presence/location", json=payload, headers=_auth(client._tok)
     )
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
     r = await client.get("/api/presence", headers=_auth(client._tok))
-    [me] = [p for p in await r.json() if p["username"] == "admin"]
+    [me] = [p for p in r.json() if p["username"] == "admin"]
     return me
 
 
@@ -316,7 +316,7 @@ async def test_poor_accuracy_guesses_nothing(zoned):
 
 async def test_non_object_body_is_422(client):
     r = await client.post(_URL, json=[1, 2], headers=_auth(client._tok))
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_null_zone_name_key_means_not_in_a_zone(zoned):

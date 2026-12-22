@@ -37,11 +37,11 @@ _READS = ("", "/feed", "/members", "/theme", "/calendar/events", "/bazaar", "/zo
 async def test_a_ban_ends_the_seat_and_every_read(seeded):
     client, hdr = seeded
     r = await client.get(f"/api/spaces/{_SID}/feed", headers=hdr["bob"])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.post(
         f"/api/spaces/{_SID}/ban", json={"user_id": "uid-bob"}, headers=hdr["owner"]
     )
-    assert r.status in (200, 204), await r.text()
+    assert r.status_code in (200, 204), r.text
     rows = await client._db.fetchall(
         "SELECT 1 FROM space_members WHERE space_id=? AND user_id='uid-bob'", (_SID,)
     )

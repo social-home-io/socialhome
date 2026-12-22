@@ -45,8 +45,8 @@ async def test_put_base_persists_and_reads_back(client):
         json={"base": "https://xx.ui.nabu.casa/api/social_home/inbox"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["ok"] is True
     assert body["base"] == "https://xx.ui.nabu.casa/api/social_home/inbox"
     assert body["changed"] is True
@@ -58,8 +58,8 @@ async def test_put_base_persists_and_reads_back(client):
         "/api/ha/integration/federation-base",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["base"] == "https://xx.ui.nabu.casa/api/social_home/inbox"
+    assert r.status_code == 200
+    assert r.json()["base"] == "https://xx.ui.nabu.casa/api/social_home/inbox"
 
 
 async def test_put_base_idempotent_when_unchanged(client):
@@ -73,7 +73,7 @@ async def test_put_base_idempotent_when_unchanged(client):
         json={"base": "https://example/api/social_home/inbox"},
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert body["changed"] is False
     assert body["peers_notified"] == 0
 
@@ -84,7 +84,7 @@ async def test_put_base_strips_trailing_slash(client):
         json={"base": "https://example/api/social_home/inbox/"},
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert body["base"] == "https://example/api/social_home/inbox"
 
 
@@ -94,7 +94,7 @@ async def test_put_base_rejects_missing(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_put_base_rejects_bad_scheme(client):
@@ -103,7 +103,7 @@ async def test_put_base_rejects_bad_scheme(client):
         json={"base": "ftp://nope.example/x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_put_base_rejects_url_peers_would_refuse(client):
@@ -114,7 +114,7 @@ async def test_put_base_rejects_url_peers_would_refuse(client):
             json={"base": bad},
             headers=_auth(client._tok),
         )
-        assert r.status == 422, bad
+        assert r.status_code == 422, bad
 
 
 async def test_put_base_rejects_empty_string(client):
@@ -123,7 +123,7 @@ async def test_put_base_rejects_empty_string(client):
         json={"base": "  "},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 class _RecordingOutbound:
@@ -167,7 +167,7 @@ async def test_put_base_fans_out_the_full_inbox_base(make_client, tmp_path):
         json={"base": "https://new.example"},
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert body["peers_notified"] == 2
     assert outbound.captured == ["https://new.example/api/socialhome/inbox"]
 
@@ -197,7 +197,7 @@ async def test_put_base_publishes_nothing_while_an_admin_override_wins(
         json={"base": "https://pushed.example"},
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert body["changed"] is True
     assert body["peers_notified"] == 0
     assert outbound.captured == []
@@ -220,7 +220,7 @@ async def test_put_base_logs_a_warning_when_the_base_cannot_resolve(
             json={"base": "https://pushed.example"},
             headers=_auth(client._tok),
         )
-    assert r.status == 200
+    assert r.status_code == 200
     assert outbound.captured == []
     assert "could not resolve federation base" in caplog.text
 
@@ -230,8 +230,8 @@ async def test_get_base_returns_null_when_unset(client):
         "/api/ha/integration/federation-base",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["base"] is None
+    assert r.status_code == 200
+    assert r.json()["base"] is None
 
 
 async def test_get_base_requires_admin(client):
@@ -247,7 +247,7 @@ async def test_get_base_requires_admin(client):
         "/api/ha/integration/federation-base",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_outbound_service_wired_on_app(client):
@@ -280,8 +280,8 @@ async def test_put_base_when_the_base_fails_to_resolve_after_the_write(
             json={"base": "https://pushed.example"},
             headers=_auth(client._tok),
         )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {
         "ok": True,
         "base": "https://pushed.example",
@@ -294,4 +294,4 @@ async def test_put_base_when_the_base_fails_to_resolve_after_the_write(
     r = await client.get(
         "/api/ha/integration/federation-base", headers=_auth(client._tok)
     )
-    assert (await r.json())["base"] == "https://pushed.example"
+    assert r.json()["base"] == "https://pushed.example"

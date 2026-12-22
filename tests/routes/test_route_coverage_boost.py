@@ -14,8 +14,8 @@ from .conftest import _auth
 
 async def test_get_me_returns_profile(client):
     r = await client.get("/api/me", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["username"] == "admin"
 
 
@@ -25,8 +25,8 @@ async def test_patch_me_updates_display_name(client):
         json={"display_name": "Pascal V."},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["display_name"] == "Pascal V."
 
 
@@ -36,16 +36,16 @@ async def test_patch_me_updates_preferences(client):
         json={"preferences": {"theme": "dark"}},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_patch_me_bad_json_400(client):
     r = await client.patch(
         "/api/me",
-        data="not-json",
+        content="not-json",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_patch_me_no_changes_returns_current(client):
@@ -54,16 +54,16 @@ async def test_patch_me_no_changes_returns_current(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_create_token_bad_json_400(client):
     r = await client.post(
         "/api/me/tokens",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_revoke_token_returns_204_even_if_unknown(client):
@@ -72,13 +72,13 @@ async def test_revoke_token_returns_204_even_if_unknown(client):
         headers=_auth(client._tok),
     )
     # Service returns silently — no 404 so user gets clean idempotent UX.
-    assert r.status in (204, 404)
+    assert r.status_code in (204, 404)
 
 
 async def test_list_users_returns_active_admin(client):
     r = await client.get("/api/users", headers=_auth(client._tok))
-    assert r.status == 200
-    users = await r.json()
+    assert r.status_code == 200
+    users = r.json()
     assert any(u["username"] == "admin" for u in users)
 
 
@@ -90,55 +90,55 @@ async def test_calls_unauth_initiate_401(client):
         "/api/calls",
         json={"callee_user_id": "x", "sdp_offer": "v=0\r\n", "call_type": "audio"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_calls_unauth_active_401(client):
     r = await client.get("/api/calls/active")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_calls_unauth_answer_401(client):
     r = await client.post("/api/calls/x/answer", json={"sdp_answer": "v=0\r\n"})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_calls_unauth_ice_401(client):
     r = await client.post("/api/calls/x/ice", json={"candidate": {}})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_calls_unauth_hangup_401(client):
     r = await client.post("/api/calls/x/hangup")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_calls_initiate_bad_json_400(client):
     r = await client.post(
         "/api/calls",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_calls_answer_bad_json_on_unknown_call_404(client):
     """Participant guard short-circuits unknown calls before body parse."""
     r = await client.post(
         "/api/calls/x/answer",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_calls_ice_bad_json_on_unknown_call_404(client):
     r = await client.post(
         "/api/calls/x/ice",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_calls_ice_missing_candidate_unknown_call_404(client):
@@ -148,7 +148,7 @@ async def test_calls_ice_missing_candidate_unknown_call_404(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_calls_hangup_unknown_call_404(client):
@@ -157,13 +157,13 @@ async def test_calls_hangup_unknown_call_404(client):
         "/api/calls/missing/hangup",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_calls_active_returns_empty_when_none(client):
     r = await client.get("/api/calls/active", headers=_auth(client._tok))
-    assert r.status == 200
-    assert isinstance(await r.json(), list)
+    assert r.status_code == 200
+    assert isinstance(r.json(), list)
 
 
 # ─── /api/stickies ───────────────────────────────────────────────────────
@@ -171,8 +171,8 @@ async def test_calls_active_returns_empty_when_none(client):
 
 async def test_stickies_list_initially_empty(client):
     r = await client.get("/api/stickies", headers=_auth(client._tok))
-    assert r.status == 200
-    assert (await r.json()) == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_stickies_create_returns_201(client):
@@ -186,8 +186,8 @@ async def test_stickies_create_returns_201(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["content"] == "remember the milk"
 
 
@@ -197,16 +197,16 @@ async def test_stickies_create_empty_content_422(client):
         json={"content": "", "color": "#fff9b1"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_stickies_create_bad_json_400(client):
     r = await client.post(
         "/api/stickies",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_stickies_update_unknown_404(client):
@@ -215,7 +215,7 @@ async def test_stickies_update_unknown_404(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_stickies_update_position_round_trips(client):
@@ -224,14 +224,14 @@ async def test_stickies_update_position_round_trips(client):
         json={"content": "x", "color": "#fff9b1"},
         headers=_auth(client._tok),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.patch(
         f"/api/stickies/{sid}",
         json={"position_x": 100, "position_y": 200, "color": "#aabbcc"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["position_x"] == 100
     assert body["color"] == "#AABBCC"  # canonical #RRGGBB
 
@@ -239,10 +239,10 @@ async def test_stickies_update_position_round_trips(client):
 async def test_stickies_update_bad_json_400(client):
     r = await client.patch(
         "/api/stickies/anything",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_stickies_delete_unknown_404(client):
@@ -250,7 +250,7 @@ async def test_stickies_delete_unknown_404(client):
         "/api/stickies/missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_stickies_delete_existing_204(client):
@@ -259,9 +259,9 @@ async def test_stickies_delete_existing_204(client):
         json={"content": "delete me", "color": "#fff9b1"},
         headers=_auth(client._tok),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.delete(f"/api/stickies/{sid}", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ─── /api/calendars ──────────────────────────────────────────────────────
@@ -269,7 +269,7 @@ async def test_stickies_delete_existing_204(client):
 
 async def test_calendars_list_initially_empty(client):
     r = await client.get("/api/calendars", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_calendars_create_returns_201(client):
@@ -278,8 +278,8 @@ async def test_calendars_create_returns_201(client):
         json={"name": "Work", "color": "#0080ff"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["name"] == "Work"
 
 
@@ -289,16 +289,16 @@ async def test_calendars_create_empty_name_422(client):
         json={"name": ""},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_calendars_create_bad_json_400(client):
     r = await client.post(
         "/api/calendars",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_calendars_list_events_requires_range(client):
@@ -307,12 +307,12 @@ async def test_calendars_list_events_requires_range(client):
         json={"name": "X"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     r = await client.get(
         f"/api/calendars/{cid}/events",
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_calendars_list_events_with_range(client):
@@ -321,22 +321,22 @@ async def test_calendars_list_events_with_range(client):
         json={"name": "X"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     r = await client.get(
         f"/api/calendars/{cid}/events?start=2026-01-01&end=2027-01-01",
         headers=_auth(client._tok),
     )
     # 200 (range OK) or 422 (date validation flavour) — both prove auth + routing OK.
-    assert r.status in (200, 422)
+    assert r.status_code in (200, 422)
 
 
 async def test_calendars_create_event_bad_json_400(client):
     r = await client.post(
         "/api/calendars/X/events",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_calendars_create_event_invalid_payload_422(client):
@@ -345,13 +345,13 @@ async def test_calendars_create_event_invalid_payload_422(client):
         json={"name": "Y"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     r = await client.post(
         f"/api/calendars/{cid}/events",
         json={"summary": "", "start": "", "end": ""},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_calendars_delete_unknown_event_404(client):
@@ -359,7 +359,7 @@ async def test_calendars_delete_unknown_event_404(client):
         "/api/calendars/events/missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── /api/presence ───────────────────────────────────────────────────────
@@ -367,8 +367,8 @@ async def test_calendars_delete_unknown_event_404(client):
 
 async def test_presence_list_returns_array(client):
     r = await client.get("/api/presence", headers=_auth(client._tok))
-    assert r.status == 200
-    assert isinstance(await r.json(), list)
+    assert r.status_code == 200
+    assert isinstance(r.json(), list)
 
 
 async def test_presence_update_requires_username(client):
@@ -377,16 +377,16 @@ async def test_presence_update_requires_username(client):
         json={"state": "home"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_presence_update_bad_json_400(client):
     r = await client.post(
         "/api/presence/location",
-        data="bad",
+        content="bad",
         headers={**_auth(client._tok), "Content-Type": "application/json"},
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_presence_update_truncates_gps_to_4dp(client):
@@ -402,9 +402,9 @@ async def test_presence_update_truncates_gps_to_4dp(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get("/api/presence", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     me = next(p for p in body if p["username"] == "admin")
     if me["latitude"] is not None:
         # Either stored to 4 decimal places, or normalised — never raw.
@@ -422,4 +422,4 @@ async def test_presence_update_zone_without_coords_accepted(client):
         json={"username": "admin", "zone_name": "Work"},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204

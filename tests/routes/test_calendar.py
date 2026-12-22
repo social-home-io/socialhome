@@ -16,7 +16,7 @@ async def test_create_calendar(client):
     r = await client.post(
         "/api/calendars", json={"name": "Work"}, headers=_auth(client._tok)
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
 
 async def test_list_calendars(client):
@@ -25,8 +25,8 @@ async def test_list_calendars(client):
         "/api/calendars", json={"name": "Personal"}, headers=_auth(client._tok)
     )
     r = await client.get("/api/calendars", headers=_auth(client._tok))
-    assert r.status == 200
-    assert len(await r.json()) >= 1
+    assert r.status_code == 200
+    assert len(r.json()) >= 1
 
 
 async def test_create_event(client):
@@ -34,7 +34,7 @@ async def test_create_event(client):
     r = await client.post(
         "/api/calendars", json={"name": "C"}, headers=_auth(client._tok)
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     now = datetime.now(UTC)
     r2 = await client.post(
         f"/api/calendars/{cid}/events",
@@ -45,7 +45,7 @@ async def test_create_event(client):
         },
         headers=_auth(client._tok),
     )
-    assert r2.status == 201
+    assert r2.status_code == 201
 
 
 async def test_event_cover_round_trips_create_edit_clear(client):
@@ -56,7 +56,7 @@ async def test_event_cover_round_trips_create_edit_clear(client):
     r = await client.post(
         "/api/calendars", json={"name": "C"}, headers=_auth(client._tok)
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     now = datetime.now(UTC)
 
     # 1. Create with a cover.
@@ -70,8 +70,8 @@ async def test_event_cover_round_trips_create_edit_clear(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     # Responses now carry a signed ``cover_url`` so the SPA can drop
     # the URL into ``<img src>`` without a Bearer token. The canonical
     # path under the signature is what we asserted on before signing
@@ -85,8 +85,8 @@ async def test_event_cover_round_trips_create_edit_clear(client):
         json={"summary": "Big Picnic"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    assert (await r2.json())["cover_url"].split("?", 1)[0] == "/api/media/picnic.webp"
+    assert r2.status_code == 200
+    assert r2.json()["cover_url"].split("?", 1)[0] == "/api/media/picnic.webp"
 
     # 3. Replace the cover.
     r3 = await client.patch(
@@ -94,7 +94,7 @@ async def test_event_cover_round_trips_create_edit_clear(client):
         json={"cover_url": "/api/media/picnic-2.webp"},
         headers=_auth(client._tok),
     )
-    assert (await r3.json())["cover_url"].split("?", 1)[0] == "/api/media/picnic-2.webp"
+    assert r3.json()["cover_url"].split("?", 1)[0] == "/api/media/picnic-2.webp"
 
     # 4. Clear the cover with explicit null.
     r4 = await client.patch(
@@ -102,7 +102,7 @@ async def test_event_cover_round_trips_create_edit_clear(client):
         json={"cover_url": None},
         headers=_auth(client._tok),
     )
-    assert (await r4.json())["cover_url"] is None
+    assert r4.json()["cover_url"] is None
 
 
 async def test_event_patch_attaches_client_event_uuid(client):
@@ -111,7 +111,7 @@ async def test_event_patch_attaches_client_event_uuid(client):
     r = await client.post(
         "/api/calendars", json={"name": "C"}, headers=_auth(client._tok)
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     now = datetime.now(UTC)
     r = await client.post(
         f"/api/calendars/{cid}/events",
@@ -122,8 +122,8 @@ async def test_event_patch_attaches_client_event_uuid(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["client_event_uuid"] is None
     eid = body["id"]
 
@@ -133,8 +133,8 @@ async def test_event_patch_attaches_client_event_uuid(client):
         json={"summary": "Picnic — group", "client_event_uuid": grp},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    assert (await r2.json())["client_event_uuid"] == grp
+    assert r2.status_code == 200
+    assert r2.json()["client_event_uuid"] == grp
 
 
 # ─── Space-scoped calendar + RSVP (§23.7) ─────────────────────────────────
@@ -195,8 +195,8 @@ async def test_space_create_and_list_events(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    eid = (await r.json())["id"]
+    assert r.status_code == 201
+    eid = r.json()["id"]
 
     # Use Z-suffix so the `+` of +00:00 doesn't get URL-decoded to a space.
     start_q = (now - timedelta(hours=1)).replace(tzinfo=None).isoformat() + "Z"
@@ -205,8 +205,8 @@ async def test_space_create_and_list_events(client):
         f"/api/spaces/sp-cal/calendar/events?start={start_q}&end={end_q}",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    events = await r2.json()
+    assert r2.status_code == 200
+    events = r2.json()
     assert any(e["id"] == eid for e in events)
 
 
@@ -217,7 +217,7 @@ async def test_space_create_event_requires_start_end(client):
         json={"summary": "No times"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_rsvp_roundtrip_and_broadcast(client):
@@ -232,23 +232,23 @@ async def test_rsvp_roundtrip_and_broadcast(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
 
     r2 = await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    body = await r2.json()
+    assert r2.status_code == 200
+    body = r2.json()
     assert body["counts"]["going"] == 1
 
     r3 = await client.get(
         f"/api/calendars/events/{eid}/rsvps",
         headers=_auth(client._tok),
     )
-    assert r3.status == 200
-    rsvps = (await r3.json())["rsvps"]
+    assert r3.status_code == 200
+    rsvps = r3.json()["rsvps"]
     assert any(r["status"] == "going" for r in rsvps)
 
 
@@ -264,13 +264,13 @@ async def test_rsvp_invalid_status_422(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     r2 = await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "maybe-later"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_space_delete_event(client):
@@ -285,12 +285,12 @@ async def test_space_delete_event(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     r2 = await client.delete(
         f"/api/spaces/sp-cal/calendar/events/{eid}",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
 
 # ─── Non-member gating + PATCH route ────────────────────────────────────
@@ -326,7 +326,7 @@ async def test_space_create_event_non_member_403(client):
         },
         headers=outsider,
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_rsvp_non_member_404(client):
@@ -341,7 +341,7 @@ async def test_rsvp_non_member_404(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     outsider = await _seed_outsider(client)
     r2 = await client.post(
         f"/api/calendars/events/{eid}/rsvp",
@@ -349,7 +349,7 @@ async def test_rsvp_non_member_404(client):
         headers=outsider,
     )
     # Non-members get the not-found answer (no existence oracle).
-    assert r2.status == 404
+    assert r2.status_code == 404
 
 
 async def test_space_event_patch_updates_fields(client):
@@ -364,15 +364,15 @@ async def test_space_event_patch_updates_fields(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
 
     r2 = await client.patch(
         f"/api/spaces/sp-cal/calendar/events/{eid}",
         json={"summary": "New title", "description": "hello"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    body = await r2.json()
+    assert r2.status_code == 200
+    body = r2.json()
     assert body["summary"] == "New title"
     assert body["description"] == "hello"
 
@@ -389,14 +389,14 @@ async def test_space_event_patch_non_member_403(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     outsider = await _seed_outsider(client)
     r2 = await client.patch(
         f"/api/spaces/sp-cal/calendar/events/{eid}",
         json={"summary": "Y"},
         headers=outsider,
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_space_event_patch_missing_404(client):
@@ -406,7 +406,7 @@ async def test_space_event_patch_missing_404(client):
         json={"summary": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── DELETE RSVP + occurrence_at (Phase A) ─────────────────────────────────
@@ -425,7 +425,7 @@ async def test_rsvp_delete_clears_response(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
@@ -436,20 +436,20 @@ async def test_rsvp_delete_clears_response(client):
         f"/api/calendars/events/{eid}/rsvps",
         headers=_auth(client._tok),
     )
-    assert len((await r2.json())["rsvps"]) == 1
+    assert len(r2.json()["rsvps"]) == 1
     # DELETE clears it.
     r3 = await client.delete(
         f"/api/calendars/events/{eid}/rsvp",
         headers=_auth(client._tok),
     )
-    assert r3.status == 200
-    body = await r3.json()
+    assert r3.status_code == 200
+    body = r3.json()
     assert body["counts"]["going"] == 0
     r4 = await client.get(
         f"/api/calendars/events/{eid}/rsvps",
         headers=_auth(client._tok),
     )
-    assert (await r4.json())["rsvps"] == []
+    assert r4.json()["rsvps"] == []
 
 
 async def test_rsvp_delete_non_member_404(client):
@@ -464,14 +464,14 @@ async def test_rsvp_delete_non_member_404(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     outsider = await _seed_outsider(client)
     r2 = await client.delete(
         f"/api/calendars/events/{eid}/rsvp",
         headers=outsider,
     )
     # Non-members get the not-found answer (no existence oracle).
-    assert r2.status == 404
+    assert r2.status_code == 404
 
 
 async def test_rsvp_recurring_per_occurrence(client):
@@ -488,7 +488,7 @@ async def test_rsvp_recurring_per_occurrence(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     occ1 = seed.isoformat()
     occ2 = (seed + timedelta(weeks=1)).isoformat()
     r1 = await client.post(
@@ -496,22 +496,22 @@ async def test_rsvp_recurring_per_occurrence(client):
         json={"status": "going", "occurrence_at": occ1},
         headers=_auth(client._tok),
     )
-    assert r1.status == 200
+    assert r1.status_code == 200
     r2 = await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "declined", "occurrence_at": occ2},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
     # Per-occurrence count: only 1 going on occ1
-    body1 = await r1.json()
+    body1 = r1.json()
     assert body1["counts"]["going"] == 1
     # Listing across all occurrences returns both
     listing = await client.get(
         f"/api/calendars/events/{eid}/rsvps",
         headers=_auth(client._tok),
     )
-    rsvps = (await listing.json())["rsvps"]
+    rsvps = listing.json()["rsvps"]
     assert len(rsvps) == 2
     occs = {r["occurrence_at"] for r in rsvps}
     assert occs == {occ1, occ2}
@@ -523,7 +523,7 @@ async def test_rsvp_recurring_per_occurrence(client):
         f"/api/calendars/events/{eid}/rsvps?occurrence_at={quote(occ1)}",
         headers=_auth(client._tok),
     )
-    assert len((await listing2.json())["rsvps"]) == 1
+    assert len(listing2.json()["rsvps"]) == 1
 
 
 async def test_rsvp_recurring_without_occurrence_422(client):
@@ -540,13 +540,13 @@ async def test_rsvp_recurring_without_occurrence_422(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     r2 = await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 # ─── Phase C: capacity + request-to-join + waitlist ─────────────────────────
@@ -586,8 +586,8 @@ async def test_capacity_creates_event_with_capacity_field(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["capacity"] == 5
 
 
@@ -605,22 +605,22 @@ async def test_capped_event_member_rsvp_lands_in_pending_queue(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     r2 = await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
         headers=bob,
     )
-    assert r2.status == 200
-    counts = (await r2.json())["counts"]
+    assert r2.status_code == 200
+    counts = r2.json()["counts"]
     assert counts["requested"] == 1
     # Host fetches pending queue
     r3 = await client.get(
         f"/api/calendars/events/{eid}/pending",
         headers=_auth(client._tok),
     )
-    assert r3.status == 200
-    pending = (await r3.json())["pending"]
+    assert r3.status_code == 200
+    pending = r3.json()["pending"]
     assert len(pending) == 1
     assert pending[0]["user_id"] == "uid-bob"
 
@@ -639,7 +639,7 @@ async def test_approve_promotes_to_going(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
@@ -650,15 +650,15 @@ async def test_approve_promotes_to_going(client):
         json={"user_id": "uid-bob", "action": "approve"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    body = await r2.json()
+    assert r2.status_code == 200
+    body = r2.json()
     assert body["new_status"] == "going"
     # Pending queue now empty.
     r3 = await client.get(
         f"/api/calendars/events/{eid}/pending",
         headers=_auth(client._tok),
     )
-    assert (await r3.json())["pending"] == []
+    assert r3.json()["pending"] == []
 
 
 async def test_deny_clears_request(client):
@@ -675,7 +675,7 @@ async def test_deny_clears_request(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
@@ -686,8 +686,8 @@ async def test_deny_clears_request(client):
         json={"user_id": "uid-bob", "action": "deny"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    counts = (await r2.json())["counts"]
+    assert r2.status_code == 200
+    counts = r2.json()["counts"]
     assert counts["requested"] == 0
 
 
@@ -731,20 +731,20 @@ async def test_rsvp_approval_of_others_events_is_content_authority(
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
         headers=bob,
     )
     listed = await client.get(f"/api/calendars/events/{eid}/pending", headers=cara)
-    assert listed.status == status
+    assert listed.status_code == status
     decided = await client.post(
         f"/api/calendars/events/{eid}/approve",
         json={"user_id": "uid-bob", "action": "approve"},
         headers=cara,
     )
-    assert decided.status == status
+    assert decided.status_code == status
 
 
 # ─── Phase F: iCal export ───────────────────────────────────────────────────
@@ -762,14 +762,14 @@ async def test_event_ics_endpoint_returns_vcalendar(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     r2 = await client.get(
         f"/api/calendars/events/{eid}/export.ics",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
     assert r2.headers["Content-Type"].startswith("text/calendar")
-    body = await r2.text()
+    body = r2.text
     assert "BEGIN:VCALENDAR" in body
     assert f"UID:{eid}" in body
     assert "SUMMARY:Birthday" in body
@@ -791,11 +791,11 @@ async def test_event_ics_is_an_authenticated_download_named_after_the_event(clie
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     url = f"/api/calendars/events/{eid}/export.ics"
-    assert (await client.get(url)).status == 401
+    assert (await client.get(url)).status_code == 401
     r2 = await client.get(url, headers=_auth(client._tok))
-    assert r2.status == 200
+    assert r2.status_code == 200
     disposition = r2.headers["Content-Disposition"]
     assert disposition.startswith("attachment;")
     assert 'filename="Grillfest im Garten.ics"' in disposition
@@ -804,7 +804,7 @@ async def test_event_ics_is_an_authenticated_download_named_after_the_event(clie
     # A conditional GET still answers 304 with no body.
     etag = r2.headers["ETag"]
     r3 = await client.get(url, headers={**_auth(client._tok), "If-None-Match": etag})
-    assert r3.status == 304
+    assert r3.status_code == 304
 
 
 async def test_event_ics_non_member_404(client):
@@ -819,14 +819,14 @@ async def test_event_ics_non_member_404(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     outsider = await _seed_outsider(client)
     r2 = await client.get(
         f"/api/calendars/events/{eid}/export.ics",
         headers=outsider,
     )
     # Non-members get the not-found answer (no existence oracle).
-    assert r2.status == 404
+    assert r2.status_code == 404
 
 
 async def test_event_ics_serves_a_household_event_to_the_household(client):
@@ -838,7 +838,7 @@ async def test_event_ics_serves_a_household_event_to_the_household(client):
     r = await client.post(
         "/api/calendars", json={"name": "Home"}, headers=_auth(client._tok)
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     start = datetime(2027, 3, 1, 18, tzinfo=UTC)
     r = await client.post(
         f"/api/calendars/{cid}/events",
@@ -849,19 +849,19 @@ async def test_event_ics_serves_a_household_event_to_the_household(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     url = f"/api/calendars/events/{eid}/export.ics"
-    assert (await client.get(url)).status == 401
+    assert (await client.get(url)).status_code == 401
     r2 = await client.get(url, headers=_auth(client._tok))
-    assert r2.status == 200
+    assert r2.status_code == 200
     assert r2.headers["Content-Type"].startswith("text/calendar")
     assert 'filename="Elternabend.ics"' in r2.headers["Content-Disposition"]
-    body = await r2.text()
+    body = r2.text
     assert f"UID:{eid}" in body
     assert "SUMMARY:Elternabend" in body
     # Another household user (no space, not the creator) may read it.
     other = await _seed_outsider(client)
-    assert (await client.get(url, headers=other)).status == 200
+    assert (await client.get(url, headers=other)).status_code == 200
 
     r = await client.post(
         f"/api/calendars/{cid}/events",
@@ -873,14 +873,14 @@ async def test_event_ics_serves_a_household_event_to_the_household(client):
         },
         headers=_auth(client._tok),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     later = (start + timedelta(weeks=1)).isoformat()
     r3 = await client.get(
         f"/api/calendars/events/{sid}@{later}/export.ics",
         headers=_auth(client._tok),
     )
-    assert r3.status == 200
-    series = await r3.text()
+    assert r3.status_code == 200
+    series = r3.text
     assert f"UID:{sid}" in series
     assert "RRULE:FREQ=WEEKLY" in series
 
@@ -889,7 +889,7 @@ async def test_event_ics_serves_a_household_event_to_the_household(client):
             f"/api/calendars/events/{missing}/export.ics",
             headers=_auth(client._tok),
         )
-        assert r4.status == 404, missing
+        assert r4.status_code == 404, missing
 
 
 async def test_feed_token_lifecycle(client):
@@ -901,8 +901,8 @@ async def test_feed_token_lifecycle(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     token = body["token"]
     assert token
     # Calendar apps poll from outside the SPA: the response carries the
@@ -923,8 +923,8 @@ async def test_feed_token_lifecycle(client):
     )
     # Subscribable feed works without auth, just the token.
     r2 = await client.get(f"/api/spaces/sp-cal/calendar/export.ics?token={token}")
-    assert r2.status == 200
-    feed_body = await r2.text()
+    assert r2.status_code == 200
+    feed_body = r2.text
     assert "BEGIN:VCALENDAR" in feed_body
     assert "SUMMARY:Feed test" in feed_body
     # Conditional GET — same ETag → 304.
@@ -933,23 +933,23 @@ async def test_feed_token_lifecycle(client):
         f"/api/spaces/sp-cal/calendar/export.ics?token={token}",
         headers={"If-None-Match": etag},
     )
-    assert r3.status == 304
+    assert r3.status_code == 304
     # Revoke
     r4 = await client.delete(
         "/api/spaces/sp-cal/calendar/feed-token",
         headers=_auth(client._tok),
     )
-    assert r4.status == 200
+    assert r4.status_code == 200
     # Token now rejected.
     r5 = await client.get(f"/api/spaces/sp-cal/calendar/export.ics?token={token}")
-    assert r5.status == 401
+    assert r5.status_code == 401
 
 
 async def test_feed_token_required(client):
     """No token → 401."""
     await _seed_space(client)
     r = await client.get("/api/spaces/sp-cal/calendar/export.ics")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_feed_token_for_wrong_space_rejected(client):
@@ -972,10 +972,10 @@ async def test_feed_token_for_wrong_space_rejected(client):
         json={},
         headers=_auth(client._tok),
     )
-    token = (await r.json())["token"]
+    token = r.json()["token"]
     # Try to use sp-cal's token on sp-other.
     r2 = await client.get(f"/api/spaces/sp-other/calendar/export.ics?token={token}")
-    assert r2.status == 401
+    assert r2.status_code == 401
 
 
 async def test_approve_non_creator_non_admin_403(client):
@@ -1010,7 +1010,7 @@ async def test_approve_non_creator_non_admin_403(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     await client.post(
         f"/api/calendars/events/{eid}/rsvp",
         json={"status": "going"},
@@ -1022,7 +1022,7 @@ async def test_approve_non_creator_non_admin_403(client):
         json={"user_id": "uid-bob", "action": "approve"},
         headers=carol_auth,
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def _space(client) -> str:
@@ -1031,8 +1031,8 @@ async def _space(client) -> str:
         json={"name": "Crew", "emoji": "📅"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    return (await r.json())["id"]
+    assert r.status_code == 201
+    return r.json()["id"]
 
 
 async def _now_iso(days_ahead: int = 1) -> str:
@@ -1052,8 +1052,8 @@ async def test_space_event_not_in_feed_by_default(client):
         json={"summary": "Standup", "start": start, "end": start},
         headers=h,
     )
-    assert r.status == 201, await r.text()
-    feed = await (await client.get(f"/api/spaces/{sid}/feed", headers=h)).json()
+    assert r.status_code == 201, r.text
+    feed = (await client.get(f"/api/spaces/{sid}/feed", headers=h)).json()
     assert all(p["type"] != "event" for p in feed), feed
 
 
@@ -1072,8 +1072,8 @@ async def test_space_event_in_feed_when_announced(client):
         },
         headers=h,
     )
-    assert r.status == 201, await r.text()
-    feed = await (await client.get(f"/api/spaces/{sid}/feed", headers=h)).json()
+    assert r.status_code == 201, r.text
+    feed = (await client.get(f"/api/spaces/{sid}/feed", headers=h)).json()
     assert any(p["type"] == "event" for p in feed), feed
 
 
@@ -1119,8 +1119,8 @@ async def test_event_copies_are_visibility_independent(client):
             },
             headers=_auth(client._tok),
         )
-        assert r.status == 201
-        assert {c["calendar_id"] for c in (await r.json())["copies"]} <= {
+        assert r.status_code == 201
+        assert {c["calendar_id"] for c in r.json()["copies"]} <= {
             cal_a,
             cal_b,
             cal_c,
@@ -1132,8 +1132,8 @@ async def test_event_copies_are_visibility_independent(client):
         f"/api/calendars/{cal_a}/events?start={start_q}&end={end_q}",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    events = await r.json()
+    assert r.status_code == 200
+    events = r.json()
     assert len(events) == 1
     copies = events[0]["copies"]
     assert {c["calendar_id"] for c in copies} == {cal_a, cal_b, cal_c}
@@ -1143,8 +1143,8 @@ async def test_event_copies_are_visibility_independent(client):
     # Single-event reads carry the same authoritative set.
     eid = events[0]["id"]
     r = await client.get(f"/api/calendars/events/{eid}", headers=_auth(client._tok))
-    assert r.status == 200
-    assert {c["calendar_id"] for c in (await r.json())["copies"]} == {
+    assert r.status_code == 200
+    assert {c["calendar_id"] for c in r.json()["copies"]} == {
         cal_a,
         cal_b,
         cal_c,
@@ -1154,8 +1154,8 @@ async def test_event_copies_are_visibility_independent(client):
         json={"summary": "Family dinner — 7pm"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert {c["calendar_id"] for c in (await r.json())["copies"]} == {
+    assert r.status_code == 200
+    assert {c["calendar_id"] for c in r.json()["copies"]} == {
         cal_a,
         cal_b,
         cal_c,
@@ -1183,8 +1183,8 @@ async def test_recurring_event_copies_carry_stored_ids(client):
             },
             headers=_auth(client._tok),
         )
-        assert r.status == 201
-        stored_ids.add((await r.json())["id"])
+        assert r.status_code == 201
+        stored_ids.add(r.json()["id"])
 
     start_q = (now - timedelta(hours=1)).replace(tzinfo=None).isoformat() + "Z"
     end_q = (now + timedelta(days=3)).replace(tzinfo=None).isoformat() + "Z"
@@ -1192,7 +1192,7 @@ async def test_recurring_event_copies_carry_stored_ids(client):
         f"/api/calendars/{cal_a}/events?start={start_q}&end={end_q}",
         headers=_auth(client._tok),
     )
-    events = await r.json()
+    events = r.json()
     assert len(events) > 1, "expected expanded occurrences"
     # At least one returned row is a synthetic occurrence...
     assert any("@" in e["id"] for e in events)
@@ -1219,8 +1219,8 @@ async def test_remote_invite_mirror_never_appears_in_copies(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    local_id = (await r.json())["id"]
+    assert r.status_code == 201
+    local_id = r.json()["id"]
 
     cal_m = await _seed_member_calendar(client, username="nolan", cal_id="cal-n2")
     await client._db.enqueue(
@@ -1246,7 +1246,7 @@ async def test_remote_invite_mirror_never_appears_in_copies(client):
         f"/api/calendars/{cal_m}/events?start={start_q}&end={end_q}",
         headers=_auth(client._tok),
     )
-    mirrors = await r.json()
+    mirrors = r.json()
     assert [e["id"] for e in mirrors] == ["mirror-1"]
     assert mirrors[0]["client_event_uuid"] == grp
     # The mirror row reports NO copies of its own — see
@@ -1257,7 +1257,7 @@ async def test_remote_invite_mirror_never_appears_in_copies(client):
         f"/api/calendars/{cal_a}/events?start={start_q}&end={end_q}",
         headers=_auth(client._tok),
     )
-    events = await r.json()
+    events = r.json()
     assert [c["event_id"] for c in events[0]["copies"]] == [local_id]
 
 
@@ -1284,7 +1284,7 @@ async def test_remote_invite_mirror_reports_no_copies(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
     cal_m = await _seed_member_calendar(client, username="opal", cal_id="cal-o2")
     # The collision: the peer's row carries the SAME uuid as our group.
@@ -1309,7 +1309,7 @@ async def test_remote_invite_mirror_reports_no_copies(client):
         f"/api/calendars/{cal_m}/events?start={start_q}&end={end_q}",
         headers=_auth(client._tok),
     )
-    mirrors = await r.json()
+    mirrors = r.json()
     assert [e["id"] for e in mirrors] == ["mirror-o"]
     # Fixture guard: the collision really is set up.
     assert mirrors[0]["client_event_uuid"] == grp
@@ -1329,13 +1329,13 @@ async def test_event_without_client_event_uuid_has_empty_copies(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["copies"] == []
     r = await client.get(
         f"/api/calendars/events/{body['id']}", headers=_auth(client._tok)
     )
-    assert (await r.json())["copies"] == []
+    assert r.json()["copies"] == []
 
 
 async def test_space_event_payload_has_empty_copies(client):
@@ -1352,14 +1352,14 @@ async def test_space_event_payload_has_empty_copies(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["copies"] == []
     r = await client.get(
         f"/api/calendars/events/{body['id']}", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert (await r.json())["copies"] == []
+    assert r.status_code == 200
+    assert r.json()["copies"] == []
 
 
 async def test_post_twice_with_same_client_event_uuid_yields_one_row(client):
@@ -1378,15 +1378,15 @@ async def test_post_twice_with_same_client_event_uuid_yields_one_row(client):
     r1 = await client.post(
         f"/api/calendars/{cal}/events", json=payload, headers=_auth(client._tok)
     )
-    assert r1.status == 201
-    first = await r1.json()
+    assert r1.status_code == 201
+    first = r1.json()
     r2 = await client.post(
         f"/api/calendars/{cal}/events",
         json={**payload, "summary": "Book club — moved"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 201
-    second = await r2.json()
+    assert r2.status_code == 201
+    second = r2.json()
     assert second["id"] == first["id"]
     assert second["summary"] == "Book club — moved"
 
@@ -1396,7 +1396,7 @@ async def test_post_twice_with_same_client_event_uuid_yields_one_row(client):
         f"/api/calendars/{cal}/events?start={start_q}&end={end_q}",
         headers=_auth(client._tok),
     )
-    assert len(await r.json()) == 1
+    assert len(r.json()) == 1
 
 
 async def test_patch_with_uuid_taken_on_same_calendar_is_422(client):
@@ -1416,7 +1416,7 @@ async def test_patch_with_uuid_taken_on_same_calendar_is_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.post(
         f"/api/calendars/{cal}/events",
         json={
@@ -1426,15 +1426,15 @@ async def test_patch_with_uuid_taken_on_same_calendar_is_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    legacy_id = (await r.json())["id"]
+    assert r.status_code == 201
+    legacy_id = r.json()["id"]
 
     r = await client.patch(
         f"/api/calendars/events/{legacy_id}",
         json={"client_event_uuid": grp},
         headers=_auth(client._tok),
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
 
 
 # ── Local media only (docs/principles.md "No third-party fetches") ───────
@@ -1453,11 +1453,9 @@ async def test_legacy_external_event_cover_is_served_null_and_stays_editable(cli
     (served as ``null`` on every read) and never blocks an edit — whether
     the client omits ``cover_url``, echoes the stored value or sends null."""
     h = _auth(client._tok)
-    cid = (
-        await (
-            await client.post("/api/calendars", json={"name": "C"}, headers=h)
-        ).json()
-    )["id"]
+    cid = ((await client.post("/api/calendars", json={"name": "C"}, headers=h)).json())[
+        "id"
+    ]
     now = datetime.now(UTC)
     r = await client.post(
         f"/api/calendars/{cid}/events",
@@ -1468,14 +1466,14 @@ async def test_legacy_external_event_cover_is_served_null_and_stays_editable(cli
         },
         headers=h,
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     await client._db.enqueue(
         "UPDATE calendar_events SET cover_url=? WHERE id=?", (_LEGACY_COVER, eid)
     )
 
-    detail = await (await client.get(f"/api/calendars/events/{eid}", headers=h)).json()
+    detail = (await client.get(f"/api/calendars/events/{eid}", headers=h)).json()
     assert detail["cover_url"] is None
-    listed = await (
+    listed = (
         await client.get(f"/api/calendars/{cid}/events?{_window(now)}", headers=h)
     ).json()
     assert [e["cover_url"] for e in listed if e["id"] == eid] == [None]
@@ -1486,8 +1484,8 @@ async def test_legacy_external_event_cover_is_served_null_and_stays_editable(cli
             json={"summary": f"Picnic {i}", **extra},
             headers=h,
         )
-        assert r.status == 200, (extra, await r.text())
-        body = await r.json()
+        assert r.status_code == 200, (extra, r.text)
+        body = r.json()
         assert body["summary"] == f"Picnic {i}"
         assert body["cover_url"] is None
 
@@ -1496,8 +1494,8 @@ async def test_legacy_external_event_cover_is_served_null_and_stays_editable(cli
         json={"cover_url": "https://other.example/x.jpg"},
         headers=h,
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "INVALID_MEDIA_URL"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVALID_MEDIA_URL"
 
 
 async def test_space_event_cover_must_be_local_and_legacy_is_served_null(client):
@@ -1516,25 +1514,25 @@ async def test_space_event_cover_must_be_local_and_legacy_is_served_null(client)
         json={**base, "cover_url": "https://cdn.example/c.jpg"},
         headers=h,
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "INVALID_MEDIA_URL"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVALID_MEDIA_URL"
 
     r = await client.post("/api/spaces/sp-cal/calendar/events", json=base, headers=h)
-    assert r.status == 201
-    eid = (await r.json())["id"]
+    assert r.status_code == 201
+    eid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/sp-cal/calendar/events/{eid}",
         json={"cover_url": "//evil.example/c.jpg"},
         headers=h,
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "INVALID_MEDIA_URL"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVALID_MEDIA_URL"
 
     await client._db.enqueue(
         "UPDATE space_calendar_events SET cover_url=? WHERE id=?",
         (_LEGACY_COVER, eid),
     )
-    listed = await (
+    listed = (
         await client.get(
             f"/api/spaces/sp-cal/calendar/events?{_window(now)}", headers=h
         )
@@ -1545,8 +1543,8 @@ async def test_space_event_cover_must_be_local_and_legacy_is_served_null(client)
         json={"summary": "Retro", "cover_url": _LEGACY_COVER},
         headers=h,
     )
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     assert body["summary"] == "Retro"
     assert body["cover_url"] is None
 
@@ -1566,7 +1564,7 @@ async def test_space_date_only_all_day_event_lists_alongside_timed(client):
         },
         headers=_auth(client._tok),
     )
-    assert timed.status == 201
+    assert timed.status_code == 201
     r = await client.post(
         "/api/spaces/sp-cal/calendar/events",
         json={
@@ -1578,8 +1576,8 @@ async def test_space_date_only_all_day_event_lists_alongside_timed(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    created = await r.json()
+    assert r.status_code == 201
+    created = r.json()
     assert created["start"] == "2026-10-19T22:00:00+00:00"
     assert created["end"] == "2026-10-20T22:00:00+00:00"
     assert created["tz"] == "Europe/Zurich"
@@ -1589,8 +1587,8 @@ async def test_space_date_only_all_day_event_lists_alongside_timed(client):
         "?start=2026-10-01T00:00:00Z&end=2026-11-01T00:00:00Z",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    events = await r2.json()
+    assert r2.status_code == 200
+    events = r2.json()
     assert [e["summary"] for e in events] == ["Timed", "Day off"]
     day_off = events[1]
     assert day_off["all_day"] is True
@@ -1612,14 +1610,14 @@ async def test_space_patch_date_only_start_on_timed_event(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     r2 = await client.patch(
         f"/api/spaces/sp-cal/calendar/events/{eid}",
         json={"start": "2026-10-20", "all_day": True},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    body = await r2.json()
+    assert r2.status_code == 200
+    body = r2.json()
     assert body["start"] == "2026-10-20T00:00:00+00:00"
 
 
@@ -1628,7 +1626,7 @@ async def test_personal_date_only_all_day_event_lists(client):
     r = await client.post(
         "/api/calendars", json={"name": "C"}, headers=_auth(client._tok)
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     for body in (
         {
             "summary": "Timed",
@@ -1646,14 +1644,14 @@ async def test_personal_date_only_all_day_event_lists(client):
         r = await client.post(
             f"/api/calendars/{cid}/events", json=body, headers=_auth(client._tok)
         )
-        assert r.status == 201
+        assert r.status_code == 201
     r2 = await client.get(
         f"/api/calendars/{cid}/events"
         "?start=2026-10-01T00:00:00Z&end=2026-11-01T00:00:00Z",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    events = await r2.json()
+    assert r2.status_code == 200
+    events = r2.json()
     assert [e["summary"] for e in events] == ["Timed", "Day off"]
     assert events[1]["start"] == "2026-10-20T00:00:00+00:00"
     assert events[1]["end"] == "2026-10-21T00:00:00+00:00"
@@ -1664,7 +1662,7 @@ async def test_personal_patch_date_only_end(client):
     r = await client.post(
         "/api/calendars", json={"name": "C"}, headers=_auth(client._tok)
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     r = await client.post(
         f"/api/calendars/{cid}/events",
         json={
@@ -1675,14 +1673,14 @@ async def test_personal_patch_date_only_end(client):
         },
         headers=_auth(client._tok),
     )
-    eid = (await r.json())["id"]
+    eid = r.json()["id"]
     r2 = await client.patch(
         f"/api/calendars/events/{eid}",
         json={"end": "2026-10-21"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    assert (await r2.json())["end"] == "2026-10-22T00:00:00+00:00"
+    assert r2.status_code == 200
+    assert r2.json()["end"] == "2026-10-22T00:00:00+00:00"
 
 
 async def test_space_list_accepts_date_only_window(client):
@@ -1703,8 +1701,8 @@ async def test_space_list_accepts_date_only_window(client):
         "/api/spaces/sp-cal/calendar/events?start=2026-10-01&end=2026-11-01",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert len(await r.json()) == 3
+    assert r.status_code == 200
+    assert len(r.json()) == 3
 
 
 # ─── Answers to a personal-calendar invite (§23.60) ───────────────────────
@@ -1750,7 +1748,7 @@ async def test_an_invitee_answers_and_withdraws_on_their_own_invite(client):
         client, cal_id=cal, attendees=[client._uid], row_id="ri-adm"
     )
     r = await client.get(f"/api/calendars/events/{eid}", headers=_auth(client._tok))
-    assert (await r.json())["origin"] == "remote_invite"
+    assert r.json()["origin"] == "remote_invite"
 
     for answer, stored in (
         ("going", "accepted"),
@@ -1762,20 +1760,20 @@ async def test_an_invitee_answers_and_withdraws_on_their_own_invite(client):
             json={"status": answer},
             headers=_auth(client._tok),
         )
-        assert r.status == 200, await r.text()
+        assert r.status_code == 200, r.text
         assert await _stored_answers(client, eid) == [(client._uid, stored)]
         r = await client.get(
             f"/api/calendars/events/{eid}/rsvps", headers=_auth(client._tok)
         )
-        assert r.status == 200
-        assert [(x["user_id"], x["status"]) for x in (await r.json())["rsvps"]] == [
+        assert r.status_code == 200
+        assert [(x["user_id"], x["status"]) for x in r.json()["rsvps"]] == [
             (client._uid, answer)
         ]
 
     r = await client.delete(
         f"/api/calendars/events/{eid}/rsvp", headers=_auth(client._tok)
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await _stored_answers(client, eid) == []
 
 
@@ -1790,7 +1788,7 @@ async def test_an_invite_answer_takes_only_the_three_answers(client):
             json={"status": bad},
             headers=_auth(client._tok),
         )
-        assert r.status == 422, bad
+        assert r.status_code == 422, bad
     assert await _stored_answers(client, eid) == []
 
 
@@ -1807,12 +1805,12 @@ async def test_a_household_member_cannot_answer_anothers_invite(client):
         json={"status": "going"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "INVITE_ANSWER_REFUSED"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "INVITE_ANSWER_REFUSED"
     r = await client.delete(
         f"/api/calendars/events/{eid}/rsvp", headers=_auth(client._tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert await _stored_answers(client, eid) == []
 
 
@@ -1865,8 +1863,8 @@ async def _answer_flags(client, eid: str) -> tuple[bool, str | None]:
     r = await client.get(
         f"/api/calendars/events/{eid}/rsvps", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     return body["can_answer"], body["answer_refused"]
 
 
@@ -1891,12 +1889,12 @@ async def test_a_protected_invitee_cannot_answer_a_household_she_may_not_message
         json={"status": "going"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "INVITE_ANSWER_NEEDS_GUARDIAN"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "INVITE_ANSWER_NEEDS_GUARDIAN"
     r = await client.delete(
         f"/api/calendars/events/{eid}/rsvp", headers=_auth(client._tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert await _stored_answers(client, eid) == []
     assert await _answer_flags(client, eid) == (
         False,
@@ -1919,7 +1917,7 @@ async def test_a_protected_invitee_answers_a_household_that_may_see_her(client):
         json={"status": "going"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await _stored_answers(client, eid) == [(client._uid, "accepted")]
 
 
@@ -1961,8 +1959,8 @@ async def test_the_organiser_reads_who_answered_what(client):
     r = await client.get(
         "/api/calendars/events/ev-own/rsvps", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert sorted((x["user_id"], x["status"]) for x in (await r.json())["rsvps"]) == [
+    assert r.status_code == 200
+    assert sorted((x["user_id"], x["status"]) for x in r.json()["rsvps"]) == [
         ("u-bob", "going"),
         ("u-cat", "declined"),
     ]
@@ -1972,7 +1970,7 @@ async def test_the_organiser_reads_who_answered_what(client):
         json={"status": "going"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_answers_of_an_unknown_event_are_404(client):
@@ -1984,4 +1982,4 @@ async def test_answers_of_an_unknown_event_are_404(client):
         r = await client.request(
             method, url, json={"status": "going"}, headers=_auth(client._tok)
         )
-        assert r.status == 404, (method, url)
+        assert r.status_code == 404, (method, url)

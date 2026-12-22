@@ -9,8 +9,8 @@ from .conftest import _auth
 async def test_list_active_listings(client):
     """GET /api/bazaar returns active listings (empty at start)."""
     r = await client.get("/api/bazaar", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body, list)
 
 
@@ -19,13 +19,13 @@ async def _make_space(client, **extra) -> str:
     r = await client.post(
         "/api/spaces", json={"name": "Market", "emoji": "🛍", **extra}, headers=h
     )
-    assert r.status == 201
-    sid = (await r.json())["id"]
+    assert r.status_code == 201
+    sid = r.json()["id"]
     # A new space starts without the Bazaar (owner decision 3): turn it on.
     r = await client.patch(
         f"/api/spaces/{sid}", json={"features": {"bazaar": True}}, headers=h
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     return sid
 
 
@@ -43,8 +43,8 @@ async def _make_listing(client, sid: str, **extra) -> dict:
         },
         headers=h,
     )
-    assert r.status == 201, await r.text()
-    return await r.json()
+    assert r.status_code == 201, r.text
+    return r.json()
 
 
 async def test_space_bazaar_tab_lists_listings(client):
@@ -53,8 +53,8 @@ async def test_space_bazaar_tab_lists_listings(client):
     sid = await _make_space(client)
     await _make_listing(client, sid)
     r = await client.get(f"/api/spaces/{sid}/bazaar", headers=h)
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body) == 1
     assert body[0]["title"] == "Bike"
     assert body[0]["space_id"] == sid
@@ -65,10 +65,10 @@ async def test_listing_hidden_from_feed_by_default(client):
     h = _auth(client._tok)
     sid = await _make_space(client)
     await _make_listing(client, sid)
-    feed = await (await client.get(f"/api/spaces/{sid}/feed", headers=h)).json()
+    feed = (await client.get(f"/api/spaces/{sid}/feed", headers=h)).json()
     assert all(p["type"] != "bazaar" for p in feed), feed
     # ...but the listing is in the Bazaar tab.
-    tab = await (await client.get(f"/api/spaces/{sid}/bazaar", headers=h)).json()
+    tab = (await client.get(f"/api/spaces/{sid}/bazaar", headers=h)).json()
     assert len(tab) == 1
 
 
@@ -77,7 +77,7 @@ async def test_listing_appears_in_feed_when_announced(client):
     h = _auth(client._tok)
     sid = await _make_space(client)
     await _make_listing(client, sid, announce_in_feed=True)
-    feed = await (await client.get(f"/api/spaces/{sid}/feed", headers=h)).json()
+    feed = (await client.get(f"/api/spaces/{sid}/feed", headers=h)).json()
     assert any(p["type"] == "bazaar" for p in feed), feed
 
 
@@ -91,7 +91,7 @@ async def test_bazaar_feature_off_blocks_create_and_browse(client):
         json={"features": {"bazaar": False, "pages": True, "gallery": True}},
         headers=h,
     )
-    assert patch.status == 200
+    assert patch.status_code == 200
     create = await client.post(
         "/api/bazaar",
         json={
@@ -103,9 +103,9 @@ async def test_bazaar_feature_off_blocks_create_and_browse(client):
         },
         headers=h,
     )
-    assert create.status == 403
+    assert create.status_code == 403
     browse = await client.get(f"/api/spaces/{sid}/bazaar", headers=h)
-    assert browse.status == 403
+    assert browse.status_code == 403
 
 
 # ── "Ask the seller" (v_74) — POST /api/bazaar/{id}/ask, GET …/threads ──
@@ -137,17 +137,17 @@ async def test_ask_a_seller_in_the_household_opens_the_normal_dm(client):
     listing = await _make_listing(client, sid)
     mia = await _seat_user(client, sid, "mia", "member")
     r = await client.post(f"/api/bazaar/{listing['post_id']}/ask", headers=mia)
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["kind"] == "dm"
     # The same button again lands in the same DM.
     r = await client.post(f"/api/bazaar/{listing['post_id']}/ask", headers=mia)
-    assert (await r.json())["conversation_id"] == body["conversation_id"]
+    assert r.json()["conversation_id"] == body["conversation_id"]
     # A DM is no listing thread: the seller's thread list stays empty.
     r = await client.get(
         f"/api/bazaar/{listing['post_id']}/threads", headers=_auth(client._tok)
     )
-    assert r.status == 200 and await r.json() == []
+    assert r.status_code == 200 and r.json() == []
 
 
 async def test_ask_refuses_followers_the_seller_and_strangers(client):
@@ -155,16 +155,16 @@ async def test_ask_refuses_followers_the_seller_and_strangers(client):
     listing = await _make_listing(client, sid)
     fern = await _seat_user(client, sid, "fern", "subscriber")
     r = await client.post(f"/api/bazaar/{listing['post_id']}/ask", headers=fern)
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "SUBSCRIBER_READ_ONLY"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "SUBSCRIBER_READ_ONLY"
     r = await client.post(
         f"/api/bazaar/{listing['post_id']}/ask", headers=_auth(client._tok)
     )
-    assert (await r.json())["error"]["code"] == "OWN_LISTING"
+    assert r.json()["error"]["code"] == "OWN_LISTING"
     r = await client.post("/api/bazaar/no-such-listing/ask", headers=fern)
-    assert r.status == 404
+    assert r.status_code == 404
     r = await client.get("/api/bazaar/no-such-listing/threads", headers=fern)
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ── Questions and answers (v_75) — /api/bazaar/{id}/faq ─────────────────
@@ -180,8 +180,8 @@ async def test_the_seller_adds_edits_and_removes_questions_and_answers(client):
         json={"question": "  Does it\n fold? ", "answer": "Yes,\r\nflat."},
         headers=seller,
     )
-    assert r.status == 201, await r.text()
-    entry = await r.json()
+    assert r.status_code == 201, r.text
+    entry = r.json()
     assert entry["question"] == "Does it fold?"
     assert entry["answer"] == "Yes,\nflat."
     assert set(entry) == {"entry_id", "question", "answer", "position"}
@@ -191,25 +191,25 @@ async def test_the_seller_adds_edits_and_removes_questions_and_answers(client):
         json={"question": "Can it fold flat?", "answer": "Yes."},
         headers=seller,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     # Everyone who sees the listing reads it — a follower included.
     fern = await _seat_user(client, sid, "fern", "subscriber")
     r = await client.get(f"/api/bazaar/{pid}/faq", headers=fern)
-    assert r.status == 200
-    assert [(e["question"], e["answer"]) for e in await r.json()] == [
+    assert r.status_code == 200
+    assert [(e["question"], e["answer"]) for e in r.json()] == [
         ("Can it fold flat?", "Yes.")
     ]
-    detail = await (await client.get(f"/api/bazaar/{pid}", headers=fern)).json()
+    detail = (await client.get(f"/api/bazaar/{pid}", headers=fern)).json()
     assert [e["entry_id"] for e in detail["faq"]] == [entry["entry_id"]]
     r = await client.delete(
         f"/api/bazaar/{pid}/faq/{entry['entry_id']}", headers=seller
     )
-    assert r.status == 204
-    assert await (await client.get(f"/api/bazaar/{pid}/faq", headers=fern)).json() == []
+    assert r.status_code == 204
+    assert (await client.get(f"/api/bazaar/{pid}/faq", headers=fern)).json() == []
     r = await client.delete(
         f"/api/bazaar/{pid}/faq/{entry['entry_id']}", headers=seller
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_only_the_seller_writes_the_faq(client):
@@ -219,7 +219,7 @@ async def test_only_the_seller_writes_the_faq(client):
     r = await client.post(
         f"/api/bazaar/{pid}/faq", json={"question": "Q?", "answer": "A."}, headers=mia
     )
-    assert r.status == 403
+    assert r.status_code == 403
     # A stranger to the space can neither read nor write: the unknown id's 404.
     other = await _make_space(client)
     stranger = await _seat_user(client, other, "sam", "member")
@@ -232,7 +232,7 @@ async def test_only_the_seller_writes_the_faq(client):
         r = await getattr(client, method)(
             path, json={"question": "Q?", "answer": "A."}, headers=stranger
         )
-        assert r.status == 404, (method, path)
+        assert r.status_code == 404, (method, path)
 
 
 async def test_faq_bounds_are_enforced(client):
@@ -247,22 +247,22 @@ async def test_faq_bounds_are_enforced(client):
         {"question": "bell\x07", "answer": "A"},
     ):
         r = await client.post(f"/api/bazaar/{pid}/faq", json=body, headers=seller)
-        assert r.status == 422, body
-        assert (await r.json())["error"]["code"] == "BAZAAR_FAQ_TEXT"
+        assert r.status_code == 422, body
+        assert r.json()["error"]["code"] == "BAZAAR_FAQ_TEXT"
     for n in range(10):
         r = await client.post(
             f"/api/bazaar/{pid}/faq",
             json={"question": f"Q{n}", "answer": "A"},
             headers=seller,
         )
-        assert r.status == 201
+        assert r.status_code == 201
     r = await client.post(
         f"/api/bazaar/{pid}/faq",
         json={"question": "Q11", "answer": "A"},
         headers=seller,
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "BAZAAR_FAQ_FULL"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "BAZAAR_FAQ_FULL"
 
 
 async def test_no_faq_changes_once_the_listing_ended(client):
@@ -272,14 +272,16 @@ async def test_no_faq_changes_once_the_listing_ended(client):
     r = await client.post(
         f"/api/bazaar/{pid}/faq", json={"question": "Q", "answer": "A"}, headers=seller
     )
-    entry = await r.json()
-    assert (await client.delete(f"/api/bazaar/{pid}", headers=seller)).status == 204
+    entry = r.json()
+    assert (
+        await client.delete(f"/api/bazaar/{pid}", headers=seller)
+    ).status_code == 204
     r = await client.post(
         f"/api/bazaar/{pid}/faq", json={"question": "Q2", "answer": "A"}, headers=seller
     )
-    assert r.status == 422
+    assert r.status_code == 422
     # What was published stays readable with the ended listing.
-    faq = await (await client.get(f"/api/bazaar/{pid}/faq", headers=seller)).json()
+    faq = (await client.get(f"/api/bazaar/{pid}/faq", headers=seller)).json()
     assert [e["entry_id"] for e in faq] == [entry["entry_id"]]
 
 
@@ -296,8 +298,8 @@ async def test_a_protected_seller_cannot_write_the_faq(client):
     r = await client.post(
         f"/api/bazaar/{pid}/faq", json={"question": "Q", "answer": "A"}, headers=seller
     )
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "ACCOUNT_PROTECTED"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "ACCOUNT_PROTECTED"
 
 
 async def test_faq_add_is_refused_once_the_listing_had_thirty_entries(client):
@@ -315,13 +317,13 @@ async def test_faq_add_is_refused_once_the_listing_had_thirty_entries(client):
     r = await client.post(
         f"/api/bazaar/{pid}/faq", json={"question": "Q", "answer": "A"}, headers=seller
     )
-    assert r.status == 201
-    eid = (await r.json())["entry_id"]
+    assert r.status_code == 201
+    eid = r.json()["entry_id"]
     r = await client.post(
         f"/api/bazaar/{pid}/faq", json={"question": "Q2", "answer": "A"}, headers=seller
     )
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"]["code"] == "BAZAAR_FAQ_USED_UP"
     assert body["error"]["params"] == {"max": 30}
     # The live entry can still be reworded.
@@ -330,7 +332,7 @@ async def test_faq_add_is_refused_once_the_listing_had_thirty_entries(client):
         json={"question": "Q?", "answer": "A!"},
         headers=seller,
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_faq_changes_are_rate_capped(client):
@@ -340,18 +342,18 @@ async def test_faq_changes_are_rate_capped(client):
     r = await client.post(
         f"/api/bazaar/{pid}/faq", json={"question": "Q", "answer": "A"}, headers=seller
     )
-    eid = (await r.json())["entry_id"]
+    eid = r.json()["entry_id"]
     for n in range(29):
         r = await client.patch(
             f"/api/bazaar/{pid}/faq/{eid}",
             json={"question": f"Q{n}", "answer": "A"},
             headers=seller,
         )
-        assert r.status == 200, n
+        assert r.status_code == 200, n
     r = await client.patch(
         f"/api/bazaar/{pid}/faq/{eid}",
         json={"question": "Q", "answer": "A"},
         headers=seller,
     )
-    assert r.status == 429
-    assert (await r.json())["error"]["code"] == "BAZAAR_FAQ_RATE_LIMITED"
+    assert r.status_code == 429
+    assert r.json()["error"]["code"] == "BAZAAR_FAQ_RATE_LIMITED"

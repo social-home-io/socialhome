@@ -78,7 +78,7 @@ async def test_redeem_success_writes_audit_row(client):
         "/api/admin/users/alice/issue-password-reset",
         headers=_auth(client._tok),
     )
-    token = (await issue.json())["token"]
+    token = issue.json()["token"]
     await client.post(
         "/api/auth/redeem-password-reset",
         json={"token": token, "new_password": "fresh-pass-1"},
@@ -114,8 +114,8 @@ async def test_admin_audit_endpoint_returns_events(client):
         "/api/admin/auth-audit",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert any(e["event_type"] == "login_failure" for e in body["events"])
 
 
@@ -129,7 +129,7 @@ async def test_admin_audit_endpoint_non_admin_403(client):
         "/api/admin/auth-audit",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_admin_audit_endpoint_caps_limit(client):
@@ -138,4 +138,4 @@ async def test_admin_audit_endpoint_caps_limit(client):
         "/api/admin/auth-audit?limit=99999",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200

@@ -104,8 +104,8 @@ async def _seed_local_user(
 
 async def _friends(client, token: str | None = None) -> dict:
     r = await client.get("/api/friends", headers=_auth(token or client._tok))
-    assert r.status == 200
-    return await r.json()
+    assert r.status_code == 200
+    return r.json()
 
 
 def _member(body: dict, user_id: str) -> dict | None:
@@ -124,8 +124,8 @@ def _member(body: dict, user_id: str) -> dict | None:
 
 async def test_friends_returns_local_block_when_no_pairs(client):
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert "instance" in body
     assert body["households"] == []
     # Local block carries our admin user.
@@ -155,7 +155,7 @@ async def test_friends_lists_confirmed_remote_household(client):
         name="Carol",
     )
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert len(body["households"]) == 1
     h = body["households"][0]
     assert h["instance_id"] == "peer-a"
@@ -185,7 +185,7 @@ async def test_friends_carries_presence_triple_for_remote_members(client):
         name="Bob",
     )
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     h = body["households"][0]
     m = next(x for x in h["members"] if x["user_id"] == "ru-1")
     # The presence triple is part of the contract — same field names,
@@ -217,7 +217,7 @@ async def test_friends_omits_pending_pair(client):
         _peer("peer-pending", status=PairingStatus.PENDING_RECEIVED),
     )
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["households"] == []
 
 
@@ -226,7 +226,7 @@ async def test_friends_handles_null_coordinates(client):
     # No coords — the column is nullable; the route must tolerate it.
     await fed_repo.save_instance(_peer("peer-blind"))
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     h = body["households"][0]
     assert h["home_lat"] is None
     assert h["home_lon"] is None
@@ -239,7 +239,7 @@ async def test_friends_payload_omits_sensitive_fields(client):
     fed_repo = client.app[federation_repo_key]
     await fed_repo.save_instance(_peer("peer-secret"))
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    raw = await r.text()
+    raw = r.text
     for forbidden in (
         "routing_secret",
         "remote_inbox_url",
@@ -275,7 +275,7 @@ async def test_friends_totals_include_local_and_remote(client):
         name="Frida",
     )
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["totals"]["households"] == 3  # us + peer-x + peer-y
     assert body["totals"]["people"] >= 1 + 1 + 2  # admin + Dani + Erin/Frida
 
@@ -292,7 +292,7 @@ async def test_friends_local_instance_carries_identity_metadata(client):
         ("Vizeli Home", 52.0907, 5.1214),
     )
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     inst = body["instance"]
     assert inst["display_name"] == "Vizeli Home"
     assert inst["home_lat"] == 52.0907
@@ -315,7 +315,7 @@ async def test_friends_signs_picture_url_for_remote_members(client):
         ("ru-with-pic", "peer-pic", "gus", "Gus", "deadbeefdeadbeef"),
     )
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     h = next(h for h in body["households"] if h["instance_id"] == "peer-pic")
     member = next(m for m in h["members"] if m["user_id"] == "ru-with-pic")
     pic = member["picture_url"]
@@ -355,10 +355,10 @@ async def test_friends_drops_blocked_local_and_remote_users(client):
             json={"user_id": uid},
             headers=_auth(client._tok),
         )
-        assert r.status == 201
+        assert r.status_code == 201
 
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     local_ids = {m["user_id"] for m in body["instance"]["members"]}
     assert "uid-local-blockee" not in local_ids
     h = next(h for h in body["households"] if h["instance_id"] == "peer-block")
@@ -391,10 +391,10 @@ async def test_friends_returns_personal_alias_per_remote_member(client):
         json={"alias": "Brother"},
         headers=_auth(client._tok),
     )
-    assert put.status in (200, 201), await put.text()
+    assert put.status_code in (200, 201), put.text
 
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     h = next(h for h in body["households"] if h["instance_id"] == "peer-x")
     bob_row = next(m for m in h["members"] if m["user_id"] == "ru-bob")
     assert bob_row["personal_alias"] == "Brother"
@@ -430,7 +430,7 @@ async def test_friends_personal_alias_does_not_leak_across_viewers(client):
     )
     # The default caller hasn't aliased Carol — alias must come back null.
     r = await client.get("/api/friends", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     h = next(h for h in body["households"] if h["instance_id"] == "peer-y")
     carol = next(m for m in h["members"] if m["user_id"] == "ru-c")
     assert carol["personal_alias"] is None, (
@@ -466,8 +466,8 @@ async def test_thirty_avatars_three_loads_never_429_and_urls_are_stable(client):
     seen: list[list[str]] = []
     for _load in range(3):
         r = await client.get("/api/friends", headers=_auth(client._tok))
-        assert r.status == 200
-        body = await r.json()
+        assert r.status_code == 200
+        body = r.json()
         h = next(h for h in body["households"] if h["instance_id"] == "peer-busy")
         urls = sorted(m["picture_url"] for m in h["members"])
         assert len(urls) == 30
@@ -476,7 +476,7 @@ async def test_thirty_avatars_three_loads_never_429_and_urls_are_stable(client):
         # the signed query string is the only credential.
         for url in urls:
             pic = await client.get("/" + url)
-            assert pic.status == 200, (url, pic.status)
+            assert pic.status_code == 200, (url, pic.status_code)
     # Same URLs on every load → the browser's HTTP cache can serve them.
     assert seen[0] == seen[1] == seen[2]
 
@@ -494,11 +494,11 @@ async def test_friends_local_member_carries_status_and_bio(client):
         json={"status_emoji": "🌴", "status_text": "On holiday"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.patch(
         "/api/me", json={"bio": "Gardener."}, headers=_auth(client._tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
     m = _member(await _friends(client), client._uid)
     assert m["status"] == {"emoji": "🌴", "text": "On holiday", "expires_at": None}
@@ -729,8 +729,8 @@ async def test_person_local_member_with_household_status_and_bio(client):
         status_text="Coffee at 3",
     )
     r = await _person(client, "uid-oma")
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["user_id"] == "uid-oma"
     assert body["username"] == "oma"
     assert body["is_local"] is True
@@ -763,10 +763,10 @@ async def test_person_remote_member_carries_household_alias_and_signed_picture(
         json={"alias": "Coach"},
         headers=_auth(client._tok),
     )
-    assert put.status in (200, 201)
+    assert put.status_code in (200, 201)
     r = await _person(client, "ru-chidi")
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["is_local"] is False
     assert body["instance_id"] == "peer-a"
     assert body["remote_username"] == "chidi"
@@ -787,12 +787,12 @@ async def test_person_remote_member_carries_household_alias_and_signed_picture(
 
 async def test_person_requires_auth(client):
     r = await client.get("/api/friends/whoever")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_person_unknown_is_404(client):
     r = await _person(client, "nobody")
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_person_blocked_is_404_and_unblocked_again_200(client):
@@ -804,11 +804,11 @@ async def test_person_blocked_is_404_and_unblocked_again_200(client):
         r = await client.post(
             "/api/blocks", json={"user_id": uid}, headers=_auth(client._tok)
         )
-        assert r.status == 201
-        assert (await _person(client, uid)).status == 404
+        assert r.status_code == 201
+        assert (await _person(client, uid)).status_code == 404
     r = await client.delete("/api/blocks/ru-x", headers=_auth(client._tok))
-    assert r.status in (200, 204)
-    assert (await _person(client, "ru-x")).status == 200
+    assert r.status_code in (200, 204)
+    assert (await _person(client, "ru-x")).status_code == 200
 
 
 async def test_person_guardian_block_is_404_both_ways(client):
@@ -828,12 +828,12 @@ async def test_person_guardian_block_is_404_both_ways(client):
     await _seed_local_user(client, user_id="uid-uncle", username="uncle", token="u-tok")
     await _guardian_block(client, "uid-kid", "ru-bad")
     await _guardian_block(client, "uid-kid", "uid-uncle")
-    assert (await _person(client, "ru-bad", "kid-tok")).status == 404
-    assert (await _person(client, "uid-uncle", "kid-tok")).status == 404
-    assert (await _person(client, "uid-kid", "u-tok")).status == 404
+    assert (await _person(client, "ru-bad", "kid-tok")).status_code == 404
+    assert (await _person(client, "uid-uncle", "kid-tok")).status_code == 404
+    assert (await _person(client, "uid-kid", "u-tok")).status_code == 404
     # Everyone else still sees both.
-    assert (await _person(client, "uid-kid")).status == 200
-    assert (await _person(client, "ru-bad")).status == 200
+    assert (await _person(client, "uid-kid")).status_code == 200
+    assert (await _person(client, "ru-bad")).status_code == 200
 
 
 async def test_person_deprovisioned_and_non_social_remote_are_404(client):
@@ -848,10 +848,10 @@ async def test_person_deprovisioned_and_non_social_remote_are_404(client):
         "UPDATE remote_users SET deprovisioned_at=datetime('now') WHERE user_id=?",
         ("ru-gone",),
     )
-    assert (await _person(client, "ru-gone")).status == 404
-    assert (await _person(client, "ru-p")).status == 404
+    assert (await _person(client, "ru-gone")).status_code == 404
+    assert (await _person(client, "ru-p")).status_code == 404
 
 
 async def test_person_inactive_local_user_is_404(client):
     await _seed_local_user(client, user_id="uid-off", username="off", state="inactive")
-    assert (await _person(client, "uid-off")).status == 404
+    assert (await _person(client, "uid-off")).status_code == 404

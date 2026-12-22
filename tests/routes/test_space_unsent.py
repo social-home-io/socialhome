@@ -28,8 +28,8 @@ async def people(client):
         json={"name": "Garden", "space_type": "private"},
         headers=hdr["anna"],
     )
-    assert r.status == 201, await r.text()
-    hdr["sid"] = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    hdr["sid"] = r.json()["id"]
     await _seat(client, hdr["sid"], "uid-ben", "member")
     return hdr
 
@@ -85,34 +85,34 @@ async def test_the_author_lists_retries_and_discards_only_their_own(client, peop
     await _failed(client, people["sid"], author="uid-ben", payload="ct")
 
     r = await client.get(f"/api/spaces/{people['sid']}/unsent", headers=people["anna"])
-    assert r.status == 200
-    items = (await r.json())["items"]
+    assert r.status_code == 200
+    items = r.json()["items"]
     assert sorted((i["error"], i["retryable"]) for i in items) == [
         ("refused", True),
         ("too_large", False),
     ]
 
     r = await client.post(f"/api/spaces/{people['sid']}/unsent", headers=people["anna"])
-    assert (await r.json()) == {"retried": 1}
+    assert r.json() == {"retried": 1}
     r = await client.get(f"/api/spaces/{people['sid']}/unsent", headers=people["anna"])
-    assert [i["error"] for i in (await r.json())["items"]] == ["too_large"]
+    assert [i["error"] for i in r.json()["items"]] == ["too_large"]
 
     r = await client.delete(
         f"/api/spaces/{people['sid']}/unsent", headers=people["anna"]
     )
-    assert (await r.json()) == {"discarded": 1}
+    assert r.json() == {"discarded": 1}
     r = await client.get(f"/api/spaces/{people['sid']}/unsent", headers=people["anna"])
-    assert (await r.json())["items"] == []
+    assert r.json()["items"] == []
 
     # Ben's item was never touched.
     r = await client.get(f"/api/spaces/{people['sid']}/unsent", headers=people["ben"])
-    assert [i["error"] for i in (await r.json())["items"]] == ["refused"]
+    assert [i["error"] for i in r.json()["items"]] == ["refused"]
 
 
 async def test_unsent_needs_a_login_and_a_seat(client, people):
     url = f"/api/spaces/{people['sid']}/unsent"
-    assert (await client.get(url)).status == 401
-    assert (await client.get(url, headers=people["guest"])).status == 403
+    assert (await client.get(url)).status_code == 401
+    assert (await client.get(url, headers=people["guest"])).status_code == 403
 
 
 async def test_an_item_naming_nobody_is_shown_to_the_household_admins(client, people):
@@ -122,13 +122,13 @@ async def test_an_item_naming_nobody_is_shown_to_the_household_admins(client, pe
     await _failed(client, people["sid"], author="", payload="ct")
     url = f"/api/spaces/{people['sid']}/unsent"
     r = await client.get(url, headers=people["ben"])
-    assert (await r.json())["items"] == []
+    assert r.json()["items"] == []
     r = await client.get(url, headers=people["anna"])
-    assert [i["error"] for i in (await r.json())["items"]] == ["refused"]
+    assert [i["error"] for i in r.json()["items"]] == ["refused"]
     r = await client.post(url, headers=people["ben"])
-    assert (await r.json()) == {"retried": 0}
+    assert r.json() == {"retried": 0}
     r = await client.delete(url, headers=people["anna"])
-    assert (await r.json()) == {"discarded": 1}
+    assert r.json() == {"discarded": 1}
 
 
 async def test_the_channel_service_releases_held_items_into_the_queue(client):

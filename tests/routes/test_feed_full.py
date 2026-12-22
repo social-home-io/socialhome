@@ -13,17 +13,17 @@ async def test_feed_list_with_before(client):
         "/api/feed/posts", json={"type": "text", "content": "B"}, headers=h
     )
     r = await client.get("/api/feed", headers=h)
-    posts = await r.json()
+    posts = r.json()
     if len(posts) >= 2:
         r2 = await client.get(f"/api/feed?before={posts[-1]['created_at']}", headers=h)
-        assert r2.status == 200
+        assert r2.status_code == 200
 
 
 async def test_feed_invalid_json(client):
     """POST with invalid JSON returns 400."""
     h = {**_auth(client._tok), "Content-Type": "application/json"}
-    r = await client.post("/api/feed/posts", data="not json", headers=h)
-    assert r.status == 400
+    r = await client.post("/api/feed/posts", content="not json", headers=h)
+    assert r.status_code == 400
 
 
 async def test_feed_comment_list_empty(client):
@@ -32,7 +32,7 @@ async def test_feed_comment_list_empty(client):
     r = await client.post(
         "/api/feed/posts", json={"type": "text", "content": "X"}, headers=h
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.get(f"/api/feed/posts/{pid}/comments", headers=h)
-    assert r2.status == 200
-    assert await r2.json() == []
+    assert r2.status_code == 200
+    assert r2.json() == []

@@ -46,7 +46,7 @@ async def test_list_returns_the_real_join_mode(client):
     await _seed(client, space_id="sp-open", join_mode="open")
     await _seed(client, space_id="sp-inv", join_mode="invite_only")
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    modes = {s["space_id"]: s["join_mode"] for s in await r.json()}
+    modes = {s["space_id"]: s["join_mode"] for s in r.json()}
     assert modes["sp-open"] == "open"
     assert modes["sp-inv"] == "invite_only"
 
@@ -56,7 +56,7 @@ async def test_list_join_mode_fails_closed_for_an_unknown_value(client):
     one) reads as invite-only — never as something more permissive."""
     await _seed(client, space_id="sp-weird", join_mode="everyone")
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    entry = next(s for s in await r.json() if s["space_id"] == "sp-weird")
+    entry = next(s for s in r.json() if s["space_id"] == "sp-weird")
     assert entry["join_mode"] == "invite_only"
 
 
@@ -78,7 +78,7 @@ async def test_list_returns_allow_subscribers(client):
         allow_subscribers=False,
     )
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    rows = {s["space_id"]: s for s in await r.json()}
+    rows = {s["space_id"]: s for s in r.json()}
     assert rows["sp-broadcast"]["allow_subscribers"] is True
     assert rows["sp-broadcast"]["join_mode"] == "invite_only"
     assert rows["sp-open-private"]["allow_subscribers"] is False
@@ -90,7 +90,7 @@ async def test_list_allow_subscribers_defaults_closed(client):
     no flag) reads as not-readable — never as something more permissive."""
     await _seed(client, space_id="sp-nodata")
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    entry = next(s for s in await r.json() if s["space_id"] == "sp-nodata")
+    entry = next(s for s in r.json() if s["space_id"] == "sp-nodata")
     assert entry["allow_subscribers"] is False
 
 
@@ -99,20 +99,20 @@ async def test_list_allow_subscribers_defaults_closed(client):
 
 async def test_list_requires_auth(client):
     r = await client.get("/api/public_spaces")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_list_empty(client):
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    assert r.status == 200
-    assert (await r.json()) == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_list_returns_seeded_listings(client):
     await _seed(client, space_id="sp-A")
     await _seed(client, space_id="sp-B", member_count=99)
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     ids = [s["space_id"] for s in body]
     assert "sp-A" in ids and "sp-B" in ids
     # Higher member_count first.
@@ -126,7 +126,7 @@ async def test_list_clamps_limit(client):
         "/api/public_spaces?limit=99999",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert len(body) <= 200
 
 
@@ -135,7 +135,7 @@ async def test_list_invalid_limit_falls_back(client):
         "/api/public_spaces?limit=not-a-number",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ─── Hide ────────────────────────────────────────────────────────────────
@@ -148,15 +148,15 @@ async def test_hide_removes_from_visible_list(client):
         "/api/public_spaces/sp-1/hide",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert all(s["space_id"] != "sp-1" for s in body)
 
 
 async def test_hide_requires_auth(client):
     r = await client.post("/api/public_spaces/sp-1/hide")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── Block instance ─────────────────────────────────────────────────────
@@ -168,7 +168,7 @@ async def test_block_instance_admin_succeeds(client):
         json={"reason": "spam"},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_block_instance_non_admin_403(client):
@@ -186,7 +186,7 @@ async def test_block_instance_non_admin_403(client):
         json={},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_block_then_list_excludes_blocked_instance(client):
@@ -197,9 +197,9 @@ async def test_block_then_list_excludes_blocked_instance(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert all(s["instance_id"] != "bad-inst" for s in body)
 
 
@@ -211,7 +211,7 @@ async def test_join_request_requires_auth(client):
         "/api/public_spaces/sp-1/join-request",
         json={"host_instance_id": "remote-1"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_join_request_requires_host_instance_id(client):
@@ -220,7 +220,7 @@ async def test_join_request_requires_host_instance_id(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_join_request_paired_host_federates(client, monkeypatch):
@@ -254,8 +254,8 @@ async def test_join_request_paired_host_federates(client, monkeypatch):
         json={"host_instance_id": "remote-1", "message": "hi"},
         headers=_auth(client._tok),
     )
-    assert r.status == 202
-    assert (await r.json())["request_id"] == "req-xyz"
+    assert r.status_code == 202
+    assert r.json()["request_id"] == "req-xyz"
     assert captured["space_id"] == "sp-global"
     assert captured["host_instance_id"] == "remote-1"
     assert captured["applicant_user_id"] == client._uid
@@ -267,7 +267,7 @@ async def test_join_request_paired_host_federates(client, monkeypatch):
         json={"host_instance_id": "remote-1", "share_location": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 202
+    assert r.status_code == 202
     assert captured["share_location"] is True
 
 
@@ -298,7 +298,7 @@ async def test_join_request_unpaired_host_403(client, monkeypatch):
         json={"host_instance_id": "not-paired"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── §CP.F1 — minor discovery filter ────────────────────────────────────
@@ -346,7 +346,7 @@ async def test_minor_is_hidden_from_age_gated_listings(client):
         "/api/public_spaces",
         headers={"Authorization": f"Bearer {tok}"},
     )
-    body = await r.json()
+    body = r.json()
     ids = {s["space_id"] for s in body}
     assert "sp-open" in ids
     assert "sp-teen" not in ids
@@ -357,7 +357,7 @@ async def test_adult_sees_all_listings(client):
     await _seed_with_age(client, space_id="sp-adult", min_age=18)
     await _seed_with_age(client, space_id="sp-open", min_age=0)
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     ids = {s["space_id"] for s in body}
     assert {"sp-adult", "sp-open"} <= ids
     # Payload exposes min_age so UI can show the age badge.
@@ -381,7 +381,7 @@ async def test_list_carries_the_pin_and_its_radius_hint(client):
         )
     )
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    entry = next(s for s in await r.json() if s["space_id"] == "sp-pin")
+    entry = next(s for s in r.json() if s["space_id"] == "sp-pin")
     assert (entry["lat"], entry["lon"], entry["radius_km"]) == (47.3769, 8.5417, 10.0)
 
 
@@ -401,7 +401,7 @@ async def test_list_never_names_an_unknown_host_by_its_instance_id(client):
     It is ``null``, never the raw instance id standing in for one."""
     await _seed(client, space_id="sp-far", instance_id="x7qk2m9vbe4wt5ny8hc3rj6dpa")
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    entry = next(s for s in await r.json() if s["space_id"] == "sp-far")
+    entry = next(s for s in r.json() if s["space_id"] == "sp-far")
     assert entry["host_display_name"] is None
     assert entry["host_is_paired"] is False
     assert entry["host_instance_id"] == "x7qk2m9vbe4wt5ny8hc3rj6dpa"
@@ -417,7 +417,7 @@ async def test_a_space_session_seat_with_the_host_is_no_pairing(client):
     )
     await _seed(client, space_id="sp-seat", instance_id="hh-seat")
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    entry = next(s for s in await r.json() if s["space_id"] == "sp-seat")
+    entry = next(s for s in r.json() if s["space_id"] == "sp-seat")
     assert entry["host_is_paired"] is False
     assert entry["host_display_name"] is None
 
@@ -428,7 +428,7 @@ async def test_list_names_a_paired_host_and_never_an_unnamed_one_by_id(client):
     await _seed(client, space_id="sp-keller", instance_id="hh-keller")
     await _seed(client, space_id="sp-blank", instance_id="hh-blank")
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    rows = {s["space_id"]: s for s in await r.json()}
+    rows = {s["space_id"]: s for s in r.json()}
     assert rows["sp-keller"]["host_display_name"] == "Keller household"
     assert rows["sp-keller"]["host_is_paired"] is True
     assert rows["sp-blank"]["host_display_name"] is None
@@ -458,7 +458,7 @@ async def test_list_says_which_listings_can_be_asked_or_followed_through_the_gfs
         await _seed(client, space_id=sid, join_mode=mode, allow_subscribers=subs)
         await repo.set_pin(sid, pin)
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    rows = {s["space_id"]: s for s in await r.json()}
+    rows = {s["space_id"]: s for s in r.json()}
     got = {
         sid: (rows[sid]["gfs_askable"], rows[sid]["gfs_followable"]) for sid in cases
     }
@@ -488,7 +488,7 @@ async def test_list_returns_the_declared_counts_or_null(client):
         PublicSpaceListing(space_id="sp-old", instance_id="remote-1", name="Old")
     )
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    rows = {s["space_id"]: s for s in await r.json()}
+    rows = {s["space_id"]: s for s in r.json()}
     assert (rows["sp-new"]["member_count"], rows["sp-new"]["follower_count"]) == (
         12,
         40,
@@ -527,8 +527,8 @@ async def test_join_preflight_says_a_global_space_needs_a_gfs(client, monkeypatc
     r = await client.get(
         "/api/public_spaces/sp-g/join-preflight", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert (body["gfs_space"], body["connected"], body["may_connect"]) == (
         True,
         False,
@@ -552,7 +552,7 @@ async def test_join_preflight_names_no_default_already_connected(client, monkeyp
     r = await client.get(
         "/api/public_spaces/sp-g/join-preflight", headers=_auth(client._tok)
     )
-    assert (await r.json())["default_gfs"] is None
+    assert r.json()["default_gfs"] is None
 
 
 async def test_join_preflight_ignores_the_clients_space_type(client, monkeypatch):
@@ -564,12 +564,12 @@ async def test_join_preflight_ignores_the_clients_space_type(client, monkeypatch
         "/api/public_spaces/sp-g/join-preflight?space_type=public",
         headers=_auth(client._tok),
     )
-    assert (await r.json())["gfs_space"] is True
+    assert r.json()["gfs_space"] is True
     r = await client.get(
         "/api/public_spaces/sp-unknown/join-preflight?space_type=global",
         headers=_auth(client._tok),
     )
-    body = await r.json()
+    body = r.json()
     assert (body["gfs_space"], body["connected"]) == (False, True)
 
 
@@ -577,13 +577,13 @@ async def test_join_preflight_is_quiet_for_a_mesh_space(client):
     r = await client.get(
         "/api/public_spaces/sp-p/join-preflight", headers=_auth(client._tok)
     )
-    body = await r.json()
+    body = r.json()
     assert (body["gfs_space"], body["connected"]) == (False, True)
 
 
 async def test_join_preflight_needs_a_session(client):
     r = await client.get("/api/public_spaces/sp-g/join-preflight")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_joining_a_gfs_space_without_a_gfs_is_409(client, monkeypatch):
@@ -596,8 +596,8 @@ async def test_joining_a_gfs_space_without_a_gfs_is_409(client, monkeypatch):
         json={"host_instance_id": "remote-1"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409, await r.text()
-    assert (await r.json())["error"]["code"] == "GFS_CONNECTION_REQUIRED"
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "GFS_CONNECTION_REQUIRED"
 
 
 async def test_following_a_gfs_space_without_a_gfs_is_409(client, monkeypatch):
@@ -606,8 +606,8 @@ async def test_following_a_gfs_space_without_a_gfs_is_409(client, monkeypatch):
     r = await client.post(
         "/api/spaces/sp-g/subscribe", json={}, headers=_auth(client._tok)
     )
-    assert r.status == 409, await r.text()
-    assert (await r.json())["error"]["code"] == "GFS_CONNECTION_REQUIRED"
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "GFS_CONNECTION_REQUIRED"
 
 
 async def _seed_member_tok(db, username: str = "bob", user_id: str = "bob-id") -> str:
@@ -635,8 +635,8 @@ async def test_a_member_asks_the_admins_to_connect(client, monkeypatch):
         json={"action": "join"},
         headers=_auth(tok),
     )
-    assert r.status == 202, await r.text()
-    assert (await r.json())["asked"] >= 1
+    assert r.status_code == 202, r.text
+    assert r.json()["asked"] >= 1
     await client.app[notification_delivery_key].drain()
     rows = await client._db.fetchall(
         "SELECT title, link_url FROM notifications WHERE type='space_gfs_asked'"
@@ -648,10 +648,10 @@ async def test_a_member_asks_the_admins_to_connect(client, monkeypatch):
         json={"action": "join"},
         headers=_auth(tok),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "NOTHING_TO_ASK"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "NOTHING_TO_ASK"
 
 
 async def test_asking_the_admins_needs_a_session(client):
     r = await client.post("/api/public_spaces/sp-g/ask-admin", json={})
-    assert r.status == 401
+    assert r.status_code == 401

@@ -6,7 +6,6 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
@@ -14,6 +13,7 @@ from socialhome.app_keys import user_service_key, ws_manager_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
+from tests.http_harness import serve
 
 
 def _auth(token: str) -> dict:
@@ -32,7 +32,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -71,8 +71,8 @@ async def client(tmp_dir):
 async def test_get_me_returns_profile(client):
     """GET /api/me returns the current user's profile."""
     resp = await client.get("/api/me", headers=_auth(client._admin_token))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["username"] == "pascal"
     assert body["is_admin"] is True
 
@@ -80,7 +80,7 @@ async def test_get_me_returns_profile(client):
 async def test_get_me_strips_sensitive_fields(client):
     """GET /api/me response does not contain sensitive fields like email or password_hash."""
     resp = await client.get("/api/me", headers=_auth(client._admin_token))
-    body = await resp.json()
+    body = resp.json()
     assert "email" not in body
     assert "password_hash" not in body
     assert "identity_private_key" not in body
@@ -89,7 +89,7 @@ async def test_get_me_strips_sensitive_fields(client):
 async def test_get_me_unauthorized(client):
     """GET /api/me returns 401 without authentication."""
     resp = await client.get("/api/me")
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_patch_me_updates_display_name(client):
@@ -99,23 +99,23 @@ async def test_patch_me_updates_display_name(client):
         json={"display_name": "Pascal V."},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["display_name"] == "Pascal V."
 
 
 async def test_list_users(client):
     """GET /api/users returns a list of at least 2 users."""
     resp = await client.get("/api/users", headers=_auth(client._admin_token))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert len(body) >= 2
 
 
 async def test_list_users_no_sensitive_fields(client):
     """GET /api/users response does not leak sensitive fields."""
     resp = await client.get("/api/users", headers=_auth(client._admin_token))
-    body = await resp.json()
+    body = resp.json()
     for user in body:
         assert "email" not in user
         assert "password_hash" not in user
@@ -128,8 +128,8 @@ async def test_create_token(client):
         json={"label": "laptop"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert "token" in body
     assert "token_id" in body
 
@@ -142,16 +142,16 @@ async def test_revoke_token(client):
         json={"label": "to-revoke"},
         headers=_auth(client._admin_token),
     )
-    body = await resp.json()
+    body = resp.json()
     token_id = body["token_id"]
     # Revoke it
     resp2 = await client.delete(
         f"/api/me/tokens/{token_id}",
         headers=_auth(client._admin_token),
     )
-    assert resp2.status in (200, 204)
+    assert resp2.status_code in (200, 204)
     listed = await client.get("/api/me/tokens", headers=_auth(client._admin_token))
-    ids = [t["token_id"] for t in (await listed.json())["tokens"]]
+    ids = [t["token_id"] for t in listed.json()["tokens"]]
     assert token_id not in ids
 
 
@@ -164,11 +164,11 @@ async def test_revoke_token_cannot_touch_another_users_token(client):
         "/api/me/tokens/tid-1",  # pascal's token
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
     still = await client.get("/api/me", headers=_auth(client._admin_token))
-    assert still.status == 200
+    assert still.status_code == 200
     listed = await client.get("/api/me/tokens", headers=_auth(client._admin_token))
-    ids = [t["token_id"] for t in (await listed.json())["tokens"]]
+    ids = [t["token_id"] for t in listed.json()["tokens"]]
     assert "tid-1" in ids
 
 
@@ -176,8 +176,8 @@ async def test_list_tokens_base_url_null_without_external_url(client):
     """No ``external_url`` configured → ``base_url`` is ``null`` so the
     SPA can say there is no outside address instead of guessing one."""
     resp = await client.get("/api/me/tokens", headers=_auth(client._admin_token))
-    assert resp.status == 200
-    assert (await resp.json())["base_url"] is None
+    assert resp.status_code == 200
+    assert resp.json()["base_url"] is None
 
 
 async def test_list_tokens_base_url_from_admin_set_external_url(client):
@@ -189,7 +189,7 @@ async def test_list_tokens_base_url_from_admin_set_external_url(client):
         ("federation_base_url", "https://home.example.com/"),
     )
     resp = await client.get("/api/me/tokens", headers=_auth(client._admin_token))
-    assert (await resp.json())["base_url"] == "https://home.example.com"
+    assert resp.json()["base_url"] == "https://home.example.com"
 
 
 # ─── PATCH /api/me — status (emoji + text + clear after) ─────────────────
@@ -216,14 +216,14 @@ async def test_patch_me_sets_status_and_fires_frame(client):
     returns them, and household tabs get ``user.status_changed``."""
     sock = _Sock()
     bob = await client.get("/api/me", headers=_auth(client._bob_token))
-    await client.app[ws_manager_key].register((await bob.json())["user_id"], sock)
+    await client.app[ws_manager_key].register(bob.json()["user_id"], sock)
 
     resp = await _patch_me(client, {"status_emoji": "🌴", "status_text": "On leave"})
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == {"emoji": "🌴", "text": "On leave", "expires_at": None}
 
-    me = await (await client.get("/api/me", headers=_auth(client._admin_token))).json()
+    me = (await client.get("/api/me", headers=_auth(client._admin_token))).json()
     assert me["status"]["text"] == "On leave"
 
     frames = [f for f in sock.sent if f["type"] == "user.status_changed"]
@@ -237,30 +237,28 @@ async def test_patch_me_status_clear_after_sets_expiry(client):
         client,
         {"status_emoji": "🍽️", "status_text": "Lunch", "status_clear_after": "1h"},
     )
-    assert resp.status == 200
-    expires = datetime.fromisoformat((await resp.json())["status"]["expires_at"])
+    assert resp.status_code == 200
+    expires = datetime.fromisoformat(resp.json()["status"]["expires_at"])
     assert timedelta(minutes=59) < expires - before <= timedelta(minutes=61)
 
 
 async def test_patch_me_clear_after_alone_keeps_status(client):
     await _patch_me(client, {"status_emoji": "🎧", "status_text": "Focus"})
     resp = await _patch_me(client, {"status_clear_after": "30m"})
-    assert resp.status == 200
-    status = (await resp.json())["status"]
+    assert resp.status_code == 200
+    status = resp.json()["status"]
     assert (status["emoji"], status["text"]) == ("🎧", "Focus")
     assert status["expires_at"] is not None
     # And back to "never".
-    status = (await (await _patch_me(client, {"status_clear_after": None})).json())[
-        "status"
-    ]
+    status = ((await _patch_me(client, {"status_clear_after": None})).json())["status"]
     assert status["expires_at"] is None and status["text"] == "Focus"
 
 
 async def test_patch_me_clears_status(client):
     await _patch_me(client, {"status_emoji": "🎧", "status_text": "Focus"})
     resp = await _patch_me(client, {"status_emoji": None, "status_text": None})
-    assert resp.status == 200
-    assert (await resp.json())["status"] == {
+    assert resp.status_code == 200
+    assert resp.json()["status"] == {
         "emoji": None,
         "text": None,
         "expires_at": None,
@@ -279,8 +277,8 @@ async def test_patch_me_clears_status(client):
 )
 async def test_patch_me_invalid_status_is_422_and_saves_nothing(client, body):
     resp = await _patch_me(client, body)
-    assert resp.status == 422
-    me = await (await client.get("/api/me", headers=_auth(client._admin_token))).json()
+    assert resp.status_code == 422
+    me = (await client.get("/api/me", headers=_auth(client._admin_token))).json()
     assert me["status"]["emoji"] is None and me["status"]["text"] is None
 
 
@@ -291,15 +289,15 @@ async def test_expired_status_reads_as_unset_before_sweep(client):
         "UPDATE users SET status_emoji='🎉', status_text='old', "
         "status_expires_at='2000-01-01T00:00:00+00:00' WHERE username='pascal'"
     )
-    me = await (await client.get("/api/me", headers=_auth(client._admin_token))).json()
+    me = (await client.get("/api/me", headers=_auth(client._admin_token))).json()
     assert me["status"] == {"emoji": None, "text": None, "expires_at": None}
     # Re-arming the expiry of an expired status doesn't resurrect it.
     resp = await _patch_me(client, {"status_clear_after": "1h"})
-    assert (await resp.json())["status"]["text"] is None
+    assert resp.json()["status"]["text"] is None
 
 
 async def _bob(client) -> tuple[str, object]:
-    me = await (await client.get("/api/me", headers=_auth(client._bob_token))).json()
+    me = (await client.get("/api/me", headers=_auth(client._bob_token))).json()
     return me["user_id"], client.app[_db_key]
 
 
@@ -318,8 +316,8 @@ async def test_a_protected_account_cannot_be_made_an_admin_422(client):
         json={"is_admin": True},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "ADMIN_PROTECTED"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "ADMIN_PROTECTED"
     row = await db.fetchone("SELECT is_admin FROM users WHERE user_id=?", (bob_id,))
     assert row["is_admin"] == 0
 
@@ -342,7 +340,7 @@ async def test_a_legacy_protected_admin_has_no_admin_route(client):
     r = await client.patch(
         f"/api/users/{bob_id}", json={"is_admin": True}, headers=_auth("boss-tok")
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_a_deprovisioned_users_token_is_refused_401(client):
@@ -350,12 +348,12 @@ async def test_a_deprovisioned_users_token_is_refused_401(client):
     svc = client.app[user_service_key]
     await svc.deprovision("bob")
     r = await client.get("/api/me", headers=_auth(client._bob_token))
-    assert r.status == 401
+    assert r.status_code == 401
     # Revoked, not only refused (owner decision): coming back is a fresh
     # sign-in.
     await svc.provision(username="bob", display_name="Bob")
     r = await client.get("/api/me", headers=_auth(client._bob_token))
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_the_last_usable_admin_is_not_demoted_beside_a_protected_one(client):
@@ -376,5 +374,5 @@ async def test_the_last_usable_admin_is_not_demoted_beside_a_protected_one(clien
         json={"is_admin": False},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "LAST_ADMIN"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "LAST_ADMIN"

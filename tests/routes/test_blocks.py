@@ -22,8 +22,8 @@ async def _seed_target(client, *, user_id="uid-bob", username="bob"):
 
 async def test_get_blocks_empty(client):
     r = await client.get("/api/blocks", headers=_auth(client._tok))
-    assert r.status == 200
-    assert (await r.json()) == {"blocks": []}
+    assert r.status_code == 200
+    assert r.json() == {"blocks": []}
 
 
 async def test_post_block_then_get(client):
@@ -33,11 +33,11 @@ async def test_post_block_then_get(client):
         json={"user_id": "uid-bob"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    assert (await r.json()) == {"user_id": "uid-bob"}
+    assert r.status_code == 201
+    assert r.json() == {"user_id": "uid-bob"}
 
     r = await client.get("/api/blocks", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert [b["user_id"] for b in body["blocks"]] == ["uid-bob"]
     assert body["blocks"][0]["blocked_at"]
 
@@ -49,12 +49,12 @@ async def test_post_block_self_rejected(client):
         json={"user_id": client._uid},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_post_block_missing_user_id(client):
     r = await client.post("/api/blocks", json={}, headers=_auth(client._tok))
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_delete_block(client):
@@ -68,9 +68,9 @@ async def test_delete_block(client):
         "/api/blocks/uid-bob",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get("/api/blocks", headers=_auth(client._tok))
-    assert (await r.json()) == {"blocks": []}
+    assert r.json() == {"blocks": []}
 
 
 async def test_delete_block_idempotent(client):
@@ -79,16 +79,16 @@ async def test_delete_block_idempotent(client):
         "/api/blocks/uid-ghost",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_blocks_require_auth(client):
     r = await client.get("/api/blocks")
-    assert r.status == 401
+    assert r.status_code == 401
     r = await client.post("/api/blocks", json={"user_id": "uid-bob"})
-    assert r.status == 401
+    assert r.status_code == 401
     r = await client.delete("/api/blocks/uid-bob")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── Who the blocked people are (B1, Friends/Profile review) ────────────
@@ -125,13 +125,13 @@ async def _block(client, user_id):
     r = await client.post(
         "/api/blocks", json={"user_id": user_id}, headers=_auth(client._tok)
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def _blocks_by_id(client) -> dict[str, dict]:
     r = await client.get("/api/blocks", headers=_auth(client._tok))
-    assert r.status == 200
-    return {b["user_id"]: b for b in (await r.json())["blocks"]}
+    assert r.status_code == 200
+    return {b["user_id"]: b for b in r.json()["blocks"]}
 
 
 async def test_get_blocks_names_a_local_person_with_own_household(client):
@@ -182,7 +182,7 @@ async def test_get_blocks_carries_the_viewers_nickname(client):
         json={"alias": "Oma"},
         headers=_auth(client._tok),
     )
-    assert put.status in (200, 201), await put.text()
+    assert put.status_code in (200, 201), put.text
     await _block(client, "ru-ruth")
     row = (await _blocks_by_id(client))["ru-ruth"]
     assert row["personal_alias"] == "Oma"

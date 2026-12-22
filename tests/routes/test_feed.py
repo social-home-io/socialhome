@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
+from tests.http_harness import serve
 
 
 def _auth(token: str) -> dict:
@@ -28,7 +28,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -68,8 +68,8 @@ async def client(tmp_dir):
 async def test_list_feed_empty(client):
     """GET /api/feed returns an empty list when no posts exist."""
     resp = await client.get("/api/feed", headers=_auth(client._admin_token))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert isinstance(body, list)
 
 
@@ -80,8 +80,8 @@ async def test_create_post(client):
         json={"type": "text", "content": "Hello world!"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert body["content"] == "Hello world!"
     assert "id" in body
 
@@ -93,9 +93,9 @@ async def test_create_post_appears_in_feed(client):
         json={"type": "text", "content": "Feed item"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     resp = await client.get("/api/feed", headers=_auth(client._admin_token))
-    body = await resp.json()
+    body = resp.json()
     assert any(p["id"] == post_id for p in body)
 
 
@@ -109,11 +109,9 @@ async def test_feed_payload_includes_latest_comment(client):
         json={"type": "text", "content": "thread starter"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     # Post with no comments → latest_comment should be null.
-    body = await (
-        await client.get("/api/feed", headers=_auth(client._admin_token))
-    ).json()
+    body = (await client.get("/api/feed", headers=_auth(client._admin_token))).json()
     me = next(p for p in body if p["id"] == post_id)
     assert me["latest_comment"] is None
     # Add two comments — newest one wins.
@@ -122,16 +120,14 @@ async def test_feed_payload_includes_latest_comment(client):
         json={"content": "first"},
         headers=_auth(client._admin_token),
     )
-    second = await (
+    second = (
         await client.post(
             f"/api/feed/posts/{post_id}/comments",
             json={"content": "second"},
             headers=_auth(client._admin_token),
         )
     ).json()
-    body = await (
-        await client.get("/api/feed", headers=_auth(client._admin_token))
-    ).json()
+    body = (await client.get("/api/feed", headers=_auth(client._admin_token))).json()
     me = next(p for p in body if p["id"] == post_id)
     assert me["latest_comment"] is not None
     assert me["latest_comment"]["id"] == second["id"]
@@ -151,7 +147,7 @@ async def test_post_image_urls_are_signed(client):
         },
         headers=_auth(client._admin_token),
     )
-    body = await r.json()
+    body = r.json()
     assert body["media_url"] is None
     image_urls = body["image_urls"]
     assert len(image_urls) == 2
@@ -178,7 +174,7 @@ async def test_post_image_urls_query_stripped_on_create(client):
         },
         headers=_auth(client._admin_token),
     )
-    body = await r.json()
+    body = r.json()
     image_url = body["image_urls"][0]
     assert image_url.startswith("/api/media/xyz.webp?")
     assert "sig=NOT_REAL" not in image_url
@@ -191,14 +187,14 @@ async def test_edit_post(client):
         json={"type": "text", "content": "v1"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     resp = await client.patch(
         f"/api/feed/posts/{post_id}",
         json={"content": "v2"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    assert (await resp.json())["content"] == "v2"
+    assert resp.status_code == 200
+    assert resp.json()["content"] == "v2"
 
 
 async def test_delete_post(client):
@@ -208,12 +204,12 @@ async def test_delete_post(client):
         json={"type": "text", "content": "bye"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     resp = await client.delete(
         f"/api/feed/posts/{post_id}",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 204
+    assert resp.status_code == 204
 
 
 async def test_add_reaction(client):
@@ -223,13 +219,13 @@ async def test_add_reaction(client):
         json={"type": "text", "content": "React!"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     resp = await client.post(
         f"/api/feed/posts/{post_id}/reactions",
         json={"emoji": "👍"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_remove_reaction(client):
@@ -239,7 +235,7 @@ async def test_remove_reaction(client):
         json={"type": "text", "content": "React!"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     await client.post(
         f"/api/feed/posts/{post_id}/reactions",
         json={"emoji": "❤️"},
@@ -249,7 +245,7 @@ async def test_remove_reaction(client):
         f"/api/feed/posts/{post_id}/reactions/%E2%9D%A4%EF%B8%8F",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_add_comment(client):
@@ -259,13 +255,13 @@ async def test_add_comment(client):
         json={"type": "text", "content": "Comment me"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     resp = await client.post(
         f"/api/feed/posts/{post_id}/comments",
         json={"content": "Nice post!"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
 
 
 async def test_list_comments(client):
@@ -275,7 +271,7 @@ async def test_list_comments(client):
         json={"type": "text", "content": "List comments"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     await client.post(
         f"/api/feed/posts/{post_id}/comments",
         json={"content": "c1"},
@@ -285,8 +281,8 @@ async def test_list_comments(client):
         f"/api/feed/posts/{post_id}/comments",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    comments = await resp.json()
+    assert resp.status_code == 200
+    comments = resp.json()
     assert len(comments) == 1
 
 
@@ -297,7 +293,7 @@ async def test_create_post_empty_content_422(client):
         json={"type": "text", "content": ""},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_create_post_bad_type_422(client):
@@ -307,7 +303,7 @@ async def test_create_post_bad_type_422(client):
         json={"type": "invalid_type", "content": "test"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_create_location_post_round_trip(client):
@@ -326,8 +322,8 @@ async def test_create_location_post_round_trip(client):
         },
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201, await resp.text()
-    body = await resp.json()
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
     assert body["type"] == "location"
     assert body["location"]["lat"] == 52.5200
     assert body["location"]["lon"] == 4.0601
@@ -340,7 +336,7 @@ async def test_create_location_post_missing_coords_422(client):
         json={"type": "location"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_create_location_post_label_too_long_422(client):
@@ -352,7 +348,7 @@ async def test_create_location_post_label_too_long_422(client):
         },
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_get_nonexistent_post_comments_returns_empty(client):
@@ -362,7 +358,7 @@ async def test_get_nonexistent_post_comments_returns_empty(client):
         headers=_auth(client._admin_token),
     )
     # The route returns an empty list (not 404) for posts with no comments
-    assert resp.status in (200, 404)
+    assert resp.status_code in (200, 404)
 
 
 async def test_add_reaction_empty_emoji_422(client):
@@ -372,13 +368,13 @@ async def test_add_reaction_empty_emoji_422(client):
         json={"type": "text", "content": "test"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     resp = await client.post(
         f"/api/feed/posts/{post_id}/reactions",
         json={"emoji": ""},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 # ─── Saved posts (§10) ────────────────────────────────────────────────────
@@ -390,20 +386,20 @@ async def test_save_and_list_saved_posts(client):
         json={"type": "text", "content": "bookmark me"},
         headers=_auth(client._admin_token),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r = await client.post(
         f"/api/feed/posts/{pid}/save",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    assert (await r.json())["saved"] is True
+    assert r.status_code == 200
+    assert r.json()["saved"] is True
 
     r = await client.get(
         "/api/feed/saved",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    saved = await r.json()
+    assert r.status_code == 200
+    saved = r.json()
     assert any(p["id"] == pid for p in saved)
 
 
@@ -413,7 +409,7 @@ async def test_unsave_post_removes_bookmark(client):
         json={"type": "text", "content": "temp bookmark"},
         headers=_auth(client._admin_token),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await client.post(
         f"/api/feed/posts/{pid}/save",
         headers=_auth(client._admin_token),
@@ -422,12 +418,12 @@ async def test_unsave_post_removes_bookmark(client):
         f"/api/feed/posts/{pid}/save",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(
         "/api/feed/saved",
         headers=_auth(client._admin_token),
     )
-    saved = await r.json()
+    saved = r.json()
     assert all(p["id"] != pid for p in saved)
 
 
@@ -436,7 +432,7 @@ async def test_save_unknown_post_404(client):
         "/api/feed/posts/ghost/save",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ── Read watermark (§23.17.1) ──────────────────────────────────────────────
@@ -444,9 +440,9 @@ async def test_save_unknown_post_404(client):
 
 async def test_feed_read_watermark_requires_auth(client):
     r = await client.get("/api/me/feed/read")
-    assert r.status == 401
+    assert r.status_code == 401
     r2 = await client.post("/api/me/feed/read", json={"post_id": None})
-    assert r2.status == 401
+    assert r2.status_code == 401
 
 
 async def test_feed_read_watermark_round_trip(client):
@@ -456,26 +452,26 @@ async def test_feed_read_watermark_round_trip(client):
         json={"type": "text", "content": "hello"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    pid = (await r.json())["id"]
+    assert r.status_code == 201
+    pid = r.json()["id"]
 
     # Default: no watermark set yet.
     r = await client.get("/api/me/feed/read", headers=_auth(client._admin_token))
-    assert r.status == 200
-    assert (await r.json())["last_read_post_id"] is None
+    assert r.status_code == 200
+    assert r.json()["last_read_post_id"] is None
 
     r = await client.post(
         "/api/me/feed/read",
         json={"post_id": pid},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["last_read_post_id"] == pid
 
     # GET returns the same value.
     r = await client.get("/api/me/feed/read", headers=_auth(client._admin_token))
-    assert (await r.json())["last_read_post_id"] == pid
+    assert r.json()["last_read_post_id"] == pid
 
 
 async def test_feed_read_watermark_rejects_unknown_post(client):
@@ -484,7 +480,7 @@ async def test_feed_read_watermark_rejects_unknown_post(client):
         json={"post_id": "no-such-post"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_feed_read_watermark_requires_body_field(client):
@@ -494,7 +490,7 @@ async def test_feed_read_watermark_requires_body_field(client):
         json={"other": "thing"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_feed_read_watermark_accepts_null_to_clear(client):
@@ -503,8 +499,8 @@ async def test_feed_read_watermark_accepts_null_to_clear(client):
         json={"post_id": None},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    assert (await r.json())["last_read_post_id"] is None
+    assert r.status_code == 200
+    assert r.json()["last_read_post_id"] is None
 
 
 # ─── Video media_status on the feed listing ──────────────────────────────
@@ -525,8 +521,8 @@ async def _create_video_post(client) -> tuple[str, str]:
         json={"type": "video", "media_url": f"api/media/{fn}"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    post_id = (await r.json())["id"]
+    assert r.status_code == 201
+    post_id = r.json()["id"]
     await client.app[media_transcode_repo_key].enqueue(
         output_filename=fn,
         source_path="/tmp/src.bin",
@@ -538,8 +534,8 @@ async def _create_video_post(client) -> tuple[str, str]:
 
 async def _feed(client) -> list[dict]:
     r = await client.get("/api/feed", headers=_auth(client._admin_token))
-    assert r.status == 200
-    return await r.json()
+    assert r.status_code == 200
+    return r.json()
 
 
 async def test_feed_video_media_status_processing(client):
@@ -577,7 +573,7 @@ async def test_feed_text_post_has_no_processing_status(client):
         json={"type": "text", "content": "just words"},
         headers=_auth(client._admin_token),
     )
-    text_id = (await r.json())["id"]
+    text_id = r.json()["id"]
     post = next(p for p in await _feed(client) if p["id"] == text_id)
     assert post.get("media_status") != "processing"
 
@@ -604,7 +600,7 @@ async def test_feed_text_post_has_no_poster(client):
         json={"type": "text", "content": "just words"},
         headers=_auth(client._admin_token),
     )
-    text_id = (await r.json())["id"]
+    text_id = r.json()["id"]
     post = next(p for p in await _feed(client) if p["id"] == text_id)
     assert "media_thumbnail_url" not in post
 
@@ -619,7 +615,7 @@ async def test_saved_video_post_media_status_processing(client):
         headers=_auth(client._admin_token),
     )
     r = await client.get("/api/feed/saved", headers=_auth(client._admin_token))
-    post = next(p for p in await r.json() if p["id"] == post_id)
+    post = next(p for p in r.json() if p["id"] == post_id)
     assert post["media_status"] == "processing"
 
 
@@ -630,12 +626,12 @@ async def test_get_post_is_its_permalink(client):
         json={"type": "text", "content": "permalink me"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     resp = await client.get(
         f"/api/feed/posts/{post_id}", headers=_auth(client._bob_token)
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert (body["id"], body["content"]) == (post_id, "permalink me")
 
 
@@ -645,7 +641,7 @@ async def test_get_post_deleted_or_unknown_is_404(client):
         json={"type": "text", "content": "gone soon"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     await client.delete(
         f"/api/feed/posts/{post_id}", headers=_auth(client._admin_token)
     )
@@ -653,7 +649,7 @@ async def test_get_post_deleted_or_unknown_is_404(client):
         resp = await client.get(
             f"/api/feed/posts/{pid}", headers=_auth(client._bob_token)
         )
-        assert resp.status == 404, pid
+        assert resp.status_code == 404, pid
 
 
 async def test_get_post_of_a_blocked_author_is_404(client):
@@ -663,14 +659,14 @@ async def test_get_post_of_a_blocked_author_is_404(client):
         json={"type": "text", "content": "from pascal"},
         headers=_auth(client._admin_token),
     )
-    post_id = (await r.json())["id"]
+    post_id = r.json()["id"]
     r = await client.post(
         "/api/blocks",
         json={"user_id": client._admin_uid},
         headers=_auth(client._bob_token),
     )
-    assert r.status in (200, 201, 204), await r.text()
+    assert r.status_code in (200, 201, 204), r.text
     resp = await client.get(
         f"/api/feed/posts/{post_id}", headers=_auth(client._bob_token)
     )
-    assert resp.status == 404
+    assert resp.status_code == 404

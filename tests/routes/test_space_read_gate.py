@@ -100,8 +100,8 @@ async def seeded(client):
 
 
 async def _forbidden(resp) -> None:
-    assert resp.status == 403, await resp.text()
-    body = await resp.json()
+    assert resp.status_code == 403, resp.text
+    body = resp.json()
     assert body["error"]["code"] == "FORBIDDEN"
     assert body["error"]["detail"] == "Not a space member."
 
@@ -119,7 +119,7 @@ async def test_non_member_cannot_read_a_private_space(seeded):
             "/api/spaces/sp-priv" + path.format(sid="sp-priv"), headers=hdr["guest"]
         )
         await _forbidden(r)
-        assert "family secret" not in await r.text()
+        assert "family secret" not in r.text
 
 
 # ── Content + roster: any seat reads, nobody else ───────────────────────
@@ -135,7 +135,7 @@ async def test_space_reads_need_a_seat(seeded, sid, path):
     await _forbidden(await client.get(url, headers=hdr["guest"]))
     for who in ("owner", "follower"):
         r = await client.get(url, headers=hdr[who])
-        assert r.status == 200, (who, await r.text())
+        assert r.status_code == 200, (who, r.text)
 
 
 async def test_member_reads_the_comments(seeded):
@@ -143,7 +143,7 @@ async def test_member_reads_the_comments(seeded):
     r = await client.get(
         "/api/spaces/sp-priv/posts/p-sp-priv/comments", headers=hdr["owner"]
     )
-    assert [c["content"] for c in await r.json()] == ["family secret"]
+    assert [c["content"] for c in r.json()] == ["family secret"]
 
 
 async def test_a_seat_in_one_space_does_not_read_another_spaces_comments(seeded):
@@ -155,14 +155,14 @@ async def test_a_seat_in_one_space_does_not_read_another_spaces_comments(seeded)
     r = await client.get(
         "/api/spaces/sp-other/posts/p-sp-priv/comments", headers=hdr["guest"]
     )
-    assert r.status == 404, await r.text()
-    assert "family secret" not in await r.text()
+    assert r.status_code == 404, r.text
+    assert "family secret" not in r.text
 
 
 async def test_member_reads_the_feed(seeded):
     client, hdr = seeded
     r = await client.get("/api/spaces/sp-priv/feed", headers=hdr["owner"])
-    assert [p["content"] for p in await r.json()] == ["family secret"]
+    assert [p["content"] for p in r.json()] == ["family secret"]
 
 
 @pytest.mark.parametrize("path", ["", *_SEAT_READS])
@@ -184,8 +184,8 @@ async def test_member_and_follower_read_the_full_detail(seeded):
     client, hdr = seeded
     for who in ("owner", "follower"):
         r = await client.get("/api/spaces/sp-priv", headers=hdr[who])
-        assert r.status == 200, await r.text()
-        assert "retention_days" in await r.json()
+        assert r.status_code == 200, r.text
+        assert "retention_days" in r.json()
 
 
 @pytest.mark.parametrize("tier", ["private", "household"])
@@ -203,8 +203,8 @@ async def test_non_member_sees_only_the_landing_fields_of_a_public_space(seeded,
     await _seed_space(client, f"sp-{tier}-2", tier)
     await _seat(client, f"sp-{tier}-2", _OWNER[1], "owner")
     r = await client.get(f"/api/spaces/sp-{tier}-2", headers=hdr["guest"])
-    assert r.status == 200, await r.text()
-    assert await r.json() == {
+    assert r.status_code == 200, r.text
+    assert r.json() == {
         "id": f"sp-{tier}-2",
         "name": f"Secret sp-{tier}-2",
         "description": None,
@@ -227,7 +227,7 @@ async def test_landing_is_hidden_from_a_protected_minor_below_its_age_gate(seede
     await _seed_space(client, "sp-adult", "public")
     await client._db.enqueue("UPDATE spaces SET min_age=18 WHERE id='sp-adult'")
     r = await client.get("/api/spaces/sp-adult", headers=hdr["guest"])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await client._db.enqueue(
         "UPDATE users SET child_protection_enabled=1, declared_age=13 WHERE user_id=?",
         (_GUEST[1],),
@@ -245,14 +245,14 @@ async def _create_space(client, hdr: dict, space_type: str, join_mode: str) -> s
         json={"name": "Hottingen Community Choir", "space_type": space_type},
         headers=hdr["owner"],
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"description": "We sing on Tuesdays.", "join_mode": join_mode},
         headers=hdr["owner"],
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     return sid
 
 
@@ -263,7 +263,7 @@ async def _leave(client, hdr: dict, sid: str) -> None:
     r = await client.delete(
         f"/api/spaces/{sid}/members/{_GUEST[1]}", headers=hdr["guest"]
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 async def test_everyone_at_home_is_seated_in_a_new_household_space(seeded):
@@ -272,10 +272,10 @@ async def test_everyone_at_home_is_seated_in_a_new_household_space(seeded):
     client, hdr = seeded
     sid = await _create_space(client, hdr, "household", "request")
     r = await client.get(f"/api/spaces/{sid}/feed", headers=hdr["guest"])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["guest"])
     # join_mode means nothing for a household space: it stays open.
-    assert (await r.json())["join_mode"] == "open"
+    assert r.json()["join_mode"] == "open"
 
 
 async def test_non_member_sees_the_landing_of_a_household_space(seeded):
@@ -286,8 +286,8 @@ async def test_non_member_sees_the_landing_of_a_household_space(seeded):
     sid = await _create_space(client, hdr, "household", "open")
     await _leave(client, hdr, sid)
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["guest"])
-    assert r.status == 200, await r.text()
-    assert await r.json() == {
+    assert r.status_code == 200, r.text
+    assert r.json() == {
         "id": sid,
         "name": "Hottingen Community Choir",
         "description": "We sing on Tuesdays.",
@@ -321,12 +321,12 @@ async def test_a_neighbour_joins_a_household_space_again_from_its_landing(seeded
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={}, headers=hdr["guest"]
     )
-    assert r.status == 201, await r.text()
-    assert (await r.json())["joined"] is True
+    assert r.status_code == 201, r.text
+    assert r.json()["joined"] is True
     r = await client.get(f"/api/spaces/{sid}/feed", headers=hdr["guest"])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.get(f"/api/spaces/{sid}", headers=hdr["guest"])
-    assert "retention_days" in await r.json()  # the full config now
+    assert "retention_days" in r.json()  # the full config now
 
 
 async def test_a_private_space_of_this_household_stays_403(seeded):
@@ -346,7 +346,7 @@ async def test_non_member_cannot_react_to_a_space_post(seeded):
     await _forbidden(await client.post(url, json={"emoji": "x"}, headers=hdr["guest"]))
     await _forbidden(await client.delete(f"{url}/x", headers=hdr["guest"]))
     r = await client.get("/api/spaces/sp-priv/feed", headers=hdr["owner"])
-    assert (await r.json())[0]["reactions"] == {}
+    assert r.json()[0]["reactions"] == {}
 
 
 async def test_a_reaction_binds_the_post_to_the_path_space(seeded):
@@ -358,13 +358,13 @@ async def test_a_reaction_binds_the_post_to_the_path_space(seeded):
         json={"emoji": "👍"},
         headers=hdr["owner"],
     )
-    assert r.status == 404, await r.text()
+    assert r.status_code == 404, r.text
     r = await client.post(
         "/api/spaces/sp-priv/posts/p-sp-priv/reactions",
         json={"emoji": "👍"},
         headers=hdr["owner"],
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 @pytest.mark.parametrize(
@@ -392,6 +392,6 @@ async def test_a_seat_elsewhere_does_not_reach_another_spaces_poll(
     r = await getattr(client, method)(
         f"/api/spaces/sp-other{path}", json=body, headers=hdr["guest"]
     )
-    assert r.status == 404, await r.text()
-    assert "family secret" not in await r.text()
+    assert r.status_code == 404, r.text
+    assert "family secret" not in r.text
     assert await client._db.fetchall("SELECT * FROM space_poll_votes") == []

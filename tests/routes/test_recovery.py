@@ -19,10 +19,10 @@ async def test_admin_builds_and_downloads_kit(client):
         json={"passphrase": "correct horse staple"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert "attachment" in r.headers["Content-Disposition"]
     assert "socialhome-recovery-kit.shrk" in r.headers["Content-Disposition"]
-    body = await r.read()
+    body = r.content
     assert body
     header, _payload = unseal_kit(body, "correct horse staple")
     assert isinstance(header["instance_id"], str)
@@ -35,7 +35,7 @@ async def test_short_passphrase_rejected(client):
         json={"passphrase": "short"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_missing_passphrase_rejected(client):
@@ -44,7 +44,7 @@ async def test_missing_passphrase_rejected(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_unauthenticated_rejected(client):
@@ -52,7 +52,7 @@ async def test_unauthenticated_rejected(client):
         "/api/recovery-kit",
         json={"passphrase": "correct horse staple"},
     )
-    assert r.status in (401, 403)
+    assert r.status_code in (401, 403)
 
 
 async def test_non_admin_forbidden(client):
@@ -72,4 +72,4 @@ async def test_non_admin_forbidden(client):
         json={"passphrase": "correct horse staple"},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403

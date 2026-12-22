@@ -44,8 +44,8 @@ async def _space(client, *, name: str = "Klasse 5b", timetable: bool = True) -> 
         json={"name": name, "space_type": "household", "join_mode": "open"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     await client._db.enqueue(
         "UPDATE spaces SET feature_timetable=? WHERE id=?", (int(timetable), sid)
     )
@@ -59,13 +59,13 @@ def _base(sid: str) -> str:
 async def _create(client, sid: str, **body) -> dict:
     body.setdefault("name", "Stundenplan")
     r = await client.post(_base(sid), json=body, headers=_auth(client._tok))
-    assert r.status == 201, await r.text()
-    return (await r.json())["timetable"]
+    assert r.status_code == 201, r.text
+    return r.json()["timetable"]
 
 
 async def _err(r, status: int) -> dict:
-    assert r.status == status, await r.text()
-    return (await r.json())["error"]
+    assert r.status_code == status, r.text
+    return r.json()["error"]
 
 
 async def test_owner_creates_and_a_member_reads(client):
@@ -75,21 +75,21 @@ async def test_owner_creates_and_a_member_reads(client):
     assert len(tt["entries"]) == 40  # school template
     member = await _add_user(client, "bob", space_id=sid, role="member")
     r = await client.get(_base(sid), headers=member)
-    assert r.status == 200
-    assert [t["id"] for t in (await r.json())["timetables"]] == [tt["id"]]
+    assert r.status_code == 200
+    assert [t["id"] for t in r.json()["timetables"]] == [tt["id"]]
     r = await client.get(f"{_base(sid)}/{tt['id']}", headers=member)
-    assert r.status == 200 and (await r.json())["timetable"]["id"] == tt["id"]
+    assert r.status_code == 200 and r.json()["timetable"]["id"] == tt["id"]
     r = await client.get(
         f"{_base(sid)}/{tt['id']}/weeks/{MON.isoformat()}", headers=member
     )
-    assert r.status == 200 and len((await r.json())["week"]["days"]) == 5
+    assert r.status_code == 200 and len(r.json()["week"]["days"]) == 5
 
 
 async def test_a_follower_reads_but_cannot_edit(client):
     sid = await _space(client)
     tt = await _create(client, sid)
     sub = await _add_user(client, "sue", space_id=sid, role="subscriber")
-    assert (await client.get(_base(sid), headers=sub)).status == 200
+    assert (await client.get(_base(sid), headers=sub)).status_code == 200
     r = await client.patch(
         f"{_base(sid)}/{tt['id']}", json={"version": 1, "name": "x"}, headers=sub
     )
@@ -141,8 +141,8 @@ async def test_member_writes_are_forbidden_admin_writes_land(client):
         r = await getattr(client, method)(url, json=body, headers=member)
         await _err(r, 403)
     r = await client.post(f"{_base(sid)}/{tid}/entries", json=entry, headers=admin)
-    assert r.status == 200, await r.text()
-    body = (await r.json())["timetable"]
+    assert r.status_code == 200, r.text
+    body = r.json()["timetable"]
     assert body["version"] == 2 and body["updated_by"] == "ada-id"
 
 
@@ -166,7 +166,7 @@ async def test_cross_space_id_is_not_found(client):
     await _err(r, 404)
     await _err(await client.delete(f"{_base(b)}/{tt['id']}", headers=h), 404)
     r = await client.get(f"{_base(a)}/{tt['id']}", headers=h)
-    assert (await r.json())["timetable"]["name"] == "Stundenplan"
+    assert r.json()["timetable"]["name"] == "Stundenplan"
 
 
 async def test_the_per_space_limit(client):
@@ -194,16 +194,14 @@ async def test_delete_leaves_a_tombstone(client):
     tt = await _create(client, sid)
     h = _auth(client._tok)
     r = await client.delete(f"{_base(sid)}/{tt['id']}", headers=h)
-    assert r.status == 200 and (await r.json()) == {"ok": True}
+    assert r.status_code == 200 and r.json() == {"ok": True}
     row = await client._db.fetchone(
         "SELECT deleted_at, entries_json FROM space_timetables WHERE id=?",
         (tt["id"],),
     )
     assert row["deleted_at"] is not None and row["entries_json"] == "[]"
     await _err(await client.get(f"{_base(sid)}/{tt['id']}", headers=h), 404)
-    assert (await (await client.get(_base(sid), headers=h)).json()) == {
-        "timetables": []
-    }
+    assert ((await client.get(_base(sid), headers=h)).json()) == {"timetables": []}
 
 
 async def test_full_crud(client):
@@ -216,8 +214,8 @@ async def test_full_crud(client):
     async def ok(method: str, path: str, body=None, status: int = 200) -> dict:
         nonlocal v
         r = await getattr(client, method)(path, json=body, headers=h)
-        assert r.status == status, await r.text()
-        out = (await r.json())["timetable"]
+        assert r.status_code == status, r.text
+        out = r.json()["timetable"]
         v = out["version"]
         return out
 
@@ -299,12 +297,12 @@ async def test_a_pinned_space_timetable_shows_on_the_home_today_card(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
     async def today_ids() -> list[str]:
         r = await client.get("/api/me/corner", headers=member)
-        assert r.status == 200, await r.text()
-        return [t["timetable_id"] for t in (await r.json())["today_timetable"]]
+        assert r.status_code == 200, r.text
+        return [t["timetable_id"] for t in r.json()["today_timetable"]]
 
     assert await today_ids() == []
     r = await client.patch(
@@ -312,7 +310,7 @@ async def test_a_pinned_space_timetable_shows_on_the_home_today_card(client):
         json={"preferences": {"timetable_home_pins": [tt["id"]]}},
         headers=member,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await today_ids() == [tt["id"]]
     await client._db.enqueue(
         "DELETE FROM space_members WHERE space_id=? AND user_id='bob-id'", (sid,)

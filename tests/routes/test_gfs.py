@@ -161,13 +161,13 @@ async def _seed_user(client, name: str, *, is_admin: bool = False) -> str:
 
 async def test_list_requires_auth(client):
     r = await client.get("/api/gfs/connections")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_list_empty(client):
     r = await client.get("/api/gfs/connections", headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_list_returns_connections_of_every_status(client):
@@ -178,7 +178,7 @@ async def test_list_returns_connections_of_every_status(client):
     await _seed_gfs(client, "gfs-2", status="suspended")
     await _seed_gfs(client, "gfs-3", status="pending")
     r = await client.get("/api/gfs/connections", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert {c["id"] for c in body} == {"gfs-1", "gfs-2", "gfs-3"}
     assert {c["status"] for c in body} == {"active", "suspended", "pending"}
     # public_key should be stripped from the response.
@@ -211,8 +211,8 @@ async def test_list_enriches_each_connection_with_live_health(make_client):
     await _seed_gfs(client, "gfs-up")
     await _seed_gfs(client, "gfs-down")
     r = await client.get("/api/gfs/connections", headers=_auth(client._tok))
-    assert r.status == 200
-    body = {c["id"]: c for c in await r.json()}
+    assert r.status_code == 200
+    body = {c["id"]: c for c in r.json()}
     assert body["gfs-up"]["connected"] is True
     assert body["gfs-up"]["last_error"] is None
     assert body["gfs-down"]["connected"] is False
@@ -225,8 +225,8 @@ async def test_list_defaults_health_when_supervisor_unwired(make_client):
     client = await make_client({gfs_ws_supervisor_key: REMOVE})
     await _seed_gfs(client, "gfs-1")
     r = await client.get("/api/gfs/connections", headers=_auth(client._tok))
-    assert r.status == 200
-    [row] = await r.json()
+    assert r.status_code == 200
+    [row] = r.json()
     assert row["connected"] is False
     assert row["last_error"] is None
 
@@ -242,8 +242,8 @@ async def test_list_reports_envelope_relay_from_the_cache_only(client):
     svc._envelope_relay["gfs-relay"] = True
     svc._envelope_relay["gfs-pending"] = True
     r = await client.get("/api/gfs/connections", headers=_auth(client._tok))
-    assert r.status == 200
-    body = {c["id"]: c for c in await r.json()}
+    assert r.status_code == 200
+    body = {c["id"]: c for c in r.json()}
     assert body["gfs-relay"]["envelope_relay"] is True
     assert body["gfs-cold"]["envelope_relay"] is False
     assert body["gfs-pending"]["envelope_relay"] is False
@@ -269,7 +269,7 @@ async def test_pair_requires_admin(client):
         json={"gfs_url": "https://x.com", "token": "t", "public_key": "pk"},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_pair_missing_fields_returns_422(client):
@@ -278,7 +278,7 @@ async def test_pair_missing_fields_returns_422(client):
         json={"gfs_url": "https://x.com"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 _GFS_INFO = {
@@ -288,7 +288,7 @@ _GFS_INFO = {
 }
 
 
-async def _client_without_external_url(aiohttp_client, tmp_dir):
+async def _client_without_external_url(app_client, tmp_dir):
     """An admin-authenticated household with NO ``[standalone].external_url``
     — the shape of a Home Assistant add-on at onboarding time, where the
     household's address isn't known yet."""
@@ -302,7 +302,7 @@ async def _client_without_external_url(aiohttp_client, tmp_dir):
         db_write_batch_timeout_ms=10,
         instance_name="Alpha House",
     )
-    tc = await aiohttp_client(create_app(cfg))
+    tc = await app_client(create_app(cfg))
     db = tc.app[db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -320,10 +320,10 @@ async def _client_without_external_url(aiohttp_client, tmp_dir):
     return tc
 
 
-async def test_pair_succeeds_without_an_external_url(aiohttp_client, tmp_dir):
+async def test_pair_succeeds_without_an_external_url(app_client, tmp_dir):
     """The regression: QR pairing with a GFS needs no household address, so
     a household without an External URL pairs — no ``422 NOT_CONFIGURED``."""
-    tc = await _client_without_external_url(aiohttp_client, tmp_dir)
+    tc = await _client_without_external_url(app_client, tmp_dir)
     session = _StubSession(get_body=_GFS_INFO, body={"status": "registered"})
     tc.app[gfs_connection_service_key]._http_client = session
     r = await tc.post(
@@ -331,8 +331,8 @@ async def test_pair_succeeds_without_an_external_url(aiohttp_client, tmp_dir):
         json={"gfs_url": "https://gfs.example.com", "token": "tok"},
         headers=_auth("admin-tok"),
     )
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["status"] == "active"
     assert body["gfs_instance_id"] == "inst-remote"
     assert "public_key" not in body
@@ -348,7 +348,7 @@ async def test_pair_registration_body_carries_no_inbox_url(client):
         json={"gfs_url": "https://gfs.example.com", "token": "tok"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     assert len(session.posted) == 1
     register_body = session.posted[0]
     assert "inbox_url" not in register_body
@@ -378,8 +378,8 @@ async def test_pair_answers_502_gfs_unreachable_when_the_gfs_never_answers(
 ):
     session = _StubSession(get_error=ConnectError("refused"))
     r = await _pair(client, session)
-    assert r.status == 502, await r.text()
-    assert (await r.json())["error"]["code"] == "GFS_UNREACHABLE"
+    assert r.status_code == 502, r.text
+    assert r.json()["error"]["code"] == "GFS_UNREACHABLE"
     assert session.posted == []
 
 
@@ -389,8 +389,8 @@ async def test_pair_answers_502_gfs_unreachable_when_the_gfs_fails_after_contact
     """A 5xx from ``/gfs/register`` is the GFS having trouble, not refusing."""
     session = _StubSession(get_body=_GFS_INFO, status=503, body={"error": "db down"})
     r = await _pair(client, session)
-    assert r.status == 502, await r.text()
-    body = await r.json()
+    assert r.status_code == 502, r.text
+    body = r.json()
     assert body["error"]["code"] == "GFS_UNREACHABLE"
     assert "db down" not in json.dumps(body)
 
@@ -402,8 +402,8 @@ async def test_pair_answers_422_gfs_identity_mismatch_when_the_address_is_not_a_
     the pairing code doesn't point at a Social Home GFS."""
     session = _StubSession(get_body={"hello": "world"})
     r = await _pair(client, session)
-    assert r.status == 422, await r.text()
-    assert (await r.json())["error"]["code"] == "GFS_IDENTITY_MISMATCH"
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "GFS_IDENTITY_MISMATCH"
     assert session.posted == []
 
 
@@ -412,8 +412,8 @@ async def test_pair_answers_422_gfs_identity_mismatch_when_info_is_404(client):
     retrying later (what UNREACHABLE suggests) won't change that."""
     session = _StubSession(get_status=404, get_body={"error": "no such page"})
     r = await _pair(client, session)
-    assert r.status == 422, await r.text()
-    body = await r.json()
+    assert r.status_code == 422, r.text
+    body = r.json()
     assert body["error"]["code"] == "GFS_IDENTITY_MISMATCH"
     assert "no such page" not in json.dumps(body)
 
@@ -424,8 +424,8 @@ async def test_pair_answers_409_already_connected(client):
     await _seed_gfs(client, "gfs-1")  # inbox_url https://gfs.example.com
     session = _StubSession(get_body=_GFS_INFO, body={"status": "registered"})
     r = await _pair(client, session, gfs_url="https://gfs.example.com/")
-    assert r.status == 409, await r.text()
-    assert (await r.json())["error"]["code"] == "ALREADY_CONNECTED"
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "ALREADY_CONNECTED"
     assert session.posted == []
 
 
@@ -439,8 +439,8 @@ async def test_pair_answers_422_gfs_code_expired_for_a_stale_or_used_token(
         get_body=_GFS_INFO, status=401, body={"error": "invalid_or_expired_token"}
     )
     r = await _pair(client, session)
-    assert r.status == 422, await r.text()
-    body = await r.json()
+    assert r.status_code == 422, r.text
+    body = r.json()
     assert body["error"]["code"] == "GFS_CODE_EXPIRED"
     assert "invalid_or_expired_token" not in json.dumps(body)
 
@@ -450,8 +450,8 @@ async def test_pair_answers_422_gfs_pairing_failed_when_the_gfs_refuses(client):
     household" — in our words, never the GFS's."""
     session = _StubSession(get_body=_GFS_INFO, status=409, body={"error": "id_in_use"})
     r = await _pair(client, session)
-    assert r.status == 422, await r.text()
-    body = await r.json()
+    assert r.status_code == 422, r.text
+    body = r.json()
     assert body["error"]["code"] == "GFS_PAIRING_FAILED"
     assert "id_in_use" not in json.dumps(body)
 
@@ -460,8 +460,8 @@ async def test_pair_answers_422_gfs_pairing_failed_for_an_insecure_url(client):
     """Plain ``http://`` on the public internet never leaves the household."""
     session = _StubSession(get_body=_GFS_INFO, body={"status": "registered"})
     r = await _pair(client, session, gfs_url="http://gfs.example.com")
-    assert r.status == 422, await r.text()
-    body = await r.json()
+    assert r.status_code == 422, r.text
+    body = r.json()
     assert body["error"]["code"] == "GFS_PAIRING_FAILED"
     assert "https://" in body["error"]["detail"]
     assert session.posted == []
@@ -486,8 +486,8 @@ async def test_pair_answers_422_gfs_proof_failed_when_the_proof_fails(client):
     challenge answer carries no signature) — refused before registering."""
     session = _StubSession(get_body=_info_offering_proof(), body={"nope": True})
     r = await _pair(client, session)
-    assert r.status == 422, await r.text()
-    body = await r.json()
+    assert r.status_code == 422, r.text
+    body = r.json()
     assert body["error"]["code"] == "GFS_PROOF_FAILED"
     # Only the challenge left the household — never the registration.
     assert [set(b) for b in session.posted] == [{"nonce"}]
@@ -496,8 +496,8 @@ async def test_pair_answers_422_gfs_proof_failed_when_the_proof_fails(client):
 async def test_pair_reports_possession_unproven_for_an_older_gfs(client):
     session = _StubSession(get_body=_GFS_INFO, body={"status": "registered"})
     r = await _pair(client, session)
-    assert r.status == 201, await r.text()
-    assert (await r.json())["possession_proven"] is False
+    assert r.status_code == 201, r.text
+    assert r.json()["possession_proven"] is False
 
 
 async def test_list_and_detail_report_possession_from_the_cache(client):
@@ -506,11 +506,11 @@ async def test_list_and_detail_report_possession_from_the_cache(client):
     svc = client.app[gfs_connection_service_key]
     svc._possession[("gfs-1", "https://gfs.example.com")] = True
     r = await client.get("/api/gfs/connections", headers=_auth(client._tok))
-    body = {c["id"]: c for c in await r.json()}
+    body = {c["id"]: c for c in r.json()}
     assert body["gfs-1"]["possession_proven"] is True
     assert body["gfs-2"]["possession_proven"] is None
     r = await client.get("/api/gfs/connections/gfs-1", headers=_auth(client._tok))
-    assert (await r.json())["possession_proven"] is True
+    assert r.json()["possession_proven"] is True
 
 
 # ─── GET /api/gfs/connections/{id} ──────────────────────────────────
@@ -522,8 +522,8 @@ async def test_detail_returns_connection(client):
         "/api/gfs/connections/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["id"] == "gfs-1"
     assert "public_key" not in body
 
@@ -533,7 +533,7 @@ async def test_detail_not_found(client):
         "/api/gfs/connections/nonexistent",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── DELETE /api/gfs/connections/{id} ────────────────────────────────
@@ -556,7 +556,7 @@ async def test_disconnect_requires_admin(client):
         "/api/gfs/connections/gfs-1",
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_disconnect_success(client):
@@ -565,13 +565,13 @@ async def test_disconnect_success(client):
         "/api/gfs/connections/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     # Verify it's gone.
     r = await client.get(
         "/api/gfs/connections/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_disconnect_not_found(client):
@@ -579,7 +579,7 @@ async def test_disconnect_not_found(client):
         "/api/gfs/connections/nonexistent",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── POST /api/spaces/{id}/publish/{gfs_id} ─────────────────────────
@@ -598,7 +598,7 @@ async def test_publish_requires_the_space_owner(client, is_admin):
         "/api/spaces/sp-1/publish/gfs-1",
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert client.app[gfs_connection_service_key]._http_client.posted == []
 
 
@@ -608,8 +608,8 @@ async def test_publish_gfs_not_found(client):
         "/api/spaces/sp-1/publish/nonexistent",
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "GFS_PUBLISH_FAILED"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "GFS_PUBLISH_FAILED"
 
 
 async def test_publish_returns_publication_with_status(client):
@@ -620,8 +620,8 @@ async def test_publish_returns_publication_with_status(client):
         "/api/spaces/sp-1/publish/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["space_id"] == "sp-1"
     assert body["gfs_connection_id"] == "gfs-1"
     assert body["status"] == "pending"
@@ -639,8 +639,8 @@ async def test_publish_refuses_a_public_space_with_tier_change_required(client):
         "/api/spaces/sp-pub/publish/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "TIER_CHANGE_REQUIRED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "TIER_CHANGE_REQUIRED"
     assert client.app[gfs_connection_service_key]._http_client.posted == []
 
 
@@ -656,8 +656,8 @@ async def test_publish_refuses_a_space_outside_the_public_tiers(client, space_ty
         "/api/spaces/sp-priv/publish/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"]["code"] == "SPACE_NOT_PUBLIC"
 
 
@@ -670,7 +670,7 @@ async def test_publish_unknown_space_is_rejected(client):
         "/api/spaces/sp-nonexistent/publish/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert client.app[gfs_connection_service_key]._http_client.posted == []
 
 
@@ -683,7 +683,7 @@ async def test_publish_refuses_a_space_hosted_elsewhere(client):
         "/api/spaces/sp-remote/publish/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert client.app[gfs_connection_service_key]._http_client.posted == []
 
 
@@ -695,7 +695,7 @@ async def test_publish_returns_422_when_gfs_rejects(client):
         "/api/spaces/sp-1/publish/gfs-1",
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── GET /api/spaces/{id}/publications ───────────────────────────────
@@ -703,7 +703,7 @@ async def test_publish_returns_422_when_gfs_rejects(client):
 
 async def test_space_publications_requires_auth(client):
     r = await client.get("/api/spaces/sp-1/publications")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_space_publications_requires_admin(client):
@@ -722,7 +722,7 @@ async def test_space_publications_requires_admin(client):
         "/api/spaces/sp-1/publications",
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_publications_returns_array(client):
@@ -734,13 +734,13 @@ async def test_space_publications_returns_array(client):
         "/api/spaces/sp-1/publish/gfs-1",
         headers=_auth(client._tok),
     )
-    assert pr.status == 200
+    assert pr.status_code == 200
     r = await client.get(
         "/api/spaces/sp-1/publications",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body, list)
     assert len(body) == 1
     assert body[0]["space_id"] == "sp-1"
@@ -753,8 +753,8 @@ async def test_space_publications_empty_array(client):
         "/api/spaces/sp-no-pubs/publications",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 # ─── DELETE /api/spaces/{id}/publish/{gfs_id} ────────────────────────
@@ -772,7 +772,7 @@ async def test_unpublish_without_a_listing_contacts_no_gfs(client):
             f"/api/spaces/sp-1/publish/{gfs_id}",
             headers=_auth(client._tok),
         )
-        assert r.status == 404
+        assert r.status_code == 404
     assert client.app[gfs_connection_service_key]._http_client.posted == []
 
 
@@ -784,7 +784,7 @@ async def test_household_admin_withdraws_a_dissolved_spaces_leftover_listing(cli
     r = await client.delete(
         "/api/spaces/sp-gone/publish/gfs-1", headers=_auth(client._tok)
     )
-    assert r.status == 204
+    assert r.status_code == 204
     repo = SqliteGfsConnectionRepo(client._db)
     assert await repo.list_publications_for_space("sp-gone") == []
 
@@ -857,7 +857,7 @@ async def test_unpublish_by_a_household_admin_who_is_not_the_owner(client):
     _stub_session(client, status=204)
     raw = await _seed_user(client, "carol", is_admin=True)
     r = await client.delete("/api/spaces/sp-1/publish/gfs-1", headers=_auth(raw))
-    assert r.status == 204
+    assert r.status_code == 204
     repo = SqliteGfsConnectionRepo(client._db)
     assert await repo.list_publications_for_space("sp-1") == []
 
@@ -870,7 +870,7 @@ async def test_unpublish_by_a_plain_user_is_refused(client):
     _stub_session(client, status=204)
     raw = await _seed_user(client, "dave")
     r = await client.delete("/api/spaces/sp-1/publish/gfs-1", headers=_auth(raw))
-    assert r.status == 403
+    assert r.status_code == 403
     repo = SqliteGfsConnectionRepo(client._db)
     assert len(await repo.list_publications_for_space("sp-1")) == 1
 
@@ -884,8 +884,8 @@ async def test_gfs_servers_get_shows_the_owner_picker(client):
     await _seed_space(client, "sp-1")
     await SqliteGfsConnectionRepo(client._db).publish_space("sp-1", "gfs-1")
     r = await client.get("/api/spaces/sp-1/gfs-servers", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["space_type"] == "global"
     assert body["gfs_ids"] == ["gfs-1"]
     assert body["max"] == 8
@@ -910,8 +910,8 @@ async def test_gfs_servers_get_links_a_live_listing_to_the_pinned_viewer(client)
     svc._subscriber_seats["gfs-1"] = True  # gfs-1 proved it; gfs-2 can't be read
     svc._info_failed_at["gfs-2"] = time.monotonic()
     r = await client.get("/api/spaces/sp-1/gfs-servers", headers=_auth(client._tok))
-    assert r.status == 200
-    urls = {row["gfs_id"]: row["public_url"] for row in (await r.json())["listings"]}
+    assert r.status_code == 200
+    urls = {row["gfs_id"]: row["public_url"] for row in r.json()["listings"]}
     viewer = load_pinned_viewer()
     assert viewer is not None
     assert urls == {
@@ -934,8 +934,8 @@ async def test_gfs_servers_put_replaces_the_set(client):
         json={"gfs_ids": ["gfs-2"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == {"listed": ["gfs-2"], "failed": []}
+    assert r.status_code == 200
+    assert r.json() == {"listed": ["gfs-2"], "failed": []}
     pubs = await SqliteGfsConnectionRepo(client._db).list_publications_for_space("sp-1")
     assert [p.gfs_connection_id for p in pubs] == ["gfs-2"]
 
@@ -949,8 +949,8 @@ async def test_gfs_servers_put_reports_a_failing_server(client):
         json={"gfs_ids": ["gfs-1"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == {
+    assert r.status_code == 200
+    assert r.json() == {
         "listed": [],
         "failed": [{"gfs_id": "gfs-1", "reason": "publish_failed"}],
     }
@@ -973,8 +973,8 @@ async def test_gfs_servers_put_refuses_a_bad_body(client, body, status, code):
     r = await client.put(
         "/api/spaces/sp-1/gfs-servers", json=body, headers=_auth(client._tok)
     )
-    assert r.status == status
-    assert (await r.json())["error"]["code"] == code
+    assert r.status_code == status
+    assert r.json()["error"]["code"] == code
     # Nothing was withdrawn: a missing / null list never means "none".
     pubs = await SqliteGfsConnectionRepo(client._db).list_publications_for_space("sp-1")
     assert len(pubs) == 1
@@ -990,8 +990,8 @@ async def test_gfs_servers_put_on_a_public_space_is_a_tier_change(client):
         json={"gfs_ids": ["gfs-1"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "TIER_CHANGE_REQUIRED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "TIER_CHANGE_REQUIRED"
     assert client.app[gfs_connection_service_key]._http_client.posted == []
 
 
@@ -1003,19 +1003,19 @@ async def test_gfs_servers_are_the_owners_alone(client, is_admin):
     _stub_session(client, status=200)
     raw = await _seed_user(client, "erin", is_admin=is_admin)
     r = await client.get("/api/spaces/sp-1/gfs-servers", headers=_auth(raw))
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.put(
         "/api/spaces/sp-1/gfs-servers",
         json={"gfs_ids": ["gfs-1"]},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert client.app[gfs_connection_service_key]._http_client.posted == []
 
 
 async def test_gfs_servers_requires_auth(client):
     r = await client.get("/api/spaces/sp-1/gfs-servers")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def _seed_channel_space(client, space_id: str = "sp-priv", *, on: bool = True):
@@ -1051,13 +1051,13 @@ async def test_gfs_servers_choose_a_private_spaces_channel_servers(client):
         json={"gfs_ids": ["gfs-2"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == {"listed": ["gfs-2"], "failed": []}
+    assert r.status_code == 200
+    assert r.json() == {"listed": ["gfs-2"], "failed": []}
     repo = SqliteGfsConnectionRepo(client._db)
     assert await repo.list_publications_for_space("sp-priv") == []
     assert client.app[gfs_connection_service_key]._http_client.posted == []
     r = await client.get("/api/spaces/sp-priv/gfs-servers", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["mode"] == "channel"
     assert body["gfs_ids"] == ["gfs-2"]
     assert body["listings"] == []
@@ -1067,7 +1067,7 @@ async def test_gfs_servers_choose_a_private_spaces_channel_servers(client):
     }
     # Members read the channel servers on the space detail.
     r = await client.get("/api/spaces/sp-priv", headers=_auth(client._tok))
-    detail = await r.json()
+    detail = r.json()
     assert [s["display_name"] for s in detail["gfs_servers"]] == ["GFS gfs-2"]
     assert detail["gfs_unlisted"] is False
 
@@ -1082,8 +1082,8 @@ async def test_gfs_servers_refuse_a_server_without_private_channels(client):
         json={"gfs_ids": ["gfs-1"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    err = (await r.json())["error"]
+    assert r.status_code == 422
+    err = r.json()["error"]
     assert err["code"] == "GFS_SELECTION_INVALID"
     assert err["params"]["reason"] == "unsupported"
 
@@ -1099,8 +1099,8 @@ async def test_gfs_servers_private_without_the_option_are_refused(client):
         json={"gfs_ids": ["gfs-1"]},
         headers=_auth(client._tok),
     )
-    assert r.status != 200
-    assert (await r.json())["error"]["code"] == "SPACE_NOT_PUBLIC"
+    assert r.status_code != 200
+    assert r.json()["error"]["code"] == "SPACE_NOT_PUBLIC"
     assert client.app[gfs_connection_service_key]._http_client.posted == []
 
 
@@ -1111,10 +1111,10 @@ async def test_gfs_channel_servers_are_the_owners_alone(client):
     _channel_capable(client, "gfs-1")
     raw = await _seed_user(client, "erin", is_admin=True)
     r = await client.get("/api/spaces/sp-priv/gfs-servers", headers=_auth(raw))
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.put(
         "/api/spaces/sp-priv/gfs-servers",
         json={"gfs_ids": ["gfs-1"]},
         headers=_auth(raw),
     )
-    assert r.status == 403
+    assert r.status_code == 403

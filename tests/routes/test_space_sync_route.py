@@ -7,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
@@ -30,6 +29,7 @@ from socialhome.domain.federation import (
 from socialhome.federation.federation_service import FederationService
 from socialhome.federation.sync.space.scheduler import SpaceSyncScheduler
 from socialhome.routes.spaces import SYNC_NOW_RATE_LIMIT
+from tests.http_harness import serve
 
 
 def _auth(token: str) -> dict:
@@ -47,7 +47,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         db = app[_db_key]
         row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'",
@@ -89,8 +89,8 @@ async def _create_space(client, name="Family"):
         json={"name": name},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    return (await r.json())["id"]
+    assert r.status_code == 201
+    return r.json()["id"]
 
 
 async def test_sync_trigger_enqueues_for_confirmed_peers(client):
@@ -129,8 +129,8 @@ async def test_sync_trigger_enqueues_for_confirmed_peers(client):
         f"/api/spaces/{space_id}/sync",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 202
-    body = await resp.json()
+    assert resp.status_code == 202
+    body = resp.json()
     assert "peer-a" in body["targets"]
 
 
@@ -167,8 +167,8 @@ async def test_sync_trigger_skips_unconfirmed_peers(client):
         f"/api/spaces/{space_id}/sync",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 202
-    body = await resp.json()
+    assert resp.status_code == 202
+    body = resp.json()
     assert body["targets"] == []
 
 
@@ -180,7 +180,7 @@ async def test_sync_trigger_forbidden_for_a_non_member(client):
         f"/api/spaces/{space_id}/sync",
         headers=_auth(client._bob_token),
     )
-    assert resp.status in (401, 403)
+    assert resp.status_code in (401, 403)
 
 
 async def test_sync_trigger_unknown_space_returns_404(client):
@@ -188,7 +188,7 @@ async def test_sync_trigger_unknown_space_returns_404(client):
         "/api/spaces/does-not-exist/sync",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ── Sync status + "Sync now" for a space hosted elsewhere ──────────────────
@@ -217,8 +217,8 @@ async def _remote_space(client, *, role: str = "member", user: str = "admin") ->
 async def test_a_space_hosted_here_reads_up_to_date(client):
     space_id = await _create_space(client)
     r = await client.get(f"/api/spaces/{space_id}", headers=_auth(client._admin_token))
-    assert r.status == 200
-    assert (await r.json())["sync"] == {
+    assert r.status_code == 200
+    assert r.json()["sync"] == {
         "state": "up_to_date",
         "last_ok_at": None,
         "waiting_to_send": 0,
@@ -232,7 +232,7 @@ async def test_a_members_space_reads_never_then_up_to_date_after_the_host_answer
 ):
     space_id = await _remote_space(client)
     r = await client.get(f"/api/spaces/{space_id}", headers=_auth(client._admin_token))
-    assert (await r.json())["sync"]["state"] == "never"
+    assert r.json()["sync"]["state"] == "never"
     # The host's quiet sentinel (a clean, empty session).
     await client.server.app[event_bus_key].publish(
         SpaceSyncComplete(space_id=space_id, from_instance="host-x", clean=True)
@@ -240,7 +240,7 @@ async def test_a_members_space_reads_never_then_up_to_date_after_the_host_answer
     # Recorded in a task of its own (never in the publisher's).
     await client.server.app[space_sync_status_key].settle()
     r = await client.get(f"/api/spaces/{space_id}", headers=_auth(client._admin_token))
-    sync = (await r.json())["sync"]
+    sync = r.json()["sync"]
     assert sync["state"] == "up_to_date"
     assert sync["last_ok_at"]
     # Persisted on the host's seat row (survives a restart).
@@ -257,8 +257,8 @@ async def test_a_follower_gets_the_sync_status(client):
     """P10: a follower syncs like a member — the same status."""
     space_id = await _remote_space(client, role="subscriber")
     r = await client.get(f"/api/spaces/{space_id}", headers=_auth(client._admin_token))
-    assert r.status == 200
-    assert (await r.json())["sync"] is not None
+    assert r.status_code == 200
+    assert r.json()["sync"] is not None
 
 
 async def test_sync_now_asks_a_mesh_only_host_for_an_incremental_stream(client):
@@ -270,8 +270,8 @@ async def test_sync_now_asks_a_mesh_only_host_for_an_incremental_stream(client):
         resp = await client.post(
             f"/api/spaces/{space_id}/sync", headers=_auth(client._admin_token)
         )
-    assert resp.status == 202
-    assert (await resp.json())["targets"] == ["host-x"]
+    assert resp.status_code == 202
+    assert resp.json()["targets"] == ["host-x"]
     begin.assert_awaited_once()
     assert begin.await_args.kwargs["host_instance_id"] == "host-x"
     assert begin.await_args.kwargs["sync_mode"] == "incremental"
@@ -298,8 +298,8 @@ async def test_sync_now_asks_a_paired_host_incrementally(client):
         resp = await client.post(
             f"/api/spaces/{space_id}/sync", headers=_auth(client._admin_token)
         )
-    assert resp.status == 202
-    assert (await resp.json())["targets"] == ["host-x"]
+    assert resp.status_code == 202
+    assert resp.json()["targets"] == ["host-x"]
     enqueue.assert_awaited_once_with(
         space_id=space_id, peer_instance_id="host-x", sync_mode="incremental"
     )
@@ -338,8 +338,8 @@ async def test_sync_now_never_asks_a_paired_co_member(client):
         resp = await client.post(
             f"/api/spaces/{space_id}/sync", headers=_auth(client._admin_token)
         )
-    assert resp.status == 202
-    assert (await resp.json())["targets"] == ["host-x"]
+    assert resp.status_code == 202
+    assert resp.json()["targets"] == ["host-x"]
     enqueue.assert_not_awaited()
 
 
@@ -350,7 +350,7 @@ async def test_any_member_may_ask_for_sync_now(client):
         resp = await client.post(
             f"/api/spaces/{space_id}/sync", headers=_auth(client._bob_token)
         )
-    assert resp.status == 202
+    assert resp.status_code == 202
 
 
 async def test_a_follower_may_ask_for_sync_now(client):
@@ -362,7 +362,7 @@ async def test_a_follower_may_ask_for_sync_now(client):
         resp = await client.post(
             f"/api/spaces/{space_id}/sync", headers=_auth(client._admin_token)
         )
-    assert resp.status == 202, await resp.text()
+    assert resp.status_code == 202, resp.text
 
 
 async def test_sync_now_is_rate_limited_per_space(client):
@@ -377,12 +377,12 @@ async def test_sync_now_is_rate_limited_per_space(client):
             resp = await client.post(
                 f"/api/spaces/{space_id}/sync", headers=_auth(client._admin_token)
             )
-            assert resp.status == 202
+            assert resp.status_code == 202
         resp = await client.post(
             f"/api/spaces/{space_id}/sync", headers=_auth(client._admin_token)
         )
-    assert resp.status == 429
-    error = (await resp.json())["error"]
+    assert resp.status_code == 429
+    error = resp.json()["error"]
     assert error["code"] == "RATE_LIMITED"
     # When the next check is allowed — the SPA's "You can check again in
     # {m} min" (header and body say the same).
@@ -391,7 +391,7 @@ async def test_sync_now_is_rate_limited_per_space(client):
     assert begin.await_count == SYNC_NOW_RATE_LIMIT
     # A reload knows it at once: the detail says when the next is allowed.
     r = await client.get(f"/api/spaces/{space_id}", headers=_auth(client._admin_token))
-    next_at = datetime.fromisoformat((await r.json())["sync"]["next_check_at"])
+    next_at = datetime.fromisoformat(r.json()["sync"]["next_check_at"])
     left = (next_at - datetime.now(UTC)).total_seconds()
     assert 0 < left <= 3600
 
@@ -399,7 +399,7 @@ async def test_sync_now_is_rate_limited_per_space(client):
 async def test_no_next_check_at_while_check_now_is_allowed(client):
     space_id = await _remote_space(client)
     r = await client.get(f"/api/spaces/{space_id}", headers=_auth(client._admin_token))
-    assert "next_check_at" not in (await r.json())["sync"]
+    assert "next_check_at" not in r.json()["sync"]
 
 
 async def _two_failed_rounds(client, space_id: str) -> None:
@@ -420,10 +420,10 @@ async def _two_failed_rounds(client, space_id: str) -> None:
 async def test_two_failed_rounds_read_may_be_missing(client):
     space_id = await _remote_space(client)
     r = await client.get(f"/api/spaces/{space_id}", headers=_auth(client._admin_token))
-    assert (await r.json())["sync"]["may_be_missing"] is False
+    assert r.json()["sync"]["may_be_missing"] is False
     await _two_failed_rounds(client, space_id)
     r = await client.get(f"/api/spaces/{space_id}", headers=_auth(client._admin_token))
-    sync = (await r.json())["sync"]
+    sync = r.json()["sync"]
     assert sync["state"] == "behind"
     assert sync["may_be_missing"] is True
 
@@ -434,8 +434,8 @@ async def test_the_spaces_list_marks_a_space_whose_posts_may_be_missing(client):
 
     async def _rows() -> dict:
         r = await client.get("/api/spaces", headers=_auth(client._admin_token))
-        assert r.status == 200
-        return {row["id"]: row for row in await r.json()}
+        assert r.status_code == 200
+        return {row["id"]: row for row in r.json()}
 
     rows = await _rows()
     assert rows[space_id]["sync_may_be_missing"] is False
@@ -450,5 +450,5 @@ async def test_a_follower_row_carries_the_warning_too(client):
     space_id = await _remote_space(client, role="subscriber")
     await _two_failed_rounds(client, space_id)
     r = await client.get("/api/spaces", headers=_auth(client._admin_token))
-    (row,) = [x for x in await r.json() if x["id"] == space_id]
+    (row,) = [x for x in r.json() if x["id"] == space_id]
     assert row["sync_may_be_missing"] is True

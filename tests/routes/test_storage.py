@@ -15,13 +15,13 @@ from .conftest import _auth
 
 async def test_storage_usage_requires_auth(client):
     r = await client.get("/api/storage/usage")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_storage_usage_zero_initially(client):
     r = await client.get("/api/storage/usage", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["used_bytes"] == 0
     assert body["quota_bytes"] > 0
     assert body["available_bytes"] == body["quota_bytes"]
@@ -36,7 +36,7 @@ async def test_storage_usage_reports_media_dir_bytes(client):
     (media / "avatar.webp").write_bytes(b"\0" * 1234)
     (media / "gallery" / "photo.jpg").write_bytes(b"\0" * 766)
     r = await client.get("/api/storage/usage", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["used_bytes"] == 2000
 
 
@@ -46,7 +46,7 @@ async def test_the_synced_space_files_storage_is_set_with_the_quota(client):
     per space) and set by an admin through the same endpoint (0 = only
     what is opened), without touching the household quota."""
     r = await client.get("/api/storage/usage", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["space_sync_bytes"] == 2 * 1024 * 1024 * 1024
     quota = body["quota_bytes"]
     r = await client.put(
@@ -54,8 +54,8 @@ async def test_the_synced_space_files_storage_is_set_with_the_quota(client):
         json={"space_sync_bytes": 0},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["space_sync_bytes"] == 0
     assert body["quota_bytes"] == quota
     r = await client.put(
@@ -63,11 +63,11 @@ async def test_the_synced_space_files_storage_is_set_with_the_quota(client):
         json={"space_sync_bytes": -1},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     r = await client.put(
         "/api/admin/storage/quota", json={}, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_the_storage_settings_are_kept_in_the_instance_config(client):
@@ -83,8 +83,8 @@ async def test_the_storage_settings_are_kept_in_the_instance_config(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["space_sync_total_bytes"] == 5000
     saved = await client.server.app[instance_config_repo_key].get("storage.settings")
     assert nbjson.loads(saved) == {
@@ -108,7 +108,7 @@ async def test_storage_settings_take_whole_numbers_only(client, body):
     r = await client.put(
         "/api/admin/storage/quota", json=body, headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_only_an_admin_changes_the_storage_settings(client):
@@ -122,6 +122,6 @@ async def test_only_an_admin_changes_the_storage_settings(client):
         json={"space_sync_bytes": 0},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get("/api/storage/usage", headers=_auth(client._tok))
-    assert (await r.json())["space_sync_bytes"] == 2 * 1024 * 1024 * 1024
+    assert r.json()["space_sync_bytes"] == 2 * 1024 * 1024 * 1024

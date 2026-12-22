@@ -67,7 +67,7 @@ async def test_pages_post_missing_title_422(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_pages_patch_missing_404(client):
@@ -76,7 +76,7 @@ async def test_pages_patch_missing_404(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_pages_patch_empty_title_422(client):
@@ -85,13 +85,13 @@ async def test_pages_patch_empty_title_422(client):
         json={"title": "P", "content": "x"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.patch(
         f"/api/pages/{pid}",
         json={"title": "   "},
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_pages_patch_cover_image_url_succeeds(client):
@@ -100,14 +100,14 @@ async def test_pages_patch_cover_image_url_succeeds(client):
         json={"title": "C", "content": "x"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.patch(
         f"/api/pages/{pid}",
         json={"cover_image_url": "/api/media/x.webp"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    body = await r2.json()
+    assert r2.status_code == 200
+    body = r2.json()
     assert body["cover_image_url"].split("?", 1)[0] == "/api/media/x.webp"
 
 
@@ -118,14 +118,14 @@ async def test_pages_lock_taken_409(client):
         json={"title": "L", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await client.post(f"/api/pages/{pid}/lock", headers=_auth(client._tok))
     # Bob tries — already locked by admin.
     r2 = await client.post(
         f"/api/pages/{pid}/lock",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r2.status == 409
+    assert r2.status_code == 409
 
 
 async def test_pages_lock_not_found_404(client):
@@ -133,7 +133,7 @@ async def test_pages_lock_not_found_404(client):
         "/api/pages/does-not-exist/lock",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_pages_refresh_not_found_404(client):
@@ -141,7 +141,7 @@ async def test_pages_refresh_not_found_404(client):
         "/api/pages/missing/lock/refresh",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_pages_revert_non_int_version_422(client):
@@ -150,13 +150,13 @@ async def test_pages_revert_non_int_version_422(client):
         json={"title": "R", "content": "v1"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.post(
         f"/api/pages/{pid}/revert",
         json={"version": "not-a-number"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_pages_revert_page_missing_404(client):
@@ -165,7 +165,7 @@ async def test_pages_revert_page_missing_404(client):
         json={"version": 1},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_pages_revert_unknown_version_404(client):
@@ -174,7 +174,7 @@ async def test_pages_revert_unknown_version_404(client):
         json={"title": "R", "content": "v1"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Create a version via patch.
     await client.patch(
         f"/api/pages/{pid}",
@@ -186,7 +186,7 @@ async def test_pages_revert_unknown_version_404(client):
         json={"version": 9999},
         headers=_auth(client._tok),
     )
-    assert r2.status == 404
+    assert r2.status_code == 404
 
 
 async def test_pages_revert_succeeds_with_valid_version(client):
@@ -195,7 +195,7 @@ async def test_pages_revert_succeeds_with_valid_version(client):
         json={"title": "R", "content": "v1"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await client.patch(
         f"/api/pages/{pid}",
         json={"content": "v2"},
@@ -206,7 +206,7 @@ async def test_pages_revert_succeeds_with_valid_version(client):
         json={"version": 1},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
 
 async def test_pages_delete_request_missing_404(client):
@@ -214,7 +214,7 @@ async def test_pages_delete_request_missing_404(client):
         "/api/pages/missing/delete-request",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_pages_delete_approve_missing_404(client):
@@ -222,7 +222,7 @@ async def test_pages_delete_approve_missing_404(client):
         "/api/pages/missing/delete-approve",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_pages_delete_approve_not_requested_409(client):
@@ -231,13 +231,13 @@ async def test_pages_delete_approve_not_requested_409(client):
         json={"title": "A", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # No delete-request happened; admin approves directly → 409.
     r2 = await client.post(
         f"/api/pages/{pid}/delete-approve",
         headers=_auth(client._tok),
     )
-    assert r2.status == 409
+    assert r2.status_code == 409
 
 
 async def test_pages_delete_cancel_missing_404(client):
@@ -245,7 +245,7 @@ async def test_pages_delete_cancel_missing_404(client):
         "/api/pages/missing/delete-cancel",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_pages_delete_cancel_forbidden(client):
@@ -262,7 +262,7 @@ async def test_pages_delete_cancel_forbidden(client):
         json={"title": "X", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # Bob raises request.
     await client.post(
         f"/api/pages/{pid}/delete-request",
@@ -273,7 +273,7 @@ async def test_pages_delete_cancel_forbidden(client):
         f"/api/pages/{pid}/delete-cancel",
         headers={"Authorization": "Bearer carl-tok"},
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_pages_delete_cancel_by_requester_ok(client):
@@ -283,7 +283,7 @@ async def test_pages_delete_cancel_by_requester_ok(client):
         json={"title": "X", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await client.post(
         f"/api/pages/{pid}/delete-request",
         headers={"Authorization": "Bearer bob-tok"},
@@ -292,7 +292,7 @@ async def test_pages_delete_cancel_by_requester_ok(client):
         f"/api/pages/{pid}/delete-cancel",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
 
 async def test_space_page_create_missing_title_422(client):
@@ -302,7 +302,7 @@ async def test_space_page_create_missing_title_422(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_page_detail_non_member_403(client):
@@ -313,14 +313,14 @@ async def test_space_page_detail_non_member_403(client):
         json={"title": "P", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await _add_second_user(client)
     # Bob isn't in the space.
     r2 = await client.get(
         f"/api/spaces/{sid}/pages/{pid}",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_space_page_detail_wrong_space_404(client):
@@ -331,12 +331,12 @@ async def test_space_page_detail_wrong_space_404(client):
         json={"title": "H", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.get(
         f"/api/spaces/{sid}/pages/{pid}",
         headers=_auth(client._tok),
     )
-    assert r2.status == 404
+    assert r2.status_code == 404
 
 
 # ─── users.py ──────────────────────────────────────────────────────────────
@@ -345,10 +345,10 @@ async def test_space_page_detail_wrong_space_404(client):
 async def test_me_picture_upload_not_multipart_422(client):
     r = await client.post(
         "/api/me/picture",
-        data="not-multipart",
+        content="not-multipart",
         headers={**_auth(client._tok), "Content-Type": "application/octet-stream"},
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_me_picture_upload_missing_field_422(client):
@@ -357,18 +357,18 @@ async def test_me_picture_upload_missing_field_422(client):
     form = b"--BOUND--\r\n"
     r = await client.post(
         "/api/me/picture",
-        data=form,
+        content=form,
         headers={
             **_auth(client._tok),
             "Content-Type": "multipart/form-data; boundary=BOUND",
         },
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_me_picture_delete_204(client):
     r = await client.delete("/api/me/picture", headers=_auth(client._tok))
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_me_picture_refresh_non_ha_mode_501(client):
@@ -376,7 +376,7 @@ async def test_me_picture_refresh_non_ha_mode_501(client):
         "/api/me/picture/refresh-from-ha",
         headers=_auth(client._tok),
     )
-    assert r.status == 501
+    assert r.status_code == 501
 
 
 async def test_user_picture_missing_404(client):
@@ -384,7 +384,7 @@ async def test_user_picture_missing_404(client):
         "/api/users/no-such-user/picture",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_admin_patch_user_missing_404(client):
@@ -393,7 +393,7 @@ async def test_admin_patch_user_missing_404(client):
         json={"is_admin": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_admin_patch_user_non_admin_caller_403(client):
@@ -409,7 +409,7 @@ async def test_admin_patch_user_non_admin_caller_403(client):
         json={"is_admin": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_admin_patch_user_missing_field_422(client):
@@ -419,7 +419,7 @@ async def test_admin_patch_user_missing_field_422(client):
         json={"display_name": "Nope"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_admin_patch_user_last_admin_409(client):
@@ -429,13 +429,13 @@ async def test_admin_patch_user_last_admin_409(client):
         json={"is_admin": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
+    assert r.status_code == 409
 
 
 async def test_me_tokens_get(client):
     r = await client.get("/api/me/tokens", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body.get("tokens"), list)
 
 
@@ -445,8 +445,8 @@ async def test_me_tokens_create(client):
         json={"label": "laptop"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert "token" in body and "token_id" in body
 
 
@@ -456,17 +456,17 @@ async def test_me_tokens_delete(client):
         json={"label": "x"},
         headers=_auth(client._tok),
     )
-    tid = (await r.json())["token_id"]
+    tid = r.json()["token_id"]
     r2 = await client.delete(
         f"/api/me/tokens/{tid}",
         headers=_auth(client._tok),
     )
-    assert r2.status == 204
+    assert r2.status_code == 204
 
 
 async def test_admin_tokens_list(client):
     r = await client.get("/api/admin/tokens", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_admin_tokens_non_admin_403(client):
@@ -475,7 +475,7 @@ async def test_admin_tokens_non_admin_403(client):
         "/api/admin/tokens",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_admin_token_delete_non_admin_403(client):
@@ -484,14 +484,14 @@ async def test_admin_token_delete_non_admin_403(client):
         "/api/admin/tokens/whatever",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_me_export_returns_json(client):
     r = await client.get("/api/me/export", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     # Body is a JSON attachment — payload should parse.
-    body = await r.read()
+    body = r.content
     data = json.loads(body)
     assert isinstance(data, dict)
 
@@ -502,7 +502,7 @@ async def test_user_export_non_admin_403(client):
         "/api/users/bob-id/export",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_user_export_admin_ok(client):
@@ -510,12 +510,12 @@ async def test_user_export_admin_ok(client):
         f"/api/users/{client._uid}/export",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_auth_token_route_standalone_422_missing_creds(client):
     r = await client.post("/api/auth/token", json={})
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_auth_token_route_bad_credentials_401(client):
@@ -524,7 +524,7 @@ async def test_auth_token_route_bad_credentials_401(client):
         json={"username": "nobody", "password": "nope"},
     )
     # StandaloneAdapter refuses unknown creds.
-    assert r.status in (401, 429)
+    assert r.status_code in (401, 429)
 
 
 # ─── stickies.py ───────────────────────────────────────────────────────────
@@ -536,7 +536,7 @@ async def test_sticky_patch_not_found_404(client):
         json={"content": "hi"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_sticky_patch_updates_content_and_position_and_color(client):
@@ -545,14 +545,14 @@ async def test_sticky_patch_updates_content_and_position_and_color(client):
         json={"content": "c", "color": "#fff", "position_x": 1, "position_y": 2},
         headers=_auth(client._tok),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r2 = await client.patch(
         f"/api/stickies/{sid}",
         json={"content": "new", "position_x": 5, "position_y": 6, "color": "#abc"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    body = await r2.json()
+    assert r2.status_code == 200
+    body = r2.json()
     assert body["content"] == "new"
     assert body["position_x"] == 5
     assert body["color"] == "#AABBCC"  # canonical #RRGGBB
@@ -563,7 +563,7 @@ async def test_sticky_delete_not_found_404(client):
         "/api/stickies/missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_sticky_delete_ok(client):
@@ -572,12 +572,12 @@ async def test_sticky_delete_ok(client):
         json={"content": "c"},
         headers=_auth(client._tok),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r2 = await client.delete(
         f"/api/stickies/{sid}",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
 
 async def test_space_sticky_non_member_get_403(client):
@@ -587,7 +587,7 @@ async def test_space_sticky_non_member_get_403(client):
         f"/api/spaces/{sid}/stickies",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_sticky_non_member_post_403(client):
@@ -598,7 +598,7 @@ async def test_space_sticky_non_member_post_403(client):
         json={"content": "x"},
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_sticky_full_crud(client):
@@ -608,21 +608,21 @@ async def test_space_sticky_full_crud(client):
         json={"content": "x", "color": "#fff", "position_x": 1, "position_y": 2},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    stid = (await r.json())["id"]
+    assert r.status_code == 201
+    stid = r.json()["id"]
     # Patch
     r2 = await client.patch(
         f"/api/spaces/{sid}/stickies/{stid}",
         json={"content": "y", "position_x": 3, "position_y": 4, "color": "#aaa"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
     # Delete
     r3 = await client.delete(
         f"/api/spaces/{sid}/stickies/{stid}",
         headers=_auth(client._tok),
     )
-    assert r3.status == 200
+    assert r3.status_code == 200
 
 
 async def test_space_sticky_patch_missing_404(client):
@@ -632,7 +632,7 @@ async def test_space_sticky_patch_missing_404(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_sticky_delete_missing_404(client):
@@ -641,7 +641,7 @@ async def test_space_sticky_delete_missing_404(client):
         f"/api/spaces/{sid}/stickies/missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_sticky_patch_non_member_403(client):
@@ -651,14 +651,14 @@ async def test_space_sticky_patch_non_member_403(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    stid = (await r.json())["id"]
+    stid = r.json()["id"]
     await _add_second_user(client)
     r2 = await client.patch(
         f"/api/spaces/{sid}/stickies/{stid}",
         json={"content": "y"},
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_space_sticky_delete_non_member_403(client):
@@ -668,13 +668,13 @@ async def test_space_sticky_delete_non_member_403(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    stid = (await r.json())["id"]
+    stid = r.json()["id"]
     await _add_second_user(client)
     r2 = await client.delete(
         f"/api/spaces/{sid}/stickies/{stid}",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 # ─── polls.py ──────────────────────────────────────────────────────────────
@@ -686,8 +686,8 @@ async def _create_feed_post(client) -> str:
         json={"type": "text", "content": "poll host"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 async def test_poll_vote_missing_option_id_422(client):
@@ -697,7 +697,7 @@ async def test_poll_vote_missing_option_id_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_poll_vote_unknown_post_422(client):
@@ -708,7 +708,7 @@ async def test_poll_vote_unknown_post_422(client):
     )
     # Either 422 (service rejects) or 404 (post missing) — both hit the
     # branch under test.
-    assert r.status in (404, 422)
+    assert r.status_code in (404, 422)
 
 
 async def test_poll_create_missing_fields_422(client):
@@ -718,7 +718,7 @@ async def test_poll_create_missing_fields_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_poll_create_and_summary(client):
@@ -728,12 +728,12 @@ async def test_poll_create_and_summary(client):
         json={"question": "Q?", "options": ["a", "b"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     r2 = await client.get(
         f"/api/posts/{pid}/poll",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
 
 async def test_schedule_poll_create_missing_slots_422(client):
@@ -743,7 +743,7 @@ async def test_schedule_poll_create_missing_slots_422(client):
         json={"title": "Plan"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_schedule_poll_respond_missing_fields_422(client):
@@ -752,7 +752,7 @@ async def test_schedule_poll_respond_missing_fields_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_schedule_poll_finalize_missing_slot_422(client):
@@ -761,7 +761,7 @@ async def test_schedule_poll_finalize_missing_slot_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_schedule_poll_summary_any_id_ok(client):
@@ -770,7 +770,7 @@ async def test_schedule_poll_summary_any_id_ok(client):
         headers=_auth(client._tok),
     )
     # summary tolerates unknown IDs (empty summary)
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_space_schedule_poll_non_member_403(client):
@@ -781,7 +781,7 @@ async def test_space_schedule_poll_non_member_403(client):
         json={"title": "T", "slots": []},
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def _seed_post(client, sid: str, post_id: str) -> None:
@@ -802,7 +802,7 @@ async def test_space_schedule_poll_finalize_missing_slot_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_schedule_poll_respond_missing_422(client):
@@ -813,7 +813,7 @@ async def test_space_schedule_poll_respond_missing_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_schedule_poll_summary_non_member_403(client):
@@ -823,7 +823,7 @@ async def test_space_schedule_poll_summary_non_member_403(client):
         f"/api/spaces/{sid}/schedule-polls/pid/summary",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── tasks.py ──────────────────────────────────────────────────────────────
@@ -836,28 +836,28 @@ async def test_task_list_collection_full_crud(client):
         json={"name": "Chores"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    lid = (await r.json())["id"]
+    assert r.status_code == 201
+    lid = r.json()["id"]
     # GET
     r2 = await client.get(f"/api/tasks/lists/{lid}", headers=_auth(client._tok))
-    assert r2.status == 200
+    assert r2.status_code == 200
     # Rename
     r3 = await client.patch(
         f"/api/tasks/lists/{lid}",
         json={"name": "Weekend"},
         headers=_auth(client._tok),
     )
-    assert r3.status == 200
-    assert (await r3.json())["name"] == "Weekend"
+    assert r3.status_code == 200
+    assert r3.json()["name"] == "Weekend"
     # List all
     r4 = await client.get("/api/tasks/lists", headers=_auth(client._tok))
-    assert r4.status == 200
+    assert r4.status_code == 200
     # Delete
     r5 = await client.delete(
         f"/api/tasks/lists/{lid}",
         headers=_auth(client._tok),
     )
-    assert r5.status == 200
+    assert r5.status_code == 200
 
 
 async def test_task_list_tasks_filters_and_pagination(client):
@@ -866,7 +866,7 @@ async def test_task_list_tasks_filters_and_pagination(client):
         json={"name": "L"},
         headers=_auth(client._tok),
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     # Create 3 tasks
     for i in range(3):
         await client.post(
@@ -879,8 +879,8 @@ async def test_task_list_tasks_filters_and_pagination(client):
         f"/api/tasks/lists/{lid}/tasks?limit=2&offset=0&include_done=false",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    assert len(await r2.json()) <= 2
+    assert r2.status_code == 200
+    assert len(r2.json()) <= 2
 
 
 async def test_task_list_tasks_bad_limit_422(client):
@@ -889,12 +889,12 @@ async def test_task_list_tasks_bad_limit_422(client):
         json={"name": "L"},
         headers=_auth(client._tok),
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r2 = await client.get(
         f"/api/tasks/lists/{lid}/tasks?limit=not-a-number",
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_task_reorder_bad_payload_422(client):
@@ -903,13 +903,13 @@ async def test_task_reorder_bad_payload_422(client):
         json={"name": "L"},
         headers=_auth(client._tok),
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r2 = await client.post(
         f"/api/tasks/lists/{lid}/reorder",
         json={"order": "not-a-list"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_task_reorder_unknown_list_404(client):
@@ -918,7 +918,7 @@ async def test_task_reorder_unknown_list_404(client):
         json={"order": ["x"], "moved_id": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_task_detail_patch_delete(client):
@@ -927,21 +927,21 @@ async def test_task_detail_patch_delete(client):
         json={"name": "L"},
         headers=_auth(client._tok),
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r2 = await client.post(
         f"/api/tasks/lists/{lid}/tasks",
         json={"title": "t", "description": "d"},
         headers=_auth(client._tok),
     )
-    tid = (await r2.json())["id"]
+    tid = r2.json()["id"]
     r3 = await client.patch(
         f"/api/tasks/{tid}",
         json={"title": "t2", "status": "done"},
         headers=_auth(client._tok),
     )
-    assert r3.status == 200
+    assert r3.status_code == 200
     r4 = await client.delete(f"/api/tasks/{tid}", headers=_auth(client._tok))
-    assert r4.status == 200
+    assert r4.status_code == 200
 
 
 async def test_task_comments_full_flow(client):
@@ -950,31 +950,31 @@ async def test_task_comments_full_flow(client):
         json={"name": "L"},
         headers=_auth(client._tok),
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r2 = await client.post(
         f"/api/tasks/lists/{lid}/tasks",
         json={"title": "t"},
         headers=_auth(client._tok),
     )
-    tid = (await r2.json())["id"]
+    tid = r2.json()["id"]
     r3 = await client.post(
         f"/api/tasks/{tid}/comments",
         json={"content": "hi"},
         headers=_auth(client._tok),
     )
-    assert r3.status == 201
-    cid = (await r3.json())["id"]
+    assert r3.status_code == 201
+    cid = r3.json()["id"]
     r4 = await client.get(
         f"/api/tasks/{tid}/comments",
         headers=_auth(client._tok),
     )
-    assert r4.status == 200
-    assert len(await r4.json()) == 1
+    assert r4.status_code == 200
+    assert len(r4.json()) == 1
     r5 = await client.delete(
         f"/api/tasks/{tid}/comments/{cid}",
         headers=_auth(client._tok),
     )
-    assert r5.status == 200
+    assert r5.status_code == 200
 
 
 async def test_task_attachments_full_flow(client):
@@ -983,13 +983,13 @@ async def test_task_attachments_full_flow(client):
         json={"name": "L"},
         headers=_auth(client._tok),
     )
-    lid = (await r.json())["id"]
+    lid = r.json()["id"]
     r2 = await client.post(
         f"/api/tasks/lists/{lid}/tasks",
         json={"title": "t"},
         headers=_auth(client._tok),
     )
-    tid = (await r2.json())["id"]
+    tid = r2.json()["id"]
     r3 = await client.post(
         f"/api/tasks/{tid}/attachments",
         json={
@@ -1000,18 +1000,18 @@ async def test_task_attachments_full_flow(client):
         },
         headers=_auth(client._tok),
     )
-    assert r3.status == 201
-    aid = (await r3.json())["id"]
+    assert r3.status_code == 201
+    aid = r3.json()["id"]
     r4 = await client.get(
         f"/api/tasks/{tid}/attachments",
         headers=_auth(client._tok),
     )
-    assert r4.status == 200
+    assert r4.status_code == 200
     r5 = await client.delete(
         f"/api/tasks/{tid}/attachments/{aid}",
         headers=_auth(client._tok),
     )
-    assert r5.status == 200
+    assert r5.status_code == 200
 
 
 async def test_space_tasks_full_flow(client):
@@ -1021,55 +1021,55 @@ async def test_space_tasks_full_flow(client):
         f"/api/spaces/{sid}/tasks/lists",
         headers=_auth(client._tok),
     )
-    assert r0.status == 200
+    assert r0.status_code == 200
     # create list
     r = await client.post(
         f"/api/spaces/{sid}/tasks/lists",
         json={"name": "L"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    lid = (await r.json())["id"]
+    assert r.status_code == 201
+    lid = r.json()["id"]
     # rename
     r2 = await client.patch(
         f"/api/spaces/{sid}/tasks/lists/{lid}",
         json={"name": "L2"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
     # create task
     r3 = await client.post(
         f"/api/spaces/{sid}/tasks/lists/{lid}/tasks",
         json={"title": "t"},
         headers=_auth(client._tok),
     )
-    assert r3.status == 201
-    tid = (await r3.json())["id"]
+    assert r3.status_code == 201
+    tid = r3.json()["id"]
     # list tasks
     r4 = await client.get(
         f"/api/spaces/{sid}/tasks/lists/{lid}/tasks",
         headers=_auth(client._tok),
     )
-    assert r4.status == 200
+    assert r4.status_code == 200
     # patch task
     r5 = await client.patch(
         f"/api/spaces/{sid}/tasks/{tid}",
         json={"title": "t2"},
         headers=_auth(client._tok),
     )
-    assert r5.status == 200
+    assert r5.status_code == 200
     # delete task
     r6 = await client.delete(
         f"/api/spaces/{sid}/tasks/{tid}",
         headers=_auth(client._tok),
     )
-    assert r6.status == 200
+    assert r6.status_code == 200
     # delete list
     r7 = await client.delete(
         f"/api/spaces/{sid}/tasks/lists/{lid}",
         headers=_auth(client._tok),
     )
-    assert r7.status == 200
+    assert r7.status_code == 200
 
 
 async def test_space_task_non_member_all_403(client):
@@ -1078,47 +1078,47 @@ async def test_space_task_non_member_all_403(client):
     hdr = {"Authorization": "Bearer bob-tok"}
     assert (
         await client.get(f"/api/spaces/{sid}/tasks/lists", headers=hdr)
-    ).status == 403
+    ).status_code == 403
     assert (
         await client.post(
             f"/api/spaces/{sid}/tasks/lists",
             json={"name": "L"},
             headers=hdr,
         )
-    ).status == 403
+    ).status_code == 403
     assert (
         await client.patch(
             f"/api/spaces/{sid}/tasks/lists/x",
             json={"name": "L"},
             headers=hdr,
         )
-    ).status == 403
+    ).status_code == 403
     assert (
         await client.delete(f"/api/spaces/{sid}/tasks/lists/x", headers=hdr)
-    ).status == 403
+    ).status_code == 403
     assert (
         await client.get(
             f"/api/spaces/{sid}/tasks/lists/x/tasks",
             headers=hdr,
         )
-    ).status == 403
+    ).status_code == 403
     assert (
         await client.post(
             f"/api/spaces/{sid}/tasks/lists/x/tasks",
             json={"title": "t"},
             headers=hdr,
         )
-    ).status == 403
+    ).status_code == 403
     assert (
         await client.patch(
             f"/api/spaces/{sid}/tasks/x",
             json={"title": "t"},
             headers=hdr,
         )
-    ).status == 403
+    ).status_code == 403
     assert (
         await client.delete(f"/api/spaces/{sid}/tasks/x", headers=hdr)
-    ).status == 403
+    ).status_code == 403
 
 
 async def test_space_task_patch_missing_404(client):
@@ -1128,7 +1128,7 @@ async def test_space_task_patch_missing_404(client):
         json={"title": "t"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_task_delete_missing_404(client):
@@ -1137,7 +1137,7 @@ async def test_space_task_delete_missing_404(client):
         f"/api/spaces/{sid}/tasks/does-not-exist",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── bazaar.py ─────────────────────────────────────────────────────────────
@@ -1149,7 +1149,7 @@ async def test_bazaar_post_title_required_422(client):
         json={"mode": "fixed", "currency": "EUR"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_bazaar_post_mode_required_422(client):
@@ -1158,7 +1158,7 @@ async def test_bazaar_post_mode_required_422(client):
         json={"title": "T", "currency": "EUR"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_bazaar_post_currency_required_422(client):
@@ -1167,7 +1167,7 @@ async def test_bazaar_post_currency_required_422(client):
         json={"title": "T", "mode": "fixed"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_bazaar_post_image_urls_must_be_list_422(client):
@@ -1181,7 +1181,7 @@ async def test_bazaar_post_image_urls_must_be_list_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_bazaar_post_invalid_price_422(client):
@@ -1195,7 +1195,7 @@ async def test_bazaar_post_invalid_price_422(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_bazaar_get_missing_404(client):
@@ -1203,7 +1203,7 @@ async def test_bazaar_get_missing_404(client):
         "/api/bazaar/does-not-exist",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_bazaar_patch_missing_404(client):
@@ -1212,7 +1212,7 @@ async def test_bazaar_patch_missing_404(client):
         json={"title": "T"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_bazaar_delete_missing_404(client):
@@ -1220,7 +1220,7 @@ async def test_bazaar_delete_missing_404(client):
         "/api/bazaar/does-not-exist",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_bazaar_bid_place_missing_amount_422(client):
@@ -1229,7 +1229,7 @@ async def test_bazaar_bid_place_missing_amount_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_bazaar_bid_place_bad_amount_422(client):
@@ -1238,7 +1238,7 @@ async def test_bazaar_bid_place_bad_amount_422(client):
         json={"amount": "NaN"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_bazaar_bid_delete_missing_404(client):
@@ -1246,7 +1246,7 @@ async def test_bazaar_bid_delete_missing_404(client):
         "/api/bazaar/whatever/bids/missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_bazaar_bid_accept_missing_404(client):
@@ -1254,7 +1254,7 @@ async def test_bazaar_bid_accept_missing_404(client):
         "/api/bazaar/whatever/bids/missing/accept",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_bazaar_bid_reject_missing_404(client):
@@ -1263,17 +1263,17 @@ async def test_bazaar_bid_reject_missing_404(client):
         json={"reason": "no"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_bazaar_list_active_and_seller_me(client):
     r = await client.get("/api/bazaar", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     r2 = await client.get(
         "/api/bazaar?seller=me",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
 
 
 async def test_bazaar_bids_list(client):
@@ -1282,7 +1282,7 @@ async def test_bazaar_bids_list(client):
         headers=_auth(client._tok),
     )
     # An unknown listing is a 404, the same as one the caller can't see.
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── gfs.py ────────────────────────────────────────────────────────────────
@@ -1290,7 +1290,7 @@ async def test_bazaar_bids_list(client):
 
 async def test_gfs_connections_list_ok(client):
     r = await client.get("/api/gfs/connections", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_gfs_connections_create_non_admin_403(client):
@@ -1300,7 +1300,7 @@ async def test_gfs_connections_create_non_admin_403(client):
         json={},
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_gfs_connections_create_bad_payload_422(client):
@@ -1309,7 +1309,7 @@ async def test_gfs_connections_create_bad_payload_422(client):
         json={"garbage": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_gfs_connection_get_missing_404(client):
@@ -1317,7 +1317,7 @@ async def test_gfs_connection_get_missing_404(client):
         "/api/gfs/connections/does-not-exist",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_gfs_connection_delete_non_admin_403(client):
@@ -1326,7 +1326,7 @@ async def test_gfs_connection_delete_non_admin_403(client):
         "/api/gfs/connections/does-not-exist",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_gfs_connection_delete_missing_404(client):
@@ -1334,7 +1334,7 @@ async def test_gfs_connection_delete_missing_404(client):
         "/api/gfs/connections/does-not-exist",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_gfs_space_publish_unknown_space_404(client):
@@ -1348,7 +1348,7 @@ async def test_gfs_space_publish_unknown_space_404(client):
             "/api/spaces/x/publish/y",
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert r.status == status
+        assert r.status_code == status
 
 
 async def test_gfs_space_unpublish_unknown_space_404(client):
@@ -1356,7 +1356,7 @@ async def test_gfs_space_unpublish_unknown_space_404(client):
         "/api/spaces/nope/publish/nope",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_gfs_publications_list(client):
@@ -1364,7 +1364,7 @@ async def test_gfs_publications_list(client):
         "/api/gfs/publications",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_gfs_publications_non_admin_403(client):
@@ -1373,7 +1373,7 @@ async def test_gfs_publications_non_admin_403(client):
         "/api/gfs/publications",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_gfs_appeal_non_admin_403(client):
@@ -1383,7 +1383,7 @@ async def test_gfs_appeal_non_admin_403(client):
         json={"target_type": "space", "target_id": "sp", "message": "m"},
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_gfs_appeal_missing_target_422(client):
@@ -1392,7 +1392,7 @@ async def test_gfs_appeal_missing_target_422(client):
         json={"target_type": "bogus", "target_id": ""},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── spaces.py ─────────────────────────────────────────────────────────────
@@ -1405,7 +1405,7 @@ async def test_space_member_me_patch_missing_field_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_member_me_patch_updates_display_name(client):
@@ -1415,7 +1415,7 @@ async def test_space_member_me_patch_updates_display_name(client):
         json={"space_display_name": "Alt"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_space_member_me_delete_leaves_space(client):
@@ -1426,7 +1426,7 @@ async def test_space_member_me_delete_leaves_space(client):
         headers=_auth(client._tok),
     )
     # Either 200 ok or 403 — branch is hit either way.
-    assert r.status in (200, 403, 409)
+    assert r.status_code in (200, 403, 409)
 
 
 async def test_space_member_me_picture_delete_204(client):
@@ -1435,17 +1435,17 @@ async def test_space_member_me_picture_delete_204(client):
         f"/api/spaces/{sid}/members/me/picture",
         headers=_auth(client._tok),
     )
-    assert r.status in (204, 404)
+    assert r.status_code in (204, 404)
 
 
 async def test_space_member_me_picture_upload_bad_multipart_422(client):
     sid = await _seed_space(client)
     r = await client.post(
         f"/api/spaces/{sid}/members/me/picture",
-        data="not multipart",
+        content="not multipart",
         headers={**_auth(client._tok), "Content-Type": "application/octet-stream"},
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_member_picture_missing_404(client):
@@ -1454,7 +1454,7 @@ async def test_space_member_picture_missing_404(client):
         f"/api/spaces/{sid}/members/bob-id/picture",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_cover_get_missing_404(client):
@@ -1463,17 +1463,17 @@ async def test_space_cover_get_missing_404(client):
         f"/api/spaces/{sid}/cover",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_cover_post_bad_multipart_422(client):
     sid = await _seed_space(client)
     r = await client.post(
         f"/api/spaces/{sid}/cover",
-        data="x",
+        content="x",
         headers={**_auth(client._tok), "Content-Type": "application/octet-stream"},
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_member_detail_invalid_role_422(client):
@@ -1483,7 +1483,7 @@ async def test_space_member_detail_invalid_role_422(client):
         json={"role": "god"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── Picture uploads with real bytes ───────────────────────────────────────
@@ -1510,13 +1510,13 @@ async def test_me_picture_upload_oversized_422(client):
     body = _make_multipart(b"A" * (PROFILE_PICTURE_MAX_UPLOAD_BYTES + 1024))
     r = await client.post(
         "/api/me/picture",
-        data=body,
+        content=body,
         headers={
             **_auth(client._tok),
             "Content-Type": "multipart/form-data; boundary=BOUND",
         },
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_me_picture_upload_non_image_bytes_422(client):
@@ -1524,14 +1524,14 @@ async def test_me_picture_upload_non_image_bytes_422(client):
     body = _make_multipart(b"not actually an image")
     r = await client.post(
         "/api/me/picture",
-        data=body,
+        content=body,
         headers={
             **_auth(client._tok),
             "Content-Type": "multipart/form-data; boundary=BOUND",
         },
     )
     # ImageProcessor raises ValueError which the handler maps to 422.
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_me_picture_upload_truncated_image_422(client):
@@ -1544,13 +1544,13 @@ async def test_me_picture_upload_truncated_image_422(client):
     body = _make_multipart(truncated)
     r = await client.post(
         "/api/me/picture",
-        data=body,
+        content=body,
         headers={
             **_auth(client._tok),
             "Content-Type": "multipart/form-data; boundary=BOUND",
         },
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── More pages.py coverage — space-scoped patch/delete + conflict resolve ──
@@ -1563,7 +1563,7 @@ async def test_space_page_patch_and_delete(client):
         json={"title": "P", "content": "a"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     # PATCH with every field.
     r2 = await client.patch(
         f"/api/spaces/{sid}/pages/{pid}",
@@ -1574,27 +1574,27 @@ async def test_space_page_patch_and_delete(client):
         },
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
     # PATCH with stale base → 409.
     r3 = await client.patch(
         f"/api/spaces/{sid}/pages/{pid}",
         json={"content": "c", "base_updated_at": "2020-01-01T00:00:00Z"},
         headers=_auth(client._tok),
     )
-    assert r3.status == 409
+    assert r3.status_code == 409
     # PATCH with empty title → 422.
     r4 = await client.patch(
         f"/api/spaces/{sid}/pages/{pid}",
         json={"title": "   "},
         headers=_auth(client._tok),
     )
-    assert r4.status == 422
+    assert r4.status_code == 422
     # DELETE
     r5 = await client.delete(
         f"/api/spaces/{sid}/pages/{pid}",
         headers=_auth(client._tok),
     )
-    assert r5.status == 200
+    assert r5.status_code == 200
 
 
 async def test_space_page_patch_non_member_403(client):
@@ -1604,14 +1604,14 @@ async def test_space_page_patch_non_member_403(client):
         json={"title": "P", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await _add_second_user(client)
     r2 = await client.patch(
         f"/api/spaces/{sid}/pages/{pid}",
         json={"content": "x"},
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_space_page_delete_non_member_403(client):
@@ -1621,13 +1621,13 @@ async def test_space_page_delete_non_member_403(client):
         json={"title": "P", "content": ""},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await _add_second_user(client)
     r2 = await client.delete(
         f"/api/spaces/{sid}/pages/{pid}",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_space_page_patch_missing_404(client):
@@ -1637,7 +1637,7 @@ async def test_space_page_patch_missing_404(client):
         json={"content": "x"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_page_delete_missing_404(client):
@@ -1646,7 +1646,7 @@ async def test_space_page_delete_missing_404(client):
         f"/api/spaces/{sid}/pages/missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_page_conflict_resolve_bad_resolution_422(client):
@@ -1656,13 +1656,13 @@ async def test_page_conflict_resolve_bad_resolution_422(client):
         json={"title": "P", "content": "x"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.post(
         f"/api/spaces/{sid}/pages/{pid}/resolve-conflict",
         json={"resolution": "bogus"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_page_conflict_resolve_merged_requires_content_422(client):
@@ -1672,13 +1672,13 @@ async def test_page_conflict_resolve_merged_requires_content_422(client):
         json={"title": "P", "content": "x"},
         headers=_auth(client._tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.post(
         f"/api/spaces/{sid}/pages/{pid}/resolve-conflict",
         json={"resolution": "merged_content"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 # ─── Remote invites (spaces.py) ────────────────────────────────────────────
@@ -1686,7 +1686,7 @@ async def test_page_conflict_resolve_merged_requires_content_422(client):
 
 async def test_remote_invites_list_unauth_401(client):
     r = await client.get("/api/remote_invites")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_remote_invites_list_auth(client):
@@ -1694,13 +1694,13 @@ async def test_remote_invites_list_auth(client):
         "/api/remote_invites",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_remote_invites_decision_unauth_401(client):
     r = await client.post("/api/remote_invites/whatever/accept")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_remote_invites_decision_unknown_404(client):
@@ -1709,7 +1709,7 @@ async def test_remote_invites_decision_unknown_404(client):
         headers=_auth(client._tok),
     )
     # Unknown decision verb → route either 404 or 405 (falls through).
-    assert r.status in (404, 405)
+    assert r.status_code in (404, 405)
 
 
 async def test_space_remote_invites_missing_fields_422(client):
@@ -1719,7 +1719,7 @@ async def test_space_remote_invites_missing_fields_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_remote_invites_delegation_off_admin_forwards_202(client):
@@ -1763,8 +1763,8 @@ async def test_space_remote_invites_delegation_off_admin_forwards_202(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 202
-    assert await r.json() == {"status": "pending_owner_approval"}
+    assert r.status_code == 202
+    assert r.json() == {"status": "pending_owner_approval"}
     # The intent was actually forwarded to the host.
     assert fed.send_with_mesh_fallback.await_count == 1
 
@@ -1774,13 +1774,13 @@ async def test_space_remote_invites_delegation_off_admin_forwards_202(client):
 
 async def test_public_spaces_list_unauth_401(client):
     r = await client.get("/api/public_spaces")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_public_spaces_list_empty(client):
     r = await client.get("/api/public_spaces", headers=_auth(client._tok))
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_public_spaces_list_with_limit(client):
@@ -1788,7 +1788,7 @@ async def test_public_spaces_list_with_limit(client):
         "/api/public_spaces?limit=10",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_public_spaces_list_bad_limit_falls_back(client):
@@ -1796,7 +1796,7 @@ async def test_public_spaces_list_bad_limit_falls_back(client):
         "/api/public_spaces?limit=not-a-number",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_public_spaces_list_with_cp_active(client):
@@ -1811,7 +1811,7 @@ async def test_public_spaces_list_with_cp_active(client):
         "/api/public_spaces",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_public_spaces_join_request_missing_host_422(client):
@@ -1820,17 +1820,17 @@ async def test_public_spaces_join_request_missing_host_422(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_public_spaces_join_request_unauth_401(client):
     r = await client.post("/api/public_spaces/sp/join-request", json={})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_public_spaces_hide_unauth_401(client):
     r = await client.post("/api/public_spaces/sp/hide")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_public_spaces_hide_ok(client):
@@ -1838,7 +1838,7 @@ async def test_public_spaces_hide_ok(client):
         "/api/public_spaces/sp/hide",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_public_spaces_refresh_admin_ok(client):
@@ -1846,7 +1846,7 @@ async def test_public_spaces_refresh_admin_ok(client):
         "/api/public_spaces/refresh",
         headers=_auth(client._tok),
     )
-    assert r.status == 202
+    assert r.status_code == 202
 
 
 async def test_public_spaces_refresh_non_admin_403(client):
@@ -1855,12 +1855,12 @@ async def test_public_spaces_refresh_non_admin_403(client):
         "/api/public_spaces/refresh",
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_public_spaces_refresh_unauth_401(client):
     r = await client.post("/api/public_spaces/refresh")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_public_spaces_block_instance_admin(client):
@@ -1869,7 +1869,7 @@ async def test_public_spaces_block_instance_admin(client):
         json={"reason": "spam"},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_public_spaces_block_instance_non_admin_403(client):
@@ -1879,12 +1879,12 @@ async def test_public_spaces_block_instance_non_admin_403(client):
         json={},
         headers={"Authorization": "Bearer bob-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_public_spaces_block_instance_unauth_401(client):
     r = await client.post("/api/public_spaces/blocked_instances/iii")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ─── notifications routes ─────────────────────────────────────────────────
@@ -1896,7 +1896,7 @@ async def test_notifications_read_missing_id_404_or_ok(client):
         "/api/notifications/missing/read",
         headers=_auth(client._tok),
     )
-    assert r.status in (200, 204, 404)
+    assert r.status_code in (200, 204, 404)
 
 
 async def test_notifications_read_all_ok(client):
@@ -1904,7 +1904,7 @@ async def test_notifications_read_all_ok(client):
         "/api/notifications/read-all",
         headers=_auth(client._tok),
     )
-    assert r.status in (200, 204)
+    assert r.status_code in (200, 204)
 
 
 # ─── Misc edge paths ──────────────────────────────────────────────────────
@@ -1916,7 +1916,7 @@ async def test_pages_space_page_get_missing_404(client):
         f"/api/spaces/{sid}/pages/missing",
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_cover_delete_no_cover_succeeds(client):
@@ -1925,4 +1925,4 @@ async def test_space_cover_delete_no_cover_succeeds(client):
         f"/api/spaces/{sid}/cover",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204

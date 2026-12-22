@@ -68,8 +68,8 @@ async def _seed_remote_user(
 async def test_invitees_empty_when_no_paired_instances(client):
     """Zero pairings → empty ``instances`` array (NOT 404)."""
     r = await client.get("/api/calendars/invitees", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"instances": []}
 
 
@@ -84,8 +84,8 @@ async def test_invitees_lists_confirmed_instance_members(client):
         display_name="Bob",
     )
     r = await client.get("/api/calendars/invitees", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["instances"]) == 1
     inst = body["instances"][0]
     assert inst["instance_id"] == "i1"
@@ -111,8 +111,8 @@ async def test_invitees_excludes_pending_and_unpairing_instances(client):
         display_name="X",
     )
     r = await client.get("/api/calendars/invitees", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"instances": []}
 
 
@@ -135,7 +135,7 @@ async def test_invitees_excludes_deprovisioned_remote_users(client):
         deprovisioned=True,
     )
     r = await client.get("/api/calendars/invitees", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert len(body["instances"]) == 1
     members = body["instances"][0]["members"]
     assert [m["user_id"] for m in members] == ["u-active"]
@@ -159,7 +159,7 @@ async def test_invitees_does_not_include_local_household_members(client):
         display_name="Bob",
     )
     r = await client.get("/api/calendars/invitees", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     all_user_ids = [m["user_id"] for inst in body["instances"] for m in inst["members"]]
     assert all_user_ids == ["u-bob"]
     assert "u-lina-local" not in all_user_ids
@@ -168,4 +168,4 @@ async def test_invitees_does_not_include_local_household_members(client):
 async def test_invitees_requires_auth(client):
     """Unauthenticated calls 401."""
     r = await client.get("/api/calendars/invitees")
-    assert r.status == 401
+    assert r.status_code == 401

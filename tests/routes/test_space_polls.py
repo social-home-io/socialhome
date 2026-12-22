@@ -71,8 +71,8 @@ async def test_space_poll_vote_updates_summary(client):
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert data["space_id"] == "sp-polls"
     counts = {o["id"]: o["vote_count"] for o in data["options"]}
     assert counts == {"opt-y": 1, "opt-n": 0}
@@ -91,7 +91,7 @@ async def test_space_poll_vote_replaces_previous_choice(client):
         json={"option_id": "opt-n"},
         headers=_auth(client._tok),
     )
-    data = await r.json()
+    data = r.json()
     counts = {o["id"]: o["vote_count"] for o in data["options"]}
     assert counts == {"opt-y": 0, "opt-n": 1}
 
@@ -108,8 +108,8 @@ async def test_space_poll_retract_vote(client):
         "/api/spaces/sp-polls/posts/sp-post-1/poll/vote",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     counts = {o["id"]: o["vote_count"] for o in data["options"]}
     assert counts == {"opt-y": 0, "opt-n": 0}
 
@@ -122,7 +122,7 @@ async def test_space_poll_vote_closed_returns_409(client):
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
+    assert r.status_code == 409
 
 
 async def test_space_poll_vote_unknown_poll_404(client):
@@ -132,7 +132,7 @@ async def test_space_poll_vote_unknown_poll_404(client):
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_poll_vote_unknown_option_422(client):
@@ -143,7 +143,7 @@ async def test_space_poll_vote_unknown_option_422(client):
         json={"option_id": "ghost"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_poll_non_member_forbidden(client):
@@ -164,7 +164,7 @@ async def test_space_poll_non_member_forbidden(client):
         json={"option_id": "opt-y"},
         headers={"Authorization": "Bearer out-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_poll_close_by_author(client):
@@ -174,8 +174,8 @@ async def test_space_poll_close_by_author(client):
         "/api/spaces/sp-polls/posts/sp-post-1/poll/close",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["closed"] is True
+    assert r.status_code == 200
+    assert r.json()["closed"] is True
 
 
 async def test_space_poll_close_by_non_author_forbidden(client):
@@ -193,7 +193,7 @@ async def test_space_poll_close_by_non_author_forbidden(client):
         "/api/spaces/sp-polls/posts/sp-post-other/poll/close",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_poll_summary_returns_space_id(client):
@@ -203,8 +203,8 @@ async def test_space_poll_summary_returns_space_id(client):
         "/api/spaces/sp-polls/posts/sp-post-1/poll",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert data["space_id"] == "sp-polls"
     assert data["question"] == "Pizza?"
     assert data["user_vote"] == []
@@ -221,8 +221,8 @@ async def test_space_poll_create_via_post(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["question"] == "What's for dinner?"
     assert [o["text"] for o in body["options"]] == ["Pizza", "Tacos"]
     assert body["space_id"] == "sp-polls"
@@ -236,7 +236,7 @@ async def test_space_poll_create_too_few_options_422(client):
         json={"question": "Q", "options": ["Only one"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── Schedule polls ─────────────────────────────────────────────────────
@@ -294,8 +294,8 @@ async def test_space_schedule_create_returns_shape(client):
     await _seed_space(client)
     await _seed_schedule_post(client)
     r = await _create_schedule_poll(client)
-    assert r.status == 201
-    data = await r.json()
+    assert r.status_code == 201
+    data = r.json()
     assert data["title"] == "Pizza night"
     assert data["space_id"] == "sp-polls"
     # Minted here — never the ids the caller sent.
@@ -312,8 +312,8 @@ async def test_space_schedule_respond_and_summary(client):
         json={"slot_id": "slot-A", "response": "yes"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     yes_rows = [
         x
         for x in data["responses"]
@@ -332,8 +332,8 @@ async def test_space_schedule_finalize_sets_winner_and_closes(client):
         json={"slot_id": "slot-B"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert data["finalized_slot_id"] == "slot-B"
     assert data["closed"] is True
 
@@ -361,7 +361,7 @@ async def test_space_schedule_finalize_non_author_403(client):
         json={"slot_id": "slot-A"},
         headers={"Authorization": "Bearer out-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_schedule_retract_deletes_response(client):
@@ -377,8 +377,8 @@ async def test_space_schedule_retract_deletes_response(client):
         "/api/spaces/sp-polls/schedule-polls/sp-sched-7/slots/slot-A/response",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert not [x for x in data["responses"] if x["slot_id"] == "slot-A"]
 
 
@@ -399,7 +399,7 @@ async def test_space_schedule_summary_non_member_forbidden(client):
         "/api/spaces/sp-polls/schedule-polls/sp-sched-1/summary",
         headers={"Authorization": "Bearer out-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── §4.3: attaching a poll is part of making a poll post ───────────────
@@ -441,8 +441,8 @@ async def test_admin_only_posts_refuse_a_members_poll_and_schedule(client):
         ),
     ):
         r = await client.post(path, json=body, headers=mem)
-        assert r.status == 403, await r.text()
-        assert (await r.json())["error"]["code"] == "ACCESS_ADMIN_ONLY"
+        assert r.status_code == 403, r.text
+        assert r.json()["error"]["code"] == "ACCESS_ADMIN_ONLY"
     rows = await client._db.fetchall("SELECT * FROM space_polls")
     assert rows == []
     # The admin still attaches one.
@@ -451,7 +451,7 @@ async def test_admin_only_posts_refuse_a_members_poll_and_schedule(client):
         json={"question": "Q?", "options": ["a", "b"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
 
 async def test_admin_only_posts_still_take_a_members_vote(client):
@@ -462,14 +462,14 @@ async def test_admin_only_posts_still_take_a_members_vote(client):
         json={"question": "Q?", "options": ["a", "b"]},
         headers=_auth(client._tok),
     )
-    option_id = (await r.json())["options"][0]["id"]
+    option_id = r.json()["options"][0]["id"]
     mem = await _member_in_admin_only_posts(client)
     r = await client.post(
         "/api/spaces/sp-polls/posts/p-vote/poll/vote",
         json={"option_id": option_id},
         headers=mem,
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
 
 
 async def test_a_vote_on_a_deleted_posts_poll_is_a_clean_404(client):
@@ -485,7 +485,7 @@ async def test_a_vote_on_a_deleted_posts_poll_is_a_clean_404(client):
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert await client._db.fetchall("SELECT * FROM space_poll_votes", ()) == []
 
 
@@ -512,7 +512,7 @@ async def test_a_vote_racing_the_post_delete_is_a_clean_404(client, monkeypatch)
         json={"option_id": "opt-y"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert await client._db.fetchall("SELECT * FROM space_poll_votes", ()) == []
 
 
@@ -527,18 +527,18 @@ async def test_a_follower_reads_a_space_poll_but_cannot_vote(client):
     )
     url = "/api/spaces/sp-polls/posts/sp-post-1/poll"
     r = await client.get(url, headers=_auth(client._tok))
-    assert r.status == 200
-    data = await r.json()
+    assert r.status_code == 200
+    data = r.json()
     assert [o["text"] for o in data["options"]] == ["Yes", "No"]
     assert data["can_vote"] is False
     r = await client.post(
         f"{url}/vote", json={"option_id": "opt-y"}, headers=_auth(client._tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.delete(f"{url}/vote", headers=_auth(client._tok))
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get(url, headers=_auth(client._tok))
-    assert (await r.json())["total_votes"] == 0
+    assert r.json()["total_votes"] == 0
 
 
 async def test_space_poll_cannot_be_replaced_or_added_by_someone_else(client):
@@ -549,10 +549,10 @@ async def test_space_poll_cannot_be_replaced_or_added_by_someone_else(client):
     url = "/api/spaces/sp-polls/posts/sp-post-1/poll"
     body = {"question": "Rewritten?", "options": ["Never", "Always"]}
     r = await client.post(url, json=body, headers=_auth(client._tok))
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "POLL_EXISTS"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "POLL_EXISTS"
     r = await client.get(url, headers=_auth(client._tok))
-    data = await r.json()
+    data = r.json()
     assert data["question"] == "Pizza?" and data["can_vote"] is True
     assert [o["text"] for o in data["options"]] == ["Yes", "No"]
     await _seed_post(client, post_id="sp-post-2", author="uid-someone-else")
@@ -561,11 +561,11 @@ async def test_space_poll_cannot_be_replaced_or_added_by_someone_else(client):
         json=body,
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get(
         "/api/spaces/sp-polls/posts/sp-post-2/poll", headers=_auth(client._tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_poll_retract_after_close_returns_409(client):
@@ -574,8 +574,8 @@ async def test_space_poll_retract_after_close_returns_409(client):
     r = await client.delete(
         "/api/spaces/sp-polls/posts/sp-post-1/poll/vote", headers=_auth(client._tok)
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "POLL_CLOSED"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "POLL_CLOSED"
 
 
 async def test_space_schedule_poll_cannot_be_replaced_or_added_by_someone_else(client):
@@ -584,19 +584,19 @@ async def test_space_schedule_poll_cannot_be_replaced_or_added_by_someone_else(c
     await _seed_space(client)
     await _seed_schedule_post(client, post_id="sp-sched-9")
     r = await _create_schedule_poll(client, post_id="sp-sched-9")
-    assert r.status == 201
-    first = await r.json()
+    assert r.status_code == 201
+    first = r.json()
     r = await _create_schedule_poll(client, post_id="sp-sched-9")
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "POLL_EXISTS"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "POLL_EXISTS"
     r = await client.get(
         "/api/spaces/sp-polls/schedule-polls/sp-sched-9/summary",
         headers=_auth(client._tok),
     )
     assert first["title"] == "Pizza night"
-    assert [s["id"] for s in (await r.json())["slots"]] == ["slot-A", "slot-B"]
+    assert [s["id"] for s in r.json()["slots"]] == ["slot-A", "slot-B"]
     await _seed_post(
         client, post_id="sp-sched-x", post_type="schedule", author="uid-someone-else"
     )
     r = await _create_schedule_poll(client, post_id="sp-sched-x")
-    assert r.status == 403
+    assert r.status_code == 403

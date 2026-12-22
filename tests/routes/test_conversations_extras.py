@@ -24,8 +24,8 @@ async def _seed_partner(client, *, username: str = "bob", uid: str = "bob-id") -
 
 async def test_list_conversations_empty(client):
     r = await client.get("/api/conversations", headers=_auth(client._tok))
-    assert r.status == 200
-    assert (await r.json()) == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_create_dm_unknown_user_404(client):
@@ -34,7 +34,7 @@ async def test_create_dm_unknown_user_404(client):
         json={"username": "nobody"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_create_dm_with_partner(client):
@@ -44,8 +44,8 @@ async def test_create_dm_with_partner(client):
         json={"username": "bob"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["type"] == "dm"
 
 
@@ -55,7 +55,7 @@ async def test_create_group_too_few_members_422(client):
         json={"members": []},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_create_group_with_two_partners(client):
@@ -66,7 +66,7 @@ async def test_create_group_with_two_partners(client):
         json={"members": ["bob", "carol"], "name": "Family"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
 
 async def test_send_message_to_unknown_conv_404(client):
@@ -75,7 +75,7 @@ async def test_send_message_to_unknown_conv_404(client):
         json={"content": "hi"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_list_messages_clamps_limit(client):
@@ -85,12 +85,12 @@ async def test_list_messages_clamps_limit(client):
         json={"username": "bob"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     r = await client.get(
         f"/api/conversations/{cid}/messages?limit=99999",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_full_dm_lifecycle(client):
@@ -101,18 +101,18 @@ async def test_full_dm_lifecycle(client):
         json={"username": "bob"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     r = await client.post(
         f"/api/conversations/{cid}/messages",
         json={"content": "hello bob"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     # Bob lists messages.
     r = await client.get(
         f"/api/conversations/{cid}/messages",
         headers=_auth(raw),
     )
-    assert r.status == 200
-    msgs = await r.json()
+    assert r.status_code == 200
+    msgs = r.json()
     assert any(m.get("content") == "hello bob" for m in msgs)

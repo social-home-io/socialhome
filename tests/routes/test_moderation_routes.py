@@ -5,7 +5,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
@@ -14,6 +13,7 @@ from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
 from socialhome.domain.federation import DeliveryResult
+from tests.http_harness import serve
 
 
 def _auth(token: str) -> dict:
@@ -31,7 +31,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         db = app[_db_key]
         row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'",
@@ -73,7 +73,7 @@ async def _seed_moderated_space(client):
         json={"name": "ModSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # ``POST /members`` now creates a pending invite (parity with the
     # cross-household flow); the invitee accepts before being seated.
     r2 = await client.post(
@@ -81,7 +81,7 @@ async def _seed_moderated_space(client):
         json={"user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    invitation_id = (await r2.json())["invitation_id"]
+    invitation_id = r2.json()["invitation_id"]
     await client.post(
         f"/api/local_invites/{invitation_id}/accept",
         json={},
@@ -104,8 +104,8 @@ async def _seed_moderated_space(client):
         json={"type": "text", "content": "please review"},
         headers=_auth(client._bob_token),
     )
-    assert r3.status == 202, await r3.text()
-    body = await r3.json()
+    assert r3.status_code == 202, r3.text
+    body = r3.json()
     assert body["queued"] is True and body["feature"] == "posts"
     assert body["action"] == "create" and body["item_id"]
     return sid
@@ -117,8 +117,8 @@ async def test_get_moderation_queue_lists_pending(client):
         f"/api/spaces/{sid}/moderation",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    items = await resp.json()
+    assert resp.status_code == 200
+    items = resp.json()
     assert len(items) == 1
     assert items[0]["status"] == "pending"
     assert items[0]["submitted_by"] == client._bob_uid
@@ -126,7 +126,7 @@ async def test_get_moderation_queue_lists_pending(client):
 
 async def test_approve_moderation_item(client):
     sid = await _seed_moderated_space(client)
-    items = await (
+    items = (
         await client.get(
             f"/api/spaces/{sid}/moderation",
             headers=_auth(client._admin_token),
@@ -137,13 +137,13 @@ async def test_approve_moderation_item(client):
         f"/api/spaces/{sid}/moderation/{item_id}/approve",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "approved"
     assert body["post_id"]
     # No more pending.
     assert (
-        await (
+        (
             await client.get(
                 f"/api/spaces/{sid}/moderation",
                 headers=_auth(client._admin_token),
@@ -154,7 +154,7 @@ async def test_approve_moderation_item(client):
 
 async def test_reject_moderation_item_captures_reason(client):
     sid = await _seed_moderated_space(client)
-    items = await (
+    items = (
         await client.get(
             f"/api/spaces/{sid}/moderation",
             headers=_auth(client._admin_token),
@@ -166,13 +166,13 @@ async def test_reject_moderation_item_captures_reason(client):
         json={"reason": "off-topic"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    assert (await resp.json())["status"] == "rejected"
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "rejected"
 
 
 async def test_approve_forbidden_for_non_admin(client):
     sid = await _seed_moderated_space(client)
-    items = await (
+    items = (
         await client.get(
             f"/api/spaces/{sid}/moderation",
             headers=_auth(client._admin_token),
@@ -183,12 +183,12 @@ async def test_approve_forbidden_for_non_admin(client):
         f"/api/spaces/{sid}/moderation/{item_id}/approve",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_double_approve_is_409(client):
     sid = await _seed_moderated_space(client)
-    items = await (
+    items = (
         await client.get(
             f"/api/spaces/{sid}/moderation",
             headers=_auth(client._admin_token),
@@ -203,7 +203,7 @@ async def test_double_approve_is_409(client):
         f"/api/spaces/{sid}/moderation/{item_id}/approve",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 async def test_unknown_item_is_404(client):
@@ -212,12 +212,12 @@ async def test_unknown_item_is_404(client):
         json={"name": "X"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.post(
         f"/api/spaces/{sid}/moderation/does-not-exist/approve",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 # ── Ban list + unban ──────────────────────────────────────────────────
@@ -230,7 +230,7 @@ async def test_list_bans_then_unban(client):
         json={"name": "BanList"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await client.post(
         f"/api/spaces/{sid}/members",
         json={"user_id": client._bob_uid},
@@ -245,15 +245,15 @@ async def test_list_bans_then_unban(client):
         f"/api/spaces/{sid}/bans",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    bans = await resp.json()
+    assert resp.status_code == 200
+    bans = resp.json()
     assert any(b["user_id"] == client._bob_uid for b in bans)
     resp = await client.delete(
         f"/api/spaces/{sid}/bans/{client._bob_uid}",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    bans_after = await (
+    assert resp.status_code == 200
+    bans_after = (
         await client.get(
             f"/api/spaces/{sid}/bans",
             headers=_auth(client._admin_token),
@@ -268,12 +268,12 @@ async def test_ban_list_forbidden_for_non_admin(client):
         json={"name": "BanList2"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.get(
         f"/api/spaces/{sid}/bans",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 # ── v_41 moderator seat over HTTP ─────────────────────────────────────
@@ -304,13 +304,13 @@ async def _seat(client, sid: str, uid: str, token: str) -> None:
         json={"user_id": uid},
         headers=_auth(client._admin_token),
     )
-    invitation_id = (await r.json())["invitation_id"]
+    invitation_id = r.json()["invitation_id"]
     r2 = await client.post(
         f"/api/local_invites/{invitation_id}/accept",
         json={},
         headers=_auth(token),
     )
-    assert r2.status == 200, await r2.text()
+    assert r2.status_code == 200, r2.text
 
 
 async def _set_role(client, sid, uid, role, token):
@@ -329,29 +329,29 @@ async def _moderator_space(client):
     await _seat(client, sid, cara_uid, cara)
     await _seat(client, sid, olga_uid, olga)
     r = await _set_role(client, sid, cara_uid, "moderator", client._admin_token)
-    assert r.status == 200, await r.text()
-    assert (await r.json())["role"] == "moderator"
+    assert r.status_code == 200, r.text
+    assert r.json()["role"] == "moderator"
     r = await _set_role(client, sid, olga_uid, "admin", client._admin_token)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     return sid, (cara_uid, cara), (olga_uid, olga)
 
 
 async def test_a_moderator_lists_and_approves_the_queue(client):
     sid, (_cuid, cara), _olga = await _moderator_space(client)
     resp = await client.get(f"/api/spaces/{sid}/moderation", headers=_auth(cara))
-    assert resp.status == 200
-    [item] = await resp.json()
+    assert resp.status_code == 200
+    [item] = resp.json()
     resp = await client.post(
         f"/api/spaces/{sid}/moderation/{item['id']}/approve",
         headers=_auth(cara),
     )
-    assert resp.status == 200
-    assert (await resp.json())["status"] == "approved"
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "approved"
 
 
 async def test_a_moderator_rejects_from_the_queue(client):
     sid, (_cuid, cara), _olga = await _moderator_space(client)
-    [item] = await (
+    [item] = (
         await client.get(f"/api/spaces/{sid}/moderation", headers=_auth(cara))
     ).json()
     resp = await client.post(
@@ -359,7 +359,7 @@ async def test_a_moderator_rejects_from_the_queue(client):
         json={"reason": "no"},
         headers=_auth(cara),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_a_moderator_gets_403_on_settings_and_roles(client):
@@ -367,26 +367,26 @@ async def test_a_moderator_gets_403_on_settings_and_roles(client):
     r = await client.patch(
         f"/api/spaces/{sid}", json={"name": "Mine"}, headers=_auth(cara)
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await _set_role(client, sid, client._bob_uid, "moderator", cara)
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth(cara))
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.delete(
         f"/api/spaces/{sid}/members/{client._bob_uid}", headers=_auth(cara)
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_an_admin_promotes_a_member_to_moderator_but_not_to_admin(client):
     sid, _cara, (_ouid, olga) = await _moderator_space(client)
     r = await _set_role(client, sid, client._bob_uid, "moderator", olga)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await _set_role(client, sid, client._bob_uid, "member", olga)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await _set_role(client, sid, client._bob_uid, "admin", olga)
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert "cannot change" in str(body)
 
 
@@ -394,7 +394,7 @@ async def test_member_role_route_rejects_unknown_roles(client):
     sid = await _seed_moderated_space(client)
     for role in ("owner", "subscriber", "overlord"):
         r = await _set_role(client, sid, client._bob_uid, role, client._admin_token)
-        assert r.status == 422, role
+        assert r.status_code == 422, role
 
 
 async def test_remote_member_role_route_accepts_moderator(client):
@@ -406,13 +406,13 @@ async def test_remote_member_role_route_accepts_moderator(client):
         json={"role": "moderator"},
         headers=_auth(client._admin_token),
     )
-    assert r.status != 422, await r.text()
+    assert r.status_code != 422, r.text
     r = await client.patch(
         f"/api/spaces/{sid}/remote-members/peer-x/ru-1",
         json={"role": "owner"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_promoting_a_behind_household_answers_a_stable_code(client):
@@ -430,8 +430,8 @@ async def test_promoting_a_behind_household_answers_a_stable_code(client):
         json={"role": "moderator"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 403
-    body = await r.json()
+    assert r.status_code == 403
+    body = r.json()
     assert body["error"]["code"] == "HOUSEHOLD_UPGRADE_REQUIRED"
 
 
@@ -455,14 +455,14 @@ async def test_a_stub_admin_role_change_is_forwarded_202(client):
     sid, _cara, (_ouid, olga) = await _moderator_space(client)
     fed = await _as_stub(client, sid)
     r = await _set_role(client, sid, client._bob_uid, "moderator", olga)
-    assert r.status == 202, await r.text()
-    body = await r.json()
+    assert r.status_code == 202, r.text
+    body = r.json()
     assert body == {"user_id": client._bob_uid, "role": "moderator", "forwarded": True}
     payload = fed.send_with_mesh_fallback.await_args.kwargs["payload"]
     assert payload["action"] == "set_member_role"
     # The stub's roster is a mirror: nothing changed locally yet.
     r = await client.get(f"/api/spaces/{sid}/members", headers=_auth(olga))
-    bob = next(m for m in await r.json() if m["user_id"] == client._bob_uid)
+    bob = next(m for m in r.json() if m["user_id"] == client._bob_uid)
     assert bob["role"] == "member"
 
 
@@ -470,7 +470,7 @@ async def test_a_stub_moderator_cannot_forward_a_role_change_403(client):
     sid, (_cuid, cara), _olga = await _moderator_space(client)
     fed = await _as_stub(client, sid)
     r = await _set_role(client, sid, client._bob_uid, "moderator", cara)
-    assert r.status == 403
+    assert r.status_code == 403
     fed.send_with_mesh_fallback.assert_not_awaited()
 
 
@@ -478,7 +478,7 @@ async def test_a_stub_admin_still_cannot_make_an_admin_403(client):
     sid, _cara, (_ouid, olga) = await _moderator_space(client)
     fed = await _as_stub(client, sid)
     r = await _set_role(client, sid, client._bob_uid, "admin", olga)
-    assert r.status == 403
+    assert r.status_code == 403
     fed.send_with_mesh_fallback.assert_not_awaited()
 
 
@@ -486,8 +486,8 @@ async def test_a_stub_on_an_old_host_answers_host_too_old_409(client):
     sid, _cara, (_ouid, olga) = await _moderator_space(client)
     fed = await _as_stub(client, sid, host_ok=False)
     r = await _set_role(client, sid, client._bob_uid, "moderator", olga)
-    assert r.status == 409
-    err = (await r.json())["error"]
+    assert r.status_code == 409
+    err = r.json()["error"]
     assert err["code"] == "HOST_TOO_OLD"
     assert err["feature"] == "role_change"
     fed.send_with_mesh_fallback.assert_not_awaited()
@@ -506,8 +506,8 @@ async def test_a_stub_remote_member_role_change_is_forwarded_202(client):
         json={"role": "moderator"},
         headers=_auth(olga),
     )
-    assert r.status == 202, await r.text()
-    assert (await r.json())["forwarded"] is True
+    assert r.status_code == 202, r.text
+    assert r.json()["forwarded"] is True
     params = fed.send_with_mesh_fallback.await_args.kwargs["payload"]["params"]
     assert params == {
         "instance_id": "peer-c",
@@ -525,8 +525,8 @@ async def test_a_forward_that_reached_nobody_answers_503(client):
         return_value=DeliveryResult(instance_id="host-x", ok=False, error="no_route")
     )
     r = await _set_role(client, sid, client._bob_uid, "moderator", olga)
-    assert r.status == 503
-    err = (await r.json())["error"]
+    assert r.status_code == 503
+    err = r.json()["error"]
     assert err["code"] == "HOST_UNREACHABLE"
     assert err["reason"] == "unreachable"
 
@@ -544,7 +544,7 @@ async def test_the_owner_seat_on_a_stub_is_flagged_and_refused(client):
     fed = await _as_stub(client, sid)
     await db.enqueue("UPDATE spaces SET owner_user_id=? WHERE id=?", ("u-hannah", sid))
     r = await client.get(f"/api/spaces/{sid}/members", headers=_auth(olga))
-    rows = {m["user_id"]: m for m in await r.json()}
+    rows = {m["user_id"]: m for m in r.json()}
     assert rows["u-hannah"]["is_owner"] is True
     assert rows["u-hannah"]["role"] == "owner"
     assert rows[client._bob_uid]["is_owner"] is False
@@ -553,7 +553,7 @@ async def test_the_owner_seat_on_a_stub_is_flagged_and_refused(client):
         json={"role": "moderator"},
         headers=_auth(olga),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     fed.send_with_mesh_fallback.assert_not_awaited()
 
 
@@ -564,4 +564,4 @@ async def test_a_remote_admin_action_proposal_cannot_be_posted(client):
         json={"action": "remote_admin_action"},
         headers=_auth(client._admin_token),
     )
-    assert r.status in (400, 422), await r.text()
+    assert r.status_code in (400, 422), r.text

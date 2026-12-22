@@ -46,8 +46,8 @@ async def test_create_and_list_links_as_admin(client):
         json={"label": "Wiki", "url": "https://wiki", "position": 0},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    created = await r.json()
+    assert r.status_code == 201
+    created = r.json()
     assert created["label"] == "Wiki"
     assert created["id"]
 
@@ -55,7 +55,7 @@ async def test_create_and_list_links_as_admin(client):
         "/api/spaces/sp-cust/links",
         headers=_auth(client._tok),
     )
-    body = await r2.json()
+    body = r2.json()
     assert [link["label"] for link in body["links"]] == ["Wiki"]
 
 
@@ -66,7 +66,7 @@ async def test_create_link_non_admin_forbidden(client):
         json={"label": "Wiki", "url": "https://wiki"},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_list_links_non_member_not_allowed(client):
@@ -78,7 +78,7 @@ async def test_list_links_non_member_not_allowed(client):
     )
     # Non-member triggers KeyError (SpacePermissionError) in service —
     # maps to 403 via BaseView._iter.
-    assert r.status in (403, 404)
+    assert r.status_code in (403, 404)
 
 
 async def test_create_link_empty_label_422(client):
@@ -88,7 +88,7 @@ async def test_create_link_empty_label_422(client):
         json={"label": "", "url": "https://wiki"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -116,12 +116,12 @@ async def test_create_link_rejects_a_non_http_url(client, bad):
         json={"label": "Wiki", "url": bad},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "INVALID_LINK"
     assert bad not in body["error"]["detail"]
     r2 = await client.get("/api/spaces/sp-cust/links", headers=_auth(client._tok))
-    assert (await r2.json())["links"] == []
+    assert r2.json()["links"] == []
 
 
 async def test_patch_link_rejects_a_non_http_url(client):
@@ -131,19 +131,17 @@ async def test_patch_link_rejects_a_non_http_url(client):
         json={"label": "Wiki", "url": "http://wiki.example/"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    link_id = (await r.json())["id"]
+    assert r.status_code == 201
+    link_id = r.json()["id"]
     r2 = await client.patch(
         f"/api/spaces/sp-cust/links/{link_id}",
         json={"url": "javascript:alert(1)"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 422
-    assert (await r2.json())["error"]["code"] == "INVALID_LINK"
+    assert r2.status_code == 422
+    assert r2.json()["error"]["code"] == "INVALID_LINK"
     r3 = await client.get("/api/spaces/sp-cust/links", headers=_auth(client._tok))
-    assert [link["url"] for link in (await r3.json())["links"]] == [
-        "http://wiki.example/"
-    ]
+    assert [link["url"] for link in r3.json()["links"]] == ["http://wiki.example/"]
 
 
 async def test_patch_link_updates(client):
@@ -153,15 +151,15 @@ async def test_patch_link_updates(client):
         json={"label": "Wiki", "url": "https://wiki"},
         headers=_auth(client._tok),
     )
-    created = await r.json()
+    created = r.json()
     link_id = created["id"]
     r2 = await client.patch(
         f"/api/spaces/sp-cust/links/{link_id}",
         json={"label": "Wiki v2"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    patched = await r2.json()
+    assert r2.status_code == 200
+    patched = r2.json()
     assert patched["label"] == "Wiki v2"
     assert patched["url"] == "https://wiki"  # preserved
 
@@ -174,13 +172,13 @@ async def test_patch_link_404_when_other_space(client):
         json={"label": "L", "url": "https://l"},
         headers=_auth(client._tok),
     )
-    link_id = (await r.json())["id"]
+    link_id = r.json()["id"]
     r2 = await client.patch(
         f"/api/spaces/sp-b/links/{link_id}",
         json={"label": "X"},
         headers=_auth(client._tok),
     )
-    assert r2.status == 404
+    assert r2.status_code == 404
 
 
 async def test_delete_link(client):
@@ -190,17 +188,17 @@ async def test_delete_link(client):
         json={"label": "Wiki", "url": "https://wiki"},
         headers=_auth(client._tok),
     )
-    link_id = (await r.json())["id"]
+    link_id = r.json()["id"]
     r2 = await client.delete(
         f"/api/spaces/sp-cust/links/{link_id}",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
+    assert r2.status_code == 200
     r3 = await client.get(
         "/api/spaces/sp-cust/links",
         headers=_auth(client._tok),
     )
-    assert (await r3.json())["links"] == []
+    assert r3.json()["links"] == []
 
 
 async def test_delete_link_non_admin_forbidden(client):
@@ -211,7 +209,7 @@ async def test_delete_link_non_admin_forbidden(client):
         json={"label": "Wiki", "url": "https://wiki"},
         headers=_auth(client._tok),
     )
-    link_id = (await r.json())["id"]
+    link_id = r.json()["id"]
     await client._db.enqueue(
         "UPDATE space_members SET role='member' WHERE space_id='sp-cust' AND user_id=?",
         (client._uid,),
@@ -220,7 +218,7 @@ async def test_delete_link_non_admin_forbidden(client):
         f"/api/spaces/sp-cust/links/{link_id}",
         headers=_auth(client._tok),
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 # ─── Notification preferences ───────────────────────────────────────────
@@ -232,8 +230,8 @@ async def test_get_notif_prefs_default_is_all(client):
         "/api/spaces/sp-cust/notif-prefs",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["level"] == "all"  # a household space: "Everything" (D5)
     assert body["is_default"] is True
     # Defaults: feature is off (schema default), member hasn't opted in.
@@ -247,7 +245,7 @@ async def test_get_notif_prefs_default_follows_the_space_type(client):
     await _seed_space(client, role="member")
     await client._db.enqueue("UPDATE spaces SET space_type='public' WHERE id='sp-cust'")
     r = await client.get("/api/spaces/sp-cust/notif-prefs", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert (body["level"], body["is_default"]) == ("mentions", True)
     await client.put(
         "/api/spaces/sp-cust/notif-prefs",
@@ -255,7 +253,7 @@ async def test_get_notif_prefs_default_follows_the_space_type(client):
         headers=_auth(client._tok),
     )
     r = await client.get("/api/spaces/sp-cust/notif-prefs", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert (body["level"], body["is_default"]) == ("all", False)
 
 
@@ -276,8 +274,8 @@ async def test_get_notif_prefs_returns_location_state(client):
         "/api/spaces/sp-cust/notif-prefs",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["feature_location"] is True
     assert body["location_share_enabled"] is True
 
@@ -289,14 +287,14 @@ async def test_put_notif_prefs_sets_level(client):
         json={"level": "muted"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["level"] == "muted"
+    assert r.status_code == 200
+    assert r.json()["level"] == "muted"
 
     r2 = await client.get(
         "/api/spaces/sp-cust/notif-prefs",
         headers=_auth(client._tok),
     )
-    assert (await r2.json())["level"] == "muted"
+    assert r2.json()["level"] == "muted"
 
 
 async def test_put_notif_prefs_invalid_422(client):
@@ -306,7 +304,7 @@ async def test_put_notif_prefs_invalid_422(client):
         json={"level": "bogus"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_notif_prefs_non_member_forbidden(client):
@@ -316,4 +314,4 @@ async def test_notif_prefs_non_member_forbidden(client):
         "/api/spaces/sp-cust/notif-prefs",
         headers={"Authorization": "Bearer out-tok"},
     )
-    assert r.status == 403
+    assert r.status_code == 403

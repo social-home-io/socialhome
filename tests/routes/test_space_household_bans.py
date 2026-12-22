@@ -22,8 +22,8 @@ async def _space(client) -> str:
     r = await client.post(
         "/api/spaces", json={"name": "Choir"}, headers=_auth(client._tok)
     )
-    assert r.status in (200, 201), await r.text()
-    return (await r.json())["id"]
+    assert r.status_code in (200, 201), r.text
+    return r.json()["id"]
 
 
 async def _paired(client, iid: str) -> None:
@@ -50,11 +50,11 @@ async def test_ban_list_and_unban_a_household(client):
         json={"instance_id": "peer-noisy", "reason": "spam"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth(client._tok))
-    assert r.status == 200
-    [row] = [b for b in await r.json() if b["kind"] == "household"]
+    assert r.status_code == 200
+    [row] = [b for b in r.json() if b["kind"] == "household"]
     assert row["instance_id"] == "peer-noisy"
     assert row["household_name"] == "Noisy Household"
     assert row["reason"] == "spam"
@@ -63,9 +63,9 @@ async def test_ban_list_and_unban_a_household(client):
     r = await client.delete(
         f"/api/spaces/{sid}/household-bans/peer-noisy", headers=_auth(client._tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth(client._tok))
-    assert [b for b in await r.json() if b["kind"] == "household"] == []
+    assert [b for b in r.json() if b["kind"] == "household"] == []
 
 
 async def test_person_ban_rows_carry_their_kind(client):
@@ -75,9 +75,9 @@ async def test_person_ban_rows_carry_their_kind(client):
         json={"user_id": "ru-someone"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth(client._tok))
-    [row] = await r.json()
+    [row] = r.json()
     assert row["kind"] == "person"
     assert row["user_id"] == "ru-someone"
 
@@ -99,9 +99,9 @@ async def test_a_person_ban_row_names_their_household_and_who_banned(client):
         r = await client.post(
             f"/api/spaces/{sid}/ban", json={"user_id": uid}, headers=_auth(client._tok)
         )
-        assert r.status == 200, await r.text()
+        assert r.status_code == 200, r.text
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth(client._tok))
-    rows = {b["user_id"]: b for b in await r.json()}
+    rows = {b["user_id"]: b for b in r.json()}
     assert rows["ru-x"]["instance_id"] == "peer-noisy"
     assert rows["ru-x"]["household_name"] == "Noisy Household"
     assert rows["ru-unknown"]["instance_id"] is None
@@ -119,9 +119,9 @@ async def test_an_unseated_household_can_be_banned(client):
         json={"instance_id": "peer-asking", "reason": "spam requests"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth(client._tok))
-    [row] = await r.json()
+    [row] = r.json()
     assert row["banned_by_owner"] is True
 
 
@@ -132,9 +132,9 @@ async def test_an_unknown_household_lists_without_a_name(client):
         json={"instance_id": "never-paired"},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth(client._tok))
-    [row] = await r.json()
+    [row] = r.json()
     assert row["household_name"] is None
 
 
@@ -144,7 +144,7 @@ async def test_a_ban_names_exactly_one_target(client):
         r = await client.post(
             f"/api/spaces/{sid}/ban", json=body, headers=_auth(client._tok)
         )
-        assert r.status == 422, body
+        assert r.status_code == 422, body
 
 
 async def test_banning_our_own_household_is_refused(client):
@@ -156,9 +156,9 @@ async def test_banning_our_own_household_is_refused(client):
         json={"instance_id": own},
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     # A stable code the SPA translates (ban UX review), not raw English.
-    err = (await r.json())["error"]
+    err = r.json()["error"]
     assert err["code"] == "BAN_NOT_ALLOWED"
     assert err["params"] == {"target": "household"}
 
@@ -178,8 +178,8 @@ async def test_household_bans_are_admin_only(client):
         json={"instance_id": "peer-noisy"},
         headers=_auth("bob-tok"),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.delete(
         f"/api/spaces/{sid}/household-bans/peer-noisy", headers=_auth("bob-tok")
     )
-    assert r.status == 403
+    assert r.status_code == 403

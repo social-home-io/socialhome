@@ -118,8 +118,8 @@ async def seeded(client):
 
 
 async def _not_found(resp, detail: str = "Listing not found.") -> dict:
-    assert resp.status == 404, await resp.text()
-    body = await resp.json()
+    assert resp.status_code == 404, resp.text
+    body = resp.json()
     assert body["error"]["code"] == "NOT_FOUND"
     assert body["error"]["detail"] == detail
     return body
@@ -172,11 +172,11 @@ async def test_not_visible_answers_exactly_like_an_unknown_id(seeded):
         ghost = await client.request(
             method, f"/api/bazaar/no-such-listing{suffix}", json=body, headers=h
         )
-        assert (real.status, await real.text()) == (
-            ghost.status,
-            await ghost.text(),
+        assert (real.status_code, real.text) == (
+            ghost.status_code,
+            ghost.text,
         ), (method, suffix)
-        assert real.status == 404, (method, suffix)
+        assert real.status_code == 404, (method, suffix)
 
 
 @pytest.mark.parametrize("who", ("seller", "member", "follower"))
@@ -184,13 +184,13 @@ async def test_seat_holders_read_listing_bids_and_offers(seeded, who):
     """Any seat reads — the follower included."""
     client, hdr = seeded
     r = await client.get(f"/api/bazaar/{_AUCTION}", headers=hdr[who])
-    assert r.status == 200, await r.text()
-    assert (await r.json())["title"] == "Secret bike"
+    assert r.status_code == 200, r.text
+    assert r.json()["title"] == "Secret bike"
     r = await client.get(f"/api/bazaar/{_AUCTION}/bids", headers=hdr[who])
-    assert r.status == 200, await r.text()
-    assert [b["id"] for b in await r.json()] == [_BID]
+    assert r.status_code == 200, r.text
+    assert [b["id"] for b in r.json()] == [_BID]
     r = await client.get(f"/api/bazaar/{_FIXED}/offers", headers=hdr[who])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 async def test_seller_who_left_still_sees_and_cancels_own_listing(seeded):
@@ -202,9 +202,9 @@ async def test_seller_who_left_still_sees_and_cancels_own_listing(seeded):
         (_SPACE, _SELLER[1]),
     )
     r = await client.get(f"/api/bazaar/{_AUCTION}", headers=hdr["seller"])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.delete(f"/api/bazaar/{_FIXED}", headers=hdr["seller"])
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
 
 
 # ── Writes ──────────────────────────────────────────────────────────────
@@ -237,10 +237,10 @@ async def test_follower_may_save_but_not_bid_or_offer(seeded):
     h = hdr["follower"]
     for path, amount in ((f"{_AUCTION}/bids", 500), (f"{_FIXED}/offers", 500)):
         r = await client.post(f"/api/bazaar/{path}", json={"amount": amount}, headers=h)
-        assert r.status == 403, await r.text()
-        assert (await r.json())["error"]["code"] == "SUBSCRIBER_READ_ONLY"
+        assert r.status_code == 403, r.text
+        assert r.json()["error"]["code"] == "SUBSCRIBER_READ_ONLY"
     r = await client.post(f"/api/bazaar/{_FIXED}/save", headers=h)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_member_may_bid_and_offer(seeded):
@@ -249,11 +249,11 @@ async def test_member_may_bid_and_offer(seeded):
     r = await client.post(
         f"/api/bazaar/{_AUCTION}/bids", json={"amount": 500}, headers=h
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     r = await client.post(
         f"/api/bazaar/{_FIXED}/offers", json={"amount": 4500}, headers=h
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 @pytest.mark.parametrize("who", _OUTSIDERS)
@@ -274,7 +274,7 @@ async def test_member_non_seller_patch_is_forbidden(seeded):
     r = await client.patch(
         f"/api/bazaar/{_FIXED}", json={"title": "x"}, headers=hdr["member"]
     )
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
 
 
 @pytest.mark.parametrize("who", _OUTSIDERS)
@@ -306,11 +306,11 @@ async def test_bidder_who_left_can_still_withdraw_own_bid(seeded):
     r = await client.delete(
         f"/api/bazaar/{_AUCTION}/bids/{_BID}", headers=hdr["member"]
     )
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
     r = await client.delete(
         f"/api/bazaar/{_FIXED}/offers/{_OFFER}", headers=hdr["member"]
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 # ── Saved listings ──────────────────────────────────────────────────────
@@ -321,19 +321,21 @@ async def test_my_saved_drops_listings_of_a_space_the_user_left(seeded):
     lists — the client would only hydrate it into a 404 anyway."""
     client, hdr = seeded
     h = hdr["follower"]
-    assert (await client.post(f"/api/bazaar/{_FIXED}/save", headers=h)).status == 201
+    assert (
+        await client.post(f"/api/bazaar/{_FIXED}/save", headers=h)
+    ).status_code == 201
     r = await client.get("/api/me/bazaar/saved", headers=h)
-    assert [s["post_id"] for s in (await r.json())["saved"]] == [_FIXED]
+    assert [s["post_id"] for s in r.json()["saved"]] == [_FIXED]
     await client._db.enqueue(
         "DELETE FROM space_members WHERE space_id=? AND user_id=?",
         (_SPACE, _FOLLOWER[1]),
     )
     r = await client.get("/api/me/bazaar/saved", headers=h)
-    assert r.status == 200
-    assert (await r.json())["saved"] == []
+    assert r.status_code == 200
+    assert r.json()["saved"] == []
     # Un-bookmarking still works after leaving.
     r = await client.delete(f"/api/bazaar/{_FIXED}/save", headers=h)
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -344,5 +346,5 @@ async def test_detail_says_whether_the_viewer_may_trade(seeded, who, can_trade):
     ``viewer_can_trade`` on ``GET /api/bazaar/{id}``."""
     client, hdr = seeded
     r = await client.get(f"/api/bazaar/{_FIXED}", headers=hdr[who])
-    assert r.status == 200, await r.text()
-    assert (await r.json())["viewer_can_trade"] is can_trade
+    assert r.status_code == 200, r.text
+    assert r.json()["viewer_can_trade"] is can_trade

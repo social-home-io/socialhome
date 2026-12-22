@@ -11,8 +11,8 @@ from .conftest import _auth
 async def test_corner_empty(client):
     """Fresh user, no activity → all slices zero/empty."""
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["unread_notifications"] == 0
     assert body["unread_conversations"] == 0
     assert body["upcoming_events"] == []
@@ -39,8 +39,8 @@ async def test_corner_counts_overdue_task(client):
         (json.dumps([client._uid]), client._uid),
     )
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     titles = [t["title"] for t in body["tasks_due_today"]]
     assert "Take out trash" in titles
 
@@ -71,14 +71,14 @@ async def test_corner_bundles_bazaar_summary(client):
         (client._uid,),
     )
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["bazaar"]["active_listings"] == 1
     assert body["bazaar"]["pending_offers"] == 0
 
 
 async def test_corner_requires_auth(client):
     r = await client.get("/api/me/corner")
-    assert r.status in (401, 403)
+    assert r.status_code in (401, 403)
 
 
 # ─── Presence statuses ──────────────────────────────────────────────
@@ -102,13 +102,13 @@ async def _seed_bob(
         json={"username": "bob", "zone_name": "home"},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def _corner_presence(client) -> dict[str, dict]:
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    assert r.status == 200
-    return {p["user_id"]: p for p in (await r.json())["presence"]}
+    assert r.status_code == 200
+    return {p["user_id"]: p for p in r.json()["presence"]}
 
 
 async def test_corner_presence_carries_live_status(client):
@@ -147,9 +147,9 @@ async def test_corner_presence_hides_blocked_members_status(client):
         json={"user_id": "uid-bob-corner"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    body = await r.text()
+    body = r.text
     assert "uid-bob-corner" not in body
     assert "Beach day" not in body
 
@@ -189,7 +189,7 @@ async def _seed_space_with_post(
 
 async def test_corner_followed_empty_when_prefs_unset(client):
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["followed_space_ids"] == []
     assert body["followed_spaces_feed"] == []
 
@@ -223,7 +223,7 @@ async def test_corner_followed_merges_two_spaces(client):
         headers=_auth(client._tok),
     )
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert set(body["followed_space_ids"]) == {"sp-A", "sp-B"}
     ids = [p["post_id"] for p in body["followed_spaces_feed"]]
     assert ids == ["p-B1", "p-A1"]  # newest-first by created_at
@@ -259,7 +259,7 @@ async def test_corner_followed_drops_stale_space(client):
         headers=_auth(client._tok),
     )
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["followed_spaces_feed"] == []
 
 
@@ -268,7 +268,7 @@ async def test_corner_followed_drops_stale_space(client):
 
 async def test_corner_empty_today_slices(client):
     r = await client.get("/api/me/corner", headers=_auth(client._tok))
-    body = await r.json()
+    body = r.json()
     assert body["today_timetable"] == []
     assert body["today_events"] == []
 
@@ -286,8 +286,8 @@ async def test_corner_serialises_today_timetable_and_events(client):
         },
         headers=h,
     )
-    assert r.status == 201
-    tt = (await r.json())["timetable"]
+    assert r.status_code == 201
+    tt = r.json()["timetable"]
     tt_id = tt["id"]
     # Fill the template's untitled slots — empty slots never reach the card.
     entries = [
@@ -298,10 +298,10 @@ async def test_corner_serialises_today_timetable_and_events(client):
         json={"version": tt["version"], "entries": entries},
         headers=h,
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.post("/api/calendars", json={"name": "Me"}, headers=h)
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     r = await client.post(
         f"/api/calendars/{cid}/events",
@@ -312,11 +312,11 @@ async def test_corner_serialises_today_timetable_and_events(client):
         },
         headers=h,
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
     r = await client.get("/api/me/corner", headers=h)
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
 
     [today] = body["today_timetable"]
     assert today["timetable_id"] == tt_id

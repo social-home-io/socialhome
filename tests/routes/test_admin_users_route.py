@@ -27,8 +27,8 @@ async def test_create_user_happy_path(client):
         headers=_auth(client._tok),
         json={"username": "alice", "password": "hunter22"},
     )
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["username"] == "alice"
     assert body["is_admin"] is False
     db = client._db
@@ -46,7 +46,7 @@ async def test_create_user_with_is_admin_flag(client):
         headers=_auth(client._tok),
         json={"username": "alice", "password": "hunter22", "is_admin": True},
     )
-    assert r.status == 201
+    assert r.status_code == 201
     user = await client._db.fetchone(
         "SELECT * FROM users WHERE username='alice'",
     )
@@ -64,8 +64,8 @@ async def test_create_user_login_round_trip(client):
         "/api/auth/token",
         json={"username": "alice", "password": "hunter22"},
     )
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     assert isinstance(body["token"], str) and len(body["token"]) > 20
 
 
@@ -80,8 +80,8 @@ async def test_create_user_duplicate_returns_409(client):
         headers=_auth(client._tok),
         json={"username": "alice", "password": "different"},
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "USERNAME_TAKEN"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "USERNAME_TAKEN"
 
 
 async def test_create_user_short_password_422(client):
@@ -90,7 +90,7 @@ async def test_create_user_short_password_422(client):
         headers=_auth(client._tok),
         json={"username": "alice", "password": "short"},
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_create_user_missing_fields_422(client):
@@ -99,7 +99,7 @@ async def test_create_user_missing_fields_422(client):
         headers=_auth(client._tok),
         json={"username": "alice"},
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_create_user_non_admin_403(client):
@@ -113,7 +113,7 @@ async def test_create_user_non_admin_403(client):
         headers=_auth(client._tok),
         json={"username": "alice", "password": "hunter22"},
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_create_user_405_when_directory_is_ha_person_registry(make_client):
@@ -127,5 +127,5 @@ async def test_create_user_405_when_directory_is_ha_person_registry(make_client)
         headers=_auth(client._tok),
         json={"username": "alice", "password": "hunter22"},
     )
-    assert r.status == 405
-    assert (await r.json())["error"]["code"] == "WRONG_MODE"
+    assert r.status_code == 405
+    assert r.json()["error"]["code"] == "WRONG_MODE"

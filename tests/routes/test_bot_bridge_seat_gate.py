@@ -46,7 +46,7 @@ async def _make_bot(client, hdr) -> tuple[int, dict]:
         json={"scope": "member", "slug": "mine", "name": "Mine", "icon": "🤖"},
         headers=hdr,
     )
-    return r.status, await r.json()
+    return r.status_code, r.json()
 
 
 async def _bot_post(client, token: str):
@@ -76,15 +76,15 @@ async def test_a_members_bot_posts_until_the_member_is_banned(seeded):
     status, bot = await _make_bot(client, hdr["bob"])
     assert status == 201, bot
     r = await _bot_post(client, bot["token"])
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
     r = await client.post(
         f"/api/spaces/{_SID}/ban", json={"user_id": "uid-bob"}, headers=hdr["owner"]
     )
-    assert r.status in (200, 204), await r.text()
+    assert r.status_code in (200, 204), r.text
 
     r = await _bot_post(client, bot["token"])
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
     assert len(await _bot_posts(client)) == 1
 
 
@@ -93,9 +93,9 @@ async def test_a_members_bot_stops_when_the_member_leaves(seeded):
     status, bot = await _make_bot(client, hdr["bob"])
     assert status == 201, bot
     r = await client.delete(f"/api/spaces/{_SID}/members/me", headers=hdr["bob"])
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await _bot_post(client, bot["token"])
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
     assert await _bot_posts(client) == []
 
 
@@ -108,8 +108,8 @@ async def test_a_bot_whose_space_is_gone_gets_a_404_that_echoes_nothing(seeded):
     gone = AsyncMock(side_effect=NotFoundError(f"space {_SID!r} not found"))
     with patch.object(BotBridgeService, "notify_space", gone):
         r = await _bot_post(client, bot["token"])
-    assert r.status == 404
-    assert (await r.json())["error"] == {
+    assert r.status_code == 404
+    assert r.json()["error"] == {
         "code": "NOT_FOUND",
         "detail": "Resource not found.",
     }

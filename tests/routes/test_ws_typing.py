@@ -7,7 +7,7 @@ import json
 
 
 async def _ws_connect(client):
-    return await client.ws_connect(f"/api/ws?token={client._tok}")
+    return await client.websocket(f"/api/ws?token={client._tok}")
 
 
 async def test_ws_typing_event_routes_to_typing_service(client):
@@ -34,7 +34,7 @@ async def test_ws_typing_event_routes_to_typing_service(client):
     # Connect as admin.
     ws = await _ws_connect(client)
     try:
-        await ws.send_str(
+        await ws.send_text(
             json.dumps(
                 {
                     "type": "typing",
@@ -56,9 +56,9 @@ async def test_ws_typing_missing_conv_id_silent(client):
     """Typing payload without conversation_id should not crash the loop."""
     ws = await _ws_connect(client)
     try:
-        await ws.send_str(json.dumps({"type": "typing", "data": {}}))
+        await ws.send_text(json.dumps({"type": "typing", "data": {}}))
         # Send a follow-up ping to verify the connection survived.
-        await ws.send_str("ping")
+        await ws.send_text("ping")
         msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
         assert msg.data == "pong"
     finally:
@@ -69,8 +69,8 @@ async def test_ws_unknown_command_ignored(client):
     """Unknown JSON command must not crash the loop."""
     ws = await _ws_connect(client)
     try:
-        await ws.send_str(json.dumps({"type": "doSomethingWeird"}))
-        await ws.send_str("ping")
+        await ws.send_text(json.dumps({"type": "doSomethingWeird"}))
+        await ws.send_text("ping")
         msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
         assert msg.data == "pong"
     finally:
@@ -81,8 +81,8 @@ async def test_ws_non_json_text_ignored(client):
     """Random text that isn't ping or JSON is ignored, connection stays up."""
     ws = await _ws_connect(client)
     try:
-        await ws.send_str("garbage that is not json")
-        await ws.send_str("ping")
+        await ws.send_text("garbage that is not json")
+        await ws.send_text("ping")
         msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
         assert msg.data == "pong"
     finally:
@@ -93,8 +93,8 @@ async def test_ws_json_array_ignored(client):
     """JSON arrays (not dicts) are ignored too."""
     ws = await _ws_connect(client)
     try:
-        await ws.send_str("[1,2,3]")
-        await ws.send_str("ping")
+        await ws.send_text("[1,2,3]")
+        await ws.send_text("ping")
         msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
         assert msg.data == "pong"
     finally:
@@ -111,7 +111,7 @@ async def test_ws_typing_comment_household_scope(client):
     typing = client.server.app[typing_service_key]
     ws = await _ws_connect(client)
     try:
-        await ws.send_str(
+        await ws.send_text(
             json.dumps({"type": "typing", "data": {"post_id": "post-1"}}),
         )
         for _ in range(20):
@@ -131,7 +131,7 @@ async def test_ws_typing_comment_space_scope(client):
     typing = client.server.app[typing_service_key]
     ws = await _ws_connect(client)
     try:
-        await ws.send_str(
+        await ws.send_text(
             json.dumps(
                 {
                     "type": "typing",
@@ -155,8 +155,8 @@ async def test_ws_typing_neither_id_silent(client):
     """``data`` without post_id or conversation_id is a no-op."""
     ws = await _ws_connect(client)
     try:
-        await ws.send_str(json.dumps({"type": "typing", "data": {}}))
-        await ws.send_str("ping")
+        await ws.send_text(json.dumps({"type": "typing", "data": {}}))
+        await ws.send_text("ping")
         msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
         assert msg.data == "pong"
     finally:

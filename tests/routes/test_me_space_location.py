@@ -12,8 +12,8 @@ async def _create_space(client, *, name: str = "Test Space") -> str:
         json={"name": name, "join_mode": "open"},
         headers=_auth(client._tok),
     )
-    assert resp.status == 201, await resp.text()
-    return (await resp.json())["id"]
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
 
 
 async def _enable_location_feature(client, space_id: str, *, enabled: bool) -> None:
@@ -35,7 +35,7 @@ async def _set_member_opt_in(
 
 async def test_get_requires_auth(client):
     r = await client.get("/api/me/space-location-sharing")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_returns_empty_when_no_spaces(client):
@@ -43,8 +43,8 @@ async def test_get_returns_empty_when_no_spaces(client):
         "/api/me/space-location-sharing",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"spaces": []}
 
 
@@ -57,8 +57,8 @@ async def test_get_returns_empty_when_spaces_lack_location_feature(client):
         "/api/me/space-location-sharing",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {"spaces": []}
 
 
@@ -76,8 +76,8 @@ async def test_get_returns_spaces_with_location_feature(client):
         "/api/me/space-location-sharing",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["spaces"]) == 1
     row = body["spaces"][0]
     assert row["space_id"] == space_id
@@ -97,8 +97,8 @@ async def test_get_respects_location_share_enabled_true(client):
         "/api/me/space-location-sharing",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["spaces"]) == 1
     assert body["spaces"][0]["location_share_enabled"] is True
 
@@ -113,8 +113,8 @@ async def test_get_respects_location_share_enabled_false(client):
         "/api/me/space-location-sharing",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["spaces"]) == 1
     assert body["spaces"][0]["location_share_enabled"] is False
 
@@ -129,8 +129,8 @@ async def test_get_orders_by_space_name(client):
         "/api/me/space-location-sharing",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     names = [s["space_name"] for s in body["spaces"]]
     assert names == ["Alpha", "Mike", "Zulu"]
 
@@ -144,8 +144,8 @@ async def test_get_excludes_spaces_caller_is_not_member_of(client):
         "/api/me/space-location-sharing",
         headers=_auth(client._tok),
     )
-    assert r1.status == 200
-    assert len((await r1.json())["spaces"]) == 1
+    assert r1.status_code == 200
+    assert len(r1.json()["spaces"]) == 1
 
     # Now remove admin from the space
     await client._db.enqueue(
@@ -157,5 +157,5 @@ async def test_get_excludes_spaces_caller_is_not_member_of(client):
         "/api/me/space-location-sharing",
         headers=_auth(client._tok),
     )
-    assert r2.status == 200
-    assert (await r2.json()) == {"spaces": []}
+    assert r2.status_code == 200
+    assert r2.json() == {"spaces": []}

@@ -83,13 +83,13 @@ async def _seed_carol(client, conv_id: str) -> str:
 
 async def test_ice_servers_requires_auth(client):
     r = await client.get("/api/webrtc/ice_servers")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_ice_servers_returns_stun(client):
     r = await client.get("/api/webrtc/ice_servers", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert isinstance(body["ice_servers"], list)
     urls = [s.get("urls") for s in body["ice_servers"]]
     assert any("stun" in (u[0] if isinstance(u, list) else u) for u in urls)
@@ -104,7 +104,7 @@ async def test_initiate_call_requires_conversation_id(client):
         json={"sdp_offer": "v=0\r\n"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_initiate_call_requires_offer(client):
@@ -114,7 +114,7 @@ async def test_initiate_call_requires_offer(client):
         json={"conversation_id": "conv-ab"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_initiate_call_non_member_is_403(client):
@@ -143,7 +143,7 @@ async def test_initiate_call_non_member_is_403(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_initiate_call_happy_path_returns_call_id(client):
@@ -157,8 +157,8 @@ async def test_initiate_call_happy_path_returns_call_id(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["call_id"].startswith("call-")
     assert body["status"] == "ringing"
     assert body["conversation_id"] == "conv-ab"
@@ -178,29 +178,29 @@ async def test_call_lifecycle_initiate_answer_ice_hangup(client):
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    cid = (await r.json())["call_id"]
+    assert r.status_code == 201
+    cid = r.json()["call_id"]
 
     r = await client.post(
         f"/api/calls/{cid}/answer",
         json={"sdp_answer": "v=0\r\nans\r\n"},
         headers=_auth(bob_tok),
     )
-    assert r.status == 200
-    assert (await r.json())["status"] == "in_progress"
+    assert r.status_code == 200
+    assert r.json()["status"] == "in_progress"
 
     r = await client.post(
         f"/api/calls/{cid}/ice",
         json={"candidate": {"candidate": "x", "sdpMid": "0"}},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
     r = await client.post(
         f"/api/calls/{cid}/hangup",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 async def test_a_call_nobody_answered_is_a_missed_call_row_end_to_end(client):
@@ -213,21 +213,21 @@ async def test_a_call_nobody_answered_is_a_missed_call_row_end_to_end(client):
         json={"conversation_id": "conv-ab", "sdp_offer": "v=0\r\n"},
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(f"/api/calls/{cid}/hangup", headers=_auth(client._tok))
     # The row is written by the delivery worker, after the request returns.
     await client.app[notification_delivery_key].drain()
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get("/api/notifications", headers=_auth(bob_tok))
-    rows = await r.json()
+    rows = r.json()
     assert [(n["type"], n["link_url"]) for n in rows] == [
         ("call_missed", "/dms/conv-ab")
     ]
     assert rows[0]["title"].startswith("Missed call from ")
     r = await client.post("/api/conversations/conv-ab/read", headers=_auth(bob_tok))
-    assert r.status in (200, 204)
+    assert r.status_code in (200, 204)
     r = await client.get("/api/notifications/unread-count", headers=_auth(bob_tok))
-    assert (await r.json())["unread"] == 0
+    assert r.json()["unread"] == 0
 
 
 # ─── Per-route membership guards ─────────────────────────────────────────
@@ -254,13 +254,13 @@ async def test_answer_from_non_member_is_403(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(
         f"/api/calls/{cid}/answer",
         json={"sdp_answer": "v=0\r\n"},
         headers=_auth("carol-tok"),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_answer_unknown_call_returns_404(client):
@@ -269,7 +269,7 @@ async def test_answer_unknown_call_returns_404(client):
         json={"sdp_answer": "v=0\r\n"},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_ice_unknown_call_returns_404(client):
@@ -278,7 +278,7 @@ async def test_ice_unknown_call_returns_404(client):
         json={"candidate": {}},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_decline_by_caller_is_forbidden(client):
@@ -292,12 +292,12 @@ async def test_decline_by_caller_is_forbidden(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(
         f"/api/calls/{cid}/decline",
         headers=_auth(client._tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_decline_by_callee_is_ok(client):
@@ -311,12 +311,12 @@ async def test_decline_by_callee_is_ok(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(
         f"/api/calls/{cid}/decline",
         headers=_auth(bob_tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
 
 
 # ─── /api/calls/active ────────────────────────────────────────────────────
@@ -333,10 +333,10 @@ async def test_active_calls_lists_participant(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.get("/api/calls/active", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert any(c["call_id"] == cid for c in body)
 
 
@@ -359,7 +359,7 @@ async def test_conversation_history_requires_member(client):
         "/api/conversations/conv-ab/calls",
         headers=_auth("carol-tok"),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_conversation_history_lists_past_calls(client):
@@ -373,7 +373,7 @@ async def test_conversation_history_lists_past_calls(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     await client.post(
         f"/api/calls/{cid}/hangup",
         headers=_auth(client._tok),
@@ -382,8 +382,8 @@ async def test_conversation_history_lists_past_calls(client):
         "/api/conversations/conv-ab/calls",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert any(c["call_id"] == cid for c in body["calls"])
     [row] = [c for c in body["calls"] if c["call_id"] == cid]
     assert row["initiator_display_name"] == "Admin"
@@ -425,10 +425,8 @@ async def test_conversation_history_names_remote_callers(client):
             (cid, caller),
         )
     r = await client.get("/api/conversations/conv-ab/calls", headers=_auth(client._tok))
-    assert r.status == 200
-    names = {
-        c["call_id"]: c["initiator_display_name"] for c in (await r.json())["calls"]
-    }
+    assert r.status_code == 200
+    names = {c["call_id"]: c["initiator_display_name"] for c in r.json()["calls"]}
     assert names == {"c-1": "Remote Rita", "c-2": "Stranger Sam", "c-3": None}
 
 
@@ -454,14 +452,14 @@ async def test_join_call_by_conversation_member(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(
         f"/api/calls/{cid}/join",
         json={"sdp_offers": {client._uid: "offer-to-admin", "bob-uid": "offer-to-bob"}},
         headers=_auth(carol_tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert set(body["joined"]) == {client._uid, "bob-uid"}
 
 
@@ -485,13 +483,13 @@ async def test_join_call_non_member_forbidden(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(
         f"/api/calls/{cid}/join",
         json={"sdp_offers": {client._uid: "x"}},
         headers=_auth("eve-tok"),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_join_call_unknown_call_404(client):
@@ -500,7 +498,7 @@ async def test_join_call_unknown_call_404(client):
         json={"sdp_offers": {}},
         headers=_auth(client._tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── /api/calls/{id}/quality ─────────────────────────────────────────────
@@ -517,19 +515,19 @@ async def test_quality_post_and_list(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     r = await client.post(
         f"/api/calls/{cid}/quality",
         json={"rtt_ms": 42, "jitter_ms": 3, "loss_pct": 0.5, "audio_bitrate": 32000},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.get(
         f"/api/calls/{cid}/quality",
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert len(body["samples"]) == 1
     assert body["samples"][0]["rtt_ms"] == 42
 
@@ -545,7 +543,7 @@ async def test_quality_guard_non_member_is_403(client):
         },
         headers=_auth(client._tok),
     )
-    cid = (await r.json())["call_id"]
+    cid = r.json()["call_id"]
     db = client._db
     await db.enqueue(
         "INSERT INTO users(username, user_id, display_name, is_admin) VALUES(?,?,?,0)",
@@ -560,7 +558,7 @@ async def test_quality_guard_non_member_is_403(client):
         json={"rtt_ms": 42},
         headers=_auth("eve-tok"),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── Callee side of a cross-household call ───────────────────────────────
@@ -638,7 +636,7 @@ async def test_callee_can_answer_ice_and_hangup_a_federated_call(client, monkeyp
         json={"sdp_answer": "v=0\r\nans\r\n"},
         headers=_auth(bob_tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert [(t, e) for t, e, _p in sent] == [
         ("carol-house", FederationEventType.CALL_ANSWER),
     ]
@@ -647,18 +645,18 @@ async def test_callee_can_answer_ice_and_hangup_a_federated_call(client, monkeyp
         json={"sdp_answer": "v=0\r\nagain\r\n"},
         headers=_auth(bob_tok),
     )
-    assert r.status == 409  # a second device can't re-answer
+    assert r.status_code == 409  # a second device can't re-answer
     r = await client.post(
         "/api/calls/call-fed-1/ice",
         json={"candidate": {"candidate": "x", "sdpMid": "0"}},
         headers=_auth(bob_tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await client.post("/api/calls/call-fed-1/hangup", headers=_auth(bob_tok))
-    assert r.status == 204
+    assert r.status_code == 204
     assert sent[-1][:2] == ("carol-house", FederationEventType.CALL_HANGUP)
     r = await client.get("/api/conversations/conv-x/calls", headers=_auth(bob_tok))
-    [row] = (await r.json())["calls"]
+    [row] = r.json()["calls"]
     assert row["status"] == "ended"
     assert row["call_type"] == "video"
 
@@ -686,7 +684,7 @@ async def test_federated_offer_for_foreign_conversation_is_not_stored(client):
         json={"sdp_answer": "v=0\r\n"},
         headers=_auth(bob_tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 # ─── group-call mesh (§26.4) ──────────────────────────────────────────
@@ -713,8 +711,8 @@ async def _group_call(client) -> tuple[str, str, str]:
         },
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["participants"] == sorted([client._uid, "bob-uid", "carol-uid"])
     return body["call_id"], bob_tok, carol_tok
 
@@ -726,29 +724,29 @@ async def test_group_call_with_per_callee_offers_and_mesh_signalling(client):
         r = await client.post(
             f"/api/calls/{cid}/answer", json={"sdp_answer": "ans"}, headers=_auth(tok)
         )
-        assert r.status == 200
+        assert r.status_code == 200
     # bob opens his leg to carol; carol answers it, addressed to bob.
     r = await client.post(
         f"/api/calls/{cid}/join",
         json={"sdp_offers": {"carol-uid": "leg-offer"}},
         headers=_auth(bob_tok),
     )
-    assert (await r.json())["joined"] == ["carol-uid"]
+    assert r.json()["joined"] == ["carol-uid"]
     r = await client.post(
         f"/api/calls/{cid}/answer",
         json={"sdp_answer": "leg-ans", "to_user": "bob-uid"},
         headers=_auth(carol_tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(
         f"/api/calls/{cid}/ice",
         json={"candidate": {"candidate": "c"}, "to_user": "bob-uid"},
         headers=_auth(carol_tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     # bob leaving doesn't end the call for the other two.
     r = await client.post(f"/api/calls/{cid}/hangup", json={}, headers=_auth(bob_tok))
-    assert r.status == 204
+    assert r.status_code == 204
     svc = client.server.app[call_signaling_service_key]
     assert svc.get_call(cid).present == {client._uid, "carol-uid"}
 
@@ -760,13 +758,13 @@ async def test_group_call_ice_and_answer_targets_must_be_participants(client):
         json={"candidate": {}, "to_user": "stranger-uid"},
         headers=_auth(bob_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post(
         f"/api/calls/{cid}/answer",
         json={"sdp_answer": "x", "to_user": "stranger-uid"},
         headers=_auth(bob_tok),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_initiate_rejects_a_non_object_sdp_offers(client):
@@ -776,7 +774,7 @@ async def test_initiate_rejects_a_non_object_sdp_offers(client):
         json={"conversation_id": "conv-ab", "sdp_offers": ["x"]},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_initiate_refuses_a_call_over_the_mesh_cap(client, monkeypatch):
@@ -787,8 +785,8 @@ async def test_initiate_refuses_a_call_over_the_mesh_cap(client, monkeypatch):
         json={"conversation_id": "conv-g", "sdp_offer": "v=0\r\n"},
         headers=_auth(client._tok),
     )
-    assert r.status == 422
-    assert (await r.json())["error"] == "too_many_participants"
+    assert r.status_code == 422
+    assert r.json()["error"] == "too_many_participants"
 
 
 async def test_a_mesh_legs_worth_of_ice_is_not_rate_limited(client):
@@ -802,7 +800,7 @@ async def test_a_mesh_legs_worth_of_ice_is_not_rate_limited(client):
             json={"candidate": {"candidate": f"c{i}"}, "to_user": "carol-uid"},
             headers=_auth(bob_tok),
         )
-        assert r.status == 204, (i, r.status)
+        assert r.status_code == 204, (i, r.status_code)
 
 
 async def test_a_callees_mesh_signalling_is_not_starved_by_quality_samples(client):
@@ -819,28 +817,28 @@ async def test_a_callees_mesh_signalling_is_not_starved_by_quality_samples(clien
         r = await client.post(
             f"/api/calls/{cid}/quality", json={"rtt_ms": 1}, headers=bob
         )
-        assert r.status == 204
+        assert r.status_code == 204
     for _ in range(2):
         r = await client.get("/api/calls/ice-servers", headers=bob)
-        assert r.status == 200
+        assert r.status_code == 200
     # Then the whole callee side of a group call: answer the ring, offer
     # the leg to Carol, answer a peer's leg.
     r = await client.post(
         f"/api/calls/{cid}/answer", json={"sdp_answer": "ans"}, headers=bob
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(
         f"/api/calls/{cid}/join",
         json={"sdp_offers": {"carol-uid": "leg-offer"}},
         headers=bob,
     )
-    assert r.status == 200, r.status
+    assert r.status_code == 200, r.status_code
     r = await client.post(
         f"/api/calls/{cid}/answer",
         json={"sdp_answer": "leg-ans", "to_user": "carol-uid"},
         headers=bob,
     )
-    assert r.status == 200, r.status
+    assert r.status_code == 200, r.status_code
 
 
 # ─── System chats: no calls ───────────────────────────────────────────────
@@ -849,11 +847,11 @@ async def test_a_callees_mesh_signalling_is_not_starved_by_quality_samples(clien
 async def test_no_call_starts_in_the_household_chat(client):
     await _seed_bob(client)
     r = await client.get("/api/household/chat", headers=_auth(client._tok))
-    cid = (await r.json())["conversation_id"]
+    cid = r.json()["conversation_id"]
     r = await client.post(
         "/api/calls",
         json={"conversation_id": cid, "sdp_offer": "v=0\r\n", "call_type": "audio"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
-    assert (await r.json())["error"] == "calls_unavailable"
+    assert r.status_code == 409
+    assert r.json()["error"] == "calls_unavailable"

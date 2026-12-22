@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 from socialhome.app_keys import event_bus_key
@@ -26,13 +27,13 @@ def _h(client) -> dict:
 async def _create(client, **body) -> dict:
     body.setdefault("name", "Anna 5b")
     r = await client.post("/api/timetables", json=body, headers=_h(client))
-    assert r.status == 201, await r.text()
-    return (await r.json())["timetable"]
+    assert r.status_code == 201, r.text
+    return r.json()["timetable"]
 
 
 async def _err(r, status: int) -> dict:
-    assert r.status == status, await r.text()
-    return (await r.json())["error"]
+    assert r.status_code == status, r.text
+    return r.json()["error"]
 
 
 def _monday(tt: dict) -> list[dict]:
@@ -84,8 +85,8 @@ async def test_create_empty_with_options_and_list(client):
     assert tt["days"] == [0, 1, 2, 3, 6]
     assert tt["week_start"] == 6 and tt["tz"] == "Europe/Berlin"
     r = await client.get("/api/timetables", headers=_h(client))
-    assert r.status == 200
-    names = [t["name"] for t in (await r.json())["timetables"]]
+    assert r.status_code == 200
+    names = [t["name"] for t in r.json()["timetables"]]
     assert names == ["Alpha", "Zeta"]
 
 
@@ -120,7 +121,7 @@ async def test_create_limit(client):
 
 async def test_requires_auth(client):
     r = await client.get("/api/timetables")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_feature_disabled_403(client):
@@ -130,7 +131,7 @@ async def test_feature_disabled_403(client):
         json={"toggles": {"feat_timetable": False}},
         headers=_h(client),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     for method, path in (
         ("GET", "/api/timetables"),
         ("POST", "/api/timetables"),
@@ -151,8 +152,8 @@ async def test_get_patch_delete(client):
     tt = await _create(client)
     tid = tt["id"]
     r = await client.get(f"/api/timetables/{tid}", headers=_h(client))
-    assert r.status == 200
-    assert (await r.json())["timetable"]["id"] == tid
+    assert r.status_code == 200
+    assert r.json()["timetable"]["id"] == tid
 
     r = await client.patch(
         f"/api/timetables/{tid}",
@@ -164,8 +165,8 @@ async def test_get_patch_delete(client):
         },
         headers=_h(client),
     )
-    assert r.status == 200
-    body = (await r.json())["timetable"]
+    assert r.status_code == 200
+    body = r.json()["timetable"]
     assert body["version"] == 2 and body["name"] == "Renamed"
     assert body["color"] == "rose"
     assert body["defaults"] == {
@@ -176,8 +177,8 @@ async def test_get_patch_delete(client):
     assert body["updated_by"] == client._uid
 
     r = await client.delete(f"/api/timetables/{tid}", headers=_h(client))
-    assert r.status == 200
-    assert await r.json() == {"ok": True}
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
     r = await client.get(f"/api/timetables/{tid}", headers=_h(client))
     assert (await _err(r, 404))["code"] == "NOT_FOUND"
 
@@ -197,7 +198,7 @@ async def test_unknown_id_404(client):
         ),
     ):
         r = await client.request(method, path, json=body, headers=h)
-        assert r.status == 404, (method, path, await r.text())
+        assert r.status_code == 404, (method, path, r.text)
 
 
 async def test_stale_version_409(client):
@@ -206,7 +207,7 @@ async def test_stale_version_409(client):
     r = await client.patch(
         f"/api/timetables/{tid}", json={"version": 1, "name": "v2"}, headers=_h(client)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.patch(
         f"/api/timetables/{tid}",
         json={"version": 1, "name": "lost"},
@@ -246,8 +247,8 @@ async def test_patch_days_orphans_then_drop(client):
         json={"version": 1, "days": [0, 1, 2, 3], "drop_orphans": True},
         headers=_h(client),
     )
-    assert r.status == 200
-    body = (await r.json())["timetable"]
+    assert r.status_code == 200
+    body = r.json()["timetable"]
     assert body["days"] == [0, 1, 2, 3]
     assert all(e["weekday"] != 4 for e in body["entries"])
 
@@ -269,8 +270,8 @@ async def test_duplicate(client):
         json={"name": "Ben 3a"},
         headers=_h(client),
     )
-    assert r.status == 201
-    dup = (await r.json())["timetable"]
+    assert r.status_code == 201
+    dup = r.json()["timetable"]
     assert dup["id"] != tt["id"] and dup["name"] == "Ben 3a"
     assert dup["version"] == 1
     assert len(dup["entries"]) == len(tt["entries"])
@@ -299,8 +300,8 @@ async def test_generate_day_orphan_then_replace(client):
         json={"version": 1, "slots": slots, "replace": True},
         headers=_h(client),
     )
-    assert r.status == 200
-    monday = _monday((await r.json())["timetable"])
+    assert r.status_code == 200
+    monday = _monday(r.json()["timetable"])
     assert [(e["start"], e["title"]) for e in monday] == [
         ("07:15", "Musik"),
         ("08:00", None),
@@ -319,7 +320,7 @@ async def test_bad_weekday_in_path_404(client):
     # its GET catch-all turns a path miss into 405, without it aiohttp
     # returns 404 (CI's test job never builds the SPA). Either way the
     # handler never ran.
-    assert r.status in (404, 405)
+    assert r.status_code in (404, 405)
 
 
 async def test_copy_and_shift_day(client):
@@ -333,14 +334,14 @@ async def test_copy_and_shift_day(client):
         },
         headers=_h(client),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(
         f"/api/timetables/{tid}/days/0/copy",
         json={"version": 2, "to": [1, 2], "with_subjects": False},
         headers=_h(client),
     )
-    assert r.status == 200
-    body = (await r.json())["timetable"]
+    assert r.status_code == 200
+    body = r.json()["timetable"]
     assert sorted(e["weekday"] for e in body["entries"]) == [0, 1, 2]
     assert [e["title"] for e in body["entries"] if e["weekday"] == 1] == [None]
     r = await client.post(
@@ -355,8 +356,8 @@ async def test_copy_and_shift_day(client):
         json={"version": 3, "from": "07:00", "minutes": 20},
         headers=_h(client),
     )
-    assert r.status == 200
-    body = (await r.json())["timetable"]
+    assert r.status_code == 200
+    body = r.json()["timetable"]
     (tue,) = [e for e in body["entries"] if e["weekday"] == 1]
     assert (tue["start"], tue["end"]) == ("08:20", "09:05")
     r = await client.post(
@@ -378,8 +379,8 @@ async def test_entry_crud(client):
         json={"version": 1, "weekday": 0, "start": "08:00", "end": "08:45"},
         headers=_h(client),
     )
-    assert r.status == 200
-    (entry,) = (await r.json())["timetable"]["entries"]
+    assert r.status_code == 200
+    (entry,) = r.json()["timetable"]["entries"]
     eid = entry["id"]
 
     r = await client.patch(
@@ -387,8 +388,8 @@ async def test_entry_crud(client):
         json={"version": 2, "title": "Mathe", "color": "sky"},
         headers=_h(client),
     )
-    assert r.status == 200
-    (entry,) = (await r.json())["timetable"]["entries"]
+    assert r.status_code == 200
+    (entry,) = r.json()["timetable"]["entries"]
     assert entry["title"] == "Mathe" and entry["color"] == "sky"
 
     r = await client.patch(
@@ -396,7 +397,7 @@ async def test_entry_crud(client):
         json={"version": 3, "title": "x"},
         headers=_h(client),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
     r = await client.put(
         f"/api/timetables/{tid}/entries",
@@ -409,16 +410,16 @@ async def test_entry_crud(client):
         },
         headers=_h(client),
     )
-    assert r.status == 200
-    entries = (await r.json())["timetable"]["entries"]
+    assert r.status_code == 200
+    entries = r.json()["timetable"]["entries"]
     assert len(entries) == 2 and eid in {e["id"] for e in entries}
 
     # DELETE: version in the query …
     r = await client.delete(
         f"/api/timetables/{tid}/entries/{eid}?version=4", headers=_h(client)
     )
-    assert r.status == 200
-    body = (await r.json())["timetable"]
+    assert r.status_code == 200
+    body = r.json()["timetable"]
     assert body["version"] == 5 and len(body["entries"]) == 1
     # … or in the body.
     other = body["entries"][0]["id"]
@@ -427,8 +428,8 @@ async def test_entry_crud(client):
         json={"version": 5},
         headers=_h(client),
     )
-    assert r.status == 200
-    assert (await r.json())["timetable"]["entries"] == []
+    assert r.status_code == 200
+    assert r.json()["timetable"]["entries"] == []
 
 
 async def test_entry_validation_422(client):
@@ -474,8 +475,8 @@ async def test_validity_and_sunday_week(client):
         },
         headers=_h(client),
     )
-    assert r.status == 200
-    body = (await r.json())["timetable"]
+    assert r.status_code == 200
+    body = r.json()["timetable"]
     assert body["validity"] == {
         "valid_from": "2026-09-01",
         "valid_until": "2027-07-31",
@@ -484,8 +485,8 @@ async def test_validity_and_sunday_week(client):
 
     # Saturday 2026-10-03 belongs to the week starting Sunday 2026-09-27.
     r = await client.get(f"/api/timetables/{tid}/weeks/2026-10-03", headers=_h(client))
-    assert r.status == 200
-    week = (await r.json())["week"]
+    assert r.status_code == 200
+    week = r.json()["week"]
     assert week["anchor"] == "2026-09-27"
     assert week["valid"] is True
     assert [d["date"] for d in week["days"]] == [
@@ -498,7 +499,7 @@ async def test_validity_and_sunday_week(client):
     assert len(week["days"][0]["lessons"]) == 8
 
     r = await client.get(f"/api/timetables/{tid}/weeks/2026-10-12", headers=_h(client))
-    week = (await r.json())["week"]
+    week = r.json()["week"]
     assert week["anchor"] == "2026-10-11" and week["valid"] is False
 
     r = await client.get(f"/api/timetables/{tid}/weeks/garbage", headers=_h(client))
@@ -530,19 +531,19 @@ async def test_override_crud_and_clear_week(client):
         },
         headers=_h(client),
     )
-    assert r.status == 200
-    (ov,) = (await r.json())["timetable"]["overrides"]
+    assert r.status_code == 200
+    (ov,) = r.json()["timetable"]["overrides"]
 
     r = await client.patch(
         f"/api/timetables/{tid}/overrides/{ov['id']}",
         json={"version": 2, "kind": "cancel", "room": None},
         headers=_h(client),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(
         f"/api/timetables/{tid}/weeks/{MON.isoformat()}", headers=_h(client)
     )
-    lessons = (await r.json())["week"]["days"][0]["lessons"]
+    lessons = r.json()["week"]["days"][0]["lessons"]
     assert lessons[0]["status"] == "cancelled"
     assert lessons[0]["original"]["id"] == first["id"]
 
@@ -558,7 +559,7 @@ async def test_override_crud_and_clear_week(client):
         },
         headers=_h(client),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(
         f"/api/timetables/{tid}/overrides",
         json={
@@ -570,29 +571,29 @@ async def test_override_crud_and_clear_week(client):
         },
         headers=_h(client),
     )
-    assert r.status == 200
-    assert len((await r.json())["timetable"]["overrides"]) == 3
+    assert r.status_code == 200
+    assert len(r.json()["timetable"]["overrides"]) == 3
 
     r = await client.delete(
         f"/api/timetables/{tid}/weeks/{(MON + timedelta(days=3)).isoformat()}"
         "/overrides?version=5",
         headers=_h(client),
     )
-    assert r.status == 200
-    remaining = (await r.json())["timetable"]["overrides"]
+    assert r.status_code == 200
+    remaining = r.json()["timetable"]["overrides"]
     assert [o["date"] for o in remaining] == [(MON + timedelta(days=7)).isoformat()]
 
     r = await client.delete(
         f"/api/timetables/{tid}/overrides/{remaining[0]['id']}?version=6",
         headers=_h(client),
     )
-    assert r.status == 200
-    assert (await r.json())["timetable"]["overrides"] == []
+    assert r.status_code == 200
+    assert r.json()["timetable"]["overrides"] == []
 
     r = await client.delete(
         f"/api/timetables/{tid}/overrides/nope?version=7", headers=_h(client)
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_override_validation_422(client):
@@ -637,13 +638,13 @@ async def test_day_lists_only_my_valid_timetables(client):
         json={"version": 1, "excluded_weeks": [MON.isoformat()]},
         headers=_h(client),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.get(
         f"/api/timetables/day?date={MON.isoformat()}", headers=_h(client)
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["date"] == MON.isoformat()
     assert [t["timetable_id"] for t in body["timetables"]] == [mine["id"]]
     (entry,) = body["timetables"]
@@ -655,13 +656,13 @@ async def test_day_lists_only_my_valid_timetables(client):
     r = await client.get(
         f"/api/timetables/day?date={SUN.isoformat()}", headers=_h(client)
     )
-    assert (await r.json())["timetables"] == []
+    assert r.json()["timetables"] == []
 
 
 async def test_day_defaults_to_today_and_rejects_bad_date(client):
     r = await client.get("/api/timetables/day", headers=_h(client))
-    assert r.status == 200
-    assert (await r.json())["date"] == ts._utcnow().date().isoformat()
+    assert r.status_code == 200
+    assert r.json()["date"] == ts._utcnow().date().isoformat()
     r = await client.get("/api/timetables/day?date=31.12.2026", headers=_h(client))
     await _err(r, 422)
 
@@ -686,8 +687,8 @@ async def test_patch_entry_icon(client):
         json={"version": 1, "icon": "⚽"},
         headers=_h(client),
     )
-    assert r.status == 200
-    entry = next(e for e in (await r.json())["timetable"]["entries"] if e["id"] == eid)
+    assert r.status_code == 200
+    entry = next(e for e in r.json()["timetable"]["entries"] if e["id"] == eid)
     assert entry["icon"] == "⚽"
     r = await client.patch(
         f"/api/timetables/{tid}/entries/{eid}",
@@ -722,7 +723,7 @@ async def test_request_shape_guards_422(client):
     ]
     for method, path, body in cases:
         r = await client.request(method, path, json=body, headers=h)
-        assert r.status == 422, (method, path, body, await r.text())
+        assert r.status_code == 422, (method, path, body, r.text)
 
 
 async def test_patch_week_start_remaps_excluded_weeks(client):
@@ -733,14 +734,14 @@ async def test_patch_week_start_remaps_excluded_weeks(client):
         json={"version": 1, "excluded_weeks": [MON.isoformat()]},
         headers=_h(client),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.patch(
         f"/api/timetables/{tid}",
         json={"version": 2, "week_start": 6, "days": [0, 1, 2, 3, 4, 6]},
         headers=_h(client),
     )
-    assert r.status == 200
-    body = (await r.json())["timetable"]
+    assert r.status_code == 200
+    body = r.json()["timetable"]
     assert body["week_start"] == 6
     assert body["validity"]["excluded_weeks"] == [(MON - timedelta(days=1)).isoformat()]
     r = await client.patch(
@@ -748,7 +749,7 @@ async def test_patch_week_start_remaps_excluded_weeks(client):
         json={"version": 3, "assignees": []},
         headers=_h(client),
     )
-    assert (await r.json())["timetable"]["assignees"] == []
+    assert r.json()["timetable"]["assignees"] == []
 
 
 # ─── Review hardening ────────────────────────────────────────────────────
@@ -782,14 +783,14 @@ async def test_out_of_range_dates_are_422_not_500(client):
         ),
     ):
         r = await client.request(method, path, json=body, headers=h)
-        assert r.status == 422, (method, path, await r.text())
+        assert r.status_code == 422, (method, path, r.text)
     # An edge week that is valid Monday-start but not after a week_start flip.
     r = await client.put(
         f"/api/timetables/{tid}/validity",
         json={"version": 1, "excluded_weeks": ["1900-01-01"]},
         headers=h,
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.patch(
         f"/api/timetables/{tid}",
         json={"version": 2, "week_start": 6, "days": [0, 1, 2, 3, 4, 6]},
@@ -801,26 +802,30 @@ async def test_out_of_range_dates_are_422_not_500(client):
 async def test_lone_surrogates_are_422_not_500(client):
     tt = await _create(client)
     tid = tt["id"]
+    # Raw JSON: a lone surrogate is not text the client encodes.
+    raw = {**_h(client), "Content-Type": "application/json"}
     r = await client.post(
         f"/api/timetables/{tid}/entries",
-        json={
-            "version": 1,
-            "weekday": 0,
-            "start": "14:00",
-            "end": "14:45",
-            "title": "\ud800",
-        },
-        headers=_h(client),
+        content=json.dumps(
+            {
+                "version": 1,
+                "weekday": 0,
+                "start": "14:00",
+                "end": "14:45",
+                "title": "\ud800",
+            }
+        ),
+        headers=raw,
     )
     assert "UTF-8" in (await _err(r, 422))["detail"]
     r = await client.patch(
         f"/api/timetables/{tid}",
-        json={"version": 1, "name": "A\udfff"},
-        headers=_h(client),
+        content=json.dumps({"version": 1, "name": "A\udfff"}),
+        headers=raw,
     )
     assert "UTF-8" in (await _err(r, 422))["detail"]
     r = await client.post(
-        "/api/timetables", json={"name": "\ud800"}, headers=_h(client)
+        "/api/timetables", content=json.dumps({"name": "\ud800"}), headers=raw
     )
     await _err(r, 422)
 
@@ -888,8 +893,8 @@ async def test_put_entries_mints_unknown_client_ids(client):
         },
         headers=_h(client),
     )
-    assert r.status == 200
-    (entry,) = (await r.json())["timetable"]["entries"]
+    assert r.status_code == 200
+    (entry,) = r.json()["timetable"]["entries"]
     assert entry["id"] != "client-chosen"
 
 
@@ -908,8 +913,8 @@ async def test_delete_version_must_be_ascii_digits(client):
 async def test_duplicate_without_body(client):
     tt = await _create(client)
     r = await client.post(f"/api/timetables/{tt['id']}/duplicate", headers=_h(client))
-    assert r.status == 201, await r.text()
-    assert (await r.json())["timetable"]["name"] == "Anna 5b (copy)"
+    assert r.status_code == 201, r.text
+    assert r.json()["timetable"]["name"] == "Anna 5b (copy)"
 
 
 async def test_old_override_is_422(client):

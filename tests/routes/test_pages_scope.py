@@ -52,8 +52,8 @@ async def _create_space_page(client, sid: str, headers: dict) -> str:
         json={"title": f"{sid} wiki", "content": "secret"},
         headers=headers,
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 async def _space_page_rows(client) -> list[tuple]:
@@ -84,7 +84,7 @@ async def test_household_page_routes_on_space_page_are_404_and_untouched(client)
     r = await client.patch(
         f"/api/spaces/sp-b/pages/{pid}", json={"content": "v2"}, headers=admin
     )
-    assert r.status == 200
+    assert r.status_code == 200
     before = await _space_page_rows(client)
     history_before = await _history_count(client, pid)
     base = f"/api/pages/{pid}"
@@ -104,9 +104,9 @@ async def test_household_page_routes_on_space_page_are_404_and_untouched(client)
     ]
     for req in calls:
         r = await req
-        assert r.status == 404, (r.method, r.url, await r.text())
-        assert "secret" not in await r.text()
-        assert "v2" not in await r.text()
+        assert r.status_code == 404, (r.method, r.url, r.text)
+        assert "secret" not in r.text
+        assert "v2" not in r.text
     assert await _space_page_rows(client) == before
     assert await _history_count(client, pid) == history_before
 
@@ -114,27 +114,35 @@ async def test_household_page_routes_on_space_page_are_404_and_untouched(client)
 async def test_household_page_routes_still_work_for_household_pages(client):
     admin = _auth(client._tok)
     r = await client.post("/api/pages", json={"title": "Wiki"}, headers=admin)
-    pid = (await r.json())["id"]
-    assert (await client.get(f"/api/pages/{pid}", headers=admin)).status == 200
-    assert (await client.post(f"/api/pages/{pid}/lock", headers=admin)).status == 200
+    pid = r.json()["id"]
+    assert (await client.get(f"/api/pages/{pid}", headers=admin)).status_code == 200
+    assert (
+        await client.post(f"/api/pages/{pid}/lock", headers=admin)
+    ).status_code == 200
     r = await client.get(f"/api/pages/{pid}/lock", headers=admin)
-    assert (await r.json())["locked_by"] == client._uid
+    assert r.json()["locked_by"] == client._uid
     r = await client.post(f"/api/pages/{pid}/lock/refresh", headers=admin)
-    assert r.status == 204
-    assert (await client.delete(f"/api/pages/{pid}/lock", headers=admin)).status == 200
+    assert r.status_code == 204
+    assert (
+        await client.delete(f"/api/pages/{pid}/lock", headers=admin)
+    ).status_code == 200
     r = await client.post(f"/api/pages/{pid}/delete-request", headers=admin)
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(f"/api/pages/{pid}/delete-cancel", headers=admin)
-    assert r.status == 200
-    assert (await client.delete(f"/api/pages/{pid}", headers=admin)).status == 200
-    assert (await client.get(f"/api/pages/{pid}", headers=admin)).status == 404
+    assert r.status_code == 200
+    assert (await client.delete(f"/api/pages/{pid}", headers=admin)).status_code == 200
+    assert (await client.get(f"/api/pages/{pid}", headers=admin)).status_code == 404
 
 
 async def test_household_lock_routes_unknown_page_404(client):
     admin = _auth(client._tok)
-    assert (await client.get("/api/pages/nope/lock", headers=admin)).status == 404
-    assert (await client.delete("/api/pages/nope/lock", headers=admin)).status == 404
-    assert (await client.get("/api/pages/nope/versions", headers=admin)).status == 404
+    assert (await client.get("/api/pages/nope/lock", headers=admin)).status_code == 404
+    assert (
+        await client.delete("/api/pages/nope/lock", headers=admin)
+    ).status_code == 404
+    assert (
+        await client.get("/api/pages/nope/versions", headers=admin)
+    ).status_code == 404
 
 
 # ─── Space routes: cross-space + household ids are 404 ──────────────────
@@ -166,7 +174,7 @@ async def test_space_page_from_another_space_is_404_and_untouched(client):
     ]
     for req in calls:
         r = await req
-        assert r.status == 404, (r.method, r.url, await r.text())
+        assert r.status_code == 404, (r.method, r.url, r.text)
     assert await _space_page_rows(client) == before
 
 
@@ -174,23 +182,23 @@ async def test_household_page_under_space_path_is_404(client):
     admin = _auth(client._tok)
     await _seed_space(client, "sp-b", client._uid, "owner")
     r = await client.post("/api/pages", json={"title": "Home"}, headers=admin)
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     base = f"/api/spaces/sp-b/pages/{pid}"
-    assert (await client.get(base, headers=admin)).status == 404
+    assert (await client.get(base, headers=admin)).status_code == 404
     r = await client.patch(base, json={"title": "X"}, headers=admin)
-    assert r.status == 404
-    assert (await client.delete(base, headers=admin)).status == 404
+    assert r.status_code == 404
+    assert (await client.delete(base, headers=admin)).status_code == 404
     r = await client.get(f"/api/pages/{pid}", headers=admin)
-    assert (await r.json())["title"] == "Home"
+    assert r.json()["title"] == "Home"
 
 
 async def test_space_pages_non_member_403(client):
     bob, pid = await _cross_space_env(client)
     r = await client.get("/api/spaces/sp-b/pages", headers=bob)
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get(f"/api/spaces/sp-b/pages/{pid}", headers=bob)
-    assert r.status == 403
-    assert "secret" not in await r.text()
+    assert r.status_code == 403
+    assert "secret" not in r.text
 
 
 # ─── Subscribers read, never write ───────────────────────────────────────
@@ -202,9 +210,11 @@ async def test_space_page_subscriber_reads_but_never_writes(client):
     carol = await _add_user(client, "carol", "carol-id")
     await _seed_space(client, "sp-b", "carol-id", "subscriber")
     pid = await _create_space_page(client, "sp-b", admin)
-    assert (await client.get("/api/spaces/sp-b/pages", headers=carol)).status == 200
+    assert (
+        await client.get("/api/spaces/sp-b/pages", headers=carol)
+    ).status_code == 200
     r = await client.get(f"/api/spaces/sp-b/pages/{pid}", headers=carol)
-    assert r.status == 200
+    assert r.status_code == 200
     before = await _space_page_rows(client)
     base = f"/api/spaces/sp-b/pages/{pid}"
     writes = [
@@ -217,7 +227,7 @@ async def test_space_page_subscriber_reads_but_never_writes(client):
     ]
     for req in writes:
         r = await req
-        assert r.status == 403, await r.text()
+        assert r.status_code == 403, r.text
     assert await _space_page_rows(client) == before
 
 
@@ -241,10 +251,12 @@ async def test_archived_space_pages_are_read_only(client):
     ]
     for req in writes:
         r = await req
-        assert r.status == 403, await r.text()
+        assert r.status_code == 403, r.text
     assert await _space_page_rows(client) == before
-    assert (await client.get(base, headers=admin)).status == 200
-    assert (await client.get("/api/spaces/sp-b/pages", headers=admin)).status == 200
+    assert (await client.get(base, headers=admin)).status_code == 200
+    assert (
+        await client.get("/api/spaces/sp-b/pages", headers=admin)
+    ).status_code == 200
 
 
 # ─── A space-page delete federates ───────────────────────────────────────
@@ -260,7 +272,7 @@ async def test_space_page_delete_federates_to_space_members(client):
         FederationService, "broadcast_to_space_members", new=AsyncMock()
     ) as bcast:
         r = await client.delete(f"/api/spaces/sp-b/pages/{pid}", headers=admin)
-        assert r.status == 200
+        assert r.status_code == 200
     deletes = [
         c
         for c in bcast.await_args_list
@@ -274,12 +286,12 @@ async def test_space_page_delete_federates_to_space_members(client):
 async def test_household_page_delete_never_federates(client):
     admin = _auth(client._tok)
     r = await client.post("/api/pages", json={"title": "Home"}, headers=admin)
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     with patch.object(
         FederationService, "broadcast_to_space_members", new=AsyncMock()
     ) as bcast:
         r = await client.delete(f"/api/pages/{pid}", headers=admin)
-        assert r.status == 200
+        assert r.status_code == 200
     assert bcast.await_count == 0
 
 
@@ -298,7 +310,7 @@ async def test_resolve_conflict_with_another_spaces_page_id_is_404(client):
         json={"resolution": "merged_content", "content": "pwned"},
         headers=bob,
     )
-    assert r.status == 404
+    assert r.status_code == 404
     assert await _space_page_rows(client) == before
     row = await client._db.fetchone(
         "SELECT COUNT(*) AS n FROM space_page_snapshots"
@@ -321,7 +333,7 @@ async def test_space_page_versions_lists_this_spaces_history(client):
         r = await client.patch(
             f"/api/spaces/sp-b/pages/{pid}", json={"content": body}, headers=admin
         )
-        assert r.status == 200
+        assert r.status_code == 200
     # A stray history row for the same page id under another scope must
     # never be served here.
     await client._db.enqueue(
@@ -331,8 +343,8 @@ async def test_space_page_versions_lists_this_spaces_history(client):
     )
     for headers in (admin, carol):
         r = await client.get(f"/api/spaces/sp-b/pages/{pid}/versions", headers=headers)
-        assert r.status == 200
-        rows = await r.json()
+        assert r.status_code == 200
+        rows = r.json()
         assert [v["content"] for v in rows] == ["secret", "v2"]
         assert {v["space_id"] for v in rows} == {"sp-b"}
 
@@ -342,39 +354,39 @@ async def test_space_page_versions_gate_order(client):
     admin = _auth(client._tok)
     # Non-member of the path space: 403 (before feature / id checks).
     r = await client.get(f"/api/spaces/sp-b/pages/{pid}/versions", headers=bob)
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get("/api/spaces/sp-b/pages/nope/versions", headers=bob)
-    assert r.status == 403
+    assert r.status_code == 403
     # Another space's page id under the member's own space: 404.
     r = await client.get(f"/api/spaces/sp-a/pages/{pid}/versions", headers=bob)
-    assert r.status == 404
+    assert r.status_code == 404
     # A household page id under a space path: 404.
     r = await client.post("/api/pages", json={"title": "Home"}, headers=admin)
-    hid = (await r.json())["id"]
+    hid = r.json()["id"]
     r = await client.get(f"/api/spaces/sp-b/pages/{hid}/versions", headers=admin)
-    assert r.status == 404
+    assert r.status_code == 404
     # Feature off: 403 for a member.
     await client._db.enqueue("UPDATE spaces SET feature_pages=0 WHERE id='sp-b'")
     r = await client.get(f"/api/spaces/sp-b/pages/{pid}/versions", headers=admin)
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_household_versions_never_include_space_history(client):
     admin = _auth(client._tok)
     r = await client.post("/api/pages", json={"title": "Home"}, headers=admin)
-    hid = (await r.json())["id"]
+    hid = r.json()["id"]
     r = await client.patch(f"/api/pages/{hid}", json={"content": "v2"}, headers=admin)
-    assert r.status == 200
+    assert r.status_code == 200
     await client._db.enqueue(
         "INSERT INTO page_edit_history(id, page_id, space_id, title, content,"
         " edited_by, version) VALUES('h-s', ?, 'sp-x', 't', 'space-leak', 'u', 99)",
         (hid,),
     )
     r = await client.get(f"/api/pages/{hid}/versions", headers=admin)
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     assert [v["space_id"] for v in rows] == [None]
-    assert "space-leak" not in await r.text()
+    assert "space-leak" not in r.text
 
 
 async def test_a_stale_space_page_patch_is_409_with_the_current_page(client):
@@ -386,18 +398,18 @@ async def test_a_stale_space_page_patch_is_409_with_the_current_page(client):
     r = await client.post(
         "/api/spaces/sp-c/pages", json={"title": "Wiki", "content": "v1"}, headers=admin
     )
-    first = await r.json()
+    first = r.json()
     r = await client.patch(
         f"/api/spaces/sp-c/pages/{first['id']}", json={"content": "v2"}, headers=admin
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.patch(
         f"/api/spaces/sp-c/pages/{first['id']}",
         json={"content": "v3", "base_updated_at": first["updated_at"]},
         headers=admin,
     )
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"] == "stale_update"
     assert body["current"]["content"] == "v2"
 
@@ -410,17 +422,17 @@ async def test_space_page_autosave_chain_bases_each_save_on_the_last_answer(clie
     r = await client.post(
         "/api/spaces/sp-a/pages", json={"title": "Wiki", "content": "v1"}, headers=admin
     )
-    page = await r.json()
+    page = r.json()
     for n in (2, 3, 4):
         r = await client.patch(
             f"/api/spaces/sp-a/pages/{page['id']}",
             json={"content": f"v{n}", "base_updated_at": page["updated_at"]},
             headers=admin,
         )
-        assert r.status == 200, await r.text()
-        page = await r.json()
+        assert r.status_code == 200, r.text
+        page = r.json()
         assert page["content"] == f"v{n}"
-    stored = await (
+    stored = (
         await client.get(f"/api/spaces/sp-a/pages/{page['id']}", headers=admin)
     ).json()
     assert stored["updated_at"] == page["updated_at"]
@@ -430,12 +442,12 @@ async def test_a_blank_space_page_title_is_422(client):
     admin = _auth(client._tok)
     await _seed_space(client, "sp-t", client._uid, "owner")
     r = await client.post("/api/spaces/sp-t/pages", json={"title": "  "}, headers=admin)
-    assert r.status == 422
+    assert r.status_code == 422
     pid = await _create_space_page(client, "sp-t", admin)
     r = await client.patch(
         f"/api/spaces/sp-t/pages/{pid}", json={"title": ""}, headers=admin
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_page_titles_are_capped_at_200_characters(client):
@@ -446,13 +458,13 @@ async def test_page_titles_are_capped_at_200_characters(client):
     long, ok = "x" * 201, "y" * 200
     for base in ("/api/pages", "/api/spaces/sp-cap/pages"):
         r = await client.post(base, json={"title": long}, headers=admin)
-        assert r.status == 422, (base, await r.text())
+        assert r.status_code == 422, (base, r.text)
         r = await client.post(base, json={"title": ok}, headers=admin)
-        assert r.status == 201, await r.text()
-        page = await r.json()
+        assert r.status_code == 201, r.text
+        page = r.json()
         r = await client.patch(
             f"{base}/{page['id']}", json={"title": long}, headers=admin
         )
-        assert r.status == 422, (base, await r.text())
-        stored = await (await client.get(f"{base}/{page['id']}", headers=admin)).json()
+        assert r.status_code == 422, (base, r.text)
+        stored = (await client.get(f"{base}/{page['id']}", headers=admin)).json()
         assert stored["title"] == ok

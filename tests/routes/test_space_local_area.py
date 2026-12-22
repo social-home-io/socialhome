@@ -59,8 +59,8 @@ async def space(client):
         },
         headers=hdr["owner"],
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     await _seat(client, sid, _ADMIN[1], "admin")
     await _seat(client, sid, _MEMBER[1], "member")
     return sid, hdr
@@ -68,8 +68,8 @@ async def space(client):
 
 async def _detail(client, sid, hdr):
     r = await client.get(f"/api/spaces/{sid}", headers=hdr)
-    assert r.status == 200, await r.text()
-    return await r.json()
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 async def _sequence(client, sid):
@@ -104,7 +104,7 @@ async def test_create_truncates_to_4dp(client, space):
         },
         headers=hdr["owner"],
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     row = await client._db.fetchone(
         "SELECT lat, lon, radius_km FROM spaces WHERE id=?", (sid,)
     )
@@ -119,8 +119,8 @@ async def test_create_refuses_an_area_on_another_tier(client, space, tier):
         json={"name": "Family", "space_type": tier, **ZURICH},
         headers=hdr["owner"],
     )
-    assert r.status == 422, await r.text()
-    assert (await r.json())["error"]["code"] == "LOCAL_AREA_PUBLIC_ONLY"
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "LOCAL_AREA_PUBLIC_ONLY"
 
 
 @pytest.mark.parametrize(
@@ -141,7 +141,7 @@ async def test_create_refuses_a_partial_or_bad_area(client, space, area):
         json={"name": "Bad", "space_type": "public", **area},
         headers=hdr["owner"],
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
 
 
 # ── PATCH ───────────────────────────────────────────────────────────────
@@ -155,8 +155,8 @@ async def test_patch_moves_the_area_without_a_config_bump(client, space):
         json={"lat": 46.948_123, "lon": 7.447_412, "radius_km": 10},
         headers=hdr["admin"],
     )
-    assert r.status == 200, await r.text()
-    assert (await r.json())["local_area"] == {
+    assert r.status_code == 200, r.text
+    assert r.json()["local_area"] == {
         "lat": 46.9481,
         "lon": 7.4474,
         "radius_km": 10.0,
@@ -171,8 +171,8 @@ async def test_patch_null_clears_the_area(client, space):
         json={"lat": None, "lon": None, "radius_km": None},
         headers=hdr["owner"],
     )
-    assert r.status == 200
-    assert (await r.json())["local_area"] is None
+    assert r.status_code == 200
+    assert r.json()["local_area"] is None
     assert (await _detail(client, sid, hdr["owner"]))["local_area"] is None
 
 
@@ -183,7 +183,7 @@ async def test_a_member_cannot_change_the_area(client, space):
         json={"lat": None, "lon": None, "radius_km": None},
         headers=hdr["member"],
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 @pytest.mark.parametrize(
@@ -201,16 +201,16 @@ async def test_a_member_cannot_change_the_area(client, space):
 async def test_bad_areas_are_refused(client, space, body):
     sid, hdr = space
     r = await client.patch(f"/api/spaces/{sid}", json=body, headers=hdr["owner"])
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
 
 
 async def test_patch_on_another_tier_is_422(client, space):
     _, hdr = space
     r = await client.post("/api/spaces", json={"name": "Family"}, headers=hdr["owner"])
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.patch(f"/api/spaces/{sid}", json=ZURICH, headers=hdr["owner"])
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "LOCAL_AREA_PUBLIC_ONLY"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "LOCAL_AREA_PUBLIC_ONLY"
 
 
 async def test_a_space_hosted_elsewhere_has_no_area_to_edit(client, space):
@@ -219,8 +219,8 @@ async def test_a_space_hosted_elsewhere_has_no_area_to_edit(client, space):
         "UPDATE spaces SET owner_instance_id='inst-other' WHERE id=?", (sid,)
     )
     r = await client.patch(f"/api/spaces/{sid}", json=ZURICH, headers=hdr["owner"])
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "LOCAL_AREA_UNAVAILABLE"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "LOCAL_AREA_UNAVAILABLE"
 
 
 async def test_area_with_other_fields_saves_both(client, space):
@@ -230,7 +230,7 @@ async def test_area_with_other_fields_saves_both(client, space):
         json={"name": "Allmend", **ZURICH, "radius_km": 2},
         headers=hdr["owner"],
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     d = await _detail(client, sid, hdr["owner"])
     assert d["name"] == "Allmend"
     assert d["local_area"]["radius_km"] == 2.0
@@ -249,8 +249,8 @@ async def test_join_is_refused_outside_or_without_a_home(client, space, home, co
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={}, headers=hdr["neighbour"]
     )
-    assert r.status == 403, await r.text()
-    body = await r.json()
+    assert r.status_code == 403, r.text
+    body = r.json()
     assert body["error"]["code"] == code
     assert body["error"]["params"] == {"whose": "own"}
 
@@ -260,8 +260,8 @@ async def test_join_inside_is_seated(client, space):
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={}, headers=hdr["neighbour"]
     )
-    assert r.status < 300, await r.text()
-    assert (await r.json())["joined"] is True
+    assert r.status_code < 300, r.text
+    assert r.json()["joined"] is True
     row = await client._db.fetchone(
         "SELECT role FROM space_members WHERE space_id=? AND user_id=?",
         (sid, _NEIGHBOUR[1]),
@@ -280,12 +280,12 @@ async def test_an_edge_join_answers_like_any_request_and_the_admins_see_why(
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={}, headers=hdr["neighbour"]
     )
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["joined"] is False and isinstance(body["request_id"], str)
     r = await client.get(f"/api/spaces/{sid}/join-requests", headers=hdr["owner"])
-    assert r.status == 200, await r.text()
-    (row,) = await r.json()
+    assert r.status_code == 200, r.text
+    (row,) = r.json()
     assert row["area_verdict"] == "edge"
     assert not {"lat", "lon", "home_lat", "home_lon", "join_location"} & set(row)
     # Approving seats the neighbour.
@@ -294,7 +294,7 @@ async def test_an_edge_join_answers_like_any_request_and_the_admins_see_why(
         json={},
         headers=hdr["owner"],
     )
-    assert r.status < 300, await r.text()
+    assert r.status_code < 300, r.text
     seat = await client._db.fetchone(
         "SELECT 1 FROM space_members WHERE space_id=? AND user_id=?",
         (sid, _NEIGHBOUR[1]),
@@ -310,16 +310,16 @@ async def test_the_eleventh_join_of_the_day_is_429(client, space):
         r = await client.post(
             f"/api/spaces/{sid}/join-requests", json={}, headers=hdr["neighbour"]
         )
-        assert r.status < 300, await r.text()
+        assert r.status_code < 300, r.text
         r = await client.delete(
             f"/api/spaces/{sid}/members/{_NEIGHBOUR[1]}", headers=hdr["neighbour"]
         )
-        assert r.status < 300, await r.text()
+        assert r.status_code < 300, r.text
     r = await client.post(
         f"/api/spaces/{sid}/join-requests", json={}, headers=hdr["neighbour"]
     )
-    assert r.status == 429, await r.text()
-    error = (await r.json())["error"]
+    assert r.status_code == 429, r.text
+    error = r.json()["error"]
     assert error["code"] == "LOCAL_AREA_RATE_LIMITED"
     assert error["params"] == {"whose": "own"}
 
@@ -331,12 +331,12 @@ async def test_follow_is_refused_outside_and_near_the_edge(client, space):
     await client._db.enqueue("UPDATE spaces SET allow_subscribers=1 WHERE id=?", (sid,))
     await _set_home(client, BERN)
     r = await client.post(f"/api/spaces/{sid}/subscribe", headers=hdr["neighbour"])
-    assert r.status == 403, await r.text()
-    assert (await r.json())["error"]["code"] == "OUTSIDE_AREA"
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "OUTSIDE_AREA"
     await _set_home(client, EDGE)
     r = await client.post(f"/api/spaces/{sid}/subscribe", headers=hdr["neighbour"])
-    assert r.status == 403, await r.text()
-    assert (await r.json())["error"]["code"] == "OUTSIDE_AREA"
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "OUTSIDE_AREA"
 
 
 async def test_invite_link_is_refused_outside_and_reviewed_near_the_edge(client, space):
@@ -344,20 +344,20 @@ async def test_invite_link_is_refused_outside_and_reviewed_near_the_edge(client,
     r = await client.post(
         f"/api/spaces/{sid}/invite-tokens", json={"uses": 1}, headers=hdr["owner"]
     )
-    assert r.status in (200, 201), await r.text()
-    token = (await r.json())["token"]
+    assert r.status_code in (200, 201), r.text
+    token = r.json()["token"]
     await _set_home(client, BERN)
     r = await client.post(
         "/api/spaces/join", json={"token": token}, headers=hdr["neighbour"]
     )
-    assert r.status == 403, await r.text()
-    assert (await r.json())["error"]["code"] == "OUTSIDE_AREA"
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "OUTSIDE_AREA"
     await _set_home(client, EDGE)
     r = await client.post(
         "/api/spaces/join", json={"token": token}, headers=hdr["neighbour"]
     )
-    assert r.status == 403, await r.text()
-    assert (await r.json())["error"]["code"] == "JOIN_REQUEST_SENT"
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "JOIN_REQUEST_SENT"
 
 
 async def test_a_remote_invite_accept_forwards_consent(client, space, monkeypatch):
@@ -371,13 +371,13 @@ async def test_a_remote_invite_accept_forwards_consent(client, space, monkeypatc
 
     monkeypatch.setattr(SpaceService, "accept_remote_invite", _fake)
     r = await client.post("/api/remote_invites/tok/accept", headers=hdr["neighbour"])
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
     r = await client.post(
         "/api/remote_invites/tok/accept",
         json={"share_location": True},
         headers=hdr["neighbour"],
     )
-    assert r.status == 204, await r.text()
+    assert r.status_code == 204, r.text
     assert seen == [False, True]
 
 
@@ -387,7 +387,7 @@ async def test_a_remote_invite_accept_forwards_consent(client, space, monkeypatc
 async def test_household_directory_rows_carry_the_area(client, space):
     sid, hdr = space
     r = await client.get("/api/household/spaces", headers=hdr["neighbour"])
-    rows = {row["space_id"]: row for row in await r.json()}
+    rows = {row["space_id"]: row for row in r.json()}
     assert rows[sid]["local_area"] == {
         "lat": 47.3769,
         "lon": 8.5417,
@@ -429,8 +429,8 @@ async def test_peer_directory_rows_carry_the_radius_only(client, space):
         " VALUES('carlo', 'sp-c', 'Chess')"
     )
     r = await client.get("/api/peer_spaces", headers=hdr["neighbour"])
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     rows = {row["space_id"]: row for row in body}
     assert rows["sp-b"]["local_community"] == {"radius_km": 2.0}
     assert rows["sp-c"]["local_community"] is None

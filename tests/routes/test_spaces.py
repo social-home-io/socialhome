@@ -6,9 +6,7 @@ import io
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
-import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
 from socialhome.app import create_app
@@ -34,6 +32,7 @@ from socialhome.routes.spaces import _features_from_body
 from socialhome.services.gfs_connection_service import GfsConnectionService
 from socialhome.services.space_service import SpaceService
 from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import serve
 
 #: The space icon "Home Assistant" as the SPA stores it in ``emoji``
 #: (client/src/features/spaces/spaceGlyph.ts ``HA_SPACE_SYMBOL``).
@@ -59,15 +58,15 @@ async def _seat_local_member(client, sid: str, user_token: str, user_uid: str) -
         json={"user_id": user_uid},
         headers=_auth(client._admin_token),
     )
-    body = await r.json()
-    assert r.status == 202, f"invite failed: {body!r}"
+    body = r.json()
+    assert r.status_code == 202, f"invite failed: {body!r}"
     invitation_id = body["invitation_id"]
     r2 = await client.post(
         f"/api/local_invites/{invitation_id}/accept",
         json={},
         headers=_auth(user_token),
     )
-    assert r2.status == 200, f"accept failed: {await r2.text()!r}"
+    assert r2.status_code == 200, f"accept failed: {r2.text!r}"
 
 
 @pytest.fixture
@@ -82,7 +81,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -126,8 +125,8 @@ async def test_create_space(client):
         json={"name": "Family", "emoji": "🏠"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert body["name"] == "Family"
     assert "id" in body
 
@@ -137,10 +136,8 @@ async def test_created_space_has_feed_chat_and_calendar_only(client):
     calendar; an owner turns the rest on with a features PATCH."""
     h = _auth(client._admin_token)
     r = await client.post("/api/spaces", json={"name": "Book club"}, headers=h)
-    sid = (await r.json())["id"]
-    feats = (await (await client.get(f"/api/spaces/{sid}", headers=h)).json())[
-        "features"
-    ]
+    sid = r.json()["id"]
+    feats = ((await client.get(f"/api/spaces/{sid}", headers=h)).json())["features"]
     assert (feats["chat"], feats["calendar"]) == (True, True)
     off = ("todo", "pages", "gallery", "stickies", "bazaar", "location", "timetable")
     assert [feats[k] for k in off] == [False] * len(off)
@@ -149,10 +146,8 @@ async def test_created_space_has_feed_chat_and_calendar_only(client):
         json={"features": {"todo": True, "gallery": True}},
         headers=h,
     )
-    assert r.status == 200, await r.text()
-    feats = (await (await client.get(f"/api/spaces/{sid}", headers=h)).json())[
-        "features"
-    ]
+    assert r.status_code == 200, r.text
+    feats = ((await client.get(f"/api/spaces/{sid}", headers=h)).json())["features"]
     assert (feats["todo"], feats["gallery"], feats["pages"], feats["chat"]) == (
         True,
         True,
@@ -168,13 +163,13 @@ async def test_get_space(client):
         json={"name": "GetMe"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["name"] == "GetMe"
 
 
@@ -185,7 +180,7 @@ async def test_create_public_space_without_location(client):
         json={"name": "No pin", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
 
 
 async def test_create_space_with_category_and_min_age(client):
@@ -204,13 +199,13 @@ async def test_create_space_with_category_and_min_age(client):
         },
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    sid = (await resp.json())["id"]
-    detail = await (
+    assert resp.status_code == 201
+    sid = resp.json()["id"]
+    detail = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert detail["category"] == "gaming"
-    gate = await (
+    gate = (
         await client.get(
             f"/api/cp/spaces/{sid}/age-gate", headers=_auth(client._admin_token)
         )
@@ -225,14 +220,14 @@ async def test_patch_space_category(client):
         json={"name": "Tunes", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.patch(
         f"/api/spaces/{sid}",
         json={"category": "music_arts"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    detail = await (
+    assert resp.status_code == 200
+    detail = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert detail["category"] == "music_arts"
@@ -245,14 +240,14 @@ async def test_update_space(client):
         json={"name": "Old Name"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.patch(
         f"/api/spaces/{sid}",
         json={"name": "New Name"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    assert (await resp.json())["name"] == "New Name"
+    assert resp.status_code == 200
+    assert resp.json()["name"] == "New Name"
 
 
 async def test_patch_sets_retention_days(client):
@@ -262,18 +257,18 @@ async def test_patch_sets_retention_days(client):
         json={"name": "RetentionSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.patch(
         f"/api/spaces/{sid}",
         json={"retention_days": 30},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     got = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    body = await got.json()
+    body = got.json()
     assert body["retention_days"] == 30
 
 
@@ -284,7 +279,7 @@ async def test_patch_retention_days_zero_clears(client):
         json={"name": "RetClear"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await client.patch(
         f"/api/spaces/{sid}",
         json={"retention_days": 14},
@@ -295,12 +290,12 @@ async def test_patch_retention_days_zero_clears(client):
         json={"retention_days": 0},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     got = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    assert (await got.json())["retention_days"] is None
+    assert got.json()["retention_days"] is None
 
 
 async def test_patch_sets_retention_exempt_types(client):
@@ -310,18 +305,18 @@ async def test_patch_sets_retention_exempt_types(client):
         json={"name": "ExemptSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.patch(
         f"/api/spaces/{sid}",
         json={"retention_exempt_types": ["poll", "event"]},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     got = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    body = await got.json()
+    body = got.json()
     assert body["retention_exempt_types"] == ["event", "poll"]
 
 
@@ -333,18 +328,18 @@ async def test_patch_rejects_a_malformed_retention_exempt_type(client):
         json={"name": "ExemptSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.patch(
         f"/api/spaces/{sid}",
         json={"retention_exempt_types": ["poll", "Not A Type!"]},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
     got = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    assert (await got.json())["retention_exempt_types"] == []
+    assert got.json()["retention_exempt_types"] == []
 
 
 async def test_get_includes_retention_fields(client):
@@ -354,12 +349,12 @@ async def test_get_includes_retention_fields(client):
         json={"name": "FreshSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     got = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    body = await got.json()
+    body = got.json()
     assert body["retention_days"] is None
     assert body["retention_exempt_types"] == []
 
@@ -377,25 +372,25 @@ async def test_patch_sets_delegated_admin_authority(client):
         json={"name": "DelegSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # Fresh space defaults the flag OFF.
     got0 = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    assert (await got0.json())["features"]["delegated_admin_authority"] is False
+    assert got0.json()["features"]["delegated_admin_authority"] is False
 
     resp = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"delegated_admin_authority": True}},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     got = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    body = await got.json()
+    body = got.json()
     assert body["features"]["delegated_admin_authority"] is True
 
 
@@ -407,7 +402,7 @@ async def _promote_bob_to_admin(client, sid: str) -> None:
         json={"role": "admin"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 async def test_partial_features_patch_leaves_allow_subscribers_alone(client):
@@ -423,21 +418,21 @@ async def test_partial_features_patch_leaves_allow_subscribers_alone(client):
         json={"name": "Partial", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"allow_subscribers": True}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"bazaar": False}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
-    body = await (
+    assert r.status_code == 200, r.text
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["features"]["allow_subscribers"] is True
@@ -453,13 +448,13 @@ async def test_partial_features_patch_by_an_admin_is_not_an_owner_gate(client):
         json={"name": "AdminPartial", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"allow_subscribers": True}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _promote_bob_to_admin(client, sid)
 
     r = await client.patch(
@@ -467,8 +462,8 @@ async def test_partial_features_patch_by_an_admin_is_not_an_owner_gate(client):
         json={"features": {"bazaar": False}},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200, await r.text()
-    body = await (
+    assert r.status_code == 200, r.text
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["features"]["allow_subscribers"] is True
@@ -486,20 +481,20 @@ async def test_explicit_allow_subscribers_false_still_turns_it_off_for_the_owner
         json={"name": "OwnerOff", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"allow_subscribers": True}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"allow_subscribers": False}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
-    body = await (
+    assert r.status_code == 200, r.text
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["features"]["allow_subscribers"] is False
@@ -513,13 +508,13 @@ async def test_explicit_allow_subscribers_change_by_an_admin_is_still_forbidden(
         json={"name": "AdminOff", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"allow_subscribers": True}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _promote_bob_to_admin(client, sid)
 
     r = await client.patch(
@@ -527,8 +522,8 @@ async def test_explicit_allow_subscribers_change_by_an_admin_is_still_forbidden(
         json={"features": {"allow_subscribers": False}},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403, await r.text()
-    body = await (
+    assert r.status_code == 403, r.text
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["features"]["allow_subscribers"] is True
@@ -545,8 +540,8 @@ async def test_the_space_has_no_gfs_publish_mode_and_ignores_one(client):
         json={"name": "OneMode", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
-    body = await (
+    sid = r.json()["id"]
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert "gfs_publish_mode" not in body["features"]
@@ -555,8 +550,8 @@ async def test_the_space_has_no_gfs_publish_mode_and_ignores_one(client):
         json={"features": {"gfs_publish_mode": "strict"}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
-    body = await (
+    assert r.status_code == 200, r.text
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert "gfs_publish_mode" not in body["features"]
@@ -571,12 +566,12 @@ async def _private_space(client, name: str) -> str:
         json={"name": name, "space_type": "private"},
         headers=_auth(client._admin_token),
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 async def _features(client, sid: str) -> dict:
     r = await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
-    return (await r.json())["features"]
+    return r.json()["features"]
 
 
 async def test_private_gfs_defaults_off_and_the_owner_turns_it_on(client):
@@ -587,7 +582,7 @@ async def test_private_gfs_defaults_off_and_the_owner_turns_it_on(client):
         json={"features": {"private_gfs": True}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert (await _features(client, sid))["private_gfs"] is True
 
 
@@ -599,7 +594,7 @@ async def test_private_gfs_change_by_an_admin_is_forbidden(client):
         json={"features": {"private_gfs": True}},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
     assert (await _features(client, sid))["private_gfs"] is False
 
 
@@ -610,7 +605,7 @@ async def test_a_non_boolean_private_gfs_is_a_422(client):
         json={"features": {"private_gfs": "false"}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
     assert (await _features(client, sid))["private_gfs"] is False
 
 
@@ -621,7 +616,7 @@ async def test_turning_private_gfs_off_with_link_joined_members_is_a_409(client)
         json={"features": {"private_gfs": True}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     db = client.app[_db_key]
     await db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
@@ -639,8 +634,8 @@ async def test_turning_private_gfs_off_with_link_joined_members_is_a_409(client)
         json={"features": {"private_gfs": False}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 409, await r.text()
-    body = await r.json()
+    assert r.status_code == 409, r.text
+    body = r.json()
     assert body["error"]["code"] == "PRIVATE_GFS_LINK_MEMBERS"
     assert body["error"]["households"] == [
         {
@@ -660,7 +655,7 @@ async def test_a_global_space_with_gfs_only_households_cannot_become_public(clie
         json={"name": "GlobalGfs", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     db = client.app[_db_key]
     await db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
@@ -680,12 +675,12 @@ async def test_a_global_space_with_gfs_only_households_cannot_become_public(clie
         json={"action": "set_public_tier", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 409, await r.text()
-    body = await r.json()
+    assert r.status_code == 409, r.text
+    body = r.json()
     assert body["error"]["code"] == "GLOBAL_GFS_MEMBERS"
     assert body["error"]["households"][0]["instance_id"] == "gfs-hh"
     r = await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
-    assert (await r.json())["space_type"] == "global"
+    assert r.json()["space_type"] == "global"
 
 
 async def test_invite_link_type_on_a_private_space(client):
@@ -696,15 +691,15 @@ async def test_invite_link_type_on_a_private_space(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201, await r.text()
-    assert (await r.json())["via"] == "internal"
+    assert r.status_code == 201, r.text
+    assert r.json()["via"] == "internal"
     r = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"via": "gfs"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 409, await r.text()
-    assert (await r.json())["error"]["code"] == "PRIVATE_GFS_OFF"
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "PRIVATE_GFS_OFF"
     # On: the default is gfs; internal stays available.
     await client.patch(
         f"/api/spaces/{sid}",
@@ -716,17 +711,17 @@ async def test_invite_link_type_on_a_private_space(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    assert (await r.json())["via"] == "gfs"
+    assert r.json()["via"] == "gfs"
     r = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"via": "internal"},
         headers=_auth(client._admin_token),
     )
-    assert (await r.json())["via"] == "internal"
+    assert r.json()["via"] == "internal"
     r = await client.get(
         f"/api/spaces/{sid}/invite-tokens", headers=_auth(client._admin_token)
     )
-    vias = sorted(t["via"] for t in (await r.json())["tokens"])
+    vias = sorted(t["via"] for t in r.json()["tokens"])
     assert vias == ["gfs", "internal", "internal"]
 
 
@@ -741,7 +736,7 @@ async def test_a_bad_invite_link_type_is_a_422(client, body):
         json=body,
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422, await r.text()
+    assert r.status_code == 422, r.text
 
 
 async def test_the_space_detail_says_whether_a_private_channel_is_in_use(client):
@@ -754,13 +749,13 @@ async def test_the_space_detail_says_whether_a_private_channel_is_in_use(client)
         json={"name": "Private link space", "space_type": "private"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
-    body = await (
+    sid = r.json()["id"]
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["gfs_private_channel"] is False
     await client.app[space_repo_key].set_gfs_channel(sid, "e" * 32, "pk")
-    body = await (
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["gfs_private_channel"] is True
@@ -832,13 +827,13 @@ async def test_create_space_accepts_retention_days(client):
         json={"name": "BornWithRetention", "retention_days": 7},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    sid = (await r.json())["id"]
+    assert r.status_code == 201
+    sid = r.json()["id"]
     got = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    assert (await got.json())["retention_days"] == 7
+    assert got.json()["retention_days"] == 7
 
 
 async def test_dissolve_space(client):
@@ -848,12 +843,12 @@ async def test_dissolve_space(client):
         json={"name": "Temp"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.delete(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_archive_and_unarchive_space(client):
@@ -862,18 +857,18 @@ async def test_archive_and_unarchive_space(client):
     r = await client.post(
         "/api/spaces", json={"name": "Arch"}, headers=_auth(client._admin_token)
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
 
     resp = await client.post(
         f"/api/spaces/{sid}/archive", headers=_auth(client._admin_token)
     )
-    assert resp.status == 200
-    assert (await resp.json())["archived"] is True
+    assert resp.status_code == 200
+    assert resp.json()["archived"] is True
 
     # GET reflects the archived flag; the space is still readable.
     got = await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
-    assert got.status == 200
-    assert (await got.json())["archived"] is True
+    assert got.status_code == 200
+    assert got.json()["archived"] is True
 
     # Writing to the feed is rejected while archived.
     post = await client.post(
@@ -881,20 +876,20 @@ async def test_archive_and_unarchive_space(client):
         json={"type": "text", "content": "nope"},
         headers=_auth(client._admin_token),
     )
-    assert post.status == 403
+    assert post.status_code == 403
 
     # Unarchive restores read-write.
     resp = await client.delete(
         f"/api/spaces/{sid}/archive", headers=_auth(client._admin_token)
     )
-    assert resp.status == 200
-    assert (await resp.json())["archived"] is False
+    assert resp.status_code == 200
+    assert resp.json()["archived"] is False
     post = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "ok"},
         headers=_auth(client._admin_token),
     )
-    assert post.status in (200, 201)
+    assert post.status_code in (200, 201)
 
 
 async def test_space_serialisation_exposes_archived_reason(client):
@@ -906,16 +901,16 @@ async def test_space_serialisation_exposes_archived_reason(client):
     r = await client.post(
         "/api/spaces", json={"name": "Reasoned"}, headers=_auth(client._admin_token)
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
 
     # A normal active space reports archived_reason=None.
     got = await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
-    body = await got.json()
+    body = got.json()
     assert "archived_reason" in body
     assert body["archived_reason"] is None
 
     lst = await client.get("/api/spaces", headers=_auth(client._admin_token))
-    rows = await lst.json()
+    rows = lst.json()
     row = next(s for s in rows if s["id"] == sid)
     assert "archived_reason" in row
     assert row["archived_reason"] is None
@@ -926,12 +921,12 @@ async def test_space_serialisation_exposes_archived_reason(client):
     await repo.set_archived(sid, True, reason="dissolved")
 
     got = await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
-    body = await got.json()
+    body = got.json()
     assert body["archived"] is True
     assert body["archived_reason"] == "dissolved"
 
     lst = await client.get("/api/spaces", headers=_auth(client._admin_token))
-    rows = await lst.json()
+    rows = lst.json()
     row = next(s for s in rows if s["id"] == sid)
     assert row["archived_reason"] == "dissolved"
 
@@ -951,15 +946,15 @@ async def test_invite_and_accept_local_member(client):
         json={"name": "InviteSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # Admin invites bob — response is 202 + pending invitation id.
     r2 = await client.post(
         f"/api/spaces/{sid}/members",
         json={"user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    assert r2.status == 202
-    body = await r2.json()
+    assert r2.status_code == 202
+    body = r2.json()
     assert body["status"] == "pending"
     invitation_id = body["invitation_id"]
     # Member list still shows only the admin (owner); bob isn't
@@ -968,14 +963,14 @@ async def test_invite_and_accept_local_member(client):
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp.json()
+    members = resp.json()
     assert len(members) == 1
     # Bob's inbox surfaces the pending invite.
     r3 = await client.get(
         "/api/local_invites",
         headers=_auth(client._bob_token),
     )
-    invites = await r3.json()
+    invites = r3.json()
     assert any(i["invitation_id"] == invitation_id for i in invites)
     # Bob accepts.
     r4 = await client.post(
@@ -983,13 +978,13 @@ async def test_invite_and_accept_local_member(client):
         json={},
         headers=_auth(client._bob_token),
     )
-    assert r4.status == 200
+    assert r4.status_code == 200
     # Now the member list contains both.
     resp = await client.get(
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp.json()
+    members = resp.json()
     assert len(members) == 2
     user_ids = {m["user_id"] for m in members}
     assert client._bob_uid in user_ids
@@ -1009,25 +1004,25 @@ async def test_decline_local_invite(client):
         json={"name": "DeclineSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r2 = await client.post(
         f"/api/spaces/{sid}/members",
         json={"user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    invitation_id = (await r2.json())["invitation_id"]
+    invitation_id = r2.json()["invitation_id"]
     r3 = await client.post(
         f"/api/local_invites/{invitation_id}/decline",
         json={},
         headers=_auth(client._bob_token),
     )
-    assert r3.status == 204
+    assert r3.status_code == 204
     # Bob's pending list is empty.
     r4 = await client.get(
         "/api/local_invites",
         headers=_auth(client._bob_token),
     )
-    invites = await r4.json()
+    invites = r4.json()
     assert not any(i["invitation_id"] == invitation_id for i in invites)
 
 
@@ -1040,20 +1035,20 @@ async def test_local_invite_accept_rejects_other_user(client):
         json={"name": "GuardSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r2 = await client.post(
         f"/api/spaces/{sid}/members",
         json={"user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    invitation_id = (await r2.json())["invitation_id"]
+    invitation_id = r2.json()["invitation_id"]
     # Admin tries to "accept on bob's behalf" — refuse.
     r3 = await client.post(
         f"/api/local_invites/{invitation_id}/accept",
         json={},
         headers=_auth(client._admin_token),
     )
-    assert r3.status == 403
+    assert r3.status_code == 403
 
 
 async def test_list_members_includes_federated_remote_members(client):
@@ -1069,7 +1064,7 @@ async def test_list_members_includes_federated_remote_members(client):
         json={"name": "RemoteRoster"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # Drop in a remote_members row directly — the inbound federation
     # event handler that normally writes this is exercised in its own
     # tests; here we want to assert the route surface, not the inbound
@@ -1090,7 +1085,7 @@ async def test_list_members_includes_federated_remote_members(client):
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp.json()
+    members = resp.json()
     # 1 local (admin/owner) + 1 remote (the federated friend) = 2.
     assert len(members) == 2
     remote_rows = [m for m in members if m.get("instance_id")]
@@ -1119,7 +1114,7 @@ async def test_space_members_names_every_admin_household(client):
         json={"name": "ActForMe"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     for instance_id, user_id, role, tombstoned in (
         ("peer-one", "uid-a1", "admin", 0),
         ("peer-one", "uid-a2", "admin", 0),
@@ -1136,8 +1131,8 @@ async def test_space_members_names_every_admin_household(client):
     resp = await client.get(
         f"/api/spaces/{sid}/members", headers=_auth(client._admin_token)
     )
-    assert resp.status == 200, await resp.text()
-    members = await resp.json()
+    assert resp.status_code == 200, resp.text
+    members = resp.json()
     admins = sorted(
         (m["instance_id"], m["user_id"])
         for m in members
@@ -1167,7 +1162,7 @@ async def test_remote_member_display_name_prefers_fresh_users_table_row(client):
         json={"name": "RenameBackfill"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # Seed BOTH: the §D1b accept-time snapshot AND a newer entry in
     # remote_users (as USERS_SYNC / USER_UPDATED would populate).
     # remote_users.instance_id FKs to remote_instances; seed the peer
@@ -1218,7 +1213,7 @@ async def test_remote_member_display_name_prefers_fresh_users_table_row(client):
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp.json()
+    members = resp.json()
     remote = next(m for m in members if m.get("instance_id"))
     # The roster surfaces the fresh name, not the stale snapshot.
     assert remote["display_name"] == "Jacqueline Williams"
@@ -1277,14 +1272,14 @@ async def test_remote_member_surfaces_picture_url_when_users_sync_delivered_byte
         json={"name": "RemoteAvatar"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seed_remote_member_with_picture(db, sid, "deadbeefdeadbeef")
 
     resp = await client.get(
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp.json()
+    members = resp.json()
     remote = next(m for m in members if m.get("instance_id"))
     assert remote["picture_hash"] == "deadbeefdeadbeef"
     assert remote["picture_url"] is not None
@@ -1301,7 +1296,7 @@ async def test_remote_member_picture_hash_is_url_encoded(client):
         json={"name": "RemoteAvatarHash"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # Migration 0098's trigger refuses such a hash; drop it to model a
     # writer that slips past — the URL builder must still encode it.
     await db.enqueue("DROP TRIGGER remote_users_picture_hash_insert_check")
@@ -1310,7 +1305,7 @@ async def test_remote_member_picture_hash_is_url_encoded(client):
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    remote = next(m for m in await resp.json() if m.get("instance_id"))
+    remote = next(m for m in resp.json() if m.get("instance_id"))
     assert "v=ab%26sig%3Devil" in remote["picture_url"]
     assert remote["picture_url"].count("sig=") == 1
 
@@ -1329,7 +1324,7 @@ async def test_remote_member_surfaces_personal_alias(client):
         json={"name": "RemoteAlias"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await db.enqueue(
         "INSERT INTO remote_instances"
         "(id, display_name, remote_identity_pk, key_self_to_remote,"
@@ -1371,7 +1366,7 @@ async def test_remote_member_surfaces_personal_alias(client):
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp.json()
+    members = resp.json()
     remote = next(m for m in members if m.get("instance_id"))
     assert remote["personal_alias"] == "Bob the Carpenter"
 
@@ -1388,7 +1383,7 @@ async def test_remote_member_falls_back_to_snapshot_when_users_table_missing(cli
         json={"name": "FallbackSnapshot"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await db.enqueue(
         "INSERT INTO space_remote_members"
         "(space_id, instance_id, user_id, display_name)"
@@ -1400,7 +1395,7 @@ async def test_remote_member_falls_back_to_snapshot_when_users_table_missing(cli
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp.json()
+    members = resp.json()
     remote = next(m for m in members if m.get("instance_id"))
     assert remote["display_name"] == "Snapshot Name"
 
@@ -1415,20 +1410,20 @@ async def test_member_location_share_enabled_round_trips(client):
         json={"name": "LocShareRoundtrip"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # Admin's own member row — flip the opt-in.
     patch = await client.patch(
         f"/api/spaces/{sid}/members/me/location-sharing",
         json={"enabled": True},
         headers=_auth(client._admin_token),
     )
-    assert patch.status == 200
+    assert patch.status_code == 200
     # Read it back via the list endpoint the SPA uses on cold load.
     resp = await client.get(
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    members = await resp.json()
+    members = resp.json()
     me = next(m for m in members if m["user_id"] == client._admin_uid)
     assert me["location_share_enabled"] is True
 
@@ -1440,13 +1435,13 @@ async def test_remove_member(client):
         json={"name": "RemoveMember"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     resp = await client.delete(
         f"/api/spaces/{sid}/members/{client._bob_uid}",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_ban_member(client):
@@ -1456,14 +1451,14 @@ async def test_ban_member(client):
         json={"name": "BanSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     resp = await client.post(
         f"/api/spaces/{sid}/ban",
         json={"user_id": client._bob_uid, "reason": "spam"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_create_invite_token(client):
@@ -1473,14 +1468,14 @@ async def test_create_invite_token(client):
         json={"name": "InviteSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"uses": 1},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert "token" in body
 
 
@@ -1492,14 +1487,14 @@ async def test_create_invite_token_rejects_bad_ttl(client):
         json={"name": "TtlSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     for bad in ("soon", -1):
         resp = await client.post(
             f"/api/spaces/{sid}/invite-tokens",
             json={"uses": 1, "ttl_seconds": bad},
             headers=_auth(client._admin_token),
         )
-        assert resp.status == 422
+        assert resp.status_code == 422
 
 
 async def test_create_invite_token_with_ttl_expires(client):
@@ -1512,20 +1507,20 @@ async def test_create_invite_token_with_ttl_expires(client):
         json={"name": "TtlSpace2"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r2 = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"uses": 1, "ttl_seconds": 1},
         headers=_auth(client._admin_token),
     )
-    token = (await r2.json())["token"]
+    token = r2.json()["token"]
     await asyncio.sleep(1.5)
     resp = await client.post(
         "/api/spaces/join",
         json={"token": token},
         headers=_auth(client._bob_token),
     )
-    assert resp.status >= 400
+    assert resp.status_code >= 400
 
 
 async def test_join_via_invite_token(client):
@@ -1535,20 +1530,20 @@ async def test_join_via_invite_token(client):
         json={"name": "JoinSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r2 = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"uses": 1},
         headers=_auth(client._admin_token),
     )
-    token = (await r2.json())["token"]
+    token = r2.json()["token"]
     resp = await client.post(
         "/api/spaces/join",
         json={"token": token},
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200
-    assert (await resp.json())["role"] == "member"
+    assert resp.status_code == 200
+    assert resp.json()["role"] == "member"
 
 
 async def test_a_moderator_invite_link_mints_and_seats_a_moderator(client):
@@ -1559,22 +1554,22 @@ async def test_a_moderator_invite_link_mints_and_seats_a_moderator(client):
         json={"name": "ModLinks"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r2 = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"role": "moderator"},
         headers=_auth(client._admin_token),
     )
-    assert r2.status == 201, await r2.text()
-    link = await r2.json()
+    assert r2.status_code == 201, r2.text
+    link = r2.json()
     assert link["role"] == "moderator"
     resp = await client.post(
         "/api/spaces/join",
         json={"token": link["token"]},
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200, await resp.text()
-    body = await resp.json()
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
     assert body["role"] == "moderator"
     assert "pending_role" not in body
 
@@ -1588,13 +1583,13 @@ async def test_a_member_household_mint_forwards_to_the_host(client):
         json={"name": "ForwardedLinks"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     ok = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"role": "moderator"},
         headers=_auth(client._admin_token),
     )
-    assert ok.status == 201, await ok.text()
+    assert ok.status_code == 201, ok.text
     db = client.app[_db_key]
     await db.enqueue(
         "UPDATE spaces SET owner_instance_id='some-other-household' WHERE id=?",
@@ -1608,8 +1603,8 @@ async def test_a_member_household_mint_forwards_to_the_host(client):
         json={"role": "moderator"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 409, await resp.text()
-    err = (await resp.json())["error"]
+    assert resp.status_code == 409, resp.text
+    err = resp.json()["error"]
     assert err["code"] == "HOST_TOO_OLD"
     assert err["feature"] == "invite_link"
     after = await db.fetchall(
@@ -1620,13 +1615,13 @@ async def test_a_member_household_mint_forwards_to_the_host(client):
     listed = await client.get(
         f"/api/spaces/{sid}/invite-tokens", headers=_auth(client._admin_token)
     )
-    assert listed.status == 409, await listed.text()
-    assert (await listed.json())["error"]["feature"] == "invite_link"
+    assert listed.status_code == 409, listed.text
+    assert listed.json()["error"]["feature"] == "invite_link"
     revoked = await client.delete(
         f"/api/spaces/{sid}/invite-tokens/{before[0]['token']}",
         headers=_auth(client._admin_token),
     )
-    assert revoked.status == 409, await revoked.text()
+    assert revoked.status_code == 409, revoked.text
     still = await db.fetchall(
         "SELECT token FROM space_invite_tokens WHERE space_id=?", (sid,)
     )
@@ -1640,14 +1635,14 @@ async def test_an_unknown_invite_role_is_a_422_naming_the_seats(client, role):
         json={"name": "BadRole"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"role": role},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
-    assert "moderator" in (await resp.json())["error"]["detail"]
+    assert resp.status_code == 422
+    assert "moderator" in resp.json()["error"]["detail"]
 
 
 async def test_join_forwards_issuer_instance_id_to_service(client, monkeypatch):
@@ -1678,8 +1673,8 @@ async def test_join_forwards_issuer_instance_id_to_service(client, monkeypatch):
         json={"token": "tkn", "issuer_instance_id": "issuer-abc"},
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"space_id": "sp-remote", "role": "member"}
     assert captured["issuer_instance_id"] == "issuer-abc"
     assert captured["token"] == "tkn"
@@ -1712,8 +1707,8 @@ async def test_join_remote_redeem_denied_maps_to_422(client, monkeypatch):
         json={"token": "tkn", "issuer_instance_id": "issuer-abc"},
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 422
-    body = await resp.json()
+    assert resp.status_code == 422
+    body = resp.json()
     assert body["error"]["code"] == "REDEEM_DENIED"
     assert "expired" in body["error"]["detail"]
 
@@ -1739,8 +1734,8 @@ async def test_join_remote_redeem_timeout_maps_to_504(client, monkeypatch):
         json={"token": "tkn", "issuer_instance_id": "issuer-abc"},
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 504
-    body = await resp.json()
+    assert resp.status_code == 504
+    body = resp.json()
     assert body["error"]["code"] == "ISSUER_TIMEOUT"
 
 
@@ -1768,7 +1763,7 @@ async def test_join_local_ban_still_maps_to_403(client, monkeypatch):
         json={"token": "tkn"},  # no issuer_instance_id → local path
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_create_space_post(client):
@@ -1778,13 +1773,13 @@ async def test_create_space_post(client):
         json={"name": "PostSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "space hello"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
 
 
 async def test_get_space_feed(client):
@@ -1794,7 +1789,7 @@ async def test_get_space_feed(client):
         json={"name": "FeedSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "feed post"},
@@ -1804,8 +1799,8 @@ async def test_get_space_feed(client):
         f"/api/spaces/{sid}/feed",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    feed = await resp.json()
+    assert resp.status_code == 200
+    feed = resp.json()
     assert len(feed) == 1
 
 
@@ -1826,15 +1821,15 @@ async def _space_with_video_post(client) -> tuple[str, str, str]:
         json={"name": "ClipSpace"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     fn = "spcvid00000000000000000000000.webm"
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "video", "media_url": f"api/media/{fn}"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201, await r.text()
-    post_id = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    post_id = r.json()["id"]
     await client.app[media_transcode_repo_key].enqueue(
         output_filename=fn,
         source_path="/tmp/src.bin",
@@ -1846,8 +1841,8 @@ async def _space_with_video_post(client) -> tuple[str, str, str]:
 
 async def _space_feed(client, sid: str) -> list[dict]:
     r = await client.get(f"/api/spaces/{sid}/feed", headers=_auth(client._admin_token))
-    assert r.status == 200
-    return await r.json()
+    assert r.status_code == 200
+    return r.json()
 
 
 async def test_space_feed_video_media_status_processing(client):
@@ -1885,7 +1880,7 @@ async def test_space_feed_text_post_has_no_processing_status(client):
         json={"type": "text", "content": "words"},
         headers=_auth(client._admin_token),
     )
-    text_id = (await r.json())["id"]
+    text_id = r.json()["id"]
     p = next(x for x in await _space_feed(client, sid) if x["id"] == text_id)
     assert p.get("media_status") != "processing"
 
@@ -1908,7 +1903,7 @@ async def test_space_feed_text_post_has_no_poster(client):
         json={"type": "text", "content": "words"},
         headers=_auth(client._admin_token),
     )
-    text_id = (await r.json())["id"]
+    text_id = r.json()["id"]
     p = next(x for x in await _space_feed(client, sid) if x["id"] == text_id)
     assert "media_thumbnail_url" not in p
 
@@ -1920,7 +1915,7 @@ async def test_create_space_empty_name_422(client):
         json={"name": ""},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_get_nonexistent_space_403(client):
@@ -1930,7 +1925,7 @@ async def test_get_nonexistent_space_403(client):
         "/api/spaces/no-such-space-id",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_non_owner_cannot_dissolve_403(client):
@@ -1940,12 +1935,12 @@ async def test_non_owner_cannot_dissolve_403(client):
         json={"name": "OwnerOnly"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.delete(
         f"/api/spaces/{sid}",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 # ─── New admin wiring: list / role / leave-me / ownership / join-requests / reactions ──
@@ -1953,8 +1948,8 @@ async def test_non_owner_cannot_dissolve_403(client):
 
 async def test_list_spaces_returns_empty_when_no_memberships(client):
     r = await client.get("/api/spaces", headers=_auth(client._bob_token))
-    assert r.status == 200
-    assert await r.json() == []
+    assert r.status_code == 200
+    assert r.json() == []
 
 
 async def test_list_spaces_returns_members_spaces(client):
@@ -1963,10 +1958,10 @@ async def test_list_spaces_returns_members_spaces(client):
         json={"name": "Crew"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.get("/api/spaces", headers=_auth(client._admin_token))
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     assert any(row["id"] == sid for row in rows)
 
 
@@ -1976,13 +1971,13 @@ async def test_leave_via_members_me(client):
         json={"name": "LeaveMe"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     r = await client.delete(
         f"/api/spaces/{sid}/members/me",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_set_role_owner_promotes_admin(client):
@@ -1991,15 +1986,15 @@ async def test_set_role_owner_promotes_admin(client):
         json={"name": "Promote"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     r = await client.patch(
         f"/api/spaces/{sid}/members/{client._bob_uid}",
         json={"role": "admin"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    assert (await r.json())["role"] == "admin"
+    assert r.status_code == 200
+    assert r.json()["role"] == "admin"
 
 
 async def test_set_role_non_owner_forbidden(client):
@@ -2008,14 +2003,14 @@ async def test_set_role_non_owner_forbidden(client):
         json={"name": "RoleGuard"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     r = await client.patch(
         f"/api/spaces/{sid}/members/{client._admin_uid}",
         json={"role": "admin"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_set_role_invalid_value_422(client):
@@ -2024,14 +2019,14 @@ async def test_set_role_invalid_value_422(client):
         json={"name": "BadRole"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     r = await client.patch(
         f"/api/spaces/{sid}/members/{client._bob_uid}",
         json={"role": "overlord"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_ownership_transfer_owner_only(client):
@@ -2040,15 +2035,15 @@ async def test_ownership_transfer_owner_only(client):
         json={"name": "Transfer"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     r = await client.post(
         f"/api/spaces/{sid}/ownership",
         json={"to_user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["new_owner_user_id"] == client._bob_uid
 
 
@@ -2058,20 +2053,20 @@ async def test_ownership_transfer_requires_to_user_id(client):
         json={"name": "TransferBad"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/ownership",
         json={},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def _roles(client, sid: str) -> dict[str, str]:
     r = await client.get(
         f"/api/spaces/{sid}/members", headers=_auth(client._admin_token)
     )
-    return {m["user_id"]: m["role"] for m in await r.json()}
+    return {m["user_id"]: m["role"] for m in r.json()}
 
 
 async def _owned_space(client, name: str) -> str:
@@ -2080,7 +2075,7 @@ async def _owned_space(client, name: str) -> str:
         json={"name": name},
         headers=_auth(client._admin_token),
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 async def test_ownership_transfer_moves_owner_and_demotes_to_admin(client):
@@ -2091,7 +2086,7 @@ async def test_ownership_transfer_moves_owner_and_demotes_to_admin(client):
         json={"to_user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     roles = await _roles(client, sid)
     assert roles[client._bob_uid] == "owner"
     assert roles[client._admin_uid] == "admin"
@@ -2105,7 +2100,7 @@ async def test_ownership_transfer_by_non_owner_member_is_403(client):
         json={"to_user_id": client._bob_uid},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     assert (await _roles(client, sid))[client._admin_uid] == "owner"
 
 
@@ -2114,13 +2109,13 @@ async def test_ownership_transfer_by_follower_is_403(client):
     r = await client.post(
         f"/api/spaces/{sid}/subscribe", headers=_auth(client._bob_token)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(
         f"/api/spaces/{sid}/ownership",
         json={"to_user_id": client._bob_uid},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_ownership_transfer_to_follower_is_refused(client):
@@ -2128,14 +2123,14 @@ async def test_ownership_transfer_to_follower_is_refused(client):
     r = await client.post(
         f"/api/spaces/{sid}/subscribe", headers=_auth(client._bob_token)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(
         f"/api/spaces/{sid}/ownership",
         json={"to_user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "OWNER_IS_FOLLOWER"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "OWNER_IS_FOLLOWER"
 
 
 async def test_ownership_transfer_to_self_is_refused(client):
@@ -2145,8 +2140,8 @@ async def test_ownership_transfer_to_self_is_refused(client):
         json={"to_user_id": client._admin_uid},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "OWNER_IS_SELF"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "OWNER_IS_SELF"
 
 
 async def test_ownership_transfer_to_another_household_is_refused(client):
@@ -2164,8 +2159,8 @@ async def test_ownership_transfer_to_another_household_is_refused(client):
         json={"to_user_id": "uid-remote-rita"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "OWNER_NOT_LOCAL"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "OWNER_NOT_LOCAL"
     assert (await _roles(client, sid))[client._admin_uid] == "owner"
 
 
@@ -2178,7 +2173,7 @@ async def _deactivate(client, username: str) -> None:
 async def test_admin_lists_whether_the_owner_is_still_here(client):
     sid = await _owned_space(client, "Listed")
     r = await client.get("/api/admin/spaces", headers=_auth(client._admin_token))
-    row = next(x for x in await r.json() if x["id"] == sid)
+    row = next(x for x in r.json() if x["id"] == sid)
     assert row["owner_active"] is True
     assert row["hosted_here"] is True
 
@@ -2193,8 +2188,8 @@ async def test_admin_reassign_refused_while_owner_active(client):
         json={"to_user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "OWNER_ACTIVE"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "OWNER_ACTIVE"
 
 
 async def test_admin_reassign_is_household_admin_only(client):
@@ -2206,7 +2201,7 @@ async def test_admin_reassign_is_household_admin_only(client):
             json={"to_user_id": client._bob_uid} if method == "post" else None,
             headers=_auth(client._bob_token),
         )
-        assert r.status == 403
+        assert r.status_code == 403
 
 
 async def test_admin_reassigns_a_space_whose_owner_left(client):
@@ -2216,7 +2211,7 @@ async def test_admin_reassigns_a_space_whose_owner_left(client):
     r = await client.post(
         "/api/spaces", json={"name": "Orphan"}, headers=_auth(client._bob_token)
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # carol, a third local user, is a member.
     carol_uid = "carol-uid-0001"
     await db.enqueue(
@@ -2231,8 +2226,8 @@ async def test_admin_reassigns_a_space_whose_owner_left(client):
     r = await client.get(
         f"/api/admin/spaces/{sid}/ownership", headers=_auth(client._admin_token)
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["owner_active"] is False
     assert [c["user_id"] for c in body["candidates"]] == [carol_uid]
     r = await client.post(
@@ -2240,7 +2235,7 @@ async def test_admin_reassigns_a_space_whose_owner_left(client):
         json={"to_user_id": carol_uid},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     rows = await db.fetchall(
         "SELECT user_id, role FROM space_members WHERE space_id=?", (sid,)
     )
@@ -2256,7 +2251,7 @@ async def test_admin_reassign_requires_to_user_id(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_join_request_lifecycle(client):
@@ -2265,30 +2260,30 @@ async def test_join_request_lifecycle(client):
         json={"name": "OpenJoin", "join_mode": "request", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/join-requests",
         json={"message": "please"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 201
-    request_id = (await r.json())["request_id"]
+    assert r.status_code == 201
+    request_id = r.json()["request_id"]
     r = await client.get(
         f"/api/spaces/{sid}/join-requests",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    assert len(await r.json()) == 1
+    assert r.status_code == 200
+    assert len(r.json()) == 1
     r = await client.post(
         f"/api/spaces/{sid}/join-requests/{request_id}/approve",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(
         f"/api/spaces/{sid}/members",
         headers=_auth(client._admin_token),
     )
-    assert any(m["user_id"] == client._bob_uid for m in await r.json())
+    assert any(m["user_id"] == client._bob_uid for m in r.json())
 
 
 async def test_join_request_deny_closes_flow(client):
@@ -2297,19 +2292,19 @@ async def test_join_request_deny_closes_flow(client):
         json={"name": "DenyMe", "join_mode": "request", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/join-requests",
         json={},
         headers=_auth(client._bob_token),
     )
-    request_id = (await r.json())["request_id"]
+    request_id = r.json()["request_id"]
     r = await client.post(
         f"/api/spaces/{sid}/join-requests/{request_id}/deny",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    assert (await r.json())["status"] == "denied"
+    assert r.status_code == 200
+    assert r.json()["status"] == "denied"
 
 
 async def test_join_request_unknown_action_422(client):
@@ -2318,18 +2313,18 @@ async def test_join_request_unknown_action_422(client):
         json={"name": "Bad", "join_mode": "request", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/join-requests",
         json={},
         headers=_auth(client._bob_token),
     )
-    request_id = (await r.json())["request_id"]
+    request_id = r.json()["request_id"]
     r = await client.post(
         f"/api/spaces/{sid}/join-requests/{request_id}/smite",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_join_requests_list_requires_admin(client):
@@ -2338,12 +2333,12 @@ async def test_join_requests_list_requires_admin(client):
         json={"name": "Guarded"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.get(
         f"/api/spaces/{sid}/join-requests",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_post_reaction_add_and_remove(client):
@@ -2352,26 +2347,26 @@ async def test_space_post_reaction_add_and_remove(client):
         json={"name": "Reacts"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "Hi"},
         headers=_auth(client._admin_token),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/posts/{pid}/reactions",
         json={"emoji": "👍"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     from urllib.parse import quote
 
     r = await client.delete(
         f"/api/spaces/{sid}/posts/{pid}/reactions/{quote('👍')}",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_space_post_comment_happy_path(client):
@@ -2380,20 +2375,20 @@ async def test_space_post_comment_happy_path(client):
         json={"name": "Chatty"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "Topic"},
         headers=_auth(client._admin_token),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/posts/{pid}/comments",
         json={"content": "Nice!"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    assert (await r.json())["content"] == "Nice!"
+    assert r.status_code == 201
+    assert r.json()["content"] == "Nice!"
 
 
 async def test_space_post_comment_empty_content_422(client):
@@ -2402,19 +2397,19 @@ async def test_space_post_comment_empty_content_422(client):
         json={"name": "EmptyComment"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "Topic"},
         headers=_auth(client._admin_token),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/posts/{pid}/comments",
         json={"content": ""},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ─── About markdown + cover image ───────────────────────────────────────
@@ -2434,18 +2429,18 @@ async def test_space_about_markdown_roundtrips(client):
         json={"name": "WithAbout"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     patch = await client.patch(
         f"/api/spaces/{sid}",
         json={"about_markdown": "## Welcome\n\n**bold** text."},
         headers=_auth(client._admin_token),
     )
-    assert patch.status == 200
+    assert patch.status_code == 200
     get = await client.get(
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    body = await get.json()
+    body = get.json()
     assert body["about_markdown"] == "## Welcome\n\n**bold** text."
 
 
@@ -2455,23 +2450,17 @@ async def test_space_cover_upload_and_fetch(client, tmp_path):
         json={"name": "WithCover"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
 
     # Upload via multipart.
-    form = aiohttp.FormData()
-    form.add_field(
-        "file",
-        _TINY_PNG,
-        filename="x.png",
-        content_type="image/png",
-    )
+    form = {"file": ("x.png", _TINY_PNG, "image/png")}
     up = await client.post(
         f"/api/spaces/{sid}/cover",
-        data=form,
+        files=form,
         headers=_auth(client._admin_token),
     )
-    assert up.status == 200
-    body = await up.json()
+    assert up.status_code == 200
+    body = up.json()
     assert body["cover_hash"]
     assert body["cover_url"].startswith(f"api/spaces/{sid}/cover?v=")
 
@@ -2480,10 +2469,10 @@ async def test_space_cover_upload_and_fetch(client, tmp_path):
         f"/api/spaces/{sid}/cover",
         headers=_auth(client._admin_token),
     )
-    assert fetch.status == 200
+    assert fetch.status_code == 200
     assert fetch.headers["Content-Type"] == "image/webp"
     assert fetch.headers["Content-Security-Policy"] == MEDIA_CSP
-    payload = await fetch.read()
+    payload = fetch.content
     assert payload[:4] == b"RIFF"  # WebP magic
 
     # GET space detail shows cover_url.
@@ -2491,7 +2480,7 @@ async def test_space_cover_upload_and_fetch(client, tmp_path):
         f"/api/spaces/{sid}",
         headers=_auth(client._admin_token),
     )
-    dbody = await detail.json()
+    dbody = detail.json()
     assert dbody["cover_hash"] == body["cover_hash"]
     # Both responses sign the URL fresh (different ``exp`` values), so
     # compare canonical paths + cache-buster, not the full string.
@@ -2505,12 +2494,12 @@ async def test_space_cover_upload_and_fetch(client, tmp_path):
         f"/api/spaces/{sid}/cover",
         headers=_auth(client._admin_token),
     )
-    assert rm.status == 204
+    assert rm.status_code == 204
     fetch2 = await client.get(
         f"/api/spaces/{sid}/cover",
         headers=_auth(client._admin_token),
     )
-    assert fetch2.status == 404
+    assert fetch2.status_code == 404
 
 
 async def test_space_icon_upload_fetch_and_clear(client):
@@ -2519,42 +2508,41 @@ async def test_space_icon_upload_fetch_and_clear(client):
         json={"name": "WithIcon"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
-    form = aiohttp.FormData()
-    form.add_field("file", _TINY_PNG, filename="x.png", content_type="image/png")
+    sid = r.json()["id"]
+    form = {"file": ("x.png", _TINY_PNG, "image/png")}
     up = await client.post(
-        f"/api/spaces/{sid}/icon", data=form, headers=_auth(client._admin_token)
+        f"/api/spaces/{sid}/icon", files=form, headers=_auth(client._admin_token)
     )
-    assert up.status == 200
-    body = await up.json()
+    assert up.status_code == 200
+    body = up.json()
     assert body["icon_hash"]
     assert body["icon_url"].startswith(f"api/spaces/{sid}/icon?v=")
 
     fetch = await client.get(
         f"/api/spaces/{sid}/icon", headers=_auth(client._admin_token)
     )
-    assert fetch.status == 200
+    assert fetch.status_code == 200
     assert fetch.headers["Content-Type"] == "image/webp"
     assert fetch.headers["Content-Security-Policy"] == MEDIA_CSP
-    assert (await fetch.read())[:4] == b"RIFF"
+    assert (fetch.content)[:4] == b"RIFF"
 
     detail = await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
-    dbody = await detail.json()
+    dbody = detail.json()
     assert dbody["icon_hash"] == body["icon_hash"]
     assert "sig=" in dbody["icon_url"]
     # Ingress-safe: relative to <base href>, so under the HA ingress
     # prefix the picture resolves inside it (a leading "/" escaped it).
     assert dbody["icon_url"].startswith(f"api/spaces/{sid}/icon?v=")
     signed = await client.get("/" + dbody["icon_url"])
-    assert signed.status == 200
+    assert signed.status_code == 200
 
     rm = await client.delete(
         f"/api/spaces/{sid}/icon", headers=_auth(client._admin_token)
     )
-    assert rm.status == 204
+    assert rm.status_code == 204
     assert (
         await client.get(f"/api/spaces/{sid}/icon", headers=_auth(client._admin_token))
-    ).status == 404
+    ).status_code == 404
 
 
 async def test_space_icon_webp_upload_is_reencoded_to_a_256px_webp(client):
@@ -2565,25 +2553,22 @@ async def test_space_icon_webp_upload_is_reencoded_to_a_256px_webp(client):
         json={"name": "WebpIcon"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     buf = io.BytesIO()
     Image.new("RGB", (640, 400), (3, 169, 244)).save(buf, format="WEBP")
-    form = aiohttp.FormData()
-    form.add_field(
-        "file", buf.getvalue(), filename="ha.webp", content_type="image/webp"
-    )
+    form = {"file": ("ha.webp", buf.getvalue(), "image/webp")}
     up = await client.post(
-        f"/api/spaces/{sid}/icon", data=form, headers=_auth(client._admin_token)
+        f"/api/spaces/{sid}/icon", files=form, headers=_auth(client._admin_token)
     )
-    assert up.status == 200
-    assert (await up.json())["icon_url"].startswith(f"api/spaces/{sid}/icon?v=")
+    assert up.status_code == 200
+    assert up.json()["icon_url"].startswith(f"api/spaces/{sid}/icon?v=")
 
     fetch = await client.get(
         f"/api/spaces/{sid}/icon", headers=_auth(client._admin_token)
     )
-    assert fetch.status == 200
+    assert fetch.status_code == 200
     assert fetch.headers["Content-Type"] == "image/webp"
-    with Image.open(io.BytesIO(await fetch.read())) as img:
+    with Image.open(io.BytesIO(fetch.content)) as img:
         assert img.format == "WEBP"
         assert max(img.size) <= 256
 
@@ -2597,24 +2582,22 @@ async def test_space_emoji_keeps_the_home_assistant_symbol_unchanged(client):
         json={"name": "Smart home", "emoji": HA_SPACE_SYMBOL},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     detail = await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
-    assert (await detail.json())["emoji"] == "\U0001f3e0\ufe0e"
+    assert detail.json()["emoji"] == "\U0001f3e0\ufe0e"
 
     p = await client.patch(
         f"/api/spaces/{sid}", json={"emoji": "🥕"}, headers=_auth(client._admin_token)
     )
-    assert p.status == 200
+    assert p.status_code == 200
     p = await client.patch(
         f"/api/spaces/{sid}",
         json={"emoji": HA_SPACE_SYMBOL},
         headers=_auth(client._admin_token),
     )
-    assert p.status == 200
-    rows = await (
-        await client.get("/api/spaces", headers=_auth(client._admin_token))
-    ).json()
+    assert p.status_code == 200
+    rows = (await client.get("/api/spaces", headers=_auth(client._admin_token))).json()
     assert next(s for s in rows if s["id"] == sid)["emoji"] == HA_SPACE_SYMBOL
 
 
@@ -2624,22 +2607,16 @@ async def test_space_cover_non_admin_forbidden(client):
         json={"name": "LockedCover"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # Add bob as a plain member.
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
-    form = aiohttp.FormData()
-    form.add_field(
-        "file",
-        _TINY_PNG,
-        filename="x.png",
-        content_type="image/png",
-    )
+    form = {"file": ("x.png", _TINY_PNG, "image/png")}
     r2 = await client.post(
         f"/api/spaces/{sid}/cover",
-        data=form,
+        files=form,
         headers=_auth(client._bob_token),
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 # ── Subscriptions (read-only membership) ─────────────────────────────────
@@ -2658,14 +2635,14 @@ async def _create_subscribable_space(client, name: str = "Global") -> str:
         json={"name": name, "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201, await r.text()
-    sid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"allow_subscribers": True}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     return sid
 
 
@@ -2678,14 +2655,14 @@ async def test_subscribe_refused_when_the_space_takes_no_followers(client):
         json={"name": "Quiet Global", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    sid = (await r.json())["id"]
+    assert r.status_code == 201
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/subscribe",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
-    assert "does not allow subscribers" in (await r.text())
+    assert r.status_code == 403
+    assert "does not allow subscribers" in (r.text)
 
 
 async def test_subscribe_allowed_once_the_owner_opts_in(client):
@@ -2696,8 +2673,8 @@ async def test_subscribe_allowed_once_the_owner_opts_in(client):
         f"/api/spaces/{sid}/subscribe",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
-    assert (await r.json())["subscribed"] is True
+    assert r.status_code == 200
+    assert r.json()["subscribed"] is True
 
 
 async def test_subscribe_and_unsubscribe_space(client):
@@ -2707,24 +2684,24 @@ async def test_subscribe_and_unsubscribe_space(client):
         f"/api/spaces/{sid}/subscribe",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     # A space hosted here seats at once — nothing waits on a host.
-    assert await r.json() == {"subscribed": True, "pending": False}
+    assert r.json() == {"subscribed": True, "pending": False}
 
     r = await client.get("/api/me/subscriptions", headers=_auth(client._bob_token))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert [row["space_id"] for row in body["subscriptions"]] == [sid]
 
     r = await client.delete(
         f"/api/spaces/{sid}/subscribe",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
-    assert await r.json() == {"subscribed": False, "pending": False}
+    assert r.status_code == 200
+    assert r.json() == {"subscribed": False, "pending": False}
 
     r = await client.get("/api/me/subscriptions", headers=_auth(client._bob_token))
-    assert (await r.json())["subscriptions"] == []
+    assert r.json()["subscriptions"] == []
 
 
 @pytest.mark.parametrize(
@@ -2748,8 +2725,8 @@ async def test_following_a_space_hosted_elsewhere_answers_pending(
             headers=_auth(client._bob_token),
             **({"json": body} if body is not None else {}),
         )
-    assert r.status == 200, await r.text()
-    assert await r.json() == {"subscribed": False, "pending": True}
+    assert r.status_code == 200, r.text
+    assert r.json() == {"subscribed": False, "pending": True}
     assert follow.await_args.args[1:] == ("sp-elsewhere",)
     assert follow.await_args.kwargs == {"share_location": share_location}
 
@@ -2761,8 +2738,8 @@ async def test_following_a_space_of_a_host_below_v96_is_409(client):
             "/api/spaces/sp-elsewhere/subscribe",
             headers=_auth(client._bob_token),
         )
-    assert r.status == 409
-    body = await r.json()
+    assert r.status_code == 409
+    body = r.json()
     assert body["error"]["code"] == "HOST_TOO_OLD"
     assert body["error"]["feature"] == "follow"
 
@@ -2774,8 +2751,8 @@ async def test_subscribe_is_idempotent(client):
             f"/api/spaces/{sid}/subscribe",
             headers=_auth(client._bob_token),
         )
-        assert r.status == 200
-    subs = await (
+        assert r.status_code == 200
+    subs = (
         await client.get("/api/me/subscriptions", headers=_auth(client._bob_token))
     ).json()
     assert len(subs["subscriptions"]) == 1
@@ -2789,7 +2766,7 @@ async def test_subscriptions_scoped_per_user(client):
     )
     # admin owns the space but isn't a subscriber of it.
     r = await client.get("/api/me/subscriptions", headers=_auth(client._admin_token))
-    assert (await r.json())["subscriptions"] == []
+    assert r.json()["subscriptions"] == []
 
 
 async def test_subscribe_private_space_rejected(client):
@@ -2800,12 +2777,12 @@ async def test_subscribe_private_space_rejected(client):
         json={"name": "Priv", "space_type": "private"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/subscribe",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_subscriber_cannot_post_in_space(client):
@@ -2821,14 +2798,14 @@ async def test_subscriber_cannot_post_in_space(client):
         json={"type": "text", "content": "should block"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_subscribe_requires_auth(client):
     r = await client.post("/api/spaces/any/subscribe")
-    assert r.status == 401
+    assert r.status_code == 401
     r2 = await client.get("/api/me/subscriptions")
-    assert r2.status == 401
+    assert r2.status_code == 401
 
 
 # ─── GET /api/me/join-requests (Fix A — pending survives reload) ──────────
@@ -2836,7 +2813,7 @@ async def test_subscribe_requires_auth(client):
 
 async def test_my_join_requests_requires_auth(client):
     r = await client.get("/api/me/join-requests")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_my_join_requests_lists_only_own_pending(client):
@@ -2880,8 +2857,8 @@ async def test_my_join_requests_lists_only_own_pending(client):
     await repo.save_join_request("sp-admin", client._admin_uid)
 
     r = await client.get("/api/me/join-requests", headers=_auth(client._bob_token))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert set(body["pending_space_ids"]) == {"sp-pend-1", "sp-pend-2"}
     assert "sp-done" not in body["pending_space_ids"]
     assert "sp-admin" not in body["pending_space_ids"]
@@ -2896,9 +2873,9 @@ async def test_my_join_requests_leave_out_another_households(client):
     repo = client.app[space_repo_key]
     admin = _auth(client._admin_token)
     r = await client.post("/api/spaces", json={"name": "Hosted"}, headers=admin)
-    hosted = (await r.json())["id"]
+    hosted = r.json()["id"]
     r = await client.post("/api/spaces", json={"name": "Elevated"}, headers=admin)
-    elevated = (await r.json())["id"]
+    elevated = r.json()["id"]
     await repo.save_join_request(
         hosted, client._bob_uid, remote_applicant_instance_id="peer-far"
     )
@@ -2913,14 +2890,14 @@ async def test_my_join_requests_leave_out_another_households(client):
     )
 
     r = await client.get("/api/me/join-requests", headers=_auth(client._bob_token))
-    assert r.status == 200
-    assert (await r.json())["pending_space_ids"] == ["a-space-elsewhere"]
+    assert r.status_code == 200
+    assert r.json()["pending_space_ids"] == ["a-space-elsewhere"]
 
 
 async def test_my_join_requests_empty(client):
     r = await client.get("/api/me/join-requests", headers=_auth(client._bob_token))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["pending_space_ids"] == []
     assert body["busy_space_ids"] == []
 
@@ -2958,8 +2935,8 @@ async def test_my_join_requests_say_which_hosts_were_busy(client):
     await repo.answer_join_request(quiet, "expired")
 
     r = await client.get("/api/me/join-requests", headers=_auth(client._bob_token))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["busy_space_ids"] == ["sp-busy"]
     assert body["pending_space_ids"] == ["sp-asked-again"]
 
@@ -2973,7 +2950,7 @@ async def _invite_space(client) -> str:
         json={"name": "TtlSpace"},
         headers=_auth(client._admin_token),
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 async def _token_expiry(client, token: str) -> str | None:
@@ -2991,8 +2968,8 @@ async def test_invite_token_gets_default_ttl(client):
         json={"uses": 1},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    raw = await _token_expiry(client, (await resp.json())["token"])
+    assert resp.status_code == 201
+    raw = await _token_expiry(client, resp.json()["token"])
     assert raw is not None
     delta = datetime.fromisoformat(raw) - datetime.now(UTC)
     assert timedelta(days=6) < delta <= timedelta(days=7)
@@ -3006,8 +2983,8 @@ async def test_invite_token_honours_ttl_seconds(client):
         json={"ttl_seconds": 60},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    raw = await _token_expiry(client, (await resp.json())["token"])
+    assert resp.status_code == 201
+    raw = await _token_expiry(client, resp.json()["token"])
     delta = datetime.fromisoformat(raw) - datetime.now(UTC)
     assert timedelta(seconds=0) < delta <= timedelta(seconds=60)
 
@@ -3020,8 +2997,8 @@ async def test_invite_token_explicit_null_ttl_never_expires(client):
         json={"uses": 3, "ttl_seconds": None},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    assert await _token_expiry(client, (await resp.json())["token"]) is None
+    assert resp.status_code == 201
+    assert await _token_expiry(client, resp.json()["token"]) is None
 
 
 @pytest.mark.parametrize("bad", [-1, "soon", [5], 0.5, 1.0, True, False, "60"])
@@ -3045,7 +3022,7 @@ async def test_invite_token_rejects_bad_ttl(client, bad):
         json={"ttl_seconds": bad},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_expired_invite_token_cannot_be_redeemed(client):
@@ -3056,7 +3033,7 @@ async def test_expired_invite_token_cannot_be_redeemed(client):
         json={"ttl_seconds": 300},
         headers=_auth(client._admin_token),
     )
-    token = (await resp.json())["token"]
+    token = resp.json()["token"]
     # Pinned to the start of the current UTC day: expired for certain, and
     # on the same calendar date as SQLite's ``datetime('now')`` — the only
     # window where the old raw TEXT compare went wrong.
@@ -3070,7 +3047,7 @@ async def test_expired_invite_token_cannot_be_redeemed(client):
         json={"token": token},
         headers=_auth(client._bob_token),
     )
-    assert join.status >= 400
+    assert join.status_code >= 400
 
 
 async def test_list_spaces_includes_features_block(client):
@@ -3086,29 +3063,29 @@ async def test_list_spaces_includes_features_block(client):
         json={"name": "Readable", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    open_sid = (await r.json())["id"]
+    open_sid = r.json()["id"]
     r = await client.post(
         "/api/spaces",
         json={"name": "Closed", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    closed_sid = (await r.json())["id"]
+    closed_sid = r.json()["id"]
     # Owner opts one of the two into followers; the other keeps the default.
     r = await client.patch(
         f"/api/spaces/{open_sid}",
         json={"features": {"allow_subscribers": True}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
     r = await client.get("/api/spaces", headers=_auth(client._admin_token))
-    assert r.status == 200
-    rows = {row["id"]: row for row in await r.json()}
+    assert r.status_code == 200
+    rows = {row["id"]: row for row in r.json()}
     assert rows[open_sid]["features"]["allow_subscribers"] is True
     assert rows[closed_sid]["features"]["allow_subscribers"] is False
     # …and the block is the full detail shape, not a one-key special case.
     r = await client.get(f"/api/spaces/{open_sid}", headers=_auth(client._admin_token))
-    assert rows[open_sid]["features"] == (await r.json())["features"]
+    assert rows[open_sid]["features"] == r.json()["features"]
 
 
 async def test_join_builds_a_bootstrap_hint_from_an_invite_link(client, monkeypatch):
@@ -3148,7 +3125,7 @@ async def test_join_builds_a_bootstrap_hint_from_an_invite_link(client, monkeypa
         },
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     hint = captured["bootstrap"]
     assert hint is not None
     assert hint.instance_id == "issuer-abc"
@@ -3194,7 +3171,7 @@ async def test_join_without_the_key_block_sends_no_hint(client, monkeypatch):
         },
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert captured["bootstrap"] is None
 
 
@@ -3223,8 +3200,8 @@ async def test_join_relay_unavailable_maps_to_422(client, monkeypatch):
         json={"token": "tkn", "issuer_instance_id": "issuer-abc"},
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 422
-    body = await resp.json()
+    assert resp.status_code == 422
+    body = resp.json()
     assert body["error"]["code"] == "REDEEM_DENIED"
     assert "can't pass on invites yet" in body["error"]["detail"]
 
@@ -3238,7 +3215,7 @@ async def _a_space(client, name: str) -> str:
         json={"name": name},
         headers=_auth(client._admin_token),
     )
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 async def test_mint_invite_link_returns_the_full_shape(client):
@@ -3252,14 +3229,14 @@ async def test_mint_invite_link_returns_the_full_shape(client):
         json={"name": "LinkShape", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     resp = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={"role": "subscriber", "uses": 3},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert body["role"] == "subscriber"
     assert body["via"] == "gfs"
     assert body["uses_remaining"] == 3
@@ -3288,8 +3265,8 @@ async def test_mint_invite_link_defaults_to_member(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201
-    assert (await resp.json())["role"] == "member"
+    assert resp.status_code == 201
+    assert resp.json()["role"] == "member"
 
 
 async def test_mint_invite_link_rejects_owner_and_unknown_roles(client):
@@ -3300,7 +3277,7 @@ async def test_mint_invite_link_rejects_owner_and_unknown_roles(client):
             json={"role": bad},
             headers=_auth(client._admin_token),
         )
-        assert resp.status == 422, bad
+        assert resp.status_code == 422, bad
 
 
 async def test_list_invite_links_is_admin_only(client):
@@ -3311,19 +3288,19 @@ async def test_list_invite_links_is_admin_only(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    token = (await r.json())["token"]
+    token = r.json()["token"]
     listed = await client.get(
         f"/api/spaces/{sid}/invite-tokens",
         headers=_auth(client._admin_token),
     )
-    assert listed.status == 200
-    assert [t["token"] for t in (await listed.json())["tokens"]] == [token]
+    assert listed.status_code == 200
+    assert [t["token"] for t in listed.json()["tokens"]] == [token]
     # A plain member cannot read the space's bearer credentials.
     denied = await client.get(
         f"/api/spaces/{sid}/invite-tokens",
         headers=_auth(client._bob_token),
     )
-    assert denied.status == 403
+    assert denied.status_code == 403
 
 
 async def test_revoke_invite_link_is_204_and_idempotent(client):
@@ -3333,22 +3310,22 @@ async def test_revoke_invite_link_is_204_and_idempotent(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    token = (await r.json())["token"]
+    token = r.json()["token"]
     first = await client.delete(
         f"/api/spaces/{sid}/invite-tokens/{token}",
         headers=_auth(client._admin_token),
     )
-    assert first.status == 204
+    assert first.status_code == 204
     second = await client.delete(
         f"/api/spaces/{sid}/invite-tokens/{token}",
         headers=_auth(client._admin_token),
     )
-    assert second.status == 204
+    assert second.status_code == 204
     listed = await client.get(
         f"/api/spaces/{sid}/invite-tokens",
         headers=_auth(client._admin_token),
     )
-    assert (await listed.json())["tokens"] == []
+    assert listed.json()["tokens"] == []
 
 
 async def test_a_revoked_link_no_longer_joins(client):
@@ -3358,7 +3335,7 @@ async def test_a_revoked_link_no_longer_joins(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    token = (await r.json())["token"]
+    token = r.json()["token"]
     await client.delete(
         f"/api/spaces/{sid}/invite-tokens/{token}",
         headers=_auth(client._admin_token),
@@ -3368,7 +3345,7 @@ async def test_a_revoked_link_no_longer_joins(client):
         json={"token": token},
         headers=_auth(client._bob_token),
     )
-    assert joined.status == 404
+    assert joined.status_code == 404
 
 
 async def test_revoke_invite_link_is_admin_only(client):
@@ -3379,12 +3356,12 @@ async def test_revoke_invite_link_is_admin_only(client):
         json={},
         headers=_auth(client._admin_token),
     )
-    token = (await r.json())["token"]
+    token = r.json()["token"]
     denied = await client.delete(
         f"/api/spaces/{sid}/invite-tokens/{token}",
         headers=_auth(client._bob_token),
     )
-    assert denied.status == 403
+    assert denied.status_code == 403
 
 
 async def test_mint_invite_link_rejects_an_unknown_connection_server(client):
@@ -3394,12 +3371,12 @@ async def test_mint_invite_link_rejects_an_unknown_connection_server(client):
         json={"publish_to_gfs": "gfs-nope"},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
     listed = await client.get(
         f"/api/spaces/{sid}/invite-tokens",
         headers=_auth(client._admin_token),
     )
-    assert (await listed.json())["tokens"] == []
+    assert listed.json()["tokens"] == []
 
 
 async def test_mint_invite_link_reports_the_minted_total(client):
@@ -3411,7 +3388,7 @@ async def test_mint_invite_link_reports_the_minted_total(client):
         json={"uses": 10},
         headers=_auth(client._admin_token),
     )
-    body = await r.json()
+    body = r.json()
     assert body["uses"] == 10
     assert body["uses_remaining"] == 10
     token = body["token"]
@@ -3420,12 +3397,12 @@ async def test_mint_invite_link_reports_the_minted_total(client):
         json={"token": token},
         headers=_auth(client._bob_token),
     )
-    assert joined.status == 200
+    assert joined.status_code == 200
     listed = await client.get(
         f"/api/spaces/{sid}/invite-tokens",
         headers=_auth(client._admin_token),
     )
-    row = (await listed.json())["tokens"][0]
+    row = listed.json()["tokens"][0]
     assert row["uses"] == 10
     assert row["uses_remaining"] == 9
 
@@ -3439,13 +3416,13 @@ async def test_ttl_seconds_zero_means_never_expires(client):
         json={"ttl_seconds": 0},
         headers=_auth(client._admin_token),
     )
-    assert (await never.json())["expires_at"] is None
+    assert never.json()["expires_at"] is None
     default = await client.post(
         f"/api/spaces/{sid}/invite-tokens",
         json={},
         headers=_auth(client._admin_token),
     )
-    assert (await default.json())["expires_at"] is not None
+    assert default.json()["expires_at"] is not None
 
 
 # ─── GET /api/invite-links/{token}/code ──────────────────────────────────
@@ -3463,12 +3440,12 @@ async def test_invite_link_code_is_public_and_returns_the_full_code(client):
         json={"uses": 1},
         headers=_auth(client._admin_token),
     )
-    token = (await minted.json())["token"]
+    token = minted.json()["token"]
 
     resp = await client.get(f"/api/invite-links/{token}/code")
 
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["code"].startswith("socialhome://invite#")
     # It is the same code the admin list hands out — one builder, so the
     # paste path and the /join path cannot drift.
@@ -3476,7 +3453,7 @@ async def test_invite_link_code_is_public_and_returns_the_full_code(client):
         f"/api/spaces/{sid}/invite-tokens",
         headers=_auth(client._admin_token),
     )
-    rows = (await listed.json())["tokens"]
+    rows = listed.json()["tokens"]
     assert body["code"] == next(r for r in rows if r["token"] == token)["code"]
 
 
@@ -3485,7 +3462,7 @@ async def test_invite_link_code_404s_for_an_unknown_token(client):
     indistinguishable — otherwise this is a probe for which links a
     household has issued."""
     resp = await client.get("/api/invite-links/deadbeef" + "0" * 24 + "/code")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_invite_link_code_404s_once_the_link_is_revoked(client):
@@ -3495,16 +3472,16 @@ async def test_invite_link_code_404s_once_the_link_is_revoked(client):
         json={"uses": 1},
         headers=_auth(client._admin_token),
     )
-    token = (await minted.json())["token"]
-    assert (await client.get(f"/api/invite-links/{token}/code")).status == 200
+    token = minted.json()["token"]
+    assert (await client.get(f"/api/invite-links/{token}/code")).status_code == 200
 
     revoked = await client.delete(
         f"/api/spaces/{sid}/invite-tokens/{token}",
         headers=_auth(client._admin_token),
     )
-    assert revoked.status in (200, 204)
+    assert revoked.status_code in (200, 204)
 
-    assert (await client.get(f"/api/invite-links/{token}/code")).status == 404
+    assert (await client.get(f"/api/invite-links/{token}/code")).status_code == 404
 
 
 async def test_invite_link_code_404s_once_the_link_has_expired(client):
@@ -3516,10 +3493,10 @@ async def test_invite_link_code_404s_once_the_link_has_expired(client):
         json={"uses": 1, "ttl_seconds": 1},
         headers=_auth(client._admin_token),
     )
-    token = (await minted.json())["token"]
+    token = minted.json()["token"]
     await asyncio.sleep(1.2)
 
-    assert (await client.get(f"/api/invite-links/{token}/code")).status == 404
+    assert (await client.get(f"/api/invite-links/{token}/code")).status_code == 404
 
 
 async def test_invite_link_code_is_rate_limited_per_ip(client):
@@ -3535,10 +3512,10 @@ async def test_invite_link_code_is_rate_limited_per_ip(client):
         json={"uses": 1},
         headers=_auth(client._admin_token),
     )
-    token = (await minted.json())["token"]
+    token = minted.json()["token"]
 
     statuses = [
-        (await client.get(f"/api/invite-links/{token}/code")).status
+        (await client.get(f"/api/invite-links/{token}/code")).status_code
         for _ in range(INVITE_CODE_RATE_LIMIT + 1)
     ]
 
@@ -3601,8 +3578,8 @@ async def test_publish_failure_is_a_sentence_not_an_upstream_dump(
             headers=_auth(client._admin_token),
         )
 
-    assert resp.status == 422
-    body = await resp.json()
+    assert resp.status_code == 422
+    body = resp.json()
     assert body["error"]["code"] == "GFS_PUBLISH_FAILED"
     message = body["error"]["detail"]
     assert expected in message
@@ -3617,10 +3594,10 @@ async def _bob_content_bells(client) -> list[dict]:
     # Rows are written by the delivery worker, after the request returns.
     await client.app[notification_delivery_key].drain()
     r = await client.get("/api/notifications", headers=_auth(client._bob_token))
-    assert r.status == 200
+    assert r.status_code == 200
     return [
         n
-        for n in await r.json()
+        for n in r.json()
         if n["type"] in {"space_mention", "space_post_created", "space_comment_added"}
     ]
 
@@ -3631,17 +3608,17 @@ async def test_mentions_level_end_to_end_via_routes(client):
     the members API hands the composer the token that resolves to him."""
     admin = _auth(client._admin_token)
     r = await client.post("/api/spaces", json={"name": "Fam"}, headers=admin)
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     r = await client.put(
         f"/api/spaces/{sid}/notif-prefs",
         json={"level": "mentions"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
     r = await client.get(f"/api/spaces/{sid}/members", headers=admin)
-    tokens = {m["user_id"]: m["mention"] for m in await r.json()}
+    tokens = {m["user_id"]: m["mention"] for m in r.json()}
     assert tokens == {client._admin_uid: "pascal", client._bob_uid: "bob"}
 
     r = await client.post(
@@ -3649,7 +3626,7 @@ async def test_mentions_level_end_to_end_via_routes(client):
         json={"type": "text", "content": "hi"},
         headers=admin,
     )
-    assert r.status == 201
+    assert r.status_code == 201
     assert await _bob_content_bells(client) == []
 
     r = await client.post(
@@ -3657,8 +3634,8 @@ async def test_mentions_level_end_to_end_via_routes(client):
         json={"type": "text", "content": f"dinner @{tokens[client._bob_uid]}?"},
         headers=admin,
     )
-    assert r.status == 201
-    pid = (await r.json())["id"]
+    assert r.status_code == 201
+    pid = r.json()["id"]
     bells = await _bob_content_bells(client)
     assert [(n["type"], n["title"]) for n in bells] == [
         ("space_mention", "Pascal mentioned you in Fam")
@@ -3669,7 +3646,7 @@ async def test_mentions_level_end_to_end_via_routes(client):
         json={"content": "@bob bring dessert"},
         headers=admin,
     )
-    assert r.status == 201
+    assert r.status_code == 201
     bells = await _bob_content_bells(client)
     assert [n["type"] for n in bells] == ["space_mention", "space_mention"]
     assert "comment" in bells[0]["title"]
@@ -3684,7 +3661,7 @@ async def test_members_mention_tokens_disambiguate_remote_and_label_household(
     db = client.app[_db_key]
     admin = _auth(client._admin_token)
     r = await client.post("/api/spaces", json={"name": "Mix"}, headers=admin)
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     await db.enqueue(
         "INSERT INTO remote_instances(id, display_name, remote_identity_pk,"
@@ -3704,7 +3681,7 @@ async def test_members_mention_tokens_disambiguate_remote_and_label_household(
         (sid, "peer-m", "rbob9876543", "Bob Smith"),
     )
     r = await client.get(f"/api/spaces/{sid}/members", headers=admin)
-    rows = {m["user_id"]: m for m in await r.json()}
+    rows = {m["user_id"]: m for m in r.json()}
     local_tok = rows[client._bob_uid]["mention"]
     remote_tok = rows["rbob9876543"]["mention"]
     assert local_tok.startswith("bob@") and remote_tok == "bob@rbob98"
@@ -3726,42 +3703,42 @@ async def test_allow_here_mention_toggle_and_here_end_to_end(client):
     admin = _auth(client._admin_token)
     bob = _auth(client._bob_token)
     r = await client.post("/api/spaces", json={"name": "Fam"}, headers=admin)
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await _seat_local_member(client, sid, client._bob_token, client._bob_uid)
     r = await client.get(f"/api/spaces/{sid}", headers=bob)
-    assert (await r.json())["allow_here_mention"] is False
+    assert r.json()["allow_here_mention"] is False
 
     r = await client.patch(
         f"/api/spaces/{sid}", json={"allow_here_mention": True}, headers=bob
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.patch(
         f"/api/spaces/{sid}", json={"allow_here_mention": True}, headers=admin
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(f"/api/spaces/{sid}", headers=bob)
-    assert (await r.json())["allow_here_mention"] is True
+    assert r.json()["allow_here_mention"] is True
     # A non-bool value is ignored, not coerced.
     r = await client.patch(
         f"/api/spaces/{sid}", json={"allow_here_mention": "no"}, headers=admin
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(f"/api/spaces/{sid}", headers=admin)
-    assert (await r.json())["allow_here_mention"] is True
+    assert r.json()["allow_here_mention"] is True
 
     r = await client.put(
         f"/api/spaces/{sid}/notif-prefs", json={"level": "mentions"}, headers=bob
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "@here dinner!"},
         headers=admin,
     )
-    assert r.status == 201
+    assert r.status_code == 201
     # Rows are written by the delivery worker, after the request returns.
     await client.app[notification_delivery_key].drain()
-    notes = await (await client.get("/api/notifications", headers=bob)).json()
+    notes = (await client.get("/api/notifications", headers=bob)).json()
     bells = [
         (n["type"], n["title"])
         for n in notes
@@ -3773,15 +3750,15 @@ async def test_allow_here_mention_toggle_and_here_end_to_end(client):
     r = await client.put(
         f"/api/spaces/{sid}/notif-prefs", json={"level": "mentions"}, headers=admin
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "@here me too"},
         headers=bob,
     )
-    assert r.status == 201
+    assert r.status_code == 201
     await client.app[notification_delivery_key].drain()
-    notes = await (await client.get("/api/notifications", headers=admin)).json()
+    notes = (await client.get("/api/notifications", headers=admin)).json()
     assert [
         n["type"]
         for n in notes
@@ -3794,21 +3771,21 @@ async def test_allow_here_mention_toggle_and_here_end_to_end(client):
 
 async def _space_chat(client, sid: str, token: str) -> tuple[int, dict]:
     r = await client.get(f"/api/spaces/{sid}/chat", headers=_auth(token))
-    return r.status, await r.json()
+    return r.status_code, r.json()
 
 
 async def _chat_space(client, name: str = "Choir") -> str:
     r = await client.post(
         "/api/spaces", json={"name": name}, headers=_auth(client._admin_token)
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 async def test_space_chat_requires_auth(client):
     sid = await _chat_space(client)
     r = await client.get(f"/api/spaces/{sid}/chat")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_space_members_talk_in_the_space_chat(client):
@@ -3827,8 +3804,8 @@ async def test_space_members_talk_in_the_space_chat(client):
         json={"content": "rehearsal at 7"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 201, await r.text()
-    mid = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    mid = r.json()["id"]
     # A new seat hears only @-mentions, so its badge counts none of this…
     assert (await _space_chat(client, sid, client._admin_token))[1]["unread"] == 0
     # …and at "all" it counts every unread message.
@@ -3837,39 +3814,39 @@ async def test_space_members_talk_in_the_space_chat(client):
         json={"level": "all"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert (await _space_chat(client, sid, client._admin_token))[1]["unread"] == 1
     r = await client.get(
         f"/api/conversations/{cid}/messages", headers=_auth(client._admin_token)
     )
-    assert [m["content"] for m in await r.json()] == ["rehearsal at 7"]
+    assert [m["content"] for m in r.json()] == ["rehearsal at 7"]
     # Text only for now.
     r = await client.post(
         f"/api/conversations/{cid}/messages",
         json={"content": "x", "type": "image", "media_url": "api/media/a.webp"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     # Kept out of the DM inbox.
     r = await client.get("/api/conversations", headers=_auth(client._bob_token))
-    assert cid not in {c["id"] for c in await r.json()}
+    assert cid not in {c["id"] for c in r.json()}
     # The owner moderates: deletes bob's message; bob cannot delete hers.
     r = await client.post(
         f"/api/conversations/{cid}/messages",
         json={"content": "mine"},
         headers=_auth(client._admin_token),
     )
-    owner_mid = (await r.json())["id"]
+    owner_mid = r.json()["id"]
     r = await client.delete(
         f"/api/conversations/{cid}/messages/{owner_mid}",
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.delete(
         f"/api/conversations/{cid}/messages/{mid}",
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_space_chat_is_refused_to_non_members_and_unknown_spaces(client):
@@ -3888,7 +3865,7 @@ async def test_space_chat_is_refused_to_non_members_and_unknown_spaces(client):
         json={"content": "let me in"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_a_follower_reads_the_space_chat_but_never_posts(client):
@@ -3898,7 +3875,7 @@ async def test_a_follower_reads_the_space_chat_but_never_posts(client):
     r = await client.post(
         f"/api/spaces/{sid}/subscribe", headers=_auth(client._bob_token)
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
     cid = (await _space_chat(client, sid, client._admin_token))[1]["conversation_id"]
     await _say(client, cid, client._admin_token, "hello followers")
     status, follower = await _space_chat(client, sid, client._bob_token)
@@ -3908,14 +3885,14 @@ async def test_a_follower_reads_the_space_chat_but_never_posts(client):
     r = await client.get(
         f"/api/conversations/{cid}/messages", headers=_auth(client._bob_token)
     )
-    assert r.status == 200, await r.text()
-    assert "hello followers" in await r.text()
+    assert r.status_code == 200, r.text
+    assert "hello followers" in r.text
     r = await client.post(
         f"/api/conversations/{cid}/messages",
         json={"content": "hi"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_a_space_admin_turns_the_chat_off_and_on(client):
@@ -3928,7 +3905,7 @@ async def test_a_space_admin_turns_the_chat_off_and_on(client):
         json={"features": {"chat": False}},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert (await _features(client, sid))["chat"] is False
     status, off = await _space_chat(client, sid, client._admin_token)
     assert status == 200 and off["enabled"] is False
@@ -3937,14 +3914,14 @@ async def test_a_space_admin_turns_the_chat_off_and_on(client):
         json={"content": "hi"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "FEATURE_DISABLED"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "FEATURE_DISABLED"
     r = await client.patch(
         f"/api/spaces/{sid}",
         json={"features": {"chat": True}},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     status, on = await _space_chat(client, sid, client._admin_token)
     assert on["enabled"] is True and on["conversation_id"] == cid
 
@@ -3993,8 +3970,8 @@ async def test_space_chat_roster_names_seats_on_other_households(client):
     r = await client.get(
         f"/api/conversations/{cid}/members", headers=_auth(client._admin_token)
     )
-    assert r.status == 200, await r.text()
-    rows = {m["user_id"]: m for m in await r.json()}
+    assert r.status_code == 200, r.text
+    rows = {m["user_id"]: m for m in r.json()}
     assert "uid-fan" in rows
     jack = rows["uid-jack"]
     assert jack["display_name"] == "Jack Remote"
@@ -4013,7 +3990,7 @@ async def test_opening_many_spaces_in_a_minute_is_not_rate_limited(client):
     sid = await _chat_space(client)
     headers = _auth(client._admin_token)
     statuses = [
-        (await client.get(f"/api/spaces/{sid}", headers=headers)).status
+        (await client.get(f"/api/spaces/{sid}", headers=headers)).status_code
         for _ in range(70)
     ]
     assert statuses.count(200) == 70
@@ -4026,19 +4003,19 @@ async def test_space_writes_keep_their_tight_limits(client):
     created = [
         (
             await client.post("/api/spaces", json={"name": f"S{i}"}, headers=headers)
-        ).status
+        ).status_code
         for i in range(21)
     ]
     assert created[:20] == [201] * 20
     assert created[20] == 429
     # Listing still works: a read isn't the create bucket.
-    assert (await client.get("/api/spaces", headers=headers)).status == 200
+    assert (await client.get("/api/spaces", headers=headers)).status_code == 200
     bans = [
         (
             await client.post(
                 "/api/spaces/sp-x/ban", json={"user_id": "nobody"}, headers=headers
             )
-        ).status
+        ).status_code
         for _ in range(6)
     ]
     assert 429 not in bans[:5]
@@ -4052,15 +4029,15 @@ async def test_space_chat_roster_is_refused_to_non_members(client):
     cid = (await _space_chat(client, sid, client._admin_token))[1]["conversation_id"]
     path = f"/api/conversations/{cid}/members"
     r = await client.get(path, headers=_auth(client._bob_token))
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.post(
         f"/api/spaces/{sid}/subscribe", headers=_auth(client._bob_token)
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
     r = await client.get(path, headers=_auth(client._bob_token))
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.get(path, headers=_auth(client._admin_token))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ── Space chat unread for the spaces list (GET /api/spaces/chat-unread) ──
@@ -4068,8 +4045,8 @@ async def test_space_chat_roster_is_refused_to_non_members(client):
 
 async def _chat_unread(client, token: str) -> dict:
     r = await client.get("/api/spaces/chat-unread", headers=_auth(token))
-    assert r.status == 200, await r.text()
-    return (await r.json())["spaces"]
+    assert r.status_code == 200, r.text
+    return r.json()["spaces"]
 
 
 async def _say(client, cid: str, token: str, content: str) -> str:
@@ -4078,13 +4055,13 @@ async def _say(client, cid: str, token: str, content: str) -> str:
         json={"content": content},
         headers=_auth(token),
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 async def test_space_chat_unread_requires_auth(client):
     r = await client.get("/api/spaces/chat-unread")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_space_chat_unread_counts_per_space_by_level_and_mute(client):
@@ -4116,7 +4093,7 @@ async def test_space_chat_unread_counts_per_space_by_level_and_mute(client):
         json={"level": "all"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert (await _chat_unread(client, client._bob_token))[band]["unread"] == 1
     # Muted: the dot goes, the mute is reported.
     r = await client.put(
@@ -4124,7 +4101,7 @@ async def test_space_chat_unread_counts_per_space_by_level_and_mute(client):
         json={"duration": "forever"},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     choir_row = (await _chat_unread(client, client._bob_token))[choir]
     assert choir_row["unread"] == 0 and choir_row["muted_until"]
     # Reading the chat clears it — receipts on or off.
@@ -4133,7 +4110,7 @@ async def test_space_chat_unread_counts_per_space_by_level_and_mute(client):
         json={"receipt": False},
         headers=_auth(client._bob_token),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert (await _chat_unread(client, client._bob_token))[band]["unread"] == 0
 
 
@@ -4148,14 +4125,14 @@ async def test_space_chat_unread_leaves_out_chat_off_not_followers(client):
         json={"features": {"chat": False}},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert await _chat_unread(client, client._bob_token) == {}
 
     broadcast = await _create_subscribable_space(client, "Broadcast")
     r = await client.post(
         f"/api/spaces/{broadcast}/subscribe", headers=_auth(client._bob_token)
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
     await _space_chat(client, broadcast, client._admin_token)
     # P10: a follower reads the chat, so its unread counts like a member's.
     await _space_chat(client, broadcast, client._bob_token)
@@ -4171,28 +4148,28 @@ async def test_archived_space_chat_reads_and_deletes_but_refuses_writes(client):
     mid = await _say(client, cid, client._admin_token, "before")
     admin = _auth(client._admin_token)
     r = await client.post(f"/api/spaces/{sid}/archive", headers=admin)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await client.post(
         f"/api/conversations/{cid}/messages", json={"content": "x"}, headers=admin
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.patch(
         f"/api/conversations/{cid}/messages/{mid}",
         json={"content": "edited"},
         headers=admin,
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.put(
         f"/api/conversations/{cid}/messages/{mid}/reactions/%F0%9F%91%8D",
         headers=admin,
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await client.get(f"/api/conversations/{cid}/messages", headers=admin)
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.post(f"/api/conversations/{cid}/read", headers=admin)
-    assert r.status == 200
+    assert r.status_code == 200
     r = await client.delete(f"/api/conversations/{cid}/messages/{mid}", headers=admin)
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 # ── Global spaces: listed on the GFSs the owner picks ─────────────────────
@@ -4242,12 +4219,12 @@ async def test_create_global_space_lists_on_the_chosen_gfs(client):
         json={"name": "Chess", "space_type": "global", "gfs_ids": ["g1"]},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 201
-    sid = (await r.json())["id"]
+    assert r.status_code == 201
+    sid = r.json()["id"]
     assert [u for u in session.urls if "/publish" in u] == [
         f"https://g1.example/gfs/spaces/{sid}/publish"
     ]
-    body = await (
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["gfs_servers"] == [
@@ -4263,19 +4240,19 @@ async def test_create_global_space_needs_a_gfs_choice(client):
         json={"name": "Chess", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "GFS_SELECTION_REQUIRED"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "GFS_SELECTION_REQUIRED"
     r = await client.post(
         "/api/spaces",
         json={"name": "Chess", "space_type": "global", "gfs_ids": ["nope"]},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    body = await r.json()
+    assert r.status_code == 422
+    body = r.json()
     assert body["error"]["code"] == "GFS_SELECTION_INVALID"
     assert body["error"]["params"] == {"reason": "unknown"}
     assert session.urls == []
-    spaces = await (
+    spaces = (
         await client.get("/api/spaces", headers=_auth(client._admin_token))
     ).json()
     assert spaces == []
@@ -4289,8 +4266,8 @@ async def test_create_public_space_with_gfs_ids_is_refused(client):
         json={"name": "Club", "space_type": "public", "gfs_ids": ["g1"]},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["params"] == {"reason": "not_global"}
+    assert r.status_code == 422
+    assert r.json()["error"]["params"] == {"reason": "not_global"}
     assert session.urls == []
 
 
@@ -4302,8 +4279,8 @@ async def test_get_space_flags_global_not_listed(client):
         json={"name": "Lonely", "space_type": "global"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
-    body = await (
+    sid = r.json()["id"]
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["gfs_servers"] == []
@@ -4313,8 +4290,8 @@ async def test_get_space_flags_global_not_listed(client):
         json={"name": "Club", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
-    body = await (
+    sid = r.json()["id"]
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["gfs_servers"] is None
@@ -4328,18 +4305,18 @@ async def test_tier_proposal_into_global_lists_on_the_chosen_gfs(client):
         json={"name": "Club", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/proposals",
         json={"action": "set_public_tier", "space_type": "global", "gfs_ids": ["g2"]},
         headers=_auth(client._admin_token),
     )
-    assert r.status == 200
-    assert (await r.json())["proposal"]["status"] == "executed"
+    assert r.status_code == 200
+    assert r.json()["proposal"]["status"] == "executed"
     assert [u for u in session.urls if "/publish" in u] == [
         f"https://g2.example/gfs/spaces/{sid}/publish"
     ]
-    body = await (
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._admin_token))
     ).json()
     assert body["space_type"] == "global"
@@ -4353,7 +4330,7 @@ async def test_tier_proposal_with_an_unknown_gfs_is_refused(client):
         json={"name": "Club", "space_type": "public"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{sid}/proposals",
         json={
@@ -4363,8 +4340,8 @@ async def test_tier_proposal_with_an_unknown_gfs_is_refused(client):
         },
         headers=_auth(client._admin_token),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "GFS_SELECTION_INVALID"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "GFS_SELECTION_INVALID"
 
 
 @pytest.mark.security
@@ -4378,8 +4355,8 @@ async def test_get_space_hides_the_gfs_list_from_non_members(client):
         json={"name": "Chess", "space_type": "global", "gfs_ids": ["g1"]},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
-    body = await (
+    sid = r.json()["id"]
+    body = (
         await client.get(f"/api/spaces/{sid}", headers=_auth(client._bob_token))
     ).json()
     assert body["id"] == sid
@@ -4402,23 +4379,22 @@ async def test_local_invites_carry_the_space_landing_fields(client):
         },
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
-    form = aiohttp.FormData()
-    form.add_field("file", _TINY_PNG, filename="x.png", content_type="image/png")
+    sid = r.json()["id"]
+    form = {"file": ("x.png", _TINY_PNG, "image/png")}
     up = await client.post(
-        f"/api/spaces/{sid}/icon", data=form, headers=_auth(client._admin_token)
+        f"/api/spaces/{sid}/icon", files=form, headers=_auth(client._admin_token)
     )
-    assert up.status == 200
+    assert up.status_code == 200
     r2 = await client.post(
         f"/api/spaces/{sid}/members",
         json={"user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
-    invitation_id = (await r2.json())["invitation_id"]
+    invitation_id = r2.json()["invitation_id"]
 
     r3 = await client.get("/api/local_invites", headers=_auth(client._bob_token))
-    assert r3.status == 200
-    (inv,) = [i for i in await r3.json() if i["invitation_id"] == invitation_id]
+    assert r3.status_code == 200
+    (inv,) = [i for i in r3.json() if i["invitation_id"] == invitation_id]
     assert inv["space_id"] == sid
     assert inv["space_name"] == "Board game night"
     assert inv["space_emoji"] == "🎲"
@@ -4429,7 +4405,7 @@ async def test_local_invites_carry_the_space_landing_fields(client):
     assert "sig=" in inv["space_icon_url"]
     # The signed icon URL is fetchable by the invitee (not yet a member).
     icon = await client.get("/" + inv["space_icon_url"])
-    assert icon.status == 200
+    assert icon.status_code == 200
     # Nothing beyond the landing fields: no roster, no config.
     assert set(inv) == {
         "invitation_id",
@@ -4447,7 +4423,7 @@ async def test_local_invites_carry_the_space_landing_fields(client):
 
     # Only the invitee sees it — the inviting admin's own inbox is empty.
     r4 = await client.get("/api/local_invites", headers=_auth(client._admin_token))
-    assert all(i["invitation_id"] != invitation_id for i in await r4.json())
+    assert all(i["invitation_id"] != invitation_id for i in r4.json())
 
 
 async def test_local_invites_without_icon_has_null_icon_url(client):
@@ -4456,14 +4432,14 @@ async def test_local_invites_without_icon_has_null_icon_url(client):
         json={"name": "Plain"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     await client.post(
         f"/api/spaces/{sid}/members",
         json={"user_id": client._bob_uid},
         headers=_auth(client._admin_token),
     )
     r2 = await client.get("/api/local_invites", headers=_auth(client._bob_token))
-    (inv,) = [i for i in await r2.json() if i["space_id"] == sid]
+    (inv,) = [i for i in r2.json() if i["space_id"] == sid]
     assert inv["space_name"] == "Plain"
     assert inv["space_icon_url"] is None
     assert inv["space_emoji"] is None
@@ -4478,14 +4454,14 @@ async def test_the_space_detail_says_whether_we_stand_in_for_the_host(client):
         json={"name": "Stand-in space"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
 
     async def stands_in() -> bool:
         resp = await client.get(
             f"/api/spaces/{sid}", headers=_auth(client._admin_token)
         )
-        assert resp.status == 200, await resp.text()
-        return (await resp.json())["stands_in_for_host"]
+        assert resp.status_code == 200, resp.text
+        return resp.json()["stands_in_for_host"]
 
     # Our own space: we ARE the host.
     assert await stands_in() is False
@@ -4494,7 +4470,7 @@ async def test_the_space_detail_says_whether_we_stand_in_for_the_host(client):
         json={"features": {"delegated_admin_authority": True}},
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     repo = client.app[space_repo_key]
     if await repo.get_space_seed(sid) is None:
         await repo.set_space_seed(sid, b"\x07" * 32)
@@ -4520,14 +4496,14 @@ async def test_the_space_detail_says_when_the_household_must_connect_a_gfs(
         json={"name": "Switching space", "space_type": "private"},
         headers=_auth(client._admin_token),
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
 
     async def needed() -> bool:
         resp = await client.get(
             f"/api/spaces/{sid}", headers=_auth(client._admin_token)
         )
-        assert resp.status == 200, await resp.text()
-        return (await resp.json())["gfs_connect_needed"]
+        assert resp.status_code == 200, resp.text
+        return resp.json()["gfs_connect_needed"]
 
     async def no_ring(self, only=None):
         return False

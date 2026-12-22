@@ -45,7 +45,7 @@ def fake_spa(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-async def spa_client(aiohttp_client, tmp_dir, fake_spa, monkeypatch):
+async def spa_client(app_client, tmp_dir, fake_spa, monkeypatch):
     """An app whose SPA mount points at ``fake_spa``."""
     monkeypatch.setattr(spa_module, "DEFAULT_STATIC_DIR", fake_spa)
     cfg = Config(
@@ -64,7 +64,7 @@ async def spa_client(aiohttp_client, tmp_dir, fake_spa, monkeypatch):
         ),
     )
     app = create_app(cfg)
-    return await aiohttp_client(app)
+    return await app_client(app)
 
 
 # ── Happy path ────────────────────────────────────────────────────────────
@@ -72,8 +72,8 @@ async def spa_client(aiohttp_client, tmp_dir, fake_spa, monkeypatch):
 
 async def test_root_serves_index_html(spa_client):
     resp = await spa_client.get("/")
-    assert resp.status == 200
-    body = await resp.text()
+    assert resp.status_code == 200
+    body = resp.text
     assert "<title>spa</title>" in body
     assert resp.headers["Cache-Control"] == "no-cache"
 
@@ -81,25 +81,25 @@ async def test_root_serves_index_html(spa_client):
 async def test_root_is_unauthenticated(spa_client):
     """Browser must be able to fetch the bundle before logging in."""
     resp = await spa_client.get("/")  # no Authorization header
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_assets_are_served(spa_client):
     resp = await spa_client.get("/assets/app-deadbeef.js")
-    assert resp.status == 200
-    assert "console.log" in await resp.text()
+    assert resp.status_code == 200
+    assert "console.log" in resp.text
 
 
 async def test_manifest_json_served(spa_client):
     resp = await spa_client.get("/manifest.json")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body == {"name": "Social Home"}
 
 
 async def test_service_worker_served_with_root_scope_header(spa_client):
     resp = await spa_client.get("/sw.js")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["Service-Worker-Allowed"] == "/"
     assert resp.headers["Cache-Control"] == "no-cache"
 
@@ -107,9 +107,9 @@ async def test_service_worker_served_with_root_scope_header(spa_client):
 async def test_favicon_svg_served_unauthenticated(spa_client):
     """``/favicon.svg`` is served without auth (browsers fetch it on every page)."""
     resp = await spa_client.get("/favicon.svg")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert "image/svg" in resp.headers["Content-Type"]
-    assert "<svg" in await resp.text()
+    assert "<svg" in resp.text
 
 
 # ── Backend routes stay backend routes ────────────────────────────────────
@@ -118,14 +118,14 @@ async def test_favicon_svg_served_unauthenticated(spa_client):
 async def test_api_routes_not_shadowed_by_spa(spa_client):
     """``/api/me`` still 401s — the SPA mount must not touch /api/."""
     resp = await spa_client.get("/api/me")
-    assert resp.status == 401
-    assert resp.content_type == "application/json"
+    assert resp.status_code == 401
+    assert resp.headers["Content-Type"].split(";")[0] == "application/json"
 
 
 async def test_healthz_not_shadowed_by_spa(spa_client):
     resp = await spa_client.get("/healthz")
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["status"] == "ok"
 
 
@@ -136,9 +136,9 @@ async def test_unknown_top_level_path_served_as_spa_shell(spa_client):
     Core strips the prefix) renders the SPA shell instead of 404.
     ``preact-iso`` then picks the right view client-side."""
     resp = await spa_client.get("/feed")
-    assert resp.status == 200
-    assert resp.content_type == "text/html"
-    body = await resp.text()
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].split(";")[0] == "text/html"
+    body = resp.text
     assert "<title>spa</title>" in body
 
 
@@ -146,7 +146,7 @@ async def test_unknown_top_level_path_served_as_spa_shell(spa_client):
 
 
 async def test_missing_static_dir_skips_mount(
-    aiohttp_client, tmp_dir, tmp_path, monkeypatch, caplog
+    app_client, tmp_dir, tmp_path, monkeypatch, caplog
 ):
     """No ``socialhome/static/`` — log a warning, leave routes untouched."""
     missing = tmp_path / "no-static"  # doesn't exist
@@ -168,15 +168,15 @@ async def test_missing_static_dir_skips_mount(
     )
     with caplog.at_level("WARNING", logger=spa_module.__name__):
         app = create_app(cfg)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
 
     # /healthz still works, /api/me still 401s, / has no handler so 404.
     healthz = await tc.get("/healthz")
-    assert healthz.status == 200
+    assert healthz.status_code == 200
     me = await tc.get("/api/me")
-    assert me.status == 401
+    assert me.status_code == 401
     root = await tc.get("/")
-    assert root.status == 404
+    assert root.status_code == 404
 
     assert any("SPA bundle missing" in r.message for r in caplog.records)
 
@@ -200,7 +200,7 @@ async def test_mount_spa_returns_true_when_present(tmp_path):
 async def test_root_base_href_defaults_to_slash(spa_client):
     """No ``X-Ingress-Path`` (standalone / HA-Core-direct) → ``<base href="/">``."""
     resp = await spa_client.get("/")
-    body = await resp.text()
+    body = resp.text
     assert '<base href="/">' in body
 
 
@@ -213,7 +213,7 @@ async def test_root_base_href_rewritten_from_ingress_path(ingress_spa_client):
         "/",
         headers={"X-Ingress-Path": "/api/hassio_ingress/abc123"},
     )
-    body = await resp.text()
+    body = resp.text
     assert '<base href="/api/hassio_ingress/abc123/">' in body
     # Sanity: the placeholder is gone.
     assert '<base href="/">' not in body
@@ -228,7 +228,7 @@ async def test_real_supervisor_token_shape_is_accepted(ingress_spa_client):
         "/feed",
         headers={"X-Ingress-Path": f"/api/hassio_ingress/{token}"},
     )
-    assert f'<base href="/api/hassio_ingress/{token}/">' in await resp.text()
+    assert f'<base href="/api/hassio_ingress/{token}/">' in resp.text
 
 
 async def test_root_base_href_strips_trailing_slash_from_header(ingress_spa_client):
@@ -237,7 +237,7 @@ async def test_root_base_href_strips_trailing_slash_from_header(ingress_spa_clie
         "/",
         headers={"X-Ingress-Path": "/api/hassio_ingress/abc123/"},
     )
-    body = await resp.text()
+    body = resp.text
     assert '<base href="/api/hassio_ingress/abc123/">' in body
     assert '<base href="/api/hassio_ingress/abc123//">' not in body
 
@@ -256,8 +256,8 @@ async def test_root_substitution_logs_warning_when_placeholder_missing(
             "/",
             headers={"X-Ingress-Path": "/api/hassio_ingress/abc123"},
         )
-    body = await resp.text()
-    assert resp.status == 200
+    body = resp.text
+    assert resp.status_code == 200
     assert "<title>no placeholder</title>" in body
     assert any("no <base href> placeholder" in r.message for r in caplog.records)
 
@@ -270,8 +270,8 @@ async def test_standalone_ignores_ingress_path(spa_client, path):
         path,
         headers={"X-Ingress-Path": "/api/hassio_ingress/abc123"},
     )
-    body = await resp.text()
-    assert resp.status == 200
+    body = resp.text
+    assert resp.status_code == 200
     assert '<base href="/">' in body
     assert "hassio_ingress" not in body
 
@@ -297,8 +297,8 @@ async def test_ingress_ignores_invalid_ingress_path(ingress_spa_client, header):
     """Only ``/api/hassio_ingress/<token>`` (HA Core's exact shape) is
     honoured; anything else leaves the base at ``/``."""
     resp = await ingress_spa_client.get("/", headers={"X-Ingress-Path": header})
-    body = await resp.text()
-    assert resp.status == 200
+    body = resp.text
+    assert resp.status_code == 200
     assert '<base href="/">' in body
     assert "<script>alert" not in body
     assert "evil.example" not in body
@@ -310,7 +310,7 @@ async def test_shell_varies_on_ingress_path(spa_client, ingress_spa_client, path
     must key on it."""
     for client in (spa_client, ingress_spa_client):
         resp = await client.get(path)
-        assert "X-Ingress-Path" in resp.headers.getall("Vary", [""])[0]
+        assert "X-Ingress-Path" in resp.headers.get("Vary", "")
 
 
 # ── Content-Security-Policy ───────────────────────────────────────────────
@@ -333,7 +333,7 @@ def _csp_directives(header: str) -> dict[str, list[str]]:
 
 
 @pytest.fixture
-async def ingress_spa_client(aiohttp_client, tmp_dir, fake_spa, monkeypatch):
+async def ingress_spa_client(app_client, tmp_dir, fake_spa, monkeypatch):
     """The SPA mount behind an adapter advertising ``Capability.INGRESS``
     (the ``haos`` shape), with a non-default ``map_tile_url``.
 
@@ -364,7 +364,7 @@ async def ingress_spa_client(aiohttp_client, tmp_dir, fake_spa, monkeypatch):
         "capabilities",
         property(lambda _self: frozenset({Capability.INGRESS})),
     )
-    return await aiohttp_client(app)
+    return await app_client(app)
 
 
 @pytest.mark.parametrize("path", ["/", "/feed"], ids=["root", "deep"])
@@ -373,7 +373,7 @@ async def test_standalone_shell_carries_csp(spa_client, path):
     enforced (not report-only) CSP and admits same-origin framers only
     (an ``ha`` install behind a path-prefix proxy framed by HA)."""
     resp = await spa_client.get(path)
-    assert resp.status == 200
+    assert resp.status_code == 200
     csp = resp.headers["Content-Security-Policy"]
     assert csp == build_spa_csp()
     assert "Content-Security-Policy-Report-Only" not in resp.headers
@@ -398,7 +398,7 @@ async def test_ingress_shell_carries_csp_frameable_by_ha(ingress_spa_client, pat
     embedders. ``X-Frame-Options`` agrees. The policy is the same one
     every mode gets — ``Capability.INGRESS`` changes nothing."""
     resp = await ingress_spa_client.get(path, headers=_INGRESS_HEADERS)
-    assert resp.status == 200
+    assert resp.status_code == 200
     csp = resp.headers["Content-Security-Policy"]
     assert csp == build_spa_csp()
     d = _csp_directives(csp)
@@ -407,7 +407,7 @@ async def test_ingress_shell_carries_csp_frameable_by_ha(ingress_spa_client, pat
     assert resp.headers["X-Frame-Options"] == "SAMEORIGIN"
     # The ingress <base href> rewrite is a same-origin path, which
     # ``base-uri 'self'`` permits.
-    assert '<base href="/api/hassio_ingress/tok123/">' in await resp.text()
+    assert '<base href="/api/hassio_ingress/tok123/">' in resp.text
 
 
 async def test_configured_tile_host_needs_no_csp_entry(ingress_spa_client):
@@ -537,7 +537,7 @@ def test_get_spa_bundle_hash_is_cached_by_mtime(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-async def real_public_client(aiohttp_client, tmp_dir, tmp_path, monkeypatch):
+async def real_public_client(app_client, tmp_dir, tmp_path, monkeypatch):
     """The SPA mount over the REAL ``client/public`` tree + ``client/index.html``
     — exactly what Vite copies verbatim into ``socialhome/static/``. Lets the
     tests prove every asset the shell and the manifest reference ships and is
@@ -561,7 +561,7 @@ async def real_public_client(aiohttp_client, tmp_dir, tmp_path, monkeypatch):
             },
         ),
     )
-    return await aiohttp_client(create_app(cfg))
+    return await app_client(create_app(cfg))
 
 
 def _manifest_icon_srcs() -> list[str]:
@@ -594,8 +594,8 @@ async def test_manifest_icon_served_without_auth(real_public_client, src):
     """Every manifest icon resolves (against ``/manifest.json``) to a 200
     image with no bearer token — the browser fetches it before login."""
     resp = await real_public_client.get(urljoin("/manifest.json", src))
-    assert resp.status == 200, f"{src} -> {resp.status}"
-    assert resp.content_type.startswith("image/")
+    assert resp.status_code == 200, f"{src} -> {resp.status_code}"
+    assert resp.headers["Content-Type"].startswith("image/")
 
 
 @pytest.mark.parametrize("src", _manifest_icon_srcs())
@@ -614,4 +614,4 @@ async def test_index_html_reference_served_without_auth(real_public_client, ref)
     """Every same-origin asset the shell links (manifest, favicon, the
     pre-paint theme script) is served with no bearer token."""
     resp = await real_public_client.get(urljoin("/", ref))
-    assert resp.status == 200, f"{ref} -> {resp.status}"
+    assert resp.status_code == 200, f"{ref} -> {resp.status_code}"

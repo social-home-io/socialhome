@@ -29,13 +29,13 @@ async def test_https_inbox_unknown_id_404(client):
     )
     # Either 404 (no instance found) or 400 (timestamp/format) — never
     # 200, never 500.
-    assert r.status in (400, 404, 410)
+    assert r.status_code in (400, 404, 410)
 
 
 async def test_https_inbox_invalid_json_400(client):
     """A non-JSON body → 400 BAD REQUEST."""
-    r = await client.post("/federation/inbox/anything", data=b"this is not json")
-    assert r.status == 400
+    r = await client.post("/federation/inbox/anything", content=b"this is not json")
+    assert r.status_code == 400
 
 
 async def test_https_inbox_missing_fields_400(client):
@@ -44,4 +44,4 @@ async def test_https_inbox_missing_fields_400(client):
         "/federation/inbox/anything",
         json={"msg_id": "only-this"},
     )
-    assert r.status == 400
+    assert r.status_code == 400

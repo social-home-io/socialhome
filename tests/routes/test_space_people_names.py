@@ -49,8 +49,8 @@ async def _space(client, name: str = "Choir") -> str:
     r = await client.post(
         "/api/spaces", json={"name": name}, headers=_auth(client._tok)
     )
-    assert r.status in (200, 201), await r.text()
-    return (await r.json())["id"]
+    assert r.status_code in (200, 201), r.text
+    return r.json()["id"]
 
 
 async def _remote_user(
@@ -112,8 +112,8 @@ async def _ban(client, sid: str, user_id: str) -> None:
 
 async def _bans(client, sid: str) -> dict[str, dict]:
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth(client._tok))
-    assert r.status == 200, await r.text()
-    return {b["user_id"]: b for b in await r.json()}
+    assert r.status_code == 200, r.text
+    return {b["user_id"]: b for b in r.json()}
 
 
 # ── GET /api/spaces/{id}/bans ─────────────────────────────────────────
@@ -195,7 +195,7 @@ async def test_bans_still_admin_only(client):
         ("t-bob", "uid-bob", "t", sha256_token_hash("bob-tok")),
     )
     r = await client.get(f"/api/spaces/{sid}/bans", headers=_auth("bob-tok"))
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ── GET /api/spaces/{id}/join-requests ────────────────────────────────
@@ -225,8 +225,8 @@ async def test_join_requests_name_remote_applicants(client):
     await _join_request(client, sid, "jr-3", "uid-kid", None)
 
     r = await client.get(f"/api/spaces/{sid}/join-requests", headers=_auth(client._tok))
-    assert r.status == 200
-    rows = {row["user_id"]: row for row in await r.json()}
+    assert r.status_code == 200
+    rows = {row["user_id"]: row for row in r.json()}
     assert rows["ru-rita"]["display_name"] == "Remote Rita"
     assert "sig=" in rows["ru-rita"]["picture_url"]
     assert rows["ru-gone"]["display_name"] is None
@@ -256,8 +256,8 @@ async def test_admin_grant_request_names_the_asking_household(client):
     )
 
     r = await client.get(f"/api/spaces/{sid}/join-requests", headers=_auth(client._tok))
-    assert r.status == 200
-    rows = {row["id"]: row for row in await r.json()}
+    assert r.status_code == 200
+    rows = {row["id"]: row for row in r.json()}
     assert rows["jr-adm"]["requested_role"] == "admin"
     assert rows["jr-adm"]["remote_applicant_instance_id"] == household
     assert rows["jr-loc"]["remote_applicant_instance_id"] is None
@@ -274,7 +274,7 @@ async def test_invite_links_name_their_minter(client):
             json={"uses": 1},
             headers=_auth(client._tok),
         )
-        assert r.status in (200, 201), await r.text()
+        assert r.status_code in (200, 201), r.text
     # One link minted by a remote admin who has since left the space.
     await _seat(client, sid, "ru-adm", "Remote Admin", gone=True)
     await client._db.enqueue(
@@ -283,8 +283,8 @@ async def test_invite_links_name_their_minter(client):
         (sid,),
     )
     r = await client.get(f"/api/spaces/{sid}/invite-tokens", headers=_auth(client._tok))
-    assert r.status == 200
-    names = sorted(t["created_by_name"] for t in (await r.json())["tokens"])
+    assert r.status_code == 200
+    names = sorted(t["created_by_name"] for t in r.json()["tokens"])
     assert names == ["Admin", "Remote Admin"]
 
 
@@ -320,8 +320,8 @@ async def test_space_reports_name_remote_reporters_and_targets(client):
         space_id=sid,
     )
     r = await client.get(f"/api/spaces/{sid}/reports", headers=_auth(client._tok))
-    assert r.status == 200, await r.text()
-    [row] = await r.json()
+    assert r.status_code == 200, r.text
+    [row] = r.json()
     assert row["reporter_name"] == "Remote Rita"
     assert row["target_name"] == "Stranger Sam"
 
@@ -345,8 +345,8 @@ async def test_admin_reports_name_remote_reporters(client):
         space_id=None,
     )
     r = await client.get("/api/admin/reports", headers=_auth(client._tok))
-    assert r.status == 200, await r.text()
-    rows = {row["id"]: row for row in await r.json()}
+    assert r.status_code == 200, r.text
+    rows = {row["id"]: row for row in r.json()}
     assert rows["rp-1"]["reporter_name"] == "Remote Rita"
     assert rows["rp-1"]["target_name"] == "Admin"
     assert rows["rp-2"]["reporter_name"] is None
@@ -379,8 +379,8 @@ async def test_moderation_queue_names_remote_submitters(client):
     await _queued(client, sid, "mq-1", "ru-rita")
     await _queued(client, sid, "mq-2", "ru-gone")
     r = await client.get(f"/api/spaces/{sid}/moderation", headers=_auth(client._tok))
-    assert r.status == 200, await r.text()
-    items = {i["id"]: i for i in await r.json()}
+    assert r.status_code == 200, r.text
+    items = {i["id"]: i for i in r.json()}
     assert items["mq-1"]["submitted_by_display"] == "Remote Rita"
     # Nobody here knows them: no name — the SPA says "Someone", never the id.
     assert items["mq-2"]["submitted_by_display"] is None

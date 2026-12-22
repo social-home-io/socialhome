@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.config import Config
+from tests.http_harness import serve
 
 
 @pytest.fixture
@@ -20,20 +20,20 @@ async def client(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         yield tc
 
 
 async def test_healthz_returns_200(client):
     """GET /healthz returns HTTP 200."""
     resp = await client.get("/healthz")
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_healthz_returns_ok_body(client):
     """GET /healthz returns ``status: ok`` plus subsystem probes."""
     resp = await client.get("/healthz")
-    body = await resp.json()
+    body = resp.json()
     assert body["status"] == "ok"
     # Subsystems probed in healthz: db, ws_clients, outbox_depth.
     subs = body["subsystems"]
@@ -53,8 +53,8 @@ async def test_healthz_db_failure_returns_503(client, monkeypatch):
     # app key: a started aiohttp app is frozen.
     monkeypatch.setattr(client.app[db_key], "fetchone", _outage)
     resp = await client.get("/healthz")
-    assert resp.status == 503
-    body = await resp.json()
+    assert resp.status_code == 503
+    body = resp.json()
     assert body["status"] == "fail"
     assert body["subsystems"]["db"] == "fail"
 
@@ -62,4 +62,4 @@ async def test_healthz_db_failure_returns_503(client, monkeypatch):
 async def test_healthz_no_auth_required(client):
     """GET /healthz is publicly accessible without authentication."""
     resp = await client.get("/healthz")
-    assert resp.status != 401
+    assert resp.status_code != 401

@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
@@ -20,6 +19,7 @@ from socialhome.config import Config
 from socialhome.crypto import derive_user_id
 from socialhome.platform.adapter import ExternalUser
 from tests.app_overrides import override_app_on_startup
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -56,9 +56,9 @@ async def make_client(tmp_dir):
     exposing those users and ``config.mode`` flipped to ``mode`` so the
     route's mode gate opens — swapped in during startup, since a started
     aiohttp app is frozen."""
-    clients: list[TestClient] = []
+    clients: list[AsyncTestClient] = []
 
-    async def _make(ha_users=None, *, mode: str = "ha") -> TestClient:
+    async def _make(ha_users=None, *, mode: str = "ha") -> AsyncTestClient:
         cfg = Config(
             data_dir=str(tmp_dir),
             db_path=str(tmp_dir / "test.db"),
@@ -76,8 +76,8 @@ async def make_client(tmp_dir):
                     config_key: replace(started[config_key], mode=mode),
                 },
             )
-        tc = TestClient(TestServer(app))
-        await tc.start_server()
+        tc = AsyncTestClient(app)
+        await tc.start()
         clients.append(tc)
         return await _seed(app, tc)
 
@@ -91,7 +91,7 @@ async def client(make_client):
     return await make_client()
 
 
-async def _seed(app, tc: TestClient) -> TestClient:
+async def _seed(app, tc: AsyncTestClient) -> AsyncTestClient:
     db = app[_db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'",
@@ -139,8 +139,8 @@ async def test_list_ha_users_includes_synced_flag(make_client):
         "/api/admin/ha-users",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     # Two HA users returned, pascal is already provisioned (source=ha), kid isn't.
     by_name = {u["username"]: u for u in body}
     assert by_name["pascal"]["synced"] is True
@@ -158,8 +158,8 @@ async def test_provision_ha_user_creates_row(make_client):
         headers=_auth(client._admin_token),
         json={"password": "kid-secret-pw"},
     )
-    assert resp.status == 201, await resp.text()
-    body = await resp.json()
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
     assert body["username"] == "kid"
     assert body["synced"] is True
     # The adapter's set_local_password was called — kid can now log
@@ -167,7 +167,7 @@ async def test_provision_ha_user_creates_row(make_client):
     adapter = client.server.app[platform_adapter_key]
     assert adapter.passwords["kid"] == "kid-secret-pw"
     # List again — kid is now synced.
-    listing = await (
+    listing = (
         await client.get(
             "/api/admin/ha-users",
             headers=_auth(client._admin_token),
@@ -185,7 +185,7 @@ async def test_provision_ha_user_requires_password_in_ha_mode(make_client):
         "/api/admin/ha-users/kid/provision",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_provision_ha_user_rejects_password_in_haos_mode(make_client):
@@ -197,7 +197,7 @@ async def test_provision_ha_user_rejects_password_in_haos_mode(make_client):
         headers=_auth(client._admin_token),
         json={"password": "should-not-be-allowed"},
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_provision_ha_user_in_haos_mode_no_password(make_client):
@@ -209,7 +209,7 @@ async def test_provision_ha_user_in_haos_mode_no_password(make_client):
         "/api/admin/ha-users/kid/provision",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 201, await resp.text()
+    assert resp.status_code == 201, resp.text
     adapter = client.server.app[platform_adapter_key]
     # No set_local_password call — Ingress signs the user in.
     assert "kid" not in adapter.passwords
@@ -222,7 +222,7 @@ async def test_provision_unknown_ha_user_404(make_client):
         headers=_auth(client._admin_token),
         json={"password": "anything"},
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_deprovision_ha_user(make_client):
@@ -240,9 +240,9 @@ async def test_deprovision_ha_user(make_client):
         "/api/admin/ha-users/kid/provision",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     # Re-listing: kid is back to synced=False.
-    listing = await (
+    listing = (
         await client.get(
             "/api/admin/ha-users",
             headers=_auth(client._admin_token),
@@ -262,7 +262,7 @@ async def test_forbidden_for_non_admin(make_client):
         "/api/admin/ha-users",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_501_in_standalone_mode(client):
@@ -272,7 +272,7 @@ async def test_501_in_standalone_mode(client):
         "/api/admin/ha-users",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 501
+    assert resp.status_code == 501
 
 
 async def test_deprovision_unknown_user_is_a_404_that_echoes_nothing(make_client):
@@ -282,8 +282,8 @@ async def test_deprovision_unknown_user_is_a_404_that_echoes_nothing(make_client
         "/api/admin/ha-users/ghost/provision",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 404
-    assert (await resp.json())["error"] == {
+    assert resp.status_code == 404
+    assert resp.json()["error"] == {
         "code": "NOT_FOUND",
         "detail": "Resource not found.",
     }
@@ -301,7 +301,7 @@ async def test_the_last_usable_admin_cannot_be_deprovisioned_409(make_client):
         "/api/admin/ha-users/pascal/provision",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 409
-    assert (await resp.json())["error"]["code"] == "LAST_ADMIN"
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "LAST_ADMIN"
     row = await db.fetchone("SELECT state FROM users WHERE username='pascal'")
     assert row["state"] == "active"

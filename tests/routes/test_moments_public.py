@@ -148,8 +148,8 @@ async def test_register_returns_201(client, stub):
         json={"gfs_id": "g1", "default_share": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["gfs_id"] == "g1" and body["default_share"] is True
     assert body["delivery"] == "encrypted"
 
@@ -162,9 +162,9 @@ async def test_register_without_default_share_leaves_it_to_the_service(client, s
         json={"gfs_id": "g1"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
+    assert r.status_code == 201
     assert stub.register_defaults == [None]
-    assert (await r.json())["default_share"] is False
+    assert r.json()["default_share"] is False
 
 
 async def test_register_missing_gfs_id_returns_400(client, stub):
@@ -173,7 +173,7 @@ async def test_register_missing_gfs_id_returns_400(client, stub):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_register_gfs_failure_maps_to_502(client, stub):
@@ -183,7 +183,7 @@ async def test_register_gfs_failure_maps_to_502(client, stub):
         json={"gfs_id": "g1"},
         headers=_auth(client._tok),
     )
-    assert r.status == 502
+    assert r.status_code == 502
 
 
 async def test_list_registrations_returns_caller_only(client, stub):
@@ -191,8 +191,8 @@ async def test_list_registrations_returns_caller_only(client, stub):
     r = await client.get(
         "/api/moments/public/registrations", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     assert len(rows) == 1 and rows[0]["gfs_id"] == "g1"
     assert rows[0]["delivery"] == "encrypted"
     assert rows[0]["followers_unable"] == 2
@@ -205,7 +205,7 @@ async def test_a_server_without_encrypted_moments_reads_unsupported(client, stub
     r = await client.get(
         "/api/moments/public/registrations", headers=_auth(client._tok)
     )
-    [row] = await r.json()
+    [row] = r.json()
     assert row["delivery"] == "unsupported_server"
     assert row["followers_unable"] is None
 
@@ -214,7 +214,7 @@ async def test_deregister_returns_204(client, stub):
     r = await client.delete(
         "/api/moments/public/registrations/g1", headers=_auth(client._tok)
     )
-    assert r.status == 204
+    assert r.status_code == 204
     assert stub.deregister_calls == [(client._uid, "g1")]
 
 
@@ -224,7 +224,7 @@ async def test_patch_default_share_returns_204(client, stub):
         json={"default_share": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     assert stub.set_default_calls == [(client._uid, "g1", False)]
 
 
@@ -234,12 +234,12 @@ async def test_patch_missing_default_share_returns_400(client, stub):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_register_unauthenticated_returns_401(client):
     r = await client.post("/api/moments/public/registrations", json={"gfs_id": "g1"})
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ── Follows ─────────────────────────────────────────────────────────────
@@ -251,8 +251,8 @@ async def test_follow_returns_201(client, stub):
         json={"gfs_id": "g1", "followed_user_id": "u-remote"},
         headers=_auth(client._tok),
     )
-    assert r.status == 201
-    body = await r.json()
+    assert r.status_code == 201
+    body = r.json()
     assert body["followed_user_id"] == "u-remote"
     assert body["followed_username"] == "bob"
 
@@ -263,7 +263,7 @@ async def test_follow_missing_args_returns_400(client, stub):
         json={"gfs_id": "g1"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_follow_gfs_failure_maps_to_502(client, stub):
@@ -273,7 +273,7 @@ async def test_follow_gfs_failure_maps_to_502(client, stub):
         json={"gfs_id": "g1", "followed_user_id": "u-remote"},
         headers=_auth(client._tok),
     )
-    assert r.status == 502
+    assert r.status_code == 502
 
 
 async def test_follow_of_a_friend_maps_to_409(client, stub):
@@ -283,8 +283,8 @@ async def test_follow_of_a_friend_maps_to_409(client, stub):
         json={"gfs_id": "g1", "followed_user_id": "u-paired"},
         headers=_auth(client._tok),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "FOLLOW_AT_HOME"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "FOLLOW_AT_HOME"
 
 
 async def test_list_follows_returns_caller_only(client, stub):
@@ -292,8 +292,8 @@ async def test_list_follows_returns_caller_only(client, stub):
         follower_user_id=client._uid, gfs_id="g1", followed_user_id="u-remote"
     )
     r = await client.get("/api/moments/public/follows", headers=_auth(client._tok))
-    assert r.status == 200
-    rows = await r.json()
+    assert r.status_code == 200
+    rows = r.json()
     assert len(rows) == 1 and rows[0]["followed_user_id"] == "u-remote"
 
 
@@ -302,7 +302,7 @@ async def test_unfollow_returns_204(client, stub):
         "/api/moments/public/follows/g1/u-remote",
         headers=_auth(client._tok),
     )
-    assert r.status == 204
+    assert r.status_code == 204
     assert stub.unfollow_calls == [(client._uid, "g1", "u-remote")]
 
 
@@ -311,7 +311,7 @@ async def test_follow_unauthenticated_returns_401(client):
         "/api/moments/public/follows",
         json={"gfs_id": "g1", "followed_user_id": "u-remote"},
     )
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 # ── Directory proxy ─────────────────────────────────────────────────────
@@ -319,8 +319,8 @@ async def test_follow_unauthenticated_returns_401(client):
 
 async def test_directory_proxy_returns_users(client, stub):
     r = await client.get("/api/gfs/g1/moments/users", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body == {
         "users": [{"user_id": "u-remote", "display_name": "Bob", "picture_url": None}],
         "sort": None,
@@ -344,17 +344,17 @@ async def test_directory_picture_url_loads_without_a_bearer(client, stub):
         }
     ]
     r = await client.get("/api/gfs/g1/moments/users", headers=_auth(client._tok))
-    assert r.status == 200
-    [user] = (await r.json())["users"]
+    assert r.status_code == 200
+    [user] = r.json()["users"]
     pic = user["picture_url"]
     assert pic.startswith("api/gfs/g1/moments/users/u-remote/picture?v=abc&"), pic
     assert "exp=" in pic and "sig=" in pic
     img = await client.get("/" + pic)  # no Authorization header
-    assert img.status == 200
-    assert (await img.read()) == b"\x00"
+    assert img.status_code == 200
+    assert (img.content) == b"\x00"
     # The unsigned path still needs a bearer.
     bare = await client.get("/api/gfs/g1/moments/users/u-remote/picture?v=abc")
-    assert bare.status == 401
+    assert bare.status_code == 401
 
 
 async def test_directory_drops_the_household_picture_url_without_digest(client, stub):
@@ -369,19 +369,19 @@ async def test_directory_drops_the_household_picture_url_without_digest(client, 
         {"user_id": "../../media/x", "picture_digest": "abc"},
     ]
     r = await client.get("/api/gfs/g1/moments/users", headers=_auth(client._tok))
-    users = (await r.json())["users"]
+    users = r.json()["users"]
     assert [u["picture_url"] for u in users] == [None, None]
 
 
 async def test_directory_proxy_failure_maps_to_502(client, stub):
     stub.directory_raises = MomentPublicError("GFS down")
     r = await client.get("/api/gfs/g1/moments/users", headers=_auth(client._tok))
-    assert r.status == 502
+    assert r.status_code == 502
 
 
 async def test_directory_proxy_passes_search_query(client, stub):
     r = await client.get("/api/gfs/g1/moments/users?q=bern", headers=_auth(client._tok))
-    assert r.status == 200
+    assert r.status_code == 200
     assert stub.directory_calls == [("g1", "bern")]
 
 
@@ -389,15 +389,15 @@ async def test_directory_proxy_passes_the_sort_and_says_what_it_got(client, stub
     r = await client.get(
         "/api/gfs/g1/moments/users?sort=followers", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert (await r.json())["sort"] == "followers"
+    assert r.status_code == 200
+    assert r.json()["sort"] == "followers"
     assert stub.directory_sorts == ["followers"]
     # A GFS that doesn't rank (older): ``sort`` is null, the rows still come.
     stub.directory_ranks = False
     r = await client.get(
         "/api/gfs/g1/moments/users?sort=followers", headers=_auth(client._tok)
     )
-    body = await r.json()
+    body = r.json()
     assert body["sort"] is None and len(body["users"]) == 1
 
 
@@ -405,7 +405,7 @@ async def test_directory_proxy_refuses_an_unknown_sort(client, stub):
     r = await client.get(
         "/api/gfs/g1/moments/users?sort=recent", headers=_auth(client._tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 # ── Picture proxy ────────────────────────────────────────────────────────
@@ -415,12 +415,12 @@ async def test_picture_proxy_returns_bytes(client, stub):
     r = await client.get(
         "/api/gfs/g1/moments/users/u-remote/picture", headers=_auth(client._tok)
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["ETag"] == '"abc"'
     assert r.headers["Cache-Control"].startswith("public")
-    assert r.content_type == "image/webp"
+    assert r.headers["Content-Type"].split(";")[0] == "image/webp"
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
-    assert (await r.read()) == b"\x00"
+    assert (r.content) == b"\x00"
     assert stub.picture_calls == [("g1", "u-remote")]
 
 
@@ -431,8 +431,8 @@ async def test_picture_proxy_never_reflects_a_script_capable_type(client, stub):
     r = await client.get(
         "/api/gfs/g1/moments/users/u-remote/picture", headers=_auth(client._tok)
     )
-    assert r.status == 200
-    assert r.content_type == "application/octet-stream"
+    assert r.status_code == 200
+    assert r.headers["Content-Type"].split(";")[0] == "application/octet-stream"
     assert r.headers["Content-Disposition"].startswith("attachment;")
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
 
@@ -442,7 +442,7 @@ async def test_picture_proxy_404_when_unknown(client, stub):
     r = await client.get(
         "/api/gfs/g1/moments/users/u-nope/picture", headers=_auth(client._tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_picture_proxy_failure_maps_to_502(client, stub):
@@ -450,4 +450,4 @@ async def test_picture_proxy_failure_maps_to_502(client, stub):
     r = await client.get(
         "/api/gfs/g1/moments/users/u-remote/picture", headers=_auth(client._tok)
     )
-    assert r.status == 502
+    assert r.status_code == 502

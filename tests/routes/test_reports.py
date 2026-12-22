@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key as _db_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
+from tests.http_harness import serve
 
 
 def _auth(token: str) -> dict:
@@ -27,7 +27,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         db = app[_db_key]
         row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'",
@@ -72,8 +72,8 @@ async def test_create_report_201(client):
         },
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert body["status"] == "pending"
     # ``federated`` is always returned; false for a target with no hosting peer.
     assert body["federated"] is False
@@ -85,7 +85,7 @@ async def test_create_report_missing_fields_422(client):
         json={"target_type": "post"},
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_duplicate_report_409(client):
@@ -97,11 +97,11 @@ async def test_duplicate_report_409(client):
     r = await client.post(
         "/api/reports", json=payload, headers=_auth(client._bob_token)
     )
-    assert r.status == 201
+    assert r.status_code == 201
     r2 = await client.post(
         "/api/reports", json=payload, headers=_auth(client._bob_token)
     )
-    assert r2.status == 409
+    assert r2.status_code == 409
 
 
 async def test_admin_list_reports(client):
@@ -118,8 +118,8 @@ async def test_admin_list_reports(client):
         "/api/admin/reports",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert len(body) == 1
     assert body[0]["status"] == "pending"
 
@@ -129,7 +129,7 @@ async def test_admin_list_forbidden_for_non_admin(client):
         "/api/admin/reports",
         headers=_auth(client._bob_token),
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_admin_resolve_report(client):
@@ -142,13 +142,13 @@ async def test_admin_resolve_report(client):
         },
         headers=_auth(client._bob_token),
     )
-    report_id = (await r.json())["id"]
+    report_id = r.json()["id"]
     resp = await client.post(
         f"/api/admin/reports/{report_id}/resolve",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 200
-    listed = await (
+    assert resp.status_code == 200
+    listed = (
         await client.get(
             "/api/admin/reports",
             headers=_auth(client._admin_token),
@@ -167,7 +167,7 @@ async def test_admin_resolve_twice_409(client):
         },
         headers=_auth(client._bob_token),
     )
-    report_id = (await r.json())["id"]
+    report_id = r.json()["id"]
     await client.post(
         f"/api/admin/reports/{report_id}/resolve",
         headers=_auth(client._admin_token),
@@ -176,7 +176,7 @@ async def test_admin_resolve_twice_409(client):
         f"/api/admin/reports/{report_id}/resolve",
         headers=_auth(client._admin_token),
     )
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 # ── Space-scoped reports: the space's content authority triages ──────────
@@ -247,15 +247,15 @@ async def _file(c, **body):
 async def test_space_post_report_goes_to_space_moderators(space_client):
     c = space_client
     resp = await _file(c, target_type="post", target_id="pA", notes="rude")
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert body["space_id"] == "spA"
     rid = body["id"]
 
     # The moderator sees it, with the reporter's name.
     resp = await c.get("/api/spaces/spA/reports", headers=_auth(c._tok["mona"]))
-    assert resp.status == 200
-    rows = await resp.json()
+    assert resp.status_code == 200
+    rows = resp.json()
     assert [r["id"] for r in rows] == [rid]
     assert rows[0]["reporter_name"] == "Bob"
     assert rows[0]["space_id"] == "spA"
@@ -265,7 +265,7 @@ async def test_space_post_report_goes_to_space_moderators(space_client):
 
     # The household admin's queue never shows it.
     resp = await c.get("/api/admin/reports", headers=_auth(c._admin_token))
-    assert all(r["id"] != rid for r in await resp.json())
+    assert all(r["id"] != rid for r in resp.json())
 
     # The moderator resolves it.
     resp = await c.post(
@@ -273,54 +273,54 @@ async def test_space_post_report_goes_to_space_moderators(space_client):
         json={"dismissed": False},
         headers=_auth(c._tok["mona"]),
     )
-    assert resp.status == 200
-    assert (await resp.json())["status"] == "resolved"
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "resolved"
     resp = await c.get("/api/spaces/spA/reports", headers=_auth(c._tok["olga"]))
-    assert await resp.json() == []
+    assert resp.json() == []
     resp = await c.post(
         f"/api/spaces/spA/reports/{rid}/resolve",
         headers=_auth(c._tok["olga"]),
     )
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 async def test_space_reports_forbidden_for_plain_member(space_client):
     c = space_client
-    rid = (await (await _file(c, target_type="post", target_id="pA")).json())["id"]
+    rid = ((await _file(c, target_type="post", target_id="pA")).json())["id"]
     resp = await c.get("/api/spaces/spA/reports", headers=_auth(c._bob_token))
-    assert resp.status == 403
+    assert resp.status_code == 403
     resp = await c.post(
         f"/api/spaces/spA/reports/{rid}/resolve", headers=_auth(c._bob_token)
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_household_admin_without_seat_cannot_see_space_reports(space_client):
     c = space_client
-    rid = (await (await _file(c, target_type="post", target_id="pA")).json())["id"]
+    rid = ((await _file(c, target_type="post", target_id="pA")).json())["id"]
     resp = await c.get("/api/spaces/spA/reports", headers=_auth(c._admin_token))
-    assert resp.status == 403
+    assert resp.status_code == 403
     resp = await c.post(
         f"/api/spaces/spA/reports/{rid}/resolve", headers=_auth(c._admin_token)
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     # Nor through the household admin endpoint.
     resp = await c.post(
         f"/api/admin/reports/{rid}/resolve", headers=_auth(c._admin_token)
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_cross_space_report_id_is_404(space_client):
     c = space_client
-    rid = (await (await _file(c, target_type="post", target_id="pA")).json())["id"]
+    rid = ((await _file(c, target_type="post", target_id="pA")).json())["id"]
     # max moderates spB, not spA: resolving spA's report through spB is 404.
     resp = await c.post(
         f"/api/spaces/spB/reports/{rid}/resolve", headers=_auth(c._tok["max"])
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
     resp = await c.get("/api/spaces/spB/reports", headers=_auth(c._tok["max"]))
-    assert await resp.json() == []
+    assert resp.json() == []
 
 
 async def test_unknown_space_reports_403(space_client):
@@ -328,15 +328,15 @@ async def test_unknown_space_reports_403(space_client):
     has no seat in — no existence oracle."""
     c = space_client
     resp = await c.get("/api/spaces/nope/reports", headers=_auth(c._tok["mona"]))
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_member_report_names_the_space(space_client):
     c = space_client
     resp = await _file(c, target_type="user", target_id=c._mona_uid, space_id="spA")
-    assert resp.status == 201
+    assert resp.status_code == 201
     resp = await c.get("/api/spaces/spA/reports", headers=_auth(c._tok["olga"]))
-    rows = await resp.json()
+    rows = resp.json()
     assert rows[0]["target_type"] == "user"
     assert rows[0]["target_name"] == "Mona"
     assert rows[0]["target_gone"] is False
@@ -345,12 +345,12 @@ async def test_member_report_names_the_space(space_client):
 async def test_report_naming_the_wrong_space_404(space_client):
     c = space_client
     resp = await _file(c, target_type="post", target_id="pA", space_id="spB")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_report_space_id_must_be_string_422(space_client):
     resp = await _file(space_client, target_type="post", target_id="pA", space_id=3)
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_deleted_post_report_reads_gone(space_client):
@@ -358,7 +358,7 @@ async def test_deleted_post_report_reads_gone(space_client):
     await _file(c, target_type="post", target_id="pA")
     await c.app[_db_key].enqueue("UPDATE space_posts SET deleted=1 WHERE id='pA'")
     resp = await c.get("/api/spaces/spA/reports", headers=_auth(c._tok["mona"]))
-    rows = await resp.json()
+    rows = resp.json()
     assert rows[0]["target_gone"] is True
     assert rows[0]["target_preview"] is None
 
@@ -367,14 +367,14 @@ async def test_notes_over_1000_chars_422(space_client):
     resp = await _file(
         space_client, target_type="post", target_id="pA", notes="x" * 1001
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
     resp = await _file(space_client, target_type="post", target_id="pA", notes=5)
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_forwarded_to_gfs_reflects_what_happened(space_client):
     # No GFS is paired here: nothing is forwarded, whatever was asked.
-    body = await (await _file(space_client, target_type="post", target_id="pA")).json()
+    body = (await _file(space_client, target_type="post", target_id="pA")).json()
     assert body["forwarded_to_gfs"] is False
 
 
@@ -390,8 +390,8 @@ async def test_unknown_post_is_404_like_a_post_in_a_space_you_are_not_in(space_c
         json={"target_type": "post", "target_id": "nope", "category": "spam"},
         headers=_auth(c._tok["max"]),
     )
-    assert r1.status == r2.status == 404
-    assert await r1.json() == await r2.json()
+    assert r1.status_code == r2.status_code == 404
+    assert r1.json() == r2.json()
 
 
 async def test_sole_owner_sees_a_report_about_themself_anonymously(space_client):
@@ -404,7 +404,7 @@ async def test_sole_owner_sees_a_report_about_themself_anonymously(space_client)
         "UPDATE space_members SET role='member' WHERE space_id='spA' AND role='moderator'"
     )
     rid = (
-        await (
+        (
             await _file(
                 c,
                 target_type="user",
@@ -414,7 +414,7 @@ async def test_sole_owner_sees_a_report_about_themself_anonymously(space_client)
             )
         ).json()
     )["id"]
-    rows = await (
+    rows = (
         await c.get("/api/spaces/spA/reports", headers=_auth(c._tok["olga"]))
     ).json()
     assert rows[0]["id"] == rid
@@ -426,10 +426,10 @@ async def test_sole_owner_sees_a_report_about_themself_anonymously(space_client)
     resp = await c.post(
         f"/api/spaces/spA/reports/{rid}/resolve", json={}, headers=_auth(c._tok["olga"])
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     resp = await c.post(
         f"/api/spaces/spA/reports/{rid}/resolve",
         json={"dismissed": True},
         headers=_auth(c._tok["olga"]),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200

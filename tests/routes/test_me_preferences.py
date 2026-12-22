@@ -9,13 +9,13 @@ from .conftest import _auth
 
 async def test_get_requires_auth(client):
     r = await client.get("/api/me/preferences")
-    assert r.status == 401
+    assert r.status_code == 401
 
 
 async def test_get_returns_defaults_for_new_user(client):
     r = await client.get("/api/me/preferences", headers=_auth(client._tok))
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["hide_highlights"] is False
     assert body["hide_momentum"] is False
     assert body["hide_bazaar"] is False
@@ -29,13 +29,13 @@ async def test_patch_persists_hide_highlights(client):
         json={"hide_highlights": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["hide_highlights"] is True
 
     # GET confirms persistence.
     r2 = await client.get("/api/me/preferences", headers=_auth(client._tok))
-    assert (await r2.json())["hide_highlights"] is True
+    assert r2.json()["hide_highlights"] is True
 
 
 async def test_patch_persists_hide_momentum(client):
@@ -44,8 +44,8 @@ async def test_patch_persists_hide_momentum(client):
         json={"hide_momentum": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["hide_momentum"] is True
+    assert r.status_code == 200
+    assert r.json()["hide_momentum"] is True
 
 
 async def test_patch_persists_hide_bazaar(client):
@@ -54,8 +54,8 @@ async def test_patch_persists_hide_bazaar(client):
         json={"hide_bazaar": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["hide_bazaar"] is True
+    assert r.status_code == 200
+    assert r.json()["hide_bazaar"] is True
 
 
 async def test_patch_persists_hide_profile_from_followers(client):
@@ -64,10 +64,10 @@ async def test_patch_persists_hide_profile_from_followers(client):
         json={"hide_profile_from_followers": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    assert (await r.json())["hide_profile_from_followers"] is True
+    assert r.status_code == 200
+    assert r.json()["hide_profile_from_followers"] is True
     r2 = await client.get("/api/me/preferences", headers=_auth(client._tok))
-    assert (await r2.json())["hide_profile_from_followers"] is True
+    assert r2.json()["hide_profile_from_followers"] is True
 
 
 async def test_patch_invalid_type_hide_profile_from_followers(client):
@@ -76,7 +76,7 @@ async def test_patch_invalid_type_hide_profile_from_followers(client):
         json={"hide_profile_from_followers": "no"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_patch_rejects_household_scope_key(client):
@@ -94,10 +94,10 @@ async def test_patch_rejects_household_scope_key(client):
     #
     # The ScopeMismatchError path is exercised by test_patch_rejects_unknown_key
     # below via the service's own validation.
-    assert r.status == 200
+    assert r.status_code == 200
     # feat_feed must NOT appear in the response (user-scope endpoint only
     # surfaces user-scope fields).
-    body = await r.json()
+    body = r.json()
     assert "feat_feed" not in body
 
 
@@ -114,7 +114,7 @@ async def test_patch_rejects_unknown_key_via_service(client):
         json={"feat_feed": False},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_patch_invalid_type_hide_highlights(client):
@@ -123,8 +123,8 @@ async def test_patch_invalid_type_hide_highlights(client):
         json={"hide_highlights": "yes"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
-    body = await r.json()
+    assert r.status_code == 400
+    body = r.json()
     assert body["error"]["code"] == "UNPROCESSABLE"
 
 
@@ -134,7 +134,7 @@ async def test_patch_invalid_type_hide_momentum(client):
         json={"hide_momentum": 1},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_patch_invalid_type_hide_bazaar(client):
@@ -143,7 +143,7 @@ async def test_patch_invalid_type_hide_bazaar(client):
         json={"hide_bazaar": "true"},
         headers=_auth(client._tok),
     )
-    assert r.status == 400
+    assert r.status_code == 400
 
 
 async def test_user_a_patch_does_not_affect_user_b(client):
@@ -166,12 +166,12 @@ async def test_user_a_patch_does_not_affect_user_b(client):
         json={"hide_highlights": True},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
     # Bob's preferences are still defaults.
     r_bob = await client.get("/api/me/preferences", headers=_auth(bob_tok))
-    assert r_bob.status == 200
-    body_bob = await r_bob.json()
+    assert r_bob.status_code == 200
+    body_bob = r_bob.json()
     assert body_bob["hide_highlights"] is False
 
 
@@ -182,6 +182,6 @@ async def test_patch_empty_body_is_ok(client):
         json={},
         headers=_auth(client._tok),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["hide_highlights"] is False

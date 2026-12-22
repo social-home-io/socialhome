@@ -85,30 +85,30 @@ async def _seed_content(client, space) -> dict:
     r = await client.post(
         f"/api/spaces/{SID}/posts", json={"type": "text", "content": "p"}, headers=mem
     )
-    assert r.status in (200, 201), await r.text()
-    ids["post"] = (await r.json())["id"]
+    assert r.status_code in (200, 201), r.text
+    ids["post"] = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{SID}/pages", json={"title": "T", "content": "c"}, headers=mem
     )
-    assert r.status == 201, await r.text()
-    ids["page"] = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    ids["page"] = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{SID}/tasks/lists", json={"name": "L"}, headers=mem
     )
-    assert r.status == 201, await r.text()
-    ids["list"] = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    ids["list"] = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{SID}/tasks/lists/{ids['list']}/tasks",
         json={"title": "T"},
         headers=mem,
     )
-    assert r.status == 201, await r.text()
-    ids["task"] = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    ids["task"] = r.json()["id"]
     r = await client.post(
         f"/api/spaces/{SID}/stickies", json={"content": "s"}, headers=mem
     )
-    assert r.status == 201, await r.text()
-    ids["sticky"] = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    ids["sticky"] = r.json()["id"]
     start = datetime.now(UTC) + timedelta(days=1)
     r = await client.post(
         f"/api/spaces/{SID}/calendar/events",
@@ -119,8 +119,8 @@ async def _seed_content(client, space) -> dict:
         },
         headers=mem,
     )
-    assert r.status == 201, await r.text()
-    ids["event"] = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    ids["event"] = r.json()["id"]
     return ids
 
 
@@ -209,8 +209,8 @@ async def test_admin_only_writes_are_403_for_members_and_moderators(
         if feat != feature:
             continue
         r = await _send(client, method, path, body, space[who])
-        assert r.status == 403, (method, path, await r.text())
-        err = (await r.json())["error"]
+        assert r.status_code == 403, (method, path, r.text)
+        err = r.json()["error"]
         assert err["code"] == "ACCESS_ADMIN_ONLY", (method, path, err)
         assert err["feature"] == feature
     assert await _snapshot(client) == before
@@ -233,7 +233,7 @@ async def test_admin_only_writes_pass_for_the_owner_and_admins(
     writes.sort(key=lambda w: (w[1] == "delete", "/lists/" in w[2]))
     for _feat, method, path, body in writes:
         r = await _send(client, method, path, body, space[who])
-        assert r.status in (200, 201, 204), (method, path, await r.text())
+        assert r.status_code in (200, 201, 204), (method, path, r.text)
 
 
 async def test_other_features_stay_open(client, space):
@@ -242,7 +242,7 @@ async def test_other_features_stay_open(client, space):
     r = await client.post(
         f"/api/spaces/{SID}/pages", json={"title": "Fine"}, headers=space["mem"]
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
 
 async def test_comments_reactions_and_rsvps_are_never_gated(client, space):
@@ -255,19 +255,19 @@ async def test_comments_reactions_and_rsvps_are_never_gated(client, space):
         json={"content": "nice"},
         headers=mem,
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
     r = await client.post(
         f"/api/spaces/{SID}/posts/{ids['post']}/reactions",
         json={"emoji": "👍"},
         headers=mem,
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
     r = await client.post(
         f"/api/calendars/events/{ids['event']}/rsvp",
         json={"status": "going"},
         headers=mem,
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
 
 
 @pytest.mark.parametrize(
@@ -296,8 +296,8 @@ async def test_a_dropped_announcement_is_reported_to_its_creator(
         },
         headers=space[who],
     )
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     if reason is None:
         assert "announce_suppressed" not in body
         assert body["announce_in_feed"] is True
@@ -314,10 +314,10 @@ async def test_a_dropped_announcement_is_reported_to_its_creator(
 async def test_the_event_detail_says_whether_the_viewer_may_edit(client, space):
     ids = await _seed_content(client, space)
     url = f"/api/calendars/events/{ids['event']}"
-    assert (await (await client.get(url, headers=space["mem"])).json())["can_edit"]
+    assert ((await client.get(url, headers=space["mem"])).json())["can_edit"]
     await _set_access(client, "calendar", "admin_only")
-    assert not (await (await client.get(url, headers=space["mem"])).json())["can_edit"]
-    assert (await (await client.get(url, headers=space["adm"])).json())["can_edit"]
+    assert not ((await client.get(url, headers=space["mem"])).json())["can_edit"]
+    assert ((await client.get(url, headers=space["adm"])).json())["can_edit"]
 
 
 async def test_the_space_event_list_says_whether_the_viewer_may_edit(client, space):
@@ -333,8 +333,8 @@ async def test_the_space_event_list_says_whether_the_viewer_may_edit(client, spa
 
     async def hint(who: str) -> bool:
         r = await client.get(url, headers=space[who])
-        assert r.status == 200, await r.text()
-        (row,) = [e for e in await r.json() if e["id"] == ids["event"]]
+        assert r.status_code == 200, r.text
+        (row,) = [e for e in r.json() if e["id"] == ids["event"]]
         return row["can_edit"]
 
     assert await hint("mem") and await hint("mod") and await hint("owner")
