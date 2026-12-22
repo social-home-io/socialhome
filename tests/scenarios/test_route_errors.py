@@ -21,7 +21,7 @@ def _auth(token: str) -> dict:
 
 
 @pytest.fixture
-async def client(aiohttp_client, tmp_dir):
+async def client(app_client, tmp_dir):
     """Authenticated client with admin + regular user."""
     cfg = Config(
         data_dir=str(tmp_dir),
@@ -32,7 +32,7 @@ async def client(aiohttp_client, tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[_db_key]
     _row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -77,7 +77,7 @@ async def test_feed_errors_create_post_empty_content(client):
         json={"type": "text", "content": "   "},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_feed_errors_create_post_bad_type(client):
@@ -87,7 +87,7 @@ async def test_feed_errors_create_post_bad_type(client):
         json={"type": "bogus", "content": "x"},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_feed_errors_create_post_file_no_meta(client):
@@ -95,7 +95,7 @@ async def test_feed_errors_create_post_file_no_meta(client):
     r = await client.post(
         "/api/feed/posts", json={"type": "file"}, headers=_auth(client._admin_tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_feed_errors_edit_nonexistent_post(client):
@@ -105,7 +105,7 @@ async def test_feed_errors_edit_nonexistent_post(client):
         json={"content": "x"},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_feed_errors_delete_nonexistent_post(client):
@@ -113,7 +113,7 @@ async def test_feed_errors_delete_nonexistent_post(client):
     r = await client.delete(
         "/api/feed/posts/nonexistent", headers=_auth(client._admin_tok)
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_feed_errors_reaction_empty_emoji(client):
@@ -123,13 +123,13 @@ async def test_feed_errors_reaction_empty_emoji(client):
         json={"type": "text", "content": "x"},
         headers=_auth(client._admin_tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.post(
         f"/api/feed/posts/{pid}/reactions",
         json={"emoji": ""},
         headers=_auth(client._admin_tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_feed_errors_comment_on_deleted_post(client):
@@ -139,14 +139,14 @@ async def test_feed_errors_comment_on_deleted_post(client):
         json={"type": "text", "content": "x"},
         headers=_auth(client._admin_tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await client.delete(f"/api/feed/posts/{pid}", headers=_auth(client._admin_tok))
     r2 = await client.post(
         f"/api/feed/posts/{pid}/comments",
         json={"content": "late"},
         headers=_auth(client._admin_tok),
     )
-    assert r2.status == 404
+    assert r2.status_code == 404
 
 
 async def test_feed_errors_edit_missing_content_field(client):
@@ -156,19 +156,19 @@ async def test_feed_errors_edit_missing_content_field(client):
         json={"type": "text", "content": "x"},
         headers=_auth(client._admin_tok),
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     r2 = await client.patch(
         f"/api/feed/posts/{pid}",
         json={"title": "no content key"},
         headers=_auth(client._admin_tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_feed_errors_feed_pagination_limit_clamp(client):
     """GET /api/feed with limit=999 gets clamped to 50."""
     r = await client.get("/api/feed?limit=999", headers=_auth(client._admin_tok))
-    assert r.status == 200  # no error, just clamped
+    assert r.status_code == 200  # no error, just clamped
 
 
 async def test_space_errors_create_space_empty_name(client):
@@ -176,14 +176,14 @@ async def test_space_errors_create_space_empty_name(client):
     r = await client.post(
         "/api/spaces", json={"name": "  "}, headers=_auth(client._admin_tok)
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_space_errors_get_nonexistent_space(client):
     """GET /api/spaces/{id} for a missing space is the no-seat 403 — no
     existence oracle."""
     r = await client.get("/api/spaces/nonexistent", headers=_auth(client._admin_tok))
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_space_errors_dissolve_non_owner(client):
@@ -191,10 +191,10 @@ async def test_space_errors_dissolve_non_owner(client):
     r = await client.post(
         "/api/spaces", json={"name": "S"}, headers=_auth(client._admin_tok)
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # member-tok is not the owner
     r2 = await client.delete(f"/api/spaces/{sid}", headers=_auth(client._member_tok))
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_space_errors_add_member_to_nonexistent_space(client):
@@ -204,7 +204,7 @@ async def test_space_errors_add_member_to_nonexistent_space(client):
         json={"user_id": "uid"},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_space_errors_update_config_non_admin(client):
@@ -212,7 +212,7 @@ async def test_space_errors_update_config_non_admin(client):
     r = await client.post(
         "/api/spaces", json={"name": "S"}, headers=_auth(client._admin_tok)
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     # Add member as regular member
     await client.post(
         f"/api/spaces/{sid}/members",
@@ -224,7 +224,7 @@ async def test_space_errors_update_config_non_admin(client):
         json={"name": "Hijacked"},
         headers=_auth(client._member_tok),
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_space_errors_space_post_non_member(client):
@@ -232,13 +232,13 @@ async def test_space_errors_space_post_non_member(client):
     r = await client.post(
         "/api/spaces", json={"name": "S"}, headers=_auth(client._admin_tok)
     )
-    sid = (await r.json())["id"]
+    sid = r.json()["id"]
     r2 = await client.post(
         f"/api/spaces/{sid}/posts",
         json={"type": "text", "content": "x"},
         headers=_auth(client._member_tok),
     )
-    assert r2.status == 403
+    assert r2.status_code == 403
 
 
 async def test_space_errors_space_feed_nonexistent(client):
@@ -246,7 +246,7 @@ async def test_space_errors_space_feed_nonexistent(client):
     r = await client.get(
         "/api/spaces/nonexistent/feed", headers=_auth(client._admin_tok)
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_conversation_errors_create_dm_self(client):
@@ -256,7 +256,7 @@ async def test_conversation_errors_create_dm_self(client):
         json={"username": "admin"},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_conversation_errors_create_dm_nonexistent_user(client):
@@ -266,7 +266,7 @@ async def test_conversation_errors_create_dm_nonexistent_user(client):
         json={"username": "ghost"},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_conversation_errors_send_empty_message(client):
@@ -276,13 +276,13 @@ async def test_conversation_errors_send_empty_message(client):
         json={"username": "member"},
         headers=_auth(client._admin_tok),
     )
-    cid = (await r.json())["id"]
+    cid = r.json()["id"]
     r2 = await client.post(
         f"/api/conversations/{cid}/messages",
         json={"content": ""},
         headers=_auth(client._admin_tok),
     )
-    assert r2.status == 422
+    assert r2.status_code == 422
 
 
 async def test_conversation_errors_send_to_nonexistent_conversation(client):
@@ -292,7 +292,7 @@ async def test_conversation_errors_send_to_nonexistent_conversation(client):
         json={"content": "hi"},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_conversation_errors_read_non_member_conversation(client):
@@ -302,7 +302,7 @@ async def test_conversation_errors_read_non_member_conversation(client):
         json={"username": "member"},
         headers=_auth(client._admin_tok),
     )
-    _cid = (await r.json())["id"]
+    _cid = r.json()["id"]
     # Try reading from a different client context — but both users
     # are actually members. Create a third user to test properly.
     # For now, test the messages endpoint with an invalid conversation.
@@ -316,18 +316,18 @@ async def test_conversation_errors_group_dm_too_few(client):
         json={"members": ["member"]},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_user_errors_patch_me_invalid_json(client):
     """PATCH /api/me with non-JSON body returns error."""
     r = await client.patch(
         "/api/me",
-        data="not json",
+        content="not json",
         headers={**_auth(client._admin_tok), "Content-Type": "application/json"},
     )
     # aiohttp may return 400 or 500 for malformed JSON; just check it's not 200
-    assert r.status >= 400
+    assert r.status_code >= 400
 
 
 async def test_user_errors_notifications_unread(client):
@@ -335,8 +335,8 @@ async def test_user_errors_notifications_unread(client):
     r = await client.get(
         "/api/notifications/unread-count", headers=_auth(client._admin_tok)
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert "unread" in body
 
 
@@ -347,4 +347,4 @@ async def test_user_errors_invite_bad_token(client):
         json={"token": "nonexistent"},
         headers=_auth(client._admin_tok),
     )
-    assert r.status == 404
+    assert r.status_code == 404

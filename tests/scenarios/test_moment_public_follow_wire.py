@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair, sign_ed25519
 from socialhome.global_server.app_keys import gfs_fed_repo_key, gfs_ws_registry_key
@@ -30,19 +29,20 @@ from socialhome.repositories.moment_repo import SqliteMomentRepo
 from socialhome.repositories.user_repo import SqliteUserRepo
 from socialhome.services.moment_public_inbound import MomentPublicInbound
 from socialhome.services.moment_public_service import MomentPublicService
-from tests.http_fakes import StreamFromVerbs, via_aiohttp
+from tests.http_fakes import StreamFromVerbs, via_test_client
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 from tests.moment_public_wire import StubMomentKeys, encrypted_envelope, now_iso
 
 
 class _ToTestClient(StreamFromVerbs):
     """The HTTP client surface the service uses, routed into the GFS
-    ``TestClient`` (absolute URLs → paths)."""
+    ``AsyncTestClient`` (absolute URLs → paths)."""
 
-    def __init__(self, tc: TestClient) -> None:
+    def __init__(self, tc: AsyncTestClient) -> None:
         self._tc = tc
 
     def post(self, url, *, json=None, **_kw):
-        return via_aiohttp(
+        return via_test_client(
             self._tc.post(url.removeprefix("https://gfs.test"), json=json)
         )
 
@@ -63,7 +63,7 @@ async def gfs(tmp_path):
             instance_id="gfs-test",
         )
     )
-    async with TestClient(TestServer(app)) as tc:
+    async with AsyncTestClient(AsyncTestServer(app)) as tc:
         tc._app = app
         yield tc
 
@@ -93,7 +93,7 @@ async def test_follow_and_unfollow_reach_the_gfs(gfs, db):
             },
         ),
     )
-    assert r.status == 201
+    assert r.status_code == 201
 
     await db.enqueue(
         "INSERT INTO users(user_id, username, display_name, state)"
@@ -124,7 +124,7 @@ async def test_follow_and_unfollow_reach_the_gfs(gfs, db):
     await svc.unfollow(follower_user_id="u1", gfs_id="g1", followed_user_id="u-noor")
     assert await follows.list_for_follower("u1") == []
     registry_follows = await gfs.get("/gfs/moments/users/u-noor")
-    assert (await registry_follows.json())["follower_count"] == 0
+    assert registry_follows.json()["follower_count"] == 0
 
 
 async def test_a_published_moment_reaches_the_follower_signed_and_named(
@@ -197,7 +197,7 @@ async def test_a_published_moment_reaches_the_follower_signed_and_named(
     r = await gfs.post(
         "/gfs/moments/publish", json=encrypted_envelope(envelope, author.private_key)
     )
-    assert (await r.json()) == {"delivered": 1}
+    assert r.json() == {"delivered": 1}
     [(to, frame)] = frames
     assert to == "inst-follower"
     assert frame["payload"]["signature"]

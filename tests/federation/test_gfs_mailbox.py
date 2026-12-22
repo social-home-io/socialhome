@@ -9,7 +9,6 @@ import logging
 import time
 
 import pytest
-from aiohttp.test_utils import TestServer
 from wirehawk import ConnectError, TLSError
 
 from socialhome import privacy_pass as pp
@@ -63,6 +62,7 @@ from socialhome.global_server.routes.ws import WS_CLOSE_AUTH_FAILED
 from socialhome.global_server.server import create_gfs_app
 from socialhome.http_client import new_client
 from tests.http_fakes import FakeResponse
+from tests.http_harness import AsyncTestServer
 
 ROOT = bytes(range(32))
 GFS_ID = "gfs-node-a"
@@ -166,10 +166,10 @@ async def gfs(tmp_dir):
         cluster_node_id=GFS_ID,
         cluster_peers=(),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
     async with new_client() as session:
-        url = str(server.make_url("")).rstrip("/")
+        url = server.base_url
         yield server, session, url, await _ticket_cache(server.app, session, url)
     await server.close()
 
@@ -177,7 +177,7 @@ async def gfs(tmp_dir):
 async def _gfs_pk(session, url) -> str:
     """The GFS public key, as the household pinned it when it registered."""
     resp = await session.get(url + "/gfs/info")
-    return (resp.json())["public_key"]
+    return resp.json()["public_key"]
 
 
 async def _issuer(session, url) -> TicketIssuer:
@@ -342,11 +342,11 @@ async def test_a_household_pinned_to_an_alias_registers_and_claims(tmp_dir):
         cluster_node_id="gfs-new",
         cluster_peers=(),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
     try:
         async with new_client() as session:
-            url = str(server.make_url("")).rstrip("/")
+            url = server.base_url
             tickets = await _ticket_cache(server.app, session, url)
             keys = derive_mailbox_keys(ROOT, GFS_ID, 549970)
             await register_mailbox(session, url, keys, GFS_ID, tickets=tickets)
@@ -407,11 +407,11 @@ async def test_tickets_under_a_retired_key_are_dropped_without_a_fetch(tmp_dir):
     tickets and fails — it never fetches right away (an identified fetch
     right after an anonymous register would tie the two together)."""
     calls: list[int] = []
-    server = TestServer(create_gfs_app(_gfs_config(tmp_dir)))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(_gfs_config(tmp_dir)))
+    await server.start()
     try:
         async with new_client() as session:
-            url = str(server.make_url("")).rstrip("/")
+            url = server.base_url
             tickets = await _ticket_cache(server.app, session, url, calls=calls)
             assert calls == [4]
             svc = server.app[gfs_mailbox_tickets_key]
@@ -475,11 +475,11 @@ async def test_the_daily_batch_is_bounded_per_household(tmp_dir):
         cluster_peers=(),
         envelope_mailbox=EnvelopeMailboxConfig(mailbox_tickets_per_day=3),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
     try:
         async with new_client() as session:
-            url = str(server.make_url("")).rstrip("/")
+            url = server.base_url
             tickets = await _ticket_cache(
                 server.app, session, url, batch=8, prefetch=False
             )
@@ -964,11 +964,11 @@ async def test_unregister_mailbox_is_false_on_a_gfs_without_the_route(tmp_dir):
         cluster_peers=(),
         envelope_mailbox=EnvelopeMailboxConfig(enabled=False),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    server = AsyncTestServer(create_gfs_app(cfg))
+    await server.start()
     try:
         async with new_client() as session:
-            url = str(server.make_url("")).rstrip("/")
+            url = server.base_url
             keys = derive_mailbox_keys(ROOT, GFS_ID, 553390)
             assert await unregister_mailbox(session, url, keys, GFS_ID) is False
     finally:

@@ -89,31 +89,24 @@ class _Answer:
     """An answer still to come: awaitable (buffered) and an async context
     manager (streamed), like a wirehawk request."""
 
-    def __init__(self, fetch: Awaitable[FakeResponse]) -> None:
+    def __init__(self, fetch: Awaitable[Any]) -> None:
         self._fetch = fetch
 
-    def __await__(self) -> Generator[Any, None, FakeResponse]:
+    def __await__(self) -> Generator[Any, None, Any]:
         return self._fetch.__await__()
 
-    async def __aenter__(self) -> FakeResponse:
+    async def __aenter__(self) -> Any:
         return await self._fetch
 
     async def __aexit__(self, *exc: object) -> None:
         return None
 
 
-async def _buffer_aiohttp(request: Any) -> FakeResponse:
-    async with request as resp:
-        return FakeResponse(
-            resp.status, content=await resp.read(), headers=dict(resp.headers)
-        )
-
-
-def via_aiohttp(request: Any) -> _Answer:
-    """Route a wirehawk-shaped call through an aiohttp ``TestClient`` request
-    (*request*, e.g. ``tc.post(path, json=...)``): the answer comes back
-    buffered as a :class:`FakeResponse`."""
-    return _Answer(_buffer_aiohttp(request))
+def via_test_client(request: Awaitable[Any]) -> _Answer:
+    """Route a wirehawk-shaped call through the server test client
+    (:mod:`tests.http_harness`; *request* is e.g. ``tc.post(path, json=...)``):
+    awaitable and an async context manager, like a real wirehawk request."""
+    return _Answer(request)
 
 
 class StreamFromVerbs:
@@ -126,4 +119,4 @@ class StreamFromVerbs:
         return getattr(self, method.lower())(url, **kw)
 
 
-__all__ = ["FakeResponse", "StreamFromVerbs", "via_aiohttp"]
+__all__ = ["FakeResponse", "StreamFromVerbs", "via_test_client"]

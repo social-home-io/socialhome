@@ -29,7 +29,6 @@ from unittest.mock import AsyncMock, MagicMock
 import nbjson
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 from wirehawk.client import AsyncClient
 
 from socialhome.app import _redeliver_envelope
@@ -61,6 +60,7 @@ from tests.federation.test_federation_service import (
     _make_service,
 )
 from tests.http_fakes import StreamFromVerbs
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 from tests.services.test_gfs_relay_inbound import _SPACE, _MultiHousehold
 
 try:
@@ -88,11 +88,11 @@ def _free_port() -> int:
 class _Gfs:
     """One real GFS app; records every envelope upload it took."""
 
-    def __init__(self, tc: TestClient, info: dict, gid: str) -> None:
+    def __init__(self, tc: AsyncTestClient, info: dict, gid: str) -> None:
         self.gid = gid
         self.tc = tc
         self.info = info
-        self.url = str(tc.make_url("")).rstrip("/")
+        self.url = tc.server.base_url
         self.requests: list[tuple[str, str]] = []
         self.uploads: list[tuple[str, dict]] = []
 
@@ -143,9 +143,9 @@ async def _gfs(tmp_dir, gid: str) -> _Gfs:
         return await handler(request)
 
     app.middlewares.append(record)
-    tc = TestClient(TestServer(app, host="127.0.0.1", port=port))
-    await tc.start_server()
-    info = await (await tc.get("/gfs/info")).json()
+    tc = AsyncTestClient(AsyncTestServer(app, host="127.0.0.1", port=port))
+    await tc.start()
+    info = (await tc.get("/gfs/info")).json()
     holder.append(_Gfs(tc, info, gid))
     return holder[0]
 
