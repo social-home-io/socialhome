@@ -16,7 +16,6 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.crypto import (
     derive_instance_id,
@@ -63,6 +62,7 @@ from socialhome.services import gfs_channel_service as chan_mod
 from socialhome.services.gfs_channel_service import GfsChannelService
 from socialhome.services.gfs_server_targets import listing_target
 from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import serve
 
 GFS_ID = "gfs-node-a"
 #: The pinned key of the test connection (the owner's list names it).
@@ -411,13 +411,13 @@ async def env(tmp_dir, request):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc, new_client() as session:
+    async with serve(app) as tc, new_client() as session:
         conn = GfsConnection(
             id="conn-1",
             gfs_instance_id=GFS_ID,
             display_name="GFS",
             public_key=_FIXTURE_KEY,
-            inbox_url=str(tc.make_url("")).rstrip("/"),
+            inbox_url=tc.server.base_url,
             status="active",
             paired_at="2026-10-04T00:00:00+00:00",
         )

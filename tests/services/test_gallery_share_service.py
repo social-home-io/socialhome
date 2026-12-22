@@ -47,8 +47,8 @@ class _Env:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir):
-    client = await _authed_client(aiohttp_client, tmp_dir, None)
+async def env(app_client, tmp_dir):
+    client = await _authed_client(app_client, tmp_dir, None)
     app = client.app
     e = _Env()
     e.client, e.db, e.admin = client, client._db, client._uid

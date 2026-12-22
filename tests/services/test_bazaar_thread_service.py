@@ -65,9 +65,9 @@ def _config(tmp_dir) -> Config:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     far = (datetime.now(UTC) + timedelta(days=5)).isoformat()
     for sql, params in (
@@ -370,7 +370,7 @@ async def test_require_write_caps_one_person_per_thread(env):
     assert day > hour
 
 
-async def test_without_federation_no_thread_can_open(aiohttp_client, tmp_dir):
+async def test_without_federation_no_thread_can_open(app_client, tmp_dir):
     """Fail closed: the service never opens a thread it can't deliver."""
     app = create_app(_config(tmp_dir))
     svc = app[bazaar_thread_service_key]

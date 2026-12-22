@@ -24,7 +24,6 @@ from dataclasses import replace
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.capabilities_sig import sign_capabilities
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -41,6 +40,7 @@ from socialhome.services.gfs_connection_service import (
     GfsConnectionService,
     GfsSignupError,
 )
+from tests.http_harness import AsyncTestClient, AsyncTestServer, serve
 
 #: The id the household key derives (the GFS refuses any other).
 ALPHA_ID = derive_instance_id(bytes.fromhex("aa" * 32))
@@ -78,8 +78,8 @@ async def gfs(tmp_dir):
         data_dir=str(tmp_dir / "gfs"),
         instance_id="gfs-real",
     )
-    async with TestClient(
-        TestServer(create_gfs_app(cfg), host="127.0.0.1", port=port)
+    async with serve(
+        AsyncTestServer(create_gfs_app(cfg), host="127.0.0.1", port=port)
     ) as tc:
         yield tc
 
@@ -91,10 +91,13 @@ async def session():
 
 
 def _url(server) -> str:
+    """The real GFS (a test client) or a stub (an aiohttp test server)."""
+    if isinstance(server, AsyncTestClient):
+        return server.server.base_url
     return str(server.make_url("")).rstrip("/")
 
 
-async def _token(tc: TestClient) -> str:
+async def _token(tc: AsyncTestClient) -> str:
     token_svc = tc.server.app[gfs_token_service_key]
     token, _wait = await token_svc.generate("203.0.113.1")
     assert token
@@ -118,14 +121,14 @@ async def _stub(aiohttp_server, handler):
     return await aiohttp_server(app)
 
 
-async def _impostor(aiohttp_server, real: TestClient, *, forward_proof: bool):
+async def _impostor(aiohttp_server, real: AsyncTestClient, *, forward_proof: bool):
     """A host at ANOTHER address replaying the real GFS's ``/gfs/info``.
 
     With *forward_proof* it also relays ``POST /gfs/proof`` to the real GFS
     (the strongest impostor: it gets a genuine signature back); without, it
     answers the challenge with a signature from its own key.
     """
-    info = await (await real.get("/gfs/info")).json()
+    info = (await real.get("/gfs/info")).json()
     seen: list[str] = []
     own_kp = generate_identity_keypair()
 
@@ -137,7 +140,7 @@ async def _impostor(aiohttp_server, real: TestClient, *, forward_proof: bool):
             body = await request.json()
             if forward_proof:
                 resp = await real.post(PROOF_ROUTE, json=body)
-                return web.json_response(await resp.json(), status=resp.status)
+                return web.json_response(resp.json(), status=resp.status_code)
             sig, suite = sign_possession_proof(own_kp.private_key, body["nonce"], "")
             return web.json_response({"proof_sig": sig, "proof_sig_suite": suite})
         return web.json_response({"status": "registered"})
@@ -174,13 +177,13 @@ async def test_impostor_replaying_info_at_another_url_is_refused(
 
 
 async def test_unknown_proof_suite_is_refused(gfs, repo, session, aiohttp_server):
-    info = await (await gfs.get("/gfs/info")).json()
+    info = (await gfs.get("/gfs/info")).json()
 
     async def handler(request: web.Request) -> web.Response:
         if request.path == "/gfs/info":
             return web.json_response(info)
         body = await request.json()
-        resp = await (await gfs.post(PROOF_ROUTE, json=body)).json()
+        resp = (await gfs.post(PROOF_ROUTE, json=body)).json()
         return web.json_response({**resp, "proof_sig_suite": "rsa-pss"})
 
     server = await _stub(aiohttp_server, handler)
@@ -318,7 +321,7 @@ async def _cluster(tmp_dir, aiohttp_server, ids: tuple[str, ...]):
     and ``/gfs/register`` of one pairing land on different nodes."""
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
-    nodes: list[TestClient] = []
+    nodes: list[AsyncTestClient] = []
     for n, iid in enumerate(ids):
         (tmp_dir / f"node{n}").mkdir()
         cfg = GfsConfig(
@@ -329,8 +332,8 @@ async def _cluster(tmp_dir, aiohttp_server, ids: tuple[str, ...]):
             instance_id=iid,
             signing_seed_hex="42" * 32,
         )
-        tc = TestClient(TestServer(create_gfs_app(cfg)))
-        await tc.start_server()
+        tc = AsyncTestClient(create_gfs_app(cfg))
+        await tc.start()
         nodes.append(tc)
     turn = itertools.cycle(range(len(nodes)))
 
@@ -341,12 +344,12 @@ async def _cluster(tmp_dir, aiohttp_server, ids: tuple[str, ...]):
         if "Content-Type" in request.headers:
             headers["Content-Type"] = request.headers["Content-Type"]
         resp = await node.request(
-            request.method, request.path_qs, data=body or None, headers=headers
+            request.method, request.path_qs, content=body or None, headers=headers
         )
         return web.Response(
-            body=await resp.read(),
-            status=resp.status,
-            content_type=resp.content_type,
+            body=resp.content,
+            status=resp.status_code,
+            content_type=resp.headers["Content-Type"].split(";")[0],
         )
 
     app = web.Application()
@@ -415,7 +418,7 @@ async def test_verify_possession_after_a_move_to_a_new_url(gfs, repo, session):
     svc = GfsConnectionService(repo, http_client=session)
     conn = await svc.pair({"gfs_url": _url(gfs), "token": await _token(gfs)}, **OWN)
     # Same key, a URL the real server is not configured for → refused.
-    moved = replace(conn, inbox_url="http://localhost:" + str(gfs.port))
+    moved = replace(conn, inbox_url="http://localhost:" + str(gfs.server.port))
     assert await svc.verify_gfs_possession(moved) is False
     # The pinned key, not whatever the server claims, decides.
     wrong_key = replace(conn, public_key=generate_identity_keypair().public_key.hex())
@@ -514,7 +517,7 @@ async def test_gate_sets_the_ratchet_when_an_upgraded_gfs_first_proves(
 ):
     """Paired before the GFS learnt the proof (no ratchet): the first
     successful proof on a reconnect sets it."""
-    info = await (await gfs.get("/gfs/info")).json()
+    info = (await gfs.get("/gfs/info")).json()
     conn = await _saved_conn(
         repo,
         _url(gfs),
@@ -610,10 +613,10 @@ async def test_unratcheted_connection_with_a_failed_proof_passes_unratcheted(
     base_url: once it upgrades, its proofs fail at the stored address. Never
     proven there, so nothing to enforce: the reconcile runs, with a WARNING,
     and no ratchet is set."""
-    info = await (await gfs.get("/gfs/info")).json()
+    info = (await gfs.get("/gfs/info")).json()
     conn = await _saved_conn(
         repo,
-        f"http://localhost:{gfs.port}",
+        f"http://localhost:{gfs.server.port}",
         gfs_instance_id=info["gfs_instance_id"],
         public_key=info["public_key"],
     )
@@ -629,7 +632,7 @@ async def test_unratcheted_connection_with_a_failed_proof_passes_unratcheted(
 async def test_sibling_under_a_ratcheted_key_is_held_to_the_proof(gfs, repo, session):
     """An un-ratcheted connection that pins a key another connection has the
     ratchet for is held to the proof too."""
-    info = await (await gfs.get("/gfs/info")).json()
+    info = (await gfs.get("/gfs/info")).json()
     await _saved_conn(
         repo,
         "https://elsewhere.example",
@@ -640,7 +643,7 @@ async def test_sibling_under_a_ratcheted_key_is_held_to_the_proof(gfs, repo, ses
     )
     sibling = await _saved_conn(
         repo,
-        f"http://localhost:{gfs.port}",  # proof fails at this alias
+        f"http://localhost:{gfs.server.port}",  # proof fails at this alias
         id="c-sibling",
         gfs_instance_id=info["gfs_instance_id"],
         public_key=info["public_key"],
@@ -657,7 +660,7 @@ async def test_a_candidate_check_never_touches_the_connections_own_entry(
     cached per (connection, URL): the real connection's answer stands."""
     svc = GfsConnectionService(repo, http_client=session)
     conn = await svc.pair({"gfs_url": _url(gfs), "token": await _token(gfs)}, **OWN)
-    candidate = replace(conn, inbox_url=f"http://localhost:{gfs.port}")
+    candidate = replace(conn, inbox_url=f"http://localhost:{gfs.server.port}")
     assert await svc.verify_gfs_possession(candidate) is False
     assert svc.possession_proven(conn) is True
     assert svc.possession_proven(candidate) is False

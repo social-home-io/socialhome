@@ -20,7 +20,6 @@ from __future__ import annotations
 import socket
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from wirehawk import ConnectError
 from wirehawk.client import AsyncClient
 
@@ -38,6 +37,7 @@ from socialhome.services.gfs_connection_service import (
     GfsSignupError,
 )
 from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import AsyncTestClient, AsyncTestServer, serve
 
 #: The id the household key derives (the GFS refuses any other).
 ALPHA_ID = derive_instance_id(bytes.fromhex("aa" * 32))
@@ -112,11 +112,11 @@ async def _gfs(tmp_dir, *, open_signup: bool):
         open_signup=open_signup,
     )
     (tmp_dir / "gfs").mkdir(exist_ok=True)
-    return TestClient(TestServer(create_gfs_app(cfg), host="127.0.0.1", port=port))
+    return serve(AsyncTestServer(create_gfs_app(cfg), host="127.0.0.1", port=port))
 
 
-def _url(tc: TestClient) -> str:
-    return str(tc.make_url("")).rstrip("/")
+def _url(tc: AsyncTestClient) -> str:
+    return tc.server.base_url
 
 
 async def test_open_signup_pairs_with_the_real_gfs(tmp_dir, repo):
@@ -127,7 +127,7 @@ async def test_open_signup_pairs_with_the_real_gfs(tmp_dir, repo):
 
         assert conn.status == "active"
         assert conn.inbox_url == _url(tc)
-        info = await (await tc.get("/gfs/info")).json()
+        info = (await tc.get("/gfs/info")).json()
         assert conn.display_name == info["server_name"]
         # Pinned exactly as the QR flow pins it: the key from /gfs/info.
         assert conn.public_key == info["public_key"]

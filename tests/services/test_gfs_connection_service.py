@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from wirehawk import ConnectError, WirehawkError
 
 from socialhome.authority_cert import verify_authority_cert
@@ -59,6 +58,7 @@ from socialhome.services.gfs_connection_service import (
 )
 from socialhome.services.gfs_server_targets import listing_target, listing_target_id
 from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import serve
 
 # ─── Helpers ────────────────────────────────────────────────────────────
 
@@ -2366,7 +2366,7 @@ def _ws_hello(instance_id: str, seed: bytes) -> dict:
 @pytest.fixture
 async def real_gfs(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs-e2e.db")
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         yield tc
 
 
@@ -2385,7 +2385,7 @@ async def test_e2e_pair_learns_envelope_relay_from_a_real_signed_block(
         "127.0.0.55"
     )
     assert token is not None
-    gfs_base = str(real_gfs.make_url("")).rstrip("/")
+    gfs_base = real_gfs.server.base_url
 
     db = AsyncDatabase(tmp_dir / "hfs-pair-e2e.db", batch_timeout_ms=10)
     await db.startup()
