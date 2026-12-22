@@ -58,6 +58,9 @@ def test_the_https_port_or_an_unprivileged_one_is_taken(port):
         "https://[::1]/federation/inbox/x",
         "https://[fe80::1]/federation/inbox/x",
         "https://[::ffff:127.0.0.1]/federation/inbox/x",  # v4-mapped loopback
+        # A public address in the IPv4-mapped form, however it is spelled.
+        "https://[::ffff:5db8:d822]/federation/inbox/x",
+        "https://[::ffff:93.184.216.34]/federation/inbox/x",
         "https://224.0.0.1/federation/inbox/x",  # multicast
         "https://240.0.0.1/federation/inbox/x",  # reserved
         "https://0.0.0.0/federation/inbox/x",  # unspecified
@@ -81,6 +84,22 @@ def test_the_https_port_or_an_unprivileged_one_is_taken(port):
         # Round-5 re-review M5: dot segments in the form the client sends.
         "https://home.example.org/x/%2e%2e/%2E%2e/admin",
         "https://home.example.org/a/%2e/b/inbox",
+        "https://home.example.org/x%2F..%2Fadmin",  # encoded slashes too
+        # Percent-encoding that is no UTF-8: two parsers may read it apart.
+        "https://home.example.org/x%ff",
+        "https://home.example.org/x/%c0%ae%c0%ae/admin",
+        # A percent-encoded host, credentials (an empty ``@`` too), a
+        # backslash the client reads as a slash, no ``//``.
+        "https://home%2eexample.org/federation/inbox/x",
+        "https://127%2e0%2e0%2e1/federation/inbox/x",
+        "https://home.example.org@127.0.0.1/federation/inbox/x",
+        "https://@home.example.org/federation/inbox/x",
+        "https://127.0.0.1\\.example.org/federation/inbox/x",
+        "https:/home.example.org/federation/inbox/x",
+        "https:///home.example.org/federation/inbox/x",
+        # A zone id, and a non-canonical spelling of a public IPv6 address.
+        "https://[2606:2800::1%25eth0]/federation/inbox/x",
+        "https://[2606:2800:0220::1]/federation/inbox/x",
         # Round-5 M-d: deprecated IPv6 site-local.
         "https://[fec0::1]/federation/inbox/x",
         "",
@@ -199,7 +218,7 @@ def test_the_store_is_bounded(monkeypatch):
 @pytest.mark.parametrize(
     "url",
     [
-        # Unicode that yarl / IDNA normalise into an IP literal: aiohttp then
+        # Unicode that IDNA normalises into an IP literal: the client then
         # skips the resolver, so the check must see the normalised host.
         "https://１２７.0.0.1/federation/inbox/x",  # full-width digits
         "https://①②⑦.0.0.1/federation/inbox/x",  # circled digits
@@ -222,6 +241,19 @@ def test_a_host_that_normalises_to_an_address_is_refused(url):
     the client connects to) BEFORE the public-address check."""
     with pytest.raises(InvalidPeerUrlError):
         check_web_address(url)
+
+
+def test_our_own_address_is_announced_in_its_ascii_form():
+    canonical = mod.canonical_web_address
+    url = "https://bücher.example/federation/inbox/x"
+    assert canonical(url) == "https://xn--bcher-kva.example/federation/inbox/x"
+    assert canonical(GOOD) == GOOD
+    # Unicode digits never turn into an address, and a shorthand is not
+    # written out for the check.
+    for bad in ("https://９３.184.216.34/x", "https://１２７.1/x", "https://ü\\x/y"):
+        with pytest.raises(ValueError):
+            canonical(bad)
+    assert canonical("https://2130706433/x") == "https://2130706433/x"
 
 
 def test_an_idna_name_is_taken():

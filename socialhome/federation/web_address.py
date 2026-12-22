@@ -89,9 +89,8 @@ from urllib.parse import unquote, urlsplit
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from wirehawk.client import AsyncClient, IPAddress
-from yarl import URL
 
-from ..http_client import new_client
+from ..http_client import UnsafeUrlError, new_client, parse_dialled_url
 from ..outbound_fetch import HostResolver, system_resolve
 from ..peer_url import InvalidPeerUrlError, validate_peer_url
 
@@ -238,6 +237,14 @@ def _public(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+def _ip_literal(host: str) -> IPAddress | None:
+    """*host* as an IP address, ``None`` for a name."""
+    try:
+        return ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+
+
 def _numeric_ipv4(host: str) -> bool:
     """Whether the C resolver would read *host* as an IPv4 address — a
     shorthand (``127.1``), octal / hex parts (``0177.0.0.1``,
@@ -279,16 +286,21 @@ def check_web_address(url: object) -> str:
     if "?" in url:
         raise _refuse("an inbox address has no query")
     try:
-        sent_path = URL(url).path
-    except ValueError as exc:
+        dialled = parse_dialled_url(url, schemes=frozenset({"https"}))
+    except UnsafeUrlError as exc:
+        raise _refuse("it cannot be parsed") from exc
+    # Re-review M5: judged in the form the client sends too (``%2e%2e`` is a
+    # dot segment the client resolves away).
+    try:
+        path = unquote(parts.path, errors="strict")
+        sent_path = unquote(dialled.path, errors="strict")
+    except UnicodeDecodeError as exc:
         raise _refuse("unreadable path") from exc
-    # Re-review M5: judged in the form the client sends too (``%2e%2e``
-    # decodes to a dot segment that yarl resolves away).
     if any(
         seg in (".", "..")
-        for path in (parts.path, sent_path)
-        for seg in path.split("/")
-    ) or sent_path.rstrip("/") != unquote(parts.path).rstrip("/"):
+        for form in (parts.path, path, sent_path)
+        for seg in form.split("/")
+    ) or sent_path.rstrip("/") != path.rstrip("/"):
         raise _refuse("an inbox address has no dot segments")
     try:
         port = parts.port
@@ -300,19 +312,13 @@ def check_web_address(url: object) -> str:
         raise _refuse("a privileged port other than 443")
     if parts.path.strip("/") == "":
         raise _refuse("it names no inbox")
-    try:
-        raw_host = URL(url).raw_host or ""
-    except ValueError as exc:
-        raise _refuse("unreadable host") from exc
-    host = raw_host.rstrip(".").lower()
+    host = dialled.host.strip("[]").rstrip(".").lower()
     if host != (parts.hostname or "").rstrip(".").lower():
         raise _refuse("the host is not in its canonical form")
-    try:
-        ipaddress.ip_address(host)
-        literal = True
-    except ValueError:
-        literal = False
-    if literal:
+    literal = _ip_literal(host)
+    if literal is not None:
+        if getattr(literal, "ipv4_mapped", None) is not None:
+            raise _refuse("an IPv4 address must be written as one")
         if not is_public_ip(host):
             raise _refuse("not a public address")
         return url
@@ -330,8 +336,14 @@ def check_web_address(url: object) -> str:
 def canonical_web_address(url: str) -> str:
     """*url* with its host in the IDNA ASCII form :func:`check_web_address`
     asks for (this household's own base may be an internationalised
-    name)."""
-    return str(URL(url))
+    name); a plain ASCII one is unchanged. ``ValueError`` when it cannot be
+    parsed or its Unicode host is an IP address in disguise."""
+    if url.isascii():
+        return url
+    parsed = parse_dialled_url(url)
+    if _ip_literal(parsed.host) is not None:
+        raise _refuse("the host is not in its canonical form")
+    return str(parsed)
 
 
 def public_address_filter(host: str, address: IPAddress, port: int) -> bool:
