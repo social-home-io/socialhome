@@ -17,7 +17,9 @@ Frame protocol (one per connection):
   server closes the WebSocket.
 * Server → client, text: ``{"type":"error","detail":"..."}`` on any
   failure (bad start frame, no STT support, adapter failure) followed
-  by WS close.
+  by WS close. It may come while the client still sends audio.
+
+A client that disconnects before the result ends the transcription.
 
 The route wires inbound frames into an ``asyncio.Queue`` that the
 adapter drains as an async iterable, so the HA POST body flows
@@ -29,10 +31,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 
 import nbjson
 from wirehawk import WebSocketClosed, web
+from wirehawk.exceptions import ConnectionClosedError
 from wirehawk.web import WebSocketConfig, WSMsgType
 
 from .. import app_keys as K
@@ -49,7 +52,7 @@ STT_WS_CONFIG = WebSocketConfig(
 )
 
 # Sentinel queued after the client's ``end`` frame to stop the adapter's
-# async iterator. ``None`` is reserved for "queue cleared before end".
+# async iterator.
 _STREAM_EOF: object = object()
 
 
@@ -81,55 +84,59 @@ class SttStreamView(BaseView):
         channels = int(start.get("channels") or 1)
 
         audio_q: asyncio.Queue = asyncio.Queue(maxsize=64)
+        audio_ended = asyncio.Event()
 
-        async def _audio_iter() -> AsyncIterator[bytes]:
+        async def _audio_iter() -> AsyncGenerator[bytes]:
             while True:
                 chunk = await audio_q.get()
                 if chunk is _STREAM_EOF:
                     return
                 yield chunk
 
-        transcribe_task = asyncio.create_task(
+        # Whichever ends first decides: the adapter may answer (a refusal, a
+        # timeout) while the user still talks, and then nobody empties
+        # ``audio_q`` any more; the browser may leave before the answer.
+        audio = _audio_iter()
+        transcribing = asyncio.create_task(
             stt_service.transcribe_stream(
-                _audio_iter(),
+                audio,
                 language=language,
                 sample_rate=sample_rate,
                 channels=channels,
             ),
         )
+        reading = asyncio.create_task(_read_audio(ws, audio_q, audio_ended))
+        try:
+            await asyncio.wait(
+                (transcribing, reading), return_when=asyncio.FIRST_COMPLETED
+            )
+            if not transcribing.done():
+                reading.result()  # a bug in the reader is no disconnect
+                log.debug("stt: %s left before the result", ctx.user_id)
+                return None
+        finally:
+            for task in (transcribing, reading):
+                task.cancel()
+            await asyncio.gather(transcribing, reading, return_exceptions=True)
+            await audio.aclose()
 
         try:
-            await _drain_client_frames(ws, audio_q)
-        except (WebSocketClosed, OSError, ValueError) as exc:
-            # Transport-level failures (peer disconnect, malformed frame).
-            # Bugs surface as unexpected exception types and should propagate.
-            log.warning("stt: client loop error for %s: %s", ctx.user_id, exc)
-            await audio_q.put(_STREAM_EOF)
-            transcribe_task.cancel()
-            await _send_error(ws, "Client stream aborted.")
-            await ws.close()
-            return None
-
-        try:
-            text = await transcribe_task
+            text = transcribing.result()
         except SttUnsupportedError as exc:
             await _send_error(ws, str(exc))
-            await ws.close()
-            return None
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             log.warning(
                 "stt: adapter error for %s: %s", ctx.user_id, exc, exc_info=True
             )
             await _send_error(ws, "Transcription failed.")
-            await ws.close()
-            return None
-
-        try:
-            await ws.send_text(nbjson.dumps({"type": "final", "text": text}).decode())
-        except WebSocketClosed:
-            log.debug("stt: %s left before the result", ctx.user_id)
+        else:
+            if text or audio_ended.is_set():
+                await _send(ws, {"type": "final", "text": text})
+            else:
+                # The adapter reports a refused call as an empty text. Before
+                # the end of the audio that is no "nothing was said".
+                log.warning("stt: no transcription for %s", ctx.user_id)
+                await _send_error(ws, "Transcription failed.")
         await ws.close()
         return None
 
@@ -156,28 +163,42 @@ async def _read_start_frame(ws: web.AsyncWebSocket) -> dict:
     return payload
 
 
-async def _drain_client_frames(
-    ws: web.AsyncWebSocket,
-    audio_q: asyncio.Queue,
+async def _read_audio(
+    ws: web.AsyncWebSocket, audio_q: asyncio.Queue, audio_ended: asyncio.Event
 ) -> None:
-    """Forward binary frames to ``audio_q`` until ``{type:"end"}``, a close or
-    a dropped connection."""
-    async for msg in ws:
+    """Forward binary frames to ``audio_q`` until ``{type:"end"}``, then read
+    on: returns only once the browser closed or the connection dropped."""
+    while True:
+        # Not ``async for``: cancelled inside its body, that would leave the
+        # socket's generator suspended.
+        msg = await ws.receive()
         if msg.type == WSMsgType.BINARY:
-            await audio_q.put(msg.data)
+            if not audio_ended.is_set():
+                await audio_q.put(msg.data)
         elif msg.type == WSMsgType.TEXT:
             try:
                 payload = nbjson.loads(msg.data or "")
             except nbjson.JSONDecodeError:
                 continue
-            if isinstance(payload, dict) and payload.get("type") == "end":
-                break
-    await audio_q.put(_STREAM_EOF)
+            if (
+                isinstance(payload, dict)
+                and payload.get("type") == "end"
+                and not audio_ended.is_set()
+            ):
+                await audio_q.put(_STREAM_EOF)
+                audio_ended.set()
+        else:
+            return
 
 
 async def _send_error(ws: web.AsyncWebSocket, detail: str) -> None:
-    """Send a standard error frame. Best-effort; swallow send failures."""
+    """Send a standard error frame."""
+    await _send(ws, {"type": "error", "detail": detail})
+
+
+async def _send(ws: web.AsyncWebSocket, frame: dict[str, str]) -> None:
+    """Send *frame*; nobody is left to tell when the browser is gone."""
     try:
-        await ws.send_text(nbjson.dumps({"type": "error", "detail": detail}).decode())
-    except Exception:
-        log.debug("stt: could not send the error frame", exc_info=True)
+        await ws.send_text(nbjson.dumps(frame).decode())
+    except WebSocketClosed, ConnectionClosedError:
+        log.debug("stt: the browser left before the %s frame", frame["type"])
