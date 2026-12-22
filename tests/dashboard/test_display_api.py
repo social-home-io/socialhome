@@ -13,7 +13,6 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
-import aiohttp
 import pytest
 from jsonschema import Draft202012Validator
 from PIL import Image
@@ -197,7 +196,7 @@ def tiles() -> PictureTiles:
 
 @pytest.fixture
 async def client(
-    aiohttp_client,
+    app_client,
     settings_service,
     auth,
     displays,
@@ -223,17 +222,17 @@ async def client(
         tiles=tiles,
         photos=photos,
     )
-    return await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
+    return await app_client(app, cookie_jar=False)
 
 
 async def _paired(client, displays, name: str = "Kitchen") -> tuple[str, str]:
     """Pair a panel over the API: ``(display_id, token)``."""
     resp = await client.post(PAIR, json={"model": "esp32-s3-box"})
-    assert resp.status == 201
-    started = await resp.json()
+    assert resp.status_code == 201
+    started = resp.json()
     await displays.claim(actor_is_admin=True, code=started["code"], name=name)
     resp = await client.get(f"{PAIR}/{started['pair_id']}")
-    body = await resp.json()
+    body = resp.json()
     assert body["status"] == "paired"
     return body["display_id"], body["token"]
 
@@ -247,7 +246,7 @@ async def _locked(client, displays, settings_service) -> tuple[str, str]:
     await settings_service.set_pin(actor_is_admin=True, pin=PIN)
     display_id, token = await _paired(client, displays)
     resp = await client.post(LOCK, headers=_bearer(token))
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     return display_id, token
 
 
@@ -290,8 +289,8 @@ def test_bearer_token(header, expected):
 
 async def test_pair_start(client):
     resp = await client.post(PAIR, json={"model": "box", "firmware": "0.1.0"})
-    assert resp.status == 201
-    body = await resp.json()
+    assert resp.status_code == 201
+    body = resp.json()
     assert set(body) == {"pair_id", "code", "expires_in"}
     assert body["expires_in"] == PAIRING_TTL_SECONDS
     assert resp.headers["Cache-Control"] == "no-store"
@@ -301,59 +300,59 @@ async def test_pair_start_needs_no_origin_and_no_body(client):
     """An ESPHome panel sends neither ``Origin`` nor a cookie — no CSRF
     applies (nothing ambient to ride on)."""
     resp = await client.post(PAIR)
-    assert resp.status == 201
+    assert resp.status_code == 201
 
 
 @pytest.mark.parametrize("body", [b"{nope", b"[1]", b'"x"'])
 async def test_pair_start_bad_json_is_400(client, body):
     resp = await client.post(
-        PAIR, data=body, headers={"Content-Type": "application/json"}
+        PAIR, content=body, headers={"Content-Type": "application/json"}
     )
-    assert resp.status == 400
-    assert (await resp.json())["error"]["code"] == "BAD_REQUEST"
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "BAD_REQUEST"
 
 
 async def test_pair_start_is_throttled_per_client(client):
     for _ in range(PAIR_MAX):
-        assert (await client.post(PAIR)).status == 201
+        assert (await client.post(PAIR)).status_code == 201
     resp = await client.post(PAIR)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert int(resp.headers["Retry-After"]) > 0
-    assert (await resp.json())["error"]["code"] == "RATE_LIMITED"
+    assert resp.json()["error"]["code"] == "RATE_LIMITED"
 
 
 async def test_pair_start_refused_while_disabled(client, settings_service):
     await settings_service.update(actor_is_admin=True, patch={"enabled": False})
     resp = await client.post(PAIR)
-    assert resp.status == 409
-    assert (await resp.json())["error"]["code"] == "DASHBOARD_DISABLED"
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "DASHBOARD_DISABLED"
 
 
 async def test_pair_poll_pending_then_paired_once(client, displays):
-    started = await (await client.post(PAIR)).json()
+    started = (await client.post(PAIR)).json()
     resp = await client.get(f"{PAIR}/{started['pair_id']}")
-    assert resp.status == 200
-    assert await resp.json() == {"status": "pending"}
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "pending"}
     await displays.claim(actor_is_admin=True, code=started["code"], name="Hall")
     resp = await client.get(f"{PAIR}/{started['pair_id']}")
-    body = await resp.json()
+    body = resp.json()
     assert body["status"] == "paired"
     assert set(body) == {"status", "token", "display_id"}
     # Exactly once.
     resp = await client.get(f"{PAIR}/{started['pair_id']}")
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_pair_poll_unknown_is_404(client):
     resp = await client.get(f"{PAIR}/does-not-exist")
-    assert resp.status == 404
-    assert (await resp.json())["error"]["code"] == "NOT_FOUND"
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "NOT_FOUND"
 
 
 async def test_pair_poll_expired_is_404(client, clock):
-    started = await (await client.post(PAIR)).json()
+    started = (await client.post(PAIR)).json()
     clock.advance(PAIRING_TTL_SECONDS + 1)
-    assert (await client.get(f"{PAIR}/{started['pair_id']}")).status == 404
+    assert (await client.get(f"{PAIR}/{started['pair_id']}")).status_code == 404
 
 
 # ── Pairing a panel connected from Home Assistant (claims) ──────────────
@@ -372,9 +371,9 @@ async def test_claim_pairs_the_panel(client, displays, directory, settings_servi
         json={"claim": claim, "model": "guition-jc8012p4a1", "firmware": "2026.10.13"},
         headers=_mac(KITCHEN_MAC.upper()),
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     assert resp.headers["Cache-Control"] == "no-store"
-    body = await resp.json()
+    body = resp.json()
     _validate("pair-claim", body)
     _validate("pair-claim", json.loads((FIXTURE_DIR / "pair-claim.json").read_text()))
     (display,) = await settings_service.displays()
@@ -386,7 +385,7 @@ async def test_claim_pairs_the_panel(client, displays, directory, settings_servi
     )
     # The token works on the API at once.
     who = await client.get(WHOAMI, headers=_bearer(body["token"]))
-    assert await who.json() == {"display_id": display.id, "name": "Kitchen panel"}
+    assert who.json() == {"display_id": display.id, "name": "Kitchen panel"}
 
 
 async def test_reconnect_keeps_the_old_token_until_the_new_one_is_used(
@@ -400,27 +399,25 @@ async def test_reconnect_keeps_the_old_token_until_the_new_one_is_used(
         resp = await client.post(
             CLAIM, json={"claim": claim}, headers=_mac(KITCHEN_MAC)
         )
-        assert resp.status == 200
-        tokens.append((await resp.json())["token"])
+        assert resp.status_code == 200
+        tokens.append(resp.json()["token"])
     old, new = tokens
     assert len(await settings_service.displays()) == 2
-    assert (await client.get(WHOAMI, headers=_bearer(old))).status == 200
-    assert (await client.get(WHOAMI, headers=_bearer(new))).status == 200
-    assert (await client.get(WHOAMI, headers=_bearer(old))).status == 401
+    assert (await client.get(WHOAMI, headers=_bearer(old))).status_code == 200
+    assert (await client.get(WHOAMI, headers=_bearer(new))).status_code == 200
+    assert (await client.get(WHOAMI, headers=_bearer(old))).status_code == 401
     assert len(await settings_service.displays()) == 1
 
 
 async def _refused(resp) -> None:
-    assert resp.status == 404
-    assert await resp.json() == {
-        "error": {"code": "NOT_FOUND", "detail": "No such pairing."}
-    }
+    assert resp.status_code == 404
+    assert resp.json() == {"error": {"code": "NOT_FOUND", "detail": "No such pairing."}}
 
 
 async def test_claim_replay_is_404(client, displays, directory):
     claim = await _claim_for(displays, directory)
     ok = await client.post(CLAIM, json={"claim": claim}, headers=_mac(KITCHEN_MAC))
-    assert ok.status == 200
+    assert ok.status_code == 200
     await _refused(
         await client.post(CLAIM, json={"claim": claim}, headers=_mac(KITCHEN_MAC))
     )
@@ -472,27 +469,27 @@ async def test_claim_needs_no_token_and_is_not_the_poll_route(client):
     # Public (one segment below /pair) and routed to the claim view: a GET
     # is 405, not the pair-status 404.
     assert is_public_display_path(CLAIM)
-    assert (await client.get(CLAIM)).status == 405
+    assert (await client.get(CLAIM)).status_code == 405
 
 
 @pytest.mark.parametrize("body", [b"{nope", b"[1]"])
 async def test_claim_bad_json_is_400(client, body):
     resp = await client.post(
-        CLAIM, data=body, headers={"Content-Type": "application/json"}
+        CLAIM, content=body, headers={"Content-Type": "application/json"}
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_claim_is_throttled_in_its_own_bucket(client):
     """Same per-client limit as /pair, counted apart: code-pairing tries
     can't use up what a panel needs to spend its claim in time."""
     for _ in range(PAIR_MAX):
-        assert (await client.post(PAIR)).status == 201
-    assert (await client.post(PAIR)).status == 429
+        assert (await client.post(PAIR)).status_code == 201
+    assert (await client.post(PAIR)).status_code == 429
     for _ in range(PAIR_MAX):
-        assert (await client.post(CLAIM, json={"claim": "A" * 43})).status == 404
+        assert (await client.post(CLAIM, json={"claim": "A" * 43})).status_code == 404
     resp = await client.post(CLAIM, json={"claim": "A" * 43})
-    assert resp.status == 429 and int(resp.headers["Retry-After"]) > 0
+    assert resp.status_code == 429 and int(resp.headers["Retry-After"]) > 0
 
 
 async def test_claim_refused_while_disabled(
@@ -501,15 +498,15 @@ async def test_claim_refused_while_disabled(
     claim = await _claim_for(displays, directory)
     await settings_service.update(actor_is_admin=True, patch={"enabled": False})
     resp = await client.post(CLAIM, json={"claim": claim}, headers=_mac(KITCHEN_MAC))
-    assert resp.status == 409
-    assert (await resp.json())["error"]["code"] == "DASHBOARD_DISABLED"
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "DASHBOARD_DISABLED"
 
 
 async def test_panels_report_their_mac(client, displays, settings_service, clock):
     """``X-Display-Mac`` on /pair is kept at pairing; on any later request
     it is recorded like the firmware / model headers."""
     resp = await client.post(PAIR, headers={"X-Display-Mac": "A0-B7-65-12-34-56"})
-    started = await resp.json()
+    started = resp.json()
     await displays.claim(actor_is_admin=True, code=started["code"], name="K")
     (display,) = await settings_service.displays()
     assert display.mac == KITCHEN_MAC
@@ -530,8 +527,8 @@ async def test_panels_report_their_mac(client, displays, settings_service, clock
 async def test_whoami_with_token(client, displays):
     display_id, token = await _paired(client, displays)
     resp = await client.get(WHOAMI, headers=_bearer(token))
-    assert resp.status == 200
-    assert await resp.json() == {"display_id": display_id, "name": "Kitchen"}
+    assert resp.status_code == 200
+    assert resp.json() == {"display_id": display_id, "name": "Kitchen"}
 
 
 @pytest.mark.parametrize(
@@ -545,42 +542,42 @@ async def test_whoami_with_token(client, displays):
 async def test_whoami_without_valid_token_is_401(client, displays, headers):
     await _paired(client, displays)
     resp = await client.get(WHOAMI, headers=headers)
-    assert resp.status == 401
+    assert resp.status_code == 401
     assert resp.headers["WWW-Authenticate"] == "Bearer"
-    assert (await resp.json())["error"]["code"] == "UNAUTHORIZED"
+    assert resp.json()["error"]["code"] == "UNAUTHORIZED"
 
 
 async def test_tablet_cookie_gets_no_display_access(client, auth):
     cookie = {"Cookie": f"{COOKIE_NAME}={await auth.issue(True)}"}
     resp = await client.get(WHOAMI, headers=cookie)
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_display_token_opens_no_tablet_page(client, displays):
     _, token = await _paired(client, displays)
-    resp = await client.get("/", headers=_bearer(token), allow_redirects=False)
-    assert resp.status == 302
+    resp = await client.get("/", headers=_bearer(token), follow_redirects=False)
+    assert resp.status_code == 302
     assert resp.headers["Location"].startswith("/login")
     resp = await client.get("/fragment/home", headers=_bearer(token))
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_unknown_display_path_with_token_is_404(client, displays):
     _, token = await _paired(client, displays)
     resp = await client.get("/api/display/v1/nope", headers=_bearer(token))
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_unknown_display_path_without_token_is_401(client):
     """Authenticated first: nothing about the API's shape leaks."""
     resp = await client.get("/api/display/v1/nope")
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_removed_display_is_refused(client, displays):
     display_id, token = await _paired(client, displays)
     await displays.remove(actor_is_admin=True, display_id=display_id)
-    assert (await client.get(WHOAMI, headers=_bearer(token))).status == 401
+    assert (await client.get(WHOAMI, headers=_bearer(token))).status_code == 401
 
 
 async def test_sign_out_all_tablets_revokes_the_display(
@@ -588,7 +585,7 @@ async def test_sign_out_all_tablets_revokes_the_display(
 ):
     _, token = await _paired(client, displays)
     await settings_service.revoke_sessions(actor_is_admin=True)
-    assert (await client.get(WHOAMI, headers=_bearer(token))).status == 401
+    assert (await client.get(WHOAMI, headers=_bearer(token))).status_code == 401
 
 
 async def test_bearer_post_skips_the_origin_check(client, displays):
@@ -597,13 +594,13 @@ async def test_bearer_post_skips_the_origin_check(client, displays):
     (whoami answers only GET: 405, not the CSRF 403)."""
     _, token = await _paired(client, displays)
     resp = await client.post(WHOAMI, headers=_bearer(token))
-    assert resp.status == 405
+    assert resp.status_code == 405
 
 
 async def test_cookie_post_still_needs_same_origin(client, auth):
     cookie = {"Cookie": f"{COOKIE_NAME}={await auth.issue(True)}"}
     resp = await client.post("/lock", headers=cookie)
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_seen_is_recorded_with_headers(client, displays, settings_service, clock):
@@ -613,7 +610,7 @@ async def test_seen_is_recorded_with_headers(client, displays, settings_service,
         "X-Display-Firmware": "0.2.0",
         "X-Display-Model": "esp32-p4",
     }
-    assert (await client.get(WHOAMI, headers=headers)).status == 200
+    assert (await client.get(WHOAMI, headers=headers)).status_code == 200
     stored = (await settings_service.displays())[0]
     assert stored.last_seen_at is not None
     assert (stored.firmware, stored.model) == ("0.2.0", "esp32-p4")
@@ -704,10 +701,10 @@ async def test_board_endpoints_match_schema_and_fixture(
     _seed(snapshots)
     _, token = await _paired(client, displays)
     resp = await _get(client, path, token)
-    assert resp.status == 200, await resp.text()
-    assert resp.content_type == "application/json"
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["Content-Type"].split(";")[0] == "application/json"
     assert resp.headers["Cache-Control"] == "private, no-cache"
-    payload = await resp.json()
+    payload = resp.json()
     assert payload["api_version"] == 1
     _validate(schema, payload)
     _fixture(fixture, payload)
@@ -716,7 +713,7 @@ async def test_board_endpoints_match_schema_and_fixture(
 async def test_night_home_matches_schema_and_fixture(client, displays, snapshots):
     snapshots.home_snapshot = home(is_night=True, mentions=MENTIONS, messages=MESSAGES)
     _, token = await _paired(client, displays)
-    payload = await (await _get(client, "/api/display/v1/home", token)).json()
+    payload = (await _get(client, "/api/display/v1/home", token)).json()
     _validate("home", payload)
     assert payload["is_night"] and payload["night"]["item"]["when"] == "tomorrow"
     # Night: no banners, no badges, no messages card.
@@ -731,7 +728,7 @@ async def test_night_picture_person(client, displays, snapshots):
         is_night=True, messages=MESSAGES, mentions=MENTIONS
     )
     _, token = await _paired(client, displays)
-    payload = await (await _get(client, "/api/display/v1/person/u-leo", token)).json()
+    payload = (await _get(client, "/api/display/v1/person/u-leo", token)).json()
     _validate("person", payload)
     assert payload["night"] is None  # the picture view has its own night
     assert payload["picture"]["night"] is not None
@@ -745,14 +742,14 @@ async def test_etag_304(client, displays, snapshots):
         first = await _get(client, path, token)
         etag = first.headers["ETag"]
         again = await _get(client, path, token, headers={"If-None-Match": etag})
-        assert again.status == 304 and again.headers["ETag"] == etag
-        assert await again.read() == b""
+        assert again.status_code == 304 and again.headers["ETag"] == etag
+        assert again.content == b""
         listed = await _get(
             client, path, token, headers={"If-None-Match": f'"x", W/{etag}'}
         )
-        assert listed.status == 304
+        assert listed.status_code == 304
         other = await _get(client, path, token, headers={"If-None-Match": '"x"'})
-        assert other.status == 200
+        assert other.status_code == 200
 
 
 async def test_etag_changes_with_content(client, displays, snapshots):
@@ -784,14 +781,14 @@ BOARD_PATHS = [
 async def test_board_endpoints_need_a_token(client, displays, path, headers):
     await _paired(client, displays)
     resp = await client.get(path, headers=headers)
-    assert resp.status == 401
+    assert resp.status_code == 401
     assert resp.headers["WWW-Authenticate"] == "Bearer"
 
 
 @pytest.mark.parametrize("path", BOARD_PATHS)
 async def test_tablet_cookie_opens_no_board_endpoint(client, auth, path):
     cookie = {"Cookie": f"{COOKIE_NAME}={await auth.issue(True)}"}
-    assert (await client.get(path, headers=cookie)).status == 401
+    assert (await client.get(path, headers=cookie)).status_code == 401
 
 
 @pytest.mark.parametrize("path", [*BOARD_PATHS, WHOAMI])
@@ -801,8 +798,8 @@ async def test_locked_display_gets_423_lock_payload(
     _seed(snapshots)
     _, token = await _locked(client, displays, settings_service)
     resp = await _get(client, path, token)
-    assert resp.status == 423
-    payload = await resp.json()
+    assert resp.status_code == 423
+    payload = resp.json()
     _validate("lock", payload)
     assert payload["household"] == "Home" and payload["locked"] is True
     assert payload["is_night"] is False
@@ -826,10 +823,12 @@ async def test_locked_display_still_gets_the_lock_emoji(
     button; every other picture stays behind the lock."""
     _, token = await _locked(client, displays, settings_service)
     resp = await _get(client, "/api/display/v1/emoji/1f512?size=48", token)
-    assert resp.status == 200
-    assert _png_size(await resp.read()) == (48, 48)
-    assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status == 423
-    assert (await _get(client, "/api/display/v1/emoji/1f512x", token)).status == 423
+    assert resp.status_code == 200
+    assert _png_size(resp.content) == (48, 48)
+    assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status_code == 423
+    assert (
+        await _get(client, "/api/display/v1/emoji/1f512x", token)
+    ).status_code == 423
 
 
 async def test_locked_display_in_the_night_window_is_told_so(
@@ -843,8 +842,8 @@ async def test_locked_display_in_the_night_window_is_told_so(
         actor_is_admin=True, patch={"night_start": "07:30", "night_end": "08:30"}
     )
     resp = await _get(client, "/api/display/v1/home", token)
-    assert resp.status == 423
-    payload = await resp.json()
+    assert resp.status_code == 423
+    payload = resp.json()
     _validate("lock", payload)
     assert payload["is_night"] is True
 
@@ -854,23 +853,23 @@ async def test_tab_off_is_404_and_night_tab_is_409(client, displays, snapshots):
     snapshots.home_snapshot = home(sections=frozenset({"calendar"}))
     for tab in ("messages", "notes", "map"):
         resp = await _get(client, f"/api/display/v1/{tab}", token)
-        assert resp.status == 404
-        body = await resp.json()
+        assert resp.status_code == 404
+        body = resp.json()
         _validate("error", body)
         assert body["error"]["code"] == "TAB_OFF"
     snapshots.home_snapshot = map_home(is_night=True, messages_on=True)
     for tab in ("messages", "notes", "map"):
         resp = await _get(client, f"/api/display/v1/{tab}", token)
-        assert resp.status == 409
-        assert (await resp.json())["error"]["code"] == "NIGHT"
-    assert (await _get(client, "/api/display/v1/home", token)).status == 200
+        assert resp.status_code == 409
+        assert resp.json()["error"]["code"] == "NIGHT"
+    assert (await _get(client, "/api/display/v1/home", token)).status_code == 200
 
 
 async def test_unknown_or_hidden_person_is_404(client, displays):
     _, token = await _paired(client, displays)
     resp = await _get(client, "/api/display/v1/person/u-nobody", token)
-    assert resp.status == 404
-    assert (await resp.json())["error"]["code"] == "NOT_FOUND"
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "NOT_FOUND"
 
 
 async def test_payload_never_carries_hidden_detail(client, displays, snapshots):
@@ -879,7 +878,7 @@ async def test_payload_never_carries_hidden_detail(client, displays, snapshots):
     _seed(snapshots)
     _, token = await _paired(client, displays)
     for path in ("/api/display/v1/home", "/api/display/v1/person/u-anna"):
-        text = await (await _get(client, path, token)).text()
+        text = (await _get(client, path, token)).text
         assert "Secret Street" not in text
         assert '"location"' not in text and '"store"' not in text
 
@@ -888,7 +887,7 @@ async def test_theme_follows_household_and_locale(
     client, displays, settings_service, theme_box
 ):
     _, token = await _paired(client, displays)
-    payload = await (await _get(client, "/api/display/v1/theme", token)).json()
+    payload = (await _get(client, "/api/display/v1/theme", token)).json()
     assert set(payload["strings"]) == set(STRING_KEYS)
     assert payload["strings"]["offline"].count("{time}") == 1
     # The default terracotta doesn't reach 4.5:1 on the light surfaces:
@@ -902,12 +901,12 @@ async def test_theme_follows_household_and_locale(
         return HouseholdTheme(primary_color="#1A4D8F")
 
     theme_box["fn"] = navy
-    payload = await (await _get(client, "/api/display/v1/theme", token)).json()
+    payload = (await _get(client, "/api/display/v1/theme", token)).json()
     assert payload["colors"]["light"]["accent"] == "#1a4d8f"
     assert payload["colors"]["light"]["accent_text"] == "#ffffff"
     assert payload["colors"]["dark"]["accent"] == "#6cc3a8"  # unreadable on dark
     await settings_service.update(actor_is_admin=True, patch={"locale": "de"})
-    payload = await (await _get(client, "/api/display/v1/theme", token)).json()
+    payload = (await _get(client, "/api/display/v1/theme", token)).json()
     assert payload["locale"] == "de"
     assert payload["strings"]["tab_overview"] == "Übersicht"
     # The panel's own screens and PIN pad, placeholders intact.
@@ -924,7 +923,7 @@ async def test_theme_read_failure_keeps_built_in_accent(client, displays, theme_
 
     theme_box["fn"] = broken
     _, token = await _paired(client, displays)
-    payload = await (await _get(client, "/api/display/v1/theme", token)).json()
+    payload = (await _get(client, "/api/display/v1/theme", token)).json()
     assert payload["household_colors"]["primary"] is None
     assert payload["colors"]["light"]["accent"] == "#2f6f5e"
 
@@ -948,47 +947,54 @@ async def test_avatar_png(client, displays, snapshots):
     snapshots.pictures["u-anna"] = (_webp(), "pic1")
     _, token = await _paired(client, displays)
     resp = await _get(client, "/api/display/v1/avatar/u-anna?size=64", token)
-    assert resp.status == 200 and resp.content_type == "image/png"
-    assert _png_size(await resp.read()) == (64, 64)
+    assert (
+        resp.status_code == 200
+        and resp.headers["Content-Type"].split(";")[0] == "image/png"
+    )
+    assert _png_size(resp.content) == (64, 64)
     assert resp.headers["ETag"] == '"pic1-64"'
     default = await _get(client, "/api/display/v1/avatar/u-anna", token)
-    assert _png_size(await default.read()) == (96, 96)
+    assert _png_size(default.content) == (96, 96)
     again = await _get(
         client,
         "/api/display/v1/avatar/u-anna?size=64",
         token,
         headers={"If-None-Match": '"pic1-64"'},
     )
-    assert again.status == 304
+    assert again.status_code == 304
 
 
 async def test_avatar_rules(client, displays, snapshots):
     snapshots.pictures["u-anna"] = (b"garbage", "pic1")
     _, token = await _paired(client, displays)
-    assert (await _get(client, "/api/display/v1/avatar/u-mia", token)).status == 404
+    assert (
+        await _get(client, "/api/display/v1/avatar/u-mia", token)
+    ).status_code == 404
     assert (
         await _get(client, "/api/display/v1/avatar/u-anna", token)
-    ).status == 404  # undecodable: no picture
+    ).status_code == 404  # undecodable: no picture
     for bad in ("7", "abc", "96.0", "-96", "４８"):
         resp = await _get(client, f"/api/display/v1/avatar/u-anna?size={bad}", token)
-        assert resp.status == 400
-        assert (await resp.json())["error"]["code"] == "BAD_SIZE"
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "BAD_SIZE"
 
 
 async def test_emoji_png_and_fallback(client, displays):
     _, token = await _paired(client, displays)
     resp = await _get(client, "/api/display/v1/emoji/1f3ca?size=48", token)
-    assert resp.status == 200 and resp.headers["ETag"] == '"1f3ca-48"'
-    assert _png_size(await resp.read()) == (48, 48)
+    assert resp.status_code == 200 and resp.headers["ETag"] == '"1f3ca-48"'
+    assert _png_size(resp.content) == (48, 48)
     native = await _get(client, "/api/display/v1/emoji/1f3ca", token)
-    assert _png_size(await native.read()) == (72, 72)
+    assert _png_size(native.content) == (72, 72)
     unknown = await _get(client, "/api/display/v1/emoji/10fff0", token)
-    assert unknown.status == 200 and unknown.headers["ETag"] == '"1f4cd-72"'
+    assert unknown.status_code == 200 and unknown.headers["ETag"] == '"1f4cd-72"'
     assert (
         await _get(client, "/api/display/v1/emoji/1f3ca?size=1000", token)
-    ).status == 400
+    ).status_code == 400
     for bad in ("..%2FLICENSE.md", "LICENSE.md", "1F3CA"):
-        assert (await _get(client, f"/api/display/v1/emoji/{bad}", token)).status == 404
+        assert (
+            await _get(client, f"/api/display/v1/emoji/{bad}", token)
+        ).status_code == 404
 
 
 # ── Rate limits ──────────────────────────────────────────────────────────
@@ -999,15 +1005,15 @@ async def test_reads_are_rate_limited_per_display(client, displays, auth):
     for _ in range(DISPLAY_READ_MAX):
         assert auth.begin_display_read(display_id) == 0
     resp = await _get(client, "/api/display/v1/home", token)
-    assert resp.status == 429 and int(resp.headers["Retry-After"]) > 0
+    assert resp.status_code == 429 and int(resp.headers["Retry-After"]) > 0
     # Images have their own budget.
-    assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status == 200
+    assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status_code == 200
     for _ in range(DISPLAY_IMAGE_MAX):
         auth.begin_display_read(display_id, image=True)
-    assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status == 429
+    assert (await _get(client, "/api/display/v1/emoji/1f3ca", token)).status_code == 429
     # Another panel is unaffected.
     _, other = await _paired(client, displays, name="Hall")
-    assert (await _get(client, "/api/display/v1/home", other)).status == 200
+    assert (await _get(client, "/api/display/v1/home", other)).status_code == 200
 
 
 # ── Wording parity with the tablet ───────────────────────────────────────
@@ -1022,11 +1028,11 @@ async def test_json_wording_matches_the_html_board(client, displays, snapshots, 
 
     async def html(path: str) -> str:
         resp = await client.get(path, headers=cookie)
-        assert resp.status == 200
-        return (await resp.text()).replace("&#39;", "'").replace("&amp;", "&")
+        assert resp.status_code == 200
+        return (resp.text).replace("&#39;", "'").replace("&amp;", "&")
 
     page = await html("/")
-    ov = (await (await _get(client, "/api/display/v1/home", token)).json())["overview"]
+    ov = ((await _get(client, "/api/display/v1/home", token)).json())["overview"]
     for text in (
         ov["chores"]["label"].split(" · ")[0],
         ov["shopping"]["more"],
@@ -1042,9 +1048,7 @@ async def test_json_wording_matches_the_html_board(client, displays, snapshots, 
     assert ov["chores"]["label"] == "Chores today · 2 open"
 
     page = await html("/p/u-leo")
-    pv = (await (await _get(client, "/api/display/v1/person/u-leo", token)).json())[
-        "picture"
-    ]
+    pv = ((await _get(client, "/api/display/v1/person/u-leo", token)).json())["picture"]
     for text in (
         pv["clock"]["label"],
         pv["now"]["caption"],
@@ -1055,7 +1059,7 @@ async def test_json_wording_matches_the_html_board(client, displays, snapshots, 
         assert text in page, text
 
     page = await html("/map")
-    mp = (await (await _get(client, "/api/display/v1/map", token)).json())["map"]
+    mp = ((await _get(client, "/api/display/v1/map", token)).json())["map"]
     assert mp["label"] in page
     for spot in mp["spots"]:
         assert spot["place"] in page and spot["when"] in page
@@ -1067,7 +1071,7 @@ async def test_locked_display_is_rate_limited_too(
     display_id, token = await _locked(client, displays, settings_service)
     for _ in range(DISPLAY_READ_MAX):
         auth.begin_display_read(display_id)
-    assert (await _get(client, "/api/display/v1/home", token)).status == 429
+    assert (await _get(client, "/api/display/v1/home", token)).status_code == 429
 
 
 async def test_night_answers_409_even_for_a_tab_that_is_off(
@@ -1077,7 +1081,7 @@ async def test_night_answers_409_even_for_a_tab_that_is_off(
     _, token = await _paired(client, displays)
     snapshots.home_snapshot = home(is_night=True, sections=frozenset({"calendar"}))
     for tab in ("messages", "notes", "map"):
-        assert (await _get(client, f"/api/display/v1/{tab}", token)).status == 409
+        assert (await _get(client, f"/api/display/v1/{tab}", token)).status_code == 409
 
 
 # ── Lock / unlock / Got it ───────────────────────────────────────────────
@@ -1086,11 +1090,11 @@ async def test_night_answers_409_even_for_a_tab_that_is_off(
 async def test_lock_needs_a_pin(client, displays):
     _, token = await _paired(client, displays)
     resp = await client.post(LOCK, headers=_bearer(token))
-    assert resp.status == 409
-    body = await resp.json()
+    assert resp.status_code == 409
+    body = resp.json()
     _validate("error", body)
     assert body["error"]["code"] == "DASHBOARD_PIN_REQUIRED"
-    assert (await client.get(WHOAMI, headers=_bearer(token))).status == 200
+    assert (await client.get(WHOAMI, headers=_bearer(token))).status_code == 200
 
 
 async def test_lock_answers_the_lock_screen_and_locks_every_read(
@@ -1100,46 +1104,46 @@ async def test_lock_answers_the_lock_screen_and_locks_every_read(
     await settings_service.set_pin(actor_is_admin=True, pin=PIN)
     _, token = await _paired(client, displays)
     resp = await client.post(LOCK, headers=_bearer(token))
-    assert resp.status == 200
-    payload = await resp.json()
+    assert resp.status_code == 200
+    payload = resp.json()
     _validate("lock", payload)
     for path in [*BOARD_PATHS, WHOAMI, ACK]:
         method = client.post if path == ACK else client.get
-        assert (await method(path, headers=_bearer(token))).status == 423, path
+        assert (await method(path, headers=_bearer(token))).status_code == 423, path
     # Locking a locked panel is the lock screen too (no new state).
-    assert (await client.post(LOCK, headers=_bearer(token))).status == 423
+    assert (await client.post(LOCK, headers=_bearer(token))).status_code == 423
 
 
 async def test_lock_and_unlock_need_a_token(client):
     for path in (LOCK, UNLOCK, HA_UNLOCK, ACK):
         resp = await client.post(path, json={"pin": PIN})
-        assert resp.status == 401
+        assert resp.status_code == 401
         assert resp.headers["WWW-Authenticate"] == "Bearer"
 
 
 async def test_tablet_cookie_cannot_lock_or_unlock_a_panel(client, auth):
     cookie = {"Cookie": f"{COOKIE_NAME}={await auth.issue(True)}"}
     for path in (LOCK, UNLOCK, HA_UNLOCK, ACK):
-        assert (await client.post(path, headers=cookie)).status == 401
+        assert (await client.post(path, headers=cookie)).status_code == 401
 
 
 async def test_unlock_with_the_pin(client, displays, settings_service):
     _, token = await _locked(client, displays, settings_service)
     resp = await client.post(UNLOCK, json={"pin": PIN}, headers=_bearer(token))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     _validate("unlock", body)
     assert body == {"api_version": 1, "locked": False}
     _fixture("unlocked", body)
-    assert (await client.get(WHOAMI, headers=_bearer(token))).status == 200
+    assert (await client.get(WHOAMI, headers=_bearer(token))).status_code == 200
 
 
 async def test_unlock_an_unlocked_panel_is_a_no_op(client, displays, settings_service):
     await settings_service.set_pin(actor_is_admin=True, pin=PIN)
     _, token = await _paired(client, displays)
     resp = await client.post(UNLOCK, json={"pin": "0000"}, headers=_bearer(token))
-    assert resp.status == 200
-    assert (await resp.json())["locked"] is False
+    assert resp.status_code == 200
+    assert resp.json()["locked"] is False
 
 
 @pytest.mark.parametrize("body", [b"{not json", b"[]", b'"1234"'])
@@ -1147,11 +1151,11 @@ async def test_unlock_bad_body_is_400(client, displays, settings_service, body):
     _, token = await _locked(client, displays, settings_service)
     resp = await client.post(
         UNLOCK,
-        data=body,
+        content=body,
         headers={**_bearer(token), "Content-Type": "application/json"},
     )
-    assert resp.status == 400
-    _validate("error", await resp.json())
+    assert resp.status_code == 400
+    _validate("error", resp.json())
 
 
 async def test_wrong_pins_then_the_panel_is_signed_out(
@@ -1160,8 +1164,8 @@ async def test_wrong_pins_then_the_panel_is_signed_out(
     display_id, token = await _locked(client, displays, settings_service)
     for left in range(THROTTLE_MAX_FAILURES - 1, 0, -1):
         resp = await client.post(UNLOCK, json={"pin": "0000"}, headers=_bearer(token))
-        assert resp.status == 403
-        body = await resp.json()
+        assert resp.status_code == 403
+        body = resp.json()
         _validate("error", body)
         assert body["error"]["code"] == "DISPLAY_PIN_WRONG"
         assert body["error"]["params"] == {"remaining": left}
@@ -1169,23 +1173,23 @@ async def test_wrong_pins_then_the_panel_is_signed_out(
             _fixture("pin-wrong", body)
     # The fifth wrong PIN unpairs the panel: "remaining" never reads 0.
     resp = await client.post(UNLOCK, json={"pin": "0000"}, headers=_bearer(token))
-    assert resp.status == 401
+    assert resp.status_code == 401
     assert resp.headers["WWW-Authenticate"] == "Bearer"
-    body = await resp.json()
+    body = resp.json()
     _validate("error", body)
     assert body["error"]["code"] == "DISPLAY_SIGNED_OUT"
-    assert (await client.get(WHOAMI, headers=_bearer(token))).status == 401
+    assert (await client.get(WHOAMI, headers=_bearer(token))).status_code == 401
     assert display_id not in {d.id for d in await settings_service.displays()}
 
 
 async def test_a_wrong_pin_type_counts_as_wrong(client, displays, settings_service):
     _, token = await _locked(client, displays, settings_service)
     resp = await client.post(UNLOCK, json={"pin": 2468}, headers=_bearer(token))
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_lock_survives_a_restart(
-    aiohttp_client, client, displays, settings_service, snapshots, clock
+    app_client, client, displays, settings_service, snapshots, clock
 ):
     _, token = await _locked(client, displays, settings_service)
     # A fresh process over the same storage: services and app rebuilt.
@@ -1206,8 +1210,8 @@ async def test_lock_survives_a_restart(
         household_theme=default_theme,
         snapshots=snapshots,
     )
-    again = await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
-    assert (await again.get(WHOAMI, headers=_bearer(token))).status == 423
+    again = await app_client(app, cookie_jar=False)
+    assert (await again.get(WHOAMI, headers=_bearer(token))).status_code == 423
 
 
 async def test_removing_the_pin_lifts_every_panel_lock(
@@ -1215,10 +1219,10 @@ async def test_removing_the_pin_lifts_every_panel_lock(
 ):
     _, token = await _locked(client, displays, settings_service)
     await settings_service.delete_pin(actor_is_admin=True)
-    assert (await client.get(WHOAMI, headers=_bearer(token))).status == 200
+    assert (await client.get(WHOAMI, headers=_bearer(token))).status_code == 200
     # A new PIN doesn't lock it again.
     await settings_service.set_pin(actor_is_admin=True, pin=PIN)
-    assert (await client.get(WHOAMI, headers=_bearer(token))).status == 200
+    assert (await client.get(WHOAMI, headers=_bearer(token))).status_code == 200
 
 
 # ── Unlock from Home Assistant ───────────────────────────────────────────
@@ -1236,11 +1240,11 @@ async def test_ha_unlock_is_refused_while_the_setting_is_off(
     _, token = await _locked(client, displays, settings_service)
     # A locked panel reaches it (no 423) — and learns the setting is off.
     resp = await client.post(HA_UNLOCK, headers=_bearer(token))
-    assert resp.status == 403
-    body = await resp.json()
+    assert resp.status_code == 403
+    body = resp.json()
     _validate("error", body)
     assert body["error"]["code"] == "DISPLAY_HA_UNLOCK_OFF"
-    assert (await _get(client, "/api/display/v1/home", token)).status == 423
+    assert (await _get(client, "/api/display/v1/home", token)).status_code == 423
     assert audit.rows == []
 
 
@@ -1252,14 +1256,14 @@ async def test_ha_unlock_lifts_the_lock(
     # Some wrong PINs first: Home Assistant's unlock keeps them counted.
     for _ in range(THROTTLE_MAX_FAILURES - 2):
         resp = await client.post(UNLOCK, json={"pin": "0000"}, headers=_bearer(token))
-        assert resp.status == 403
+        assert resp.status_code == 403
     caplog.set_level(logging.INFO, "socialhome.services.dashboard_display_service")
     resp = await client.post(HA_UNLOCK, headers=_bearer(token))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     _validate("unlock", body)
     assert body == {"api_version": 1, "locked": False}
-    assert (await _get(client, "/api/display/v1/whoami", token)).status == 200
+    assert (await _get(client, "/api/display/v1/whoami", token)).status_code == 200
     key = DashboardAuth.display_pin_throttle_key(display_id)
     assert auth.failure_count(key) == THROTTLE_MAX_FAILURES - 2
     # Recorded: a log line naming the panel, and an audit row.
@@ -1278,9 +1282,9 @@ async def test_ha_unlock_lifts_the_lock(
     assert audit.ips == ["127.0.0.1"]
     assert token not in caplog.text and token not in json.dumps(audit.rows)
     # Locked again: the earlier wrong PINs still count.
-    assert (await client.post(LOCK, headers=_bearer(token))).status == 200
+    assert (await client.post(LOCK, headers=_bearer(token))).status_code == 200
     resp = await client.post(UNLOCK, json={"pin": "0000"}, headers=_bearer(token))
-    assert (await resp.json())["error"]["params"] == {"remaining": 1}
+    assert resp.json()["error"]["params"] == {"remaining": 1}
 
 
 async def test_ha_unlock_does_not_refill_the_pin_budget(
@@ -1292,12 +1296,12 @@ async def test_ha_unlock_does_not_refill_the_pin_budget(
     await _allow_ha(settings_service)
     for _ in range(THROTTLE_MAX_FAILURES - 1):
         resp = await client.post(UNLOCK, json={"pin": "0000"}, headers=_bearer(token))
-        assert resp.status == 403
-    assert (await client.post(HA_UNLOCK, headers=_bearer(token))).status == 200
-    assert (await client.post(LOCK, headers=_bearer(token))).status == 200
+        assert resp.status_code == 403
+    assert (await client.post(HA_UNLOCK, headers=_bearer(token))).status_code == 200
+    assert (await client.post(LOCK, headers=_bearer(token))).status_code == 200
     resp = await client.post(UNLOCK, json={"pin": "0000"}, headers=_bearer(token))
-    assert resp.status == 401
-    body = await resp.json()
+    assert resp.status_code == 401
+    body = resp.json()
     _validate("error", body)
     assert body["error"]["code"] == "DISPLAY_SIGNED_OUT"
     assert display_id not in {d.id for d in await settings_service.displays()}
@@ -1318,9 +1322,9 @@ async def test_ha_unlock_needs_no_body_and_ignores_one(
     headers = _bearer(token)
     if content_type is not None:
         headers["Content-Type"] = content_type
-    resp = await client.post(HA_UNLOCK, data=body, headers=headers)
-    assert resp.status == 200, await resp.text()
-    assert (await resp.json())["locked"] is False
+    resp = await client.post(HA_UNLOCK, content=body, headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["locked"] is False
 
 
 async def test_ha_unlock_of_an_unlocked_panel_is_a_no_op(
@@ -1331,8 +1335,8 @@ async def test_ha_unlock_of_an_unlocked_panel_is_a_no_op(
     await _allow_ha(settings_service)
     caplog.set_level(logging.INFO, "socialhome.services.dashboard_display_service")
     resp = await client.post(HA_UNLOCK, headers=_bearer(token))
-    assert resp.status == 200
-    assert await resp.json() == {"api_version": 1, "locked": False}
+    assert resp.status_code == 200
+    assert resp.json() == {"api_version": 1, "locked": False}
     assert audit.rows == []
     assert "Home Assistant unlocked" not in caplog.text
 
@@ -1345,8 +1349,8 @@ async def test_ha_unlock_with_no_pin_is_a_no_op(
     await settings_service.update_display(display_id, {"locked": True})
     await _allow_ha(settings_service)
     resp = await client.post(HA_UNLOCK, headers=_bearer(token))
-    assert resp.status == 200
-    assert (await resp.json())["locked"] is False
+    assert resp.status_code == 200
+    assert resp.json()["locked"] is False
     assert audit.rows == []
 
 
@@ -1355,7 +1359,7 @@ async def test_ha_unlock_by_a_removed_panel_is_401(client, displays, settings_se
     await _allow_ha(settings_service)
     await displays.remove(actor_is_admin=True, display_id=display_id)
     resp = await client.post(HA_UNLOCK, headers=_bearer(token))
-    assert resp.status == 401
+    assert resp.status_code == 401
     assert resp.headers["WWW-Authenticate"] == "Bearer"
 
 
@@ -1363,16 +1367,16 @@ async def test_ha_unlock_is_capped_per_display(client, displays, settings_servic
     _, token = await _locked(client, displays, settings_service)
     await _allow_ha(settings_service)
     for _ in range(HA_UNLOCK_MAX):
-        assert (await client.post(HA_UNLOCK, headers=_bearer(token))).status == 200
+        assert (await client.post(HA_UNLOCK, headers=_bearer(token))).status_code == 200
     resp = await client.post(HA_UNLOCK, headers=_bearer(token))
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert 0 < int(resp.headers["Retry-After"]) <= HA_UNLOCK_WINDOW_S
-    body = await resp.json()
+    body = resp.json()
     _validate("error", body)
     assert body["error"]["code"] == "RATE_LIMITED"
     # Another panel has its own budget.
     _, other = await _paired(client, displays, name="Hall")
-    assert (await client.post(HA_UNLOCK, headers=_bearer(other))).status == 200
+    assert (await client.post(HA_UNLOCK, headers=_bearer(other))).status_code == 200
 
 
 async def test_ha_unlock_off_is_capped_too(client, displays, settings_service):
@@ -1380,8 +1384,8 @@ async def test_ha_unlock_off_is_capped_too(client, displays, settings_service):
     counts."""
     _, token = await _paired(client, displays)
     for _ in range(HA_UNLOCK_MAX):
-        assert (await client.post(HA_UNLOCK, headers=_bearer(token))).status == 403
-    assert (await client.post(HA_UNLOCK, headers=_bearer(token))).status == 429
+        assert (await client.post(HA_UNLOCK, headers=_bearer(token))).status_code == 403
+    assert (await client.post(HA_UNLOCK, headers=_bearer(token))).status_code == 429
 
 
 @pytest.mark.parametrize("allowed", [False, True])
@@ -1391,8 +1395,8 @@ async def test_lock_payload_says_whether_home_assistant_may_unlock(
     _, token = await _locked(client, displays, settings_service)
     await _allow_ha(settings_service, allowed)
     resp = await _get(client, "/api/display/v1/home", token)
-    assert resp.status == 423
-    payload = await resp.json()
+    assert resp.status_code == 423
+    payload = resp.json()
     _validate("lock", payload)
     assert payload["ha_unlock"] is allowed
 
@@ -1404,8 +1408,8 @@ async def test_board_settings_say_whether_home_assistant_may_unlock(
     _, token = await _paired(client, displays)
     await _allow_ha(settings_service, allowed)
     resp = await _get(client, "/api/display/v1/home", token)
-    assert resp.status == 200
-    payload = await resp.json()
+    assert resp.status_code == 200
+    payload = resp.json()
     _validate("home", payload)
     assert payload["settings"]["ha_unlock"] is allowed
 
@@ -1415,8 +1419,8 @@ async def test_ack(client, displays, snapshots):
     snapshots.ackable = {("h1", None), ("m2", "u-leo")}
     _, token = await _paired(client, displays)
     resp = await client.post(ACK, json={"message_id": "h1"}, headers=_bearer(token))
-    assert resp.status == 200
-    body = await resp.json()
+    assert resp.status_code == 200
+    body = resp.json()
     _validate("ack", body)
     assert body == {"api_version": 1, "acknowledged": True}
     _fixture("ack", body)
@@ -1425,7 +1429,7 @@ async def test_ack(client, displays, snapshots):
         json={"message_id": "m2", "person_id": "u-leo"},
         headers=_bearer(token),
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert snapshots.acks == [("h1", None), ("m2", "u-leo")]
 
 
@@ -1451,8 +1455,8 @@ async def test_ack_of_anything_the_wall_does_not_show_is_404(
     snapshots.ackable = {("h1", None), ("m2", "u-leo")}
     _, token = await _paired(client, displays)
     resp = await client.post(ACK, json=body, headers=_bearer(token))
-    assert resp.status == 404
-    payload = await resp.json()
+    assert resp.status_code == 404
+    payload = resp.json()
     _validate("error", payload)
     assert payload["error"]["code"] == "NOT_FOUND"
     assert snapshots.acks == []
@@ -1462,10 +1466,10 @@ async def test_ack_bad_json_is_400(client, displays):
     _, token = await _paired(client, displays)
     resp = await client.post(
         ACK,
-        data=b"[1]",
+        content=b"[1]",
         headers={**_bearer(token), "Content-Type": "application/json"},
     )
-    assert resp.status == 400
+    assert resp.status_code == 400
 
 
 async def test_ack_is_capped_per_display(client, displays, snapshots, auth):
@@ -1474,20 +1478,20 @@ async def test_ack_is_capped_per_display(client, displays, snapshots, auth):
     for _ in range(ACK_MAX):
         assert auth.begin_display_ack(display_id) == 0
     resp = await client.post(ACK, json={"message_id": "h1"}, headers=_bearer(token))
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert int(resp.headers["Retry-After"]) > 0
     assert snapshots.acks == []
     # Another panel has its own budget.
     _, other = await _paired(client, displays, name="Hall")
     resp = await client.post(ACK, json={"message_id": "h1"}, headers=_bearer(other))
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_ack_refused_while_locked(client, displays, snapshots, settings_service):
     snapshots.ackable = {("h1", None)}
     _, token = await _locked(client, displays, settings_service)
     resp = await client.post(ACK, json={"message_id": "h1"}, headers=_bearer(token))
-    assert resp.status == 423
+    assert resp.status_code == 423
     assert snapshots.acks == []
 
 
@@ -1510,20 +1514,21 @@ async def test_map_png_is_the_map_json_image(client, displays, snapshots, tiles)
     _seed(snapshots)
     snapshots.pictures["u-anna"] = (solid_png((255, 0, 0), 96), "pic1")
     _, token = await _paired(client, displays)
-    image = (await (await _get(client, "/api/display/v1/map", token)).json())["map"][
-        "image"
-    ]
+    image = ((await _get(client, "/api/display/v1/map", token)).json())["map"]["image"]
     assert image["url"] == MAP_PNG and (image["width"], image["height"]) == (748, 560)
     resp = await _map_png(client, token)
-    assert resp.status == 200 and resp.content_type == "image/png"
+    assert (
+        resp.status_code == 200
+        and resp.headers["Content-Type"].split(";")[0] == "image/png"
+    )
     assert resp.headers["Cache-Control"] == "private, no-cache"
     assert resp.headers["ETag"] == image["etag"]
-    assert _size(await resp.read()) == (748, 560)
+    assert _size(resp.content) == (748, 560)
     fetched = len(tiles.calls)
     assert fetched > 0
     # Polling an unchanged map: a 304, nothing painted, no tile asked for.
     again = await _map_png(client, token, headers={"If-None-Match": image["etag"]})
-    assert again.status == 304 and await again.read() == b""
+    assert again.status_code == 304 and again.content == b""
     assert again.headers["ETag"] == image["etag"]
     # Another size or scheme is another picture, with its own ETag — a
     # panel keeping one tag across a change never gets a wrong 304.
@@ -1533,8 +1538,8 @@ async def test_map_png_is_the_map_json_image(client, displays, snapshots, tiles)
         "?w=1280&h=800&scheme=dark",
         headers={"If-None-Match": image["etag"]},
     )
-    assert other.status == 200 and other.headers["ETag"] != image["etag"]
-    assert _size(await other.read()) == (1280, 800)
+    assert other.status_code == 200 and other.headers["ETag"] != image["etag"]
+    assert _size(other.content) == (1280, 800)
     assert len(tiles.calls) > fetched
     dark = await _map_png(client, token, "?scheme=dark")
     assert dark.headers["ETag"] not in (image["etag"], other.headers["ETag"])
@@ -1548,7 +1553,7 @@ async def test_map_png_etag_follows_the_people(client, displays, snapshots):
     moved[1] = replace(moved[1], latitude=52.5240)
     snapshots.home_snapshot = map_home(people=tuple(moved))
     resp = await _map_png(client, token, headers={"If-None-Match": first})
-    assert resp.status == 200 and resp.headers["ETag"] != first
+    assert resp.status_code == 200 and resp.headers["ETag"] != first
 
 
 @pytest.mark.parametrize(
@@ -1563,8 +1568,8 @@ async def test_map_png_size_is_held_to_bounds(client, displays, snapshots, query
     _seed(snapshots)
     _, token = await _paired(client, displays)
     resp = await _map_png(client, token, query)
-    assert resp.status == 200
-    assert _size(await resp.read()) == size
+    assert resp.status_code == 200
+    assert _size(resp.content) == size
 
 
 @pytest.mark.parametrize(
@@ -1581,8 +1586,8 @@ async def test_map_png_bad_query_is_400(client, displays, snapshots, query, code
     _seed(snapshots)
     _, token = await _paired(client, displays)
     resp = await _map_png(client, token, query)
-    assert resp.status == 400
-    body = await resp.json()
+    assert resp.status_code == 400
+    body = resp.json()
     _validate("error", body)
     assert body["error"]["code"] == code
 
@@ -1592,13 +1597,13 @@ async def test_map_png_follows_the_map_tab_rules(client, displays, snapshots, ti
     # Nobody located (or presence off): the tab doesn't show.
     snapshots.home_snapshot = home()
     resp = await _map_png(client, token)
-    assert resp.status == 404 and (await resp.json())["error"]["code"] == "TAB_OFF"
+    assert resp.status_code == 404 and resp.json()["error"]["code"] == "TAB_OFF"
     snapshots.home_snapshot = map_home(sections=frozenset({"calendar"}))
-    assert (await _map_png(client, token)).status == 404
+    assert (await _map_png(client, token)).status_code == 404
     # Night: back to Overview.
     snapshots.home_snapshot = map_home(is_night=True)
     resp = await _map_png(client, token)
-    assert resp.status == 409 and (await resp.json())["error"]["code"] == "NIGHT"
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "NIGHT"
     assert tiles.calls == []  # nothing was drawn for any of them
 
 
@@ -1611,7 +1616,7 @@ async def test_map_png_reads_only_shown_faces(client, displays, snapshots):
     snapshots.pictures["u-hidden"] = (solid_png((0, 255, 0), 96), "hidden-pic")
     _, token = await _paired(client, displays)
     snapshots.calls.clear()
-    assert (await _map_png(client, token)).status == 200
+    assert (await _map_png(client, token)).status_code == 200
     assert "avatar:u-anna" in snapshots.calls
     assert "avatar:u-hidden" not in snapshots.calls
 
@@ -1621,15 +1626,13 @@ async def test_map_png_with_some_tiles_down_still_draws(
 ):
     _seed(snapshots)
     _, token = await _paired(client, displays)
-    image = (await (await _get(client, "/api/display/v1/map", token)).json())["map"][
-        "image"
-    ]
+    image = ((await _get(client, "/api/display/v1/map", token)).json())["map"]["image"]
     first = await _map_png(client, token, "?w=400&h=300")
-    assert first.status == 200
+    assert first.status_code == 200
     down = tiles.calls[0]
     tiles.fail = {down}
     resp = await _map_png(client, token, "?w=401&h=300")
-    assert resp.status == 200
+    assert resp.status_code == 200
     # A picture with a gap has an ETag of its own: once the tiles are back
     # the whole picture replaces it.
     assert resp.headers["ETag"] != image["etag"]
@@ -1640,15 +1643,15 @@ async def test_map_png_with_no_tiles_is_503(client, displays, snapshots, tiles):
     tiles.fail = None
     _, token = await _paired(client, displays)
     resp = await _map_png(client, token)
-    assert resp.status == 503
+    assert resp.status_code == 503
     assert int(resp.headers["Retry-After"]) > 0
-    body = await resp.json()
+    body = resp.json()
     _validate("error", body)
     assert body["error"]["code"] == "TILES_UNAVAILABLE"
 
 
 async def test_map_png_without_a_tile_source(
-    aiohttp_client, settings_service, auth, displays, snapshots
+    app_client, settings_service, auth, displays, snapshots
 ):
     await settings_service.set_password(actor_is_admin=True, password=PASSWORD)
     await settings_service.update(actor_is_admin=True, patch={"enabled": True})
@@ -1662,13 +1665,13 @@ async def test_map_png_without_a_tile_source(
         household_theme=default_theme,
         snapshots=snapshots,
     )
-    bare = await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
+    bare = await app_client(app, cookie_jar=False)
     _seed(snapshots)
     _, token = await _paired(bare, displays)
-    payload = await (await _get(bare, "/api/display/v1/map", token)).json()
+    payload = (await _get(bare, "/api/display/v1/map", token)).json()
     _validate("map", payload)
     assert payload["map"]["image"] is None
-    assert (await _map_png(bare, token)).status == 503
+    assert (await _map_png(bare, token)).status_code == 503
 
 
 async def test_map_png_counts_as_an_image_and_painting_is_throttled(
@@ -1684,19 +1687,19 @@ async def test_map_png_counts_as_an_image_and_painting_is_throttled(
         return real(self, display, image=image)
 
     monkeypatch.setattr(DashboardAuth, "begin_display_read", spy)
-    assert (await _map_png(client, token, "?w=300&h=300")).status == 200
+    assert (await _map_png(client, token, "?w=300&h=300")).status_code == 200
     assert kinds == [True]
     # Each new size is a new painting: the budget runs out…
     for k in range(1, MAP_RENDER_MAX):
-        assert (await _map_png(client, token, f"?w={300 + k}&h=300")).status == 200
+        assert (await _map_png(client, token, f"?w={300 + k}&h=300")).status_code == 200
     resp = await _map_png(client, token, "?w=999&h=300")
-    assert resp.status == 429 and int(resp.headers["Retry-After"]) > 0
+    assert resp.status_code == 429 and int(resp.headers["Retry-After"]) > 0
     # …but a kept picture is still handed out.
     kept = await _map_png(client, token, "?w=300&h=300")
-    assert kept.status == 200
+    assert kept.status_code == 200
     # Another panel paints its own.
     _, other = await _paired(client, displays, name="Hall")
-    assert (await _map_png(client, other, "?w=999&h=300")).status == 200
+    assert (await _map_png(client, other, "?w=999&h=300")).status_code == 200
 
 
 async def test_locked_panel_gets_no_map_png(
@@ -1706,7 +1709,10 @@ async def test_locked_panel_gets_no_map_png(
     _, token = await _locked(client, displays, settings_service)
     snapshots.calls.clear()
     resp = await _map_png(client, token)
-    assert resp.status == 423 and resp.content_type == "application/json"
+    assert (
+        resp.status_code == 423
+        and resp.headers["Content-Type"].split(";")[0] == "application/json"
+    )
     assert tiles.calls == [] and snapshots.calls == []
 
 
@@ -1724,23 +1730,23 @@ async def _frame_on(settings_service, **extra) -> None:
 
 async def test_frame_is_off_by_default(client, displays, settings_service):
     _, token = await _paired(client, displays)
-    home_body = await (await _get(client, "/api/display/v1/home", token)).json()
+    home_body = (await _get(client, "/api/display/v1/home", token)).json()
     assert home_body["settings"]["photo_frame_minutes"] is None
     resp = await _get(client, FRAME, token)
-    assert resp.status == 404
-    assert (await resp.json())["error"]["code"] == "FRAME_OFF"
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "FRAME_OFF"
     resp = await _get(client, "/api/display/v1/photo/ph-lake.png", token)
-    assert resp.status == 404
-    assert (await resp.json())["error"]["code"] == "FRAME_OFF"
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "FRAME_OFF"
 
 
 async def test_frame_needs_an_album_too(client, displays, settings_service):
     """Switched on without any album: still nothing to show."""
     await settings_service.update(actor_is_admin=True, patch={"photo_frame": True})
     _, token = await _paired(client, displays)
-    home_body = await (await _get(client, "/api/display/v1/home", token)).json()
+    home_body = (await _get(client, "/api/display/v1/home", token)).json()
     assert home_body["settings"]["photo_frame_minutes"] is None
-    assert (await _get(client, FRAME, token)).status == 404
+    assert (await _get(client, FRAME, token)).status_code == 404
 
 
 async def test_frame_round_matches_schema_and_fixture(
@@ -1748,12 +1754,12 @@ async def test_frame_round_matches_schema_and_fixture(
 ):
     await _frame_on(settings_service, photo_frame_minutes=10)
     _, token = await _paired(client, displays)
-    home_body = await (await _get(client, "/api/display/v1/home", token)).json()
+    home_body = (await _get(client, "/api/display/v1/home", token)).json()
     assert home_body["settings"]["photo_frame_minutes"] == 10
     resp = await _get(client, FRAME, token)
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     assert resp.headers["Cache-Control"] == "private, no-cache"
-    payload = await resp.json()
+    payload = resp.json()
     _validate("frame", payload)
     _fixture("frame", payload)
     assert payload["image"] == {"width": 1280, "height": 800}
@@ -1772,7 +1778,7 @@ async def test_frame_round_matches_schema_and_fixture(
     again = await _get(
         client, FRAME, token, headers={"If-None-Match": resp.headers["ETag"]}
     )
-    assert again.status == 304
+    assert again.status_code == 304
 
 
 async def test_frame_round_in_the_wall_language(
@@ -1780,7 +1786,7 @@ async def test_frame_round_in_the_wall_language(
 ):
     await _frame_on(settings_service, locale="de")
     _, token = await _paired(client, displays)
-    payload = await (await _get(client, FRAME, token)).json()
+    payload = (await _get(client, FRAME, token)).json()
     assert payload["photos"][0]["date"] == "12. Juli 2026"
     assert payload["photos"][2]["album"] == "Beiträge"
 
@@ -1790,10 +1796,10 @@ async def test_frame_and_photos_are_409_at_night(client, displays, settings_serv
     await _frame_on(settings_service, night_start="07:00", night_end="09:00")
     _, token = await _paired(client, displays)
     resp = await _get(client, FRAME, token)
-    assert resp.status == 409
-    assert (await resp.json())["error"]["code"] == "NIGHT"
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "NIGHT"
     resp = await _get(client, "/api/display/v1/photo/ph-lake.png", token)
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 async def test_frame_and_photos_are_423_while_locked(
@@ -1801,18 +1807,18 @@ async def test_frame_and_photos_are_423_while_locked(
 ):
     await _frame_on(settings_service)
     _, token = await _locked(client, displays, settings_service)
-    assert (await _get(client, FRAME, token)).status == 423
+    assert (await _get(client, FRAME, token)).status_code == 423
     resp = await _get(client, "/api/display/v1/photo/ph-lake.png", token)
-    assert resp.status == 423
+    assert resp.status_code == 423
 
 
 async def test_frame_needs_a_token(client, auth):
-    assert (await client.get(FRAME)).status == 401
+    assert (await client.get(FRAME)).status_code == 401
     resp = await client.get(
         "/api/display/v1/photo/ph-lake.png",
         headers={"Cookie": f"{COOKIE_NAME}={await auth.issue(True)}"},
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 def _photo_png_size(body: bytes) -> tuple[int, int]:
@@ -1828,10 +1834,10 @@ async def test_photo_png_is_fitted_to_the_panel(
     await _frame_on(settings_service)
     _, token = await _paired(client, displays)
     resp = await _get(client, "/api/display/v1/photo/ph-lake.png", token)
-    assert resp.status == 200, await resp.text()
-    assert resp.content_type == "image/png"
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["Content-Type"].split(";")[0] == "image/png"
     assert resp.headers["Cache-Control"] == "private, no-cache"
-    body = await resp.read()
+    body = resp.content
     assert _photo_png_size(body) == (1067, 800)
     # Unchanged → 304, nothing read or drawn.
     reads = photos.reads
@@ -1841,13 +1847,13 @@ async def test_photo_png_is_fitted_to_the_panel(
         token,
         headers={"If-None-Match": resp.headers["ETag"]},
     )
-    assert again.status == 304
+    assert again.status_code == 304
     assert photos.reads == reads
     # The panel's own screen; never enlarged past the stored photo.
     resp = await _get(client, "/api/display/v1/photo/ph-boat.png?w=1024&h=600", token)
-    assert _photo_png_size(await resp.read()) == (450, 600)
+    assert _photo_png_size(resp.content) == (450, 600)
     resp = await _get(client, "/api/display/v1/photo/ph-lake.png?w=1920&h=1200", token)
-    assert _photo_png_size(await resp.read()) == (1600, 1200)
+    assert _photo_png_size(resp.content) == (1600, 1200)
     assert resp.headers["ETag"] != again.headers["ETag"]
 
 
@@ -1860,7 +1866,7 @@ async def test_photo_png_is_kept_for_the_next_panel(
     first = await _get(client, "/api/display/v1/photo/ph-lake.png", kitchen)
     reads = photos.reads
     second = await _get(client, "/api/display/v1/photo/ph-lake.png", hall)
-    assert await second.read() == await first.read()
+    assert second.content == first.content
     assert photos.reads == reads
 
 
@@ -1869,23 +1875,25 @@ async def test_photo_png_rules(client, displays, settings_service, photos):
     _, token = await _paired(client, displays)
     # Not in the round (another album, private, deleted…): the same 404.
     resp = await _get(client, "/api/display/v1/photo/ph-other.png", token)
-    assert resp.status == 404
-    assert (await resp.json())["error"]["code"] == "NOT_FOUND"
+    assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "NOT_FOUND"
     # Its file is gone.
     photos.files.pop("ph-cake.webp")
     assert (
         await _get(client, "/api/display/v1/photo/ph-cake.png", token)
-    ).status == 404
+    ).status_code == 404
     # Not a picture at all.
     photos.files["ph-boat.webp"] = b"not a picture"
     assert (
         await _get(client, "/api/display/v1/photo/ph-boat.png", token)
-    ).status == 404
+    ).status_code == 404
     # Bad sizes.
     resp = await _get(client, "/api/display/v1/photo/ph-lake.png?w=big", token)
-    assert resp.status == 400
+    assert resp.status_code == 400
     # An id the route can't hold.
-    assert (await _get(client, "/api/display/v1/photo/a.b.png", token)).status == 404
+    assert (
+        await _get(client, "/api/display/v1/photo/a.b.png", token)
+    ).status_code == 404
 
 
 async def test_photo_png_drawing_is_budgeted_per_panel(
@@ -1896,5 +1904,5 @@ async def test_photo_png_drawing_is_budgeted_per_panel(
     for _ in range(PHOTO_RENDER_MAX):
         assert auth.begin_photo_render(display_id) == 0
     resp = await _get(client, "/api/display/v1/photo/ph-lake.png", token)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert int(resp.headers["Retry-After"]) > 0

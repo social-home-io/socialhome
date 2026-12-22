@@ -12,7 +12,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-import aiohttp
 import pytest
 from aiohttp import web
 
@@ -125,7 +124,7 @@ def tiles() -> FakeTiles:
 
 @pytest.fixture
 async def bare_client(
-    aiohttp_client, settings_service, auth, household, snapshots, tiles, photos
+    app_client, settings_service, auth, household, snapshots, tiles, photos
 ):
     async def name() -> str:
         return household["name"]
@@ -152,7 +151,7 @@ async def bare_client(
         tiles=tiles,
         photos=photos,
     )
-    return await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
+    return await app_client(app, cookie_jar=False)
 
 
 @pytest.fixture
@@ -163,7 +162,7 @@ async def client(bare_client, settings_service):
 
 def _origin(client, page: str = "/login") -> dict[str, str]:
     """A browser's form-POST headers under ``Referrer-Policy: same-origin``."""
-    base = f"http://{client.host}:{client.port}"
+    base = client.server.base_url
     return {"Origin": base, "Referer": f"{base}{page}"}
 
 
@@ -174,7 +173,7 @@ async def _login(client, password=PASSWORD, *, keep=True, next_path=None):
     if next_path is not None:
         data["next"] = next_path
     return await client.post(
-        "/login", data=data, headers=_origin(client), allow_redirects=False
+        "/login", data=data, headers=_origin(client), follow_redirects=False
     )
 
 
@@ -219,8 +218,8 @@ def test_safe_next_keeps_local_paths(raw):
 
 async def test_login_form(client):
     resp = await client.get("/login?next=%2Fpeople")
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     assert 'autocomplete="current-password"' in html
     assert "Keep this tablet signed in" in html
     assert 'name="keep" value="1" checked' in html
@@ -229,29 +228,29 @@ async def test_login_form(client):
 
 
 async def test_login_form_sanitises_next(client):
-    html = await (await client.get("/login?next=%2F%2Fevil.com")).text()
+    html = (await client.get("/login?next=%2F%2Fevil.com")).text
     assert 'name="next" value="/"' in html
 
 
 async def test_login_when_signed_in_redirects(client, auth):
     resp = await client.get(
-        "/login?next=%2Fpeople", headers=await _cookie(auth), allow_redirects=False
+        "/login?next=%2Fpeople", headers=await _cookie(auth), follow_redirects=False
     )
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/people"
 
 
 async def test_login_locale_follows_settings(client, settings_service):
     await settings_service.update(actor_is_admin=True, patch={"locale": "de"})
-    html = await (await client.get("/login")).text()
+    html = (await client.get("/login")).text
     assert '<html lang="de"' in html
     assert "Dashboard-Passwort" in html
 
 
 async def test_login_get_without_password_is_not_set_up(bare_client):
     resp = await bare_client.get("/login")
-    assert resp.status == 503
-    html = await resp.text()
+    assert resp.status_code == 503
+    html = resp.text
     assert "The dashboard isn&#39;t set up yet." in html
     assert "<form" not in html
 
@@ -261,7 +260,7 @@ async def test_login_get_without_password_is_not_set_up(bare_client):
 
 async def test_login_ok_keep(client, auth):
     resp = await _login(client, next_path="/people?x=1")
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/people?x=1"
     morsel = resp.cookies[COOKIE_NAME]
     assert morsel["httponly"] is True
@@ -285,15 +284,15 @@ async def test_login_ok_session_cookie(client, auth):
 
 async def test_login_open_redirect_blocked(client):
     resp = await _login(client, next_path="//evil.com")
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
 
 
 async def test_login_wrong_password(client):
     resp = await _login(client, "nope", keep=False, next_path="/people")
-    assert resp.status == 401
+    assert resp.status_code == 401
     assert COOKIE_NAME not in resp.cookies
-    html = await resp.text()
+    html = resp.text
     assert "That&#39;s not the password." in html
     assert 'name="next" value="/people"' in html
     assert "checked" not in html
@@ -301,37 +300,37 @@ async def test_login_wrong_password(client):
 
 async def test_login_missing_password_field(client):
     resp = await client.post(
-        "/login", data={"keep": "1"}, headers=_origin(client), allow_redirects=False
+        "/login", data={"keep": "1"}, headers=_origin(client), follow_redirects=False
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_login_throttled_after_five_failures(client, clock):
     for _ in range(5):
-        assert (await _login(client, "nope")).status == 401
+        assert (await _login(client, "nope")).status_code == 401
     resp = await _login(client)  # even the right password is refused now
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert resp.headers["Retry-After"] == str(THROTTLE_WINDOW_S)
     assert COOKIE_NAME not in resp.cookies
-    assert "Too many tries — try again in 15 min" in await resp.text()
+    assert "Too many tries — try again in 15 min" in resp.text
 
     clock.advance(THROTTLE_WINDOW_S)
-    assert (await _login(client)).status == 303
+    assert (await _login(client)).status_code == 303
 
 
 async def test_login_success_resets_throttle(client):
     for _ in range(4):
         await _login(client, "nope")
-    assert (await _login(client)).status == 303
+    assert (await _login(client)).status_code == 303
     for _ in range(4):
-        assert (await _login(client, "nope")).status == 401
-    assert (await _login(client)).status == 303
+        assert (await _login(client, "nope")).status_code == 401
+    assert (await _login(client)).status_code == 303
 
 
 async def test_login_password_not_set(bare_client):
     resp = await _login(bare_client)
-    assert resp.status == 503
-    assert "The dashboard isn&#39;t set up yet." in await resp.text()
+    assert resp.status_code == 503
+    assert "The dashboard isn&#39;t set up yet." in resp.text
     assert COOKIE_NAME not in resp.cookies
 
 
@@ -341,7 +340,10 @@ async def test_login_password_not_set(bare_client):
 async def _enter(client, token: str | None):
     data = {} if token is None else {"t": token}
     return await client.post(
-        "/enter", data=data, headers=_origin(client, "/enter"), allow_redirects=False
+        "/enter",
+        data=data,
+        headers=_origin(client, "/enter"),
+        follow_redirects=False,
     )
 
 
@@ -349,10 +351,10 @@ async def test_enter_get_only_shows_a_confirm_page(client, settings_service):
     """Link previewers / prefetchers GET the link: that must not spend it."""
     token = await settings_service.issue_setup_token(actor_is_admin=True)
     for _ in range(3):
-        resp = await client.get(f"/enter?t={token}", allow_redirects=False)
-        assert resp.status == 200
+        resp = await client.get(f"/enter?t={token}", follow_redirects=False)
+        assert resp.status_code == 200
         assert COOKIE_NAME not in resp.cookies
-    html = await resp.text()
+    html = resp.text
     assert 'method="post" action="/enter"' in html
     assert f'name="t" value="{token}"' in html
     assert "Sign in this tablet" in html
@@ -360,31 +362,31 @@ async def test_enter_get_only_shows_a_confirm_page(client, settings_service):
 
 
 async def test_enter_confirm_page_escapes_token(client):
-    resp = await client.get('/enter?t="><b>x', allow_redirects=False)
-    html = await resp.text()
+    resp = await client.get('/enter?t="><b>x', follow_redirects=False)
+    html = resp.text
     assert "<b>x" not in html
     assert "&#34;&gt;&lt;b&gt;x" in html
 
 
 async def test_enter_confirm_page_localised(client, settings_service):
     await settings_service.update(actor_is_admin=True, patch={"locale": "nl"})
-    html = await (await client.get("/enter?t=abc")).text()
+    html = (await client.get("/enter?t=abc")).text
     assert "Deze tablet aanmelden" in html
 
 
 async def test_enter_get_without_token_is_not_a_failure(client, auth):
     for _ in range(10):
-        resp = await client.get("/enter", allow_redirects=False)
-        assert resp.status == 303
+        resp = await client.get("/enter", follow_redirects=False)
+        assert resp.status_code == 303
         assert resp.headers["Location"] == "/login"
     assert auth.throttle_remaining("127.0.0.1") == 0
-    assert (await _login(client)).status == 303
+    assert (await _login(client)).status_code == 303
 
 
 async def test_enter_post_valid_token_then_reuse(client, settings_service, auth):
     token = await settings_service.issue_setup_token(actor_is_admin=True)
     resp = await _enter(client, token)
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
     morsel = resp.cookies[COOKIE_NAME]
     assert morsel["max-age"] == str(365 * 86400)
@@ -392,7 +394,7 @@ async def test_enter_post_valid_token_then_reuse(client, settings_service, auth)
     assert claims is not None and claims.keep is True
 
     again = await _enter(client, token)
-    assert again.status == 303
+    assert again.status_code == 303
     assert again.headers["Location"] == "/login"
     assert COOKIE_NAME not in again.cookies
 
@@ -410,22 +412,22 @@ async def test_enter_post_cross_origin_is_403(client, settings_service):
         "/enter",
         data={"t": token},
         headers={"Origin": "https://evil.example"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert await settings_service.consume_setup_token(token) is True
 
 
 async def test_enter_failures_share_the_login_throttle(client, settings_service):
     for _ in range(5):
         assert (await _enter(client, "guess")).headers["Location"] == "/login"
-    assert (await _login(client)).status == 429
+    assert (await _login(client)).status_code == 429
     token = await settings_service.issue_setup_token(actor_is_admin=True)
     resp = await _enter(client, token)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert resp.headers["Retry-After"] == str(THROTTLE_WINDOW_S)
     assert COOKIE_NAME not in resp.cookies
-    assert "Too many tries — try again in 15 min" in await resp.text()
+    assert "Too many tries — try again in 15 min" in resp.text
     # The throttled attempt didn't spend the token.
     assert await settings_service.consume_setup_token(token) is True
 
@@ -438,7 +440,7 @@ async def test_global_brake_holds_back_every_client(client, auth):
     for n in range(31):
         assert auth.begin_attempt(f"10.0.{n}.1") == 0
     resp = await _login(client)
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert int(resp.headers["Retry-After"]) > 0
     assert COOKIE_NAME not in resp.cookies
 
@@ -447,7 +449,7 @@ async def test_global_brake_spares_signed_in_tablets(client, auth):
     for n in range(31):
         auth.begin_attempt(f"10.0.{n}.1")
     resp = await client.get("/", headers=await _cookie(auth))
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_enter_failures_do_not_trip_the_global_brake(client, auth):
@@ -457,7 +459,7 @@ async def test_enter_failures_do_not_trip_the_global_brake(client, auth):
         assert auth.begin_attempt(f"10.3.{n}.1", count_global=False) == 0
     for _ in range(4):
         assert (await _enter(client, "guess")).headers["Location"] == "/login"
-    assert (await _login(client)).status == 303
+    assert (await _login(client)).status_code == 303
 
 
 async def test_global_brake_does_not_block_a_valid_setup_link(
@@ -465,10 +467,10 @@ async def test_global_brake_does_not_block_a_valid_setup_link(
 ):
     for n in range(31):
         auth.begin_attempt(f"10.0.{n}.1")
-    assert (await _login(client)).status == 429
+    assert (await _login(client)).status_code == 429
     token = await settings_service.issue_setup_token(actor_is_admin=True)
     resp = await _enter(client, token)
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
     assert COOKIE_NAME in resp.cookies
 
@@ -480,10 +482,10 @@ async def test_login_reads_settings_once(client):
         autospec=True,
         side_effect=DashboardSettingsService.get,
     ) as get:
-        assert (await _login(client, "nope")).status == 401
+        assert (await _login(client, "nope")).status_code == 401
         assert get.call_count == 1
         get.reset_mock()
-        assert (await client.get("/login")).status == 200
+        assert (await client.get("/login")).status_code == 200
         assert get.call_count == 1
 
 
@@ -492,8 +494,8 @@ async def test_login_reads_settings_once(client):
 
 async def test_logout_clears_cookie(client, auth):
     headers = {**await _cookie(auth), **_origin(client, "/")}
-    resp = await client.post("/logout", headers=headers, allow_redirects=False)
-    assert resp.status == 303
+    resp = await client.post("/logout", headers=headers, follow_redirects=False)
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/login"
     morsel = resp.cookies[COOKIE_NAME]
     assert morsel.value == ""
@@ -502,9 +504,9 @@ async def test_logout_clears_cookie(client, auth):
 
 async def test_logout_without_session_still_clears(client):
     resp = await client.post(
-        "/logout", headers=_origin(client, "/"), allow_redirects=False
+        "/logout", headers=_origin(client, "/"), follow_redirects=False
     )
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/login"
 
 
@@ -514,8 +516,8 @@ async def test_logout_without_session_still_clears(client):
 async def test_home_escapes_household_name(client, auth, household):
     household["name"] = "<script>alert(1)</script>"
     resp = await client.get("/", headers=await _cookie(auth))
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
     assert 'class="dash-home"' in html
@@ -525,7 +527,7 @@ async def test_parallel_guesses_cannot_outrun_the_throttle(client):
     """Each attempt counts before the (slow) password check, so a burst of
     concurrent guesses gets exactly five tries, not one per request."""
     results = await asyncio.gather(*(_login(client, "nope") for _ in range(10)))
-    statuses = sorted(r.status for r in results)
+    statuses = sorted(r.status_code for r in results)
     assert statuses == [401] * 5 + [429] * 5
 
 
@@ -552,9 +554,9 @@ async def test_login_cookie_secure_behind_https_address(client, settings_service
         "/login",
         data={"password": PASSWORD, "keep": "1"},
         headers=_PROXIED,
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.cookies[COOKIE_NAME]["secure"] is True
 
 
@@ -563,7 +565,7 @@ async def test_https_address_lan_login_cookie_not_secure(client, settings_servic
     ``Secure`` cookie there would be dropped and login would loop."""
     await _https_address(settings_service)
     resp = await _login(client)
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert not resp.cookies[COOKIE_NAME]["secure"]
 
 
@@ -574,7 +576,7 @@ async def test_enter_cookie_secure_behind_https_address(client, settings_service
         "/enter",
         data={"t": token},
         headers={**_PROXIED, "Referer": "https://dash.example.lan/enter"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
     assert resp.cookies[COOKIE_NAME]["secure"] is True
 
@@ -586,7 +588,7 @@ async def test_logout_clears_the_secure_cookie(client, settings_service, auth):
         **_PROXIED,
         "Referer": "https://dash.example.lan/",
     }
-    resp = await client.post("/logout", headers=headers, allow_redirects=False)
+    resp = await client.post("/logout", headers=headers, follow_redirects=False)
     assert resp.cookies[COOKIE_NAME]["secure"] is True
 
 
@@ -621,20 +623,20 @@ async def test_http_address_keeps_cookie_not_secure(client, settings_service):
 
 
 async def test_password_input_autofocus_on_load_and_after_a_wrong_password(client):
-    html = await (await client.get("/login")).text()
+    html = (await client.get("/login")).text
     assert 'type="password"' in html and "autofocus" in html
     resp = await _login(client, "nope")
-    assert resp.status == 401
-    html = await resp.text()
+    assert resp.status_code == 401
+    html = resp.text
     assert 'name="password"' in html
     assert "autofocus" in html
 
 
 async def test_enter_confirm_page_explains_itself(client, settings_service):
-    html = await (await client.get("/enter?t=abc")).text()
+    html = (await client.get("/enter?t=abc")).text
     assert "This tablet will stay signed in to the household dashboard." in html
     await settings_service.update(actor_is_admin=True, patch={"locale": "de"})
-    html = await (await client.get("/enter?t=abc")).text()
+    html = (await client.get("/enter?t=abc")).text
     assert "This tablet will stay signed in" not in html
 
 
@@ -666,7 +668,7 @@ async def _unlock(client, headers, pin=PIN):
         "/unlock",
         data={"pin": pin},
         headers={**headers, **_origin(client, "/")},
-        allow_redirects=False,
+        follow_redirects=False,
     )
 
 
@@ -674,7 +676,7 @@ async def _lock(client, headers):
     return await client.post(
         "/lock",
         headers={**headers, **_origin(client, "/")},
-        allow_redirects=False,
+        follow_redirects=False,
     )
 
 
@@ -700,12 +702,12 @@ def _assert_nothing_personal(html: str) -> None:
 
 
 async def test_home_has_no_lock_button_without_a_pin(client, auth):
-    html = await (await client.get("/", headers=await _cookie(auth))).text()
+    html = (await client.get("/", headers=await _cookie(auth))).text
     assert 'action="/lock"' not in html
 
 
 async def test_home_has_the_lock_button_with_a_pin(pin_client, auth):
-    html = await (await pin_client.get("/", headers=await _cookie(auth))).text()
+    html = (await pin_client.get("/", headers=await _cookie(auth))).text
     assert 'action="/lock"' in html
     assert 'aria-label="Lock screen"' in html
     assert "dash-lock-button" in html
@@ -713,24 +715,24 @@ async def test_home_has_the_lock_button_with_a_pin(pin_client, auth):
 
 async def test_lock_without_a_pin_is_409(client, auth):
     resp = await _lock(client, await _cookie(auth))
-    assert resp.status == 409
+    assert resp.status_code == 409
     assert COOKIE_NAME not in resp.cookies
 
 
 async def test_lock_without_a_session_is_401(pin_client):
     resp = await pin_client.post(
-        "/lock", headers=_origin(pin_client, "/"), allow_redirects=False
+        "/lock", headers=_origin(pin_client, "/"), follow_redirects=False
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_lock_from_a_foreign_origin_is_403(pin_client, auth):
     resp = await pin_client.post(
         "/lock",
         headers={**await _cookie(auth), "Origin": "http://evil.example"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 @pytest.mark.parametrize("path", ["/lock", "/unlock"])
@@ -738,9 +740,9 @@ async def test_lock_from_a_foreign_origin_is_403(pin_client, auth):
 async def test_get_lock_paths_go_home(pin_client, auth, path, locked):
     """Nothing to re-POST: a reload or a typed URL lands on ``/``."""
     resp = await pin_client.get(
-        path, headers=await _cookie(auth, locked=locked), allow_redirects=False
+        path, headers=await _cookie(auth, locked=locked), follow_redirects=False
     )
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
 
 
@@ -748,7 +750,7 @@ async def test_get_lock_paths_go_home(pin_client, auth, path, locked):
 async def test_lock_reissues_a_locked_cookie(pin_client, auth, keep):
     headers = {"Cookie": f"{COOKIE_NAME}={await auth.issue(keep)}"}
     resp = await _lock(pin_client, headers)
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
     claims = await _claims(auth, resp)
     assert claims is not None and claims.locked is True and claims.keep is keep
@@ -761,7 +763,7 @@ async def test_lock_on_a_locked_session_changes_nothing(pin_client, auth):
     """N1: no new cookie (so no new session id, no fresh PIN bucket) and
     no revocation entry."""
     resp = await _lock(pin_client, await _locked(auth))
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
     assert COOKIE_NAME not in resp.cookies
     assert auth.revoked_count == 0
@@ -794,7 +796,7 @@ async def test_lock_revokes_every_copy_of_the_unlocked_session(pin_client, auth,
     renewed = await pin_client.get("/", headers={"Cookie": f"{COOKIE_NAME}={older}"})
     await _lock(pin_client, _jar(renewed))
     resp = await pin_client.get("/", headers={"Cookie": f"{COOKIE_NAME}={older}"})
-    assert "data-lock" in await resp.text()
+    assert "data-lock" in resp.text
 
 
 async def test_chaining_lock_cannot_reset_the_pin_budget(pin_client, auth):
@@ -807,7 +809,7 @@ async def test_chaining_lock_cannot_reset_the_pin_budget(pin_client, auth):
             if COOKIE_NAME in lock.cookies:
                 current = _jar(lock)
         resp = await _unlock(pin_client, current, pin=f"{guess:06d}")
-        if resp.status == 401 or "signed_out" in resp.headers.get("Location", ""):
+        if resp.status_code == 401 or "signed_out" in resp.headers.get("Location", ""):
             break
     assert guess == THROTTLE_MAX_FAILURES - 1  # the fifth wrong PIN signs it out
     assert auth.throttle_key_count == 1
@@ -846,8 +848,8 @@ async def test_renewed_lock_shares_its_pin_bucket_and_its_sign_out(
     resp = await _unlock(pin_client, renewed, pin="000000")
     assert resp.headers["Location"] == "/login?signed_out=1"
     for copy in (first, renewed):
-        page = await pin_client.get("/", headers=copy, allow_redirects=False)
-        assert page.status == 302
+        page = await pin_client.get("/", headers=copy, follow_redirects=False)
+        assert page.status_code == 302
 
 
 async def test_rotating_client_addresses_share_one_pin_bucket(pin_client, auth):
@@ -868,9 +870,9 @@ async def test_lock_then_reload_shows_only_the_lock_screen(pin_client, auth, hou
     household["name"] = "The Smiths"
     lock = await _lock(pin_client, await _cookie(auth))
     for _ in range(2):  # a reload keeps it
-        resp = await pin_client.get("/", headers=_jar(lock), allow_redirects=False)
-        assert resp.status == 200
-        html = await resp.text()
+        resp = await pin_client.get("/", headers=_jar(lock), follow_redirects=False)
+        assert resp.status_code == 200
+        html = resp.text
         assert "data-lock" in html
         assert "The Smiths" in html
         assert 'action="/unlock"' in html
@@ -888,10 +890,10 @@ async def test_pre_lock_cookie_counts_as_locked_after_lock(pin_client, auth):
     """A late response re-sending the pre-lock cookie lands a revoked
     ("locked") cookie: it shows the lock screen, it doesn't sign out."""
     before = await _cookie(auth)
-    assert (await _lock(pin_client, before)).status == 303
-    resp = await pin_client.get("/", headers=before, allow_redirects=False)
-    assert resp.status == 200
-    assert "data-lock" in await resp.text()
+    assert (await _lock(pin_client, before)).status_code == 303
+    resp = await pin_client.get("/", headers=before, follow_redirects=False)
+    assert resp.status_code == 200
+    assert "data-lock" in resp.text
     # …and it can be unlocked with the PIN like any locked cookie.
     unlock = await _unlock(pin_client, before)
     assert unlock.headers["Location"] == "/"
@@ -917,12 +919,12 @@ async def test_no_renewal_on_a_post(client, auth, clock):
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 1)
     resp = await _lock(client, headers)  # no PIN → 409, handled, no cookie
-    assert resp.status == 409
+    assert resp.status_code == 409
     assert COOKIE_NAME not in resp.cookies
 
 
 @pytest.fixture
-async def race_client(aiohttp_client, settings_service, auth):
+async def race_client(app_client, settings_service, auth):
     """A dashboard whose Home render revokes the very cookie that reached
     it — what a ``/lock`` racing a slow page load does."""
     await settings_service.set_password(actor_is_admin=True, password=PASSWORD)
@@ -960,7 +962,7 @@ async def race_client(aiohttp_client, settings_service, auth):
         return await handler(request)
 
     app.middlewares.append(remember)
-    client = await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
+    client = await app_client(app, cookie_jar=False)
     return client, snaps
 
 
@@ -972,7 +974,7 @@ async def test_renewal_after_a_racing_lock_issues_a_locked_cookie(
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 1)
     resp = await client.get("/", headers=headers)
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert (await _claims(auth, resp)).locked is True
 
 
@@ -989,7 +991,7 @@ async def test_renewal_after_a_racing_sign_out_issues_nothing(race_client, auth,
 
 
 async def test_lock_page_form_works_without_js(pin_client, auth):
-    html = await (await pin_client.get("/", headers=await _locked(auth))).text()
+    html = (await pin_client.get("/", headers=await _locked(auth))).text
     form = re.search(r'<form[^>]*action="/unlock"[^>]*>.*?</form>', html, re.DOTALL)
     assert form is not None
     assert 'method="post"' in form.group(0)
@@ -1010,7 +1012,7 @@ async def test_lock_page_form_works_without_js(pin_client, auth):
 
 async def test_lock_page_shows_household_clock_and_date(pin_client, auth):
     # Fixed clock 2027-01-15 08:00 UTC → 09:00 in Berlin.
-    html = await (await pin_client.get("/", headers=await _locked(auth))).text()
+    html = (await pin_client.get("/", headers=await _locked(auth))).text
     assert ">09:00<" in html
     assert "Friday, January 15" in html
     assert 'data-tz="Europe/Berlin"' in html
@@ -1019,7 +1021,7 @@ async def test_lock_page_shows_household_clock_and_date(pin_client, auth):
 
 async def test_lock_page_in_the_dashboard_locale(pin_client, auth, settings_service):
     await settings_service.update(actor_is_admin=True, patch={"locale": "de"})
-    html = await (await pin_client.get("/", headers=await _locked(auth))).text()
+    html = (await pin_client.get("/", headers=await _locked(auth))).text
     assert '<html lang="de"' in html
     assert "Freitag, 15. Januar" in html
     assert "Entsperren" in html
@@ -1029,69 +1031,69 @@ async def test_lock_page_with_an_unknown_timezone_falls_back_to_utc(
     pin_client, auth, household
 ):
     household["tz"] = "Not/AZone"
-    html = await (await pin_client.get("/", headers=await _locked(auth))).text()
+    html = (await pin_client.get("/", headers=await _locked(auth))).text
     assert ">08:00<" in html
     assert 'data-tz="UTC"' in html
 
 
 async def test_locked_person_page_shows_the_lock_screen(pin_client, auth):
     resp = await pin_client.get(
-        f"/p/{MEMBER}", headers=await _locked(auth), allow_redirects=False
+        f"/p/{MEMBER}", headers=await _locked(auth), follow_redirects=False
     )
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     assert "data-lock" in html
     _assert_nothing_personal(html)
 
 
 async def test_locked_head_is_the_lock_screen(pin_client, auth):
     resp = await pin_client.head("/", headers=await _locked(auth))
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 async def test_locked_avatar_is_423(pin_client, auth):
     resp = await pin_client.get(
-        f"/avatar/{MEMBER}", headers=await _locked(auth), allow_redirects=False
+        f"/avatar/{MEMBER}", headers=await _locked(auth), follow_redirects=False
     )
-    assert resp.status == 423
-    _assert_nothing_personal(await resp.text())
+    assert resp.status_code == 423
+    _assert_nothing_personal(resp.text)
 
 
 async def test_locked_fragment_is_a_marker(pin_client, auth):
     resp = await pin_client.get(
         f"/fragment/person/{MEMBER}", headers=await _locked(auth)
     )
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["X-Dashboard-Locked"] == "1"
-    assert await resp.text() == '<div data-dashboard-locked="1"></div>'
+    assert resp.text == '<div data-dashboard-locked="1"></div>'
 
 
 async def test_locked_other_post_is_423(pin_client, auth):
     resp = await pin_client.post(
         "/somewhere",
         headers={**await _locked(auth), **_origin(pin_client, "/")},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 423
+    assert resp.status_code == 423
 
 
 async def test_locked_tablet_reaches_public_paths(pin_client, auth):
     headers = await _locked(auth)
-    assert (await pin_client.get("/healthz", headers=headers)).status == 200
-    assert (await pin_client.get("/static/lock.js", headers=headers)).status == 200
+    assert (await pin_client.get("/healthz", headers=headers)).status_code == 200
+    assert (await pin_client.get("/static/lock.js", headers=headers)).status_code == 200
     resp = await pin_client.post(
         "/logout",
         headers={**headers, **_origin(pin_client, "/")},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/login"
 
 
 async def test_lock_js_is_served_as_javascript(pin_client):
     resp = await pin_client.get("/static/lock.js")
-    assert resp.status == 200
-    assert resp.content_type == "text/javascript"
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].split(";")[0] == "text/javascript"
 
 
 # F6 — no stale page from the back/forward cache.
@@ -1099,9 +1101,9 @@ async def test_lock_js_is_served_as_javascript(pin_client):
 
 async def test_dashboard_js_reloads_bfcache_restores(pin_client):
     resp = await pin_client.get("/static/dashboard.js")
-    assert resp.status == 200
-    assert resp.content_type == "text/javascript"
-    js = await resp.text()
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].split(";")[0] == "text/javascript"
+    js = resp.text
     assert "pageshow" in js and "persisted" in js and "reload" in js
 
 
@@ -1219,9 +1221,7 @@ def test_dashboard_js_never_leaves_the_page_while_offline():
 
 @pytest.mark.parametrize("locked", [False, True])
 async def test_pages_load_dashboard_js(pin_client, auth, locked):
-    html = await (
-        await pin_client.get("/", headers=await _cookie(auth, locked=locked))
-    ).text()
+    html = (await pin_client.get("/", headers=await _cookie(auth, locked=locked))).text
     assert '<script src="/static/dashboard.js" defer></script>' in html
 
 
@@ -1230,23 +1230,23 @@ async def test_pages_load_dashboard_js(pin_client, auth, locked):
 
 async def test_correct_pin_unlocks(pin_client, auth):
     resp = await _unlock(pin_client, await _locked(auth))
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
     claims = await _claims(auth, resp)
     assert claims is not None and claims.locked is False and claims.keep is True
     home = await pin_client.get("/", headers=_jar(resp))
-    assert 'class="dash-home"' in await home.text()
+    assert 'class="dash-home"' in home.text
 
 
 async def test_wrong_pin_redirects_to_the_lock_screen_with_a_flag(pin_client, auth):
     headers = await _locked(auth)
     resp = await _unlock(pin_client, headers, pin="000000")
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == WRONG
     assert COOKIE_NAME not in resp.cookies
     page = await pin_client.get(WRONG, headers=headers)
-    assert page.status == 200
-    html = await page.text()
+    assert page.status_code == 200
+    html = page.text
     assert "Wrong PIN" in html
     assert 'role="alert"' in html
     assert re.search(r"<details[^>]*\sopen", html) is not None
@@ -1261,13 +1261,13 @@ async def test_wrong_pin_says_how_many_tries_are_left(pin_client, auth):
     headers = await _locked(auth)
     for left in range(THROTTLE_MAX_FAILURES - 1, 1, -1):
         await _unlock(pin_client, headers, pin="000000")
-        html = await (await pin_client.get(WRONG, headers=headers)).text()
+        html = (await pin_client.get(WRONG, headers=headers)).text
         assert (
             f'Wrong PIN <span class="dash-pin-tries">Tries left: {left}</span>'
         ) in html
         assert "Last try" not in html
     await _unlock(pin_client, headers, pin="000000")
-    html = await (await pin_client.get(WRONG, headers=headers)).text()
+    html = (await pin_client.get(WRONG, headers=headers)).text
     assert (
         'Wrong PIN <span class="dash-pin-tries">Last try — one more wrong PIN '
         "signs this screen out.</span>"
@@ -1283,7 +1283,7 @@ async def test_the_lock_screen_never_says_no_tries_are_left(pin_client, auth):
         await _unlock(pin_client, headers, pin="000000")
     resp = await _unlock(pin_client, headers, pin="000000")
     assert resp.headers["Location"] == "/login?signed_out=1"
-    assert "Tries left: 0" not in await (await pin_client.get(WRONG)).text()
+    assert "Tries left: 0" not in (await pin_client.get(WRONG)).text
 
 
 async def test_the_right_pin_on_the_last_try_unlocks(pin_client, auth):
@@ -1301,7 +1301,7 @@ async def test_last_try_in_the_dashboard_language(pin_client, auth, settings_ser
     headers = await _locked(auth)
     for _ in range(THROTTLE_MAX_FAILURES - 1):
         await _unlock(pin_client, headers, pin="000000")
-    html = await (await pin_client.get(WRONG, headers=headers)).text()
+    html = (await pin_client.get(WRONG, headers=headers)).text
     assert (
         "Letzter Versuch — noch eine falsche PIN meldet diesen Bildschirm ab." in html
     )
@@ -1310,7 +1310,7 @@ async def test_last_try_in_the_dashboard_language(pin_client, auth, settings_ser
 async def test_lock_page_says_who_can_change_a_forgotten_pin(pin_client, auth):
     """Inside the PIN pad (shown once it opens), never on the plain lock
     screen's first glance — guidance, not household data."""
-    html = await (await pin_client.get("/", headers=await _locked(auth))).text()
+    html = (await pin_client.get("/", headers=await _locked(auth))).text
     pad = html[html.index("<details") : html.index("</details>")]
     assert (
         '<p class="dash-lock-forgot">Forgot the PIN? An admin can change it in '
@@ -1324,12 +1324,12 @@ async def test_lock_page_uses_the_night_colours_in_the_night_window(
 ):
     # Fixed clock: 09:00 in Berlin.
     headers = await _locked(auth)
-    html = await (await pin_client.get("/", headers=headers)).text()
+    html = (await pin_client.get("/", headers=headers)).text
     assert '<body class="dash-locked">' in html
     await settings_service.update(
         actor_is_admin=True, patch={"night_start": "08:30", "night_end": "09:30"}
     )
-    html = await (await pin_client.get("/", headers=headers)).text()
+    html = (await pin_client.get("/", headers=headers)).text
     assert '<body class="dash-locked dash-night">' in html
     _assert_nothing_personal(html)
 
@@ -1337,7 +1337,7 @@ async def test_lock_page_uses_the_night_colours_in_the_night_window(
 async def test_lock_page_takes_the_household_theme_colour(pin_client, auth, household):
     household["theme"] = "#2F6F5E"
     resp = await pin_client.get("/", headers=await _locked(auth))
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     assert "--dash-accent:#2f6f5e" in _board_style(html)[0]
 
@@ -1347,7 +1347,7 @@ async def test_lock_page_without_a_theme_keeps_the_strict_policy(
 ):
     household["theme"] = RuntimeError("theme db gone")
     resp = await pin_client.get("/", headers=await _locked(auth))
-    _assert_strict_csp(resp, await resp.text())
+    _assert_strict_csp(resp, resp.text)
 
 
 async def test_tries_left_is_the_servers_count_never_the_address(pin_client, auth):
@@ -1355,14 +1355,10 @@ async def test_tries_left_is_the_servers_count_never_the_address(pin_client, aut
     and with no wrong PIN counted (a stale or hand-typed flag) there is
     no count at all."""
     headers = await _locked(auth)
-    html = await (
-        await pin_client.get(WRONG + "&remaining=99&n=99", headers=headers)
-    ).text()
+    html = (await pin_client.get(WRONG + "&remaining=99&n=99", headers=headers)).text
     assert "Wrong PIN" in html and "Tries left" not in html
     await _unlock(pin_client, headers, pin="000000")
-    html = await (
-        await pin_client.get(WRONG + "&remaining=99&n=99", headers=headers)
-    ).text()
+    html = (await pin_client.get(WRONG + "&remaining=99&n=99", headers=headers)).text
     assert f"Tries left: {THROTTLE_MAX_FAILURES - 1}<" in html
     assert "Tries left: 99" not in html
 
@@ -1373,7 +1369,7 @@ async def test_tries_left_is_per_tablet(pin_client, auth):
     for _ in range(3):
         await _unlock(pin_client, tablet_a, pin="000000")
     await _unlock(pin_client, tablet_b, pin="000000")
-    html = await (await pin_client.get(WRONG, headers=tablet_b)).text()
+    html = (await pin_client.get(WRONG, headers=tablet_b)).text
     assert f"Tries left: {THROTTLE_MAX_FAILURES - 1}<" in html
 
 
@@ -1381,7 +1377,7 @@ async def test_tries_left_in_the_dashboard_language(pin_client, auth, settings_s
     await settings_service.update(actor_is_admin=True, patch={"locale": "de"})
     headers = await _locked(auth)
     await _unlock(pin_client, headers, pin="000000")
-    html = await (await pin_client.get(WRONG, headers=headers)).text()
+    html = (await pin_client.get(WRONG, headers=headers)).text
     assert f"Verbleibende Versuche: {THROTTLE_MAX_FAILURES - 1}" in html
 
 
@@ -1415,7 +1411,7 @@ def test_lock_is_night_reads_the_household_clock(start, end, night):
 
 
 async def test_lock_page_keypad_is_closed_until_asked(pin_client, auth):
-    html = await (await pin_client.get("/", headers=await _locked(auth))).text()
+    html = (await pin_client.get("/", headers=await _locked(auth))).text
     assert re.search(r"<details[^>]*\sopen", html) is None
     assert "Wrong PIN" not in html
 
@@ -1423,16 +1419,16 @@ async def test_lock_page_keypad_is_closed_until_asked(pin_client, auth):
 @pytest.mark.parametrize("flag", ["wrong", "wait", "x"])
 async def test_pin_flags_are_ignored_while_unlocked(pin_client, auth, flag):
     resp = await pin_client.get(f"/?pin={flag}", headers=await _cookie(auth))
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     assert 'class="dash-home"' in html
     assert "Wrong PIN" not in html and "Too many tries" not in html
 
 
 async def test_unknown_pin_flag_is_the_plain_lock_screen(pin_client, auth):
     resp = await pin_client.get("/?pin=x", headers=await _locked(auth))
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     assert "Wrong PIN" not in html and "Too many tries" not in html
 
 
@@ -1442,7 +1438,7 @@ async def test_malformed_pin_counts_as_wrong(pin_client, auth, data):
         "/unlock",
         data=data,
         headers={**await _locked(auth), **_origin(pin_client, "/")},
-        allow_redirects=False,
+        follow_redirects=False,
     )
     assert resp.headers["Location"] == WRONG
 
@@ -1454,16 +1450,16 @@ async def test_five_wrong_pins_then_the_tablet_is_signed_out(pin_client, auth):
             "Location"
         ] == WRONG
     resp = await _unlock(pin_client, headers, pin="000000")  # the fifth
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/login?signed_out=1"
     morsel = resp.cookies[COOKIE_NAME]
     assert morsel.value == "" and morsel["max-age"] == "0"
     login = await pin_client.get("/login?signed_out=1")
-    html = await login.text()
+    html = login.text
     assert "Signed out after too many wrong PINs" in html
     assert 'name="password"' in html
     # The cookie is revoked: even the right PIN can't bring it back.
-    assert (await _unlock(pin_client, headers)).status == 401
+    assert (await _unlock(pin_client, headers)).status_code == 401
 
 
 async def test_a_later_try_in_flight_never_makes_a_wrong_pin_the_last(pin_client, auth):
@@ -1514,9 +1510,9 @@ async def test_signed_out_cookie_is_dead_even_when_replayed(pin_client, auth):
     headers = await _locked(auth)
     for _ in range(THROTTLE_MAX_FAILURES + 1):
         await _unlock(pin_client, headers, pin="000000")
-    assert (await _unlock(pin_client, headers)).status == 401
-    page = await pin_client.get("/", headers=headers, allow_redirects=False)
-    assert page.status == 302
+    assert (await _unlock(pin_client, headers)).status_code == 401
+    page = await pin_client.get("/", headers=headers, follow_redirects=False)
+    assert page.status_code == 302
     assert page.headers["Location"].startswith("/login")
 
 
@@ -1525,7 +1521,7 @@ async def test_pin_lockout_does_not_block_the_password(pin_client, auth):
     for _ in range(THROTTLE_MAX_FAILURES + 1):
         await _unlock(pin_client, headers, pin="000000")
     login = await _login(pin_client)
-    assert login.status == 303
+    assert login.status_code == 303
     # The new session has a fresh PIN budget once locked again.
     lock = await _lock(pin_client, _jar(login))
     assert (await _unlock(pin_client, _jar(lock))).headers["Location"] == "/"
@@ -1539,7 +1535,7 @@ async def test_one_tablets_wrong_pins_spare_another_on_the_same_address(
     tablet_b = await _locked(auth)
     for _ in range(THROTTLE_MAX_FAILURES + 1):
         await _unlock(pin_client, tablet_a, pin="000000")
-    assert (await _unlock(pin_client, tablet_a)).status == 401  # signed out
+    assert (await _unlock(pin_client, tablet_a)).status_code == 401  # signed out
     for _ in range(THROTTLE_MAX_FAILURES - 1):
         assert (await _unlock(pin_client, tablet_b, pin="000000")).headers[
             "Location"
@@ -1548,7 +1544,7 @@ async def test_one_tablets_wrong_pins_spare_another_on_the_same_address(
 
 
 @pytest.fixture
-async def tiny_client(aiohttp_client, settings_service, clock):
+async def tiny_client(app_client, settings_service, clock):
     """A dashboard whose PIN throttle table holds one lock."""
     await settings_service.set_password(actor_is_admin=True, password=PASSWORD)
     await settings_service.set_pin(actor_is_admin=True, pin=PIN)
@@ -1570,7 +1566,7 @@ async def tiny_client(aiohttp_client, settings_service, clock):
         household_theme=default_theme,
         snapshots=FakeDashboardService(),
     )
-    client = await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
+    client = await app_client(app, cookie_jar=False)
     return client, auth
 
 
@@ -1583,14 +1579,14 @@ async def test_full_throttle_table_holds_back_but_never_signs_out(tiny_client, c
         auth.begin_attempt("pin:someone-else", count_global=False)
     headers = await _locked(auth)
     resp = await _unlock(client, headers)
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == WAIT
     assert int(resp.headers["Retry-After"]) > 0
     assert COOKIE_NAME not in resp.cookies
     page = await client.get(WAIT, headers=headers)
-    assert page.status == 429
+    assert page.status_code == 429
     assert int(page.headers["Retry-After"]) > 0
-    html = await page.text()
+    html = page.text
     assert "data-lock" in html
     assert "Too many tries" in html
     _assert_strict_csp(page, html)
@@ -1601,8 +1597,8 @@ async def test_full_throttle_table_holds_back_but_never_signs_out(tiny_client, c
 
 async def test_wait_flag_without_a_wait_is_the_plain_lock_screen(pin_client, auth):
     resp = await pin_client.get(WAIT, headers=await _locked(auth))
-    assert resp.status == 200
-    assert "Too many tries" not in await resp.text()
+    assert resp.status_code == 200
+    assert "Too many tries" not in resp.text
 
 
 async def test_pin_throttle_expires(pin_client, auth, clock):
@@ -1649,7 +1645,7 @@ async def test_parallel_pin_guesses_cannot_outrun_the_throttle(pin_client, auth)
     out = [r for r in results if r.headers.get("Location") == "/login?signed_out=1"]
     # The fifth wrong PIN signs out (guesses in flight count as spent);
     # the sign-out revokes the cookie, so later ones find no session.
-    dead = [r for r in results if r.status == 401]
+    dead = [r for r in results if r.status_code == 401]
     assert len(wrong) <= THROTTLE_MAX_FAILURES - 1
     assert len(out) >= 1
     assert len(wrong) + len(out) + len(dead) == 8
@@ -1658,7 +1654,7 @@ async def test_parallel_pin_guesses_cannot_outrun_the_throttle(pin_client, auth)
 
 async def test_unlock_an_unlocked_session_redirects_home(pin_client, auth):
     resp = await _unlock(pin_client, await _cookie(auth), pin="000000")
-    assert resp.status == 303
+    assert resp.status_code == 303
     assert resp.headers["Location"] == "/"
     assert COOKIE_NAME not in resp.cookies
     # …and is not a PIN guess.
@@ -1670,9 +1666,9 @@ async def test_unlock_without_a_session_is_401(pin_client):
         "/unlock",
         data={"pin": PIN},
         headers=_origin(pin_client, "/"),
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_unlock_from_a_foreign_origin_is_403(pin_client, auth):
@@ -1684,9 +1680,9 @@ async def test_unlock_from_a_foreign_origin_is_403(pin_client, auth):
             "Origin": "http://evil.example",
             "Referer": "http://evil.example/",
         },
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert COOKIE_NAME not in resp.cookies
 
 
@@ -1699,8 +1695,8 @@ async def test_deleted_pin_treats_locked_tablets_as_unlocked(
     await settings_service.delete_pin(actor_is_admin=True)
     for cookie in (headers, revoked):
         resp = await pin_client.get("/", headers=cookie)
-        assert resp.status == 200
-        html = await resp.text()
+        assert resp.status_code == 200
+        html = resp.text
         assert 'class="dash-home"' in html
         assert "data-lock" not in html
     # /unlock has nothing to check: straight home, not a guess.
@@ -1713,7 +1709,7 @@ async def test_old_locked_cookie_renews_locked(pin_client, auth, clock):
     headers = await _locked(auth)
     clock.advance(RENEW_AFTER_S + 1)
     resp = await pin_client.get("/", headers=headers)
-    assert "data-lock" in await resp.text()
+    assert "data-lock" in resp.text
     claims = await _claims(auth, resp)
     assert claims.locked is True and claims.issued_at == int(clock.now)
 
@@ -1728,7 +1724,7 @@ async def test_a_locked_page_load_renews_a_locked_cookie(
     headers = await _locked(auth)
     clock.advance(RENEW_AFTER_S + 1)
     resp = await pin_client.get(path, headers=headers)
-    assert "data-lock" in await resp.text()
+    assert "data-lock" in resp.text
     claims = await _claims(auth, resp)
     assert claims.locked is True
     assert snapshots.calls == []
@@ -1751,15 +1747,15 @@ async def test_unlock_on_an_old_cookie_is_not_undone_by_renewal(
 
 
 async def test_login_signed_out_notice_only_when_asked(client):
-    html = await (await client.get("/login")).text()
+    html = (await client.get("/login")).text
     assert "too many wrong PINs" not in html
-    html = await (await client.get("/login?signed_out=2")).text()
+    html = (await client.get("/login?signed_out=2")).text
     assert "too many wrong PINs" not in html
 
 
 async def test_login_signed_out_notice_is_localised(client, settings_service):
     await settings_service.update(actor_is_admin=True, patch={"locale": "nl"})
-    html = await (await client.get("/login?signed_out=1")).text()
+    html = (await client.get("/login?signed_out=1")).text
     assert "Afgemeld" in html
 
 
@@ -1801,7 +1797,7 @@ async def test_home_past_bars_fade_only_their_fill(client, auth):
     strength in an ink picked against its faded fill (--kp / --kq in the
     page's style); only the emoji are marked to fade with it."""
     resp = await _get(client, auth, "/")
-    html = await resp.text()
+    html = resp.text
     style = _board_style(html)[0]
     past = re.findall(r'<li class="dash-block [^"]*\bdash-past\b[^"]*">', html)
     assert past, "the dentist bar is over at 14:32"
@@ -1826,7 +1822,7 @@ async def test_person_past_rows_fade_only_their_strip(client, auth, snapshots):
     breakfast = event("e7", "Breakfast", at(7), at(8), "u-anna")
     snapshots.pages["u-anna"] = person(today_items=(breakfast, WORK, DINNER))
     resp = await _get(client, auth, "/p/u-anna")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     rows = re.findall(
         r'<li class="dash-row ([^"]*)">\s*<span class="dash-row-time">([^<]*)</span>',
@@ -1859,7 +1855,7 @@ async def test_person_row_spells_a_multi_day_event_as_its_days(client, auth, sna
     snapshots.pages["u-anna"] = person(
         now=at(20), now_item=None, today_items=(trip, WORK), tomorrow_items=(trip,)
     )
-    html = await (await _get(client, auth, "/p/u-anna")).text()
+    html = (await _get(client, auth, "/p/u-anna")).text
     times = re.findall(r'<span class="dash-row-time">([^<]*)</span>', html)
     assert times.count("Mon 12 – Wed 14 · 3 days") == 2  # today + tomorrow
     assert "18:00–10:00" not in times
@@ -1869,8 +1865,8 @@ async def test_person_row_spells_a_multi_day_event_as_its_days(client, auth, sna
 
 async def test_home_board(client, auth, snapshots):
     resp = await _get(client, auth, "/")
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     _assert_board_csp(resp, html)
     assert snapshots.calls == ["home"]
     # Clock, date, next up with a relative time the script can hide.
@@ -1903,7 +1899,7 @@ async def test_home_board(client, auth, snapshots):
 
 
 async def test_home_rail(client, auth):
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     nav = html[html.index("<nav") : html.index("</nav>")]
     assert 'aria-label="People"' in nav
     assert 'href="/" aria-current="page"' in nav
@@ -1920,7 +1916,7 @@ async def test_home_rail(client, auth):
 async def test_nothing_private_on_any_board(client, auth, snapshots):
     """No addresses / coordinates: the event location never renders."""
     for path in ("/", "/p/u-anna", "/p/u-mia", "/fragment/home"):
-        html = await (await _get(client, auth, path)).text()
+        html = (await _get(client, auth, path)).text
         assert "Secret Street" not in html
         assert "latitude" not in html and "52.52" not in html
 
@@ -1936,14 +1932,14 @@ async def test_only_the_snapshots_people_appear(client, auth, snapshots):
         chores_today=(),
         next_up=None,
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "/p/u-mia" not in html and "/p/u-leo" not in html
     assert ">Mia<" not in html and ">Leo<" not in html
     assert "/p/u-pascal" in html and "/p/u-anna" in html
 
 
 async def test_board_colours_are_classes_in_the_hashed_style(client, auth):
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     style = _board_style(html)[0]
     assert ".k0{--kc:#357bbb;--kt:" in style  # Pascal's colour
     assert "#ffee88" in style  # the sticky
@@ -1954,7 +1950,7 @@ async def test_board_colours_are_classes_in_the_hashed_style(client, auth):
 async def test_household_theme_colour_becomes_the_accent(client, auth, household):
     household["theme"] = "#2F6F5E"
     resp = await _get(client, auth, "/")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     assert "--dash-accent:#2f6f5e" in _board_style(html)[0]
 
@@ -1963,15 +1959,15 @@ async def test_unreadable_theme_colour_keeps_the_built_in_accent(
     client, auth, household
 ):
     household["theme"] = "#FFEE88"  # 1.2:1 on white
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "prefers-color-scheme:light" not in _board_style(html)[0]
 
 
 async def test_a_failing_theme_read_still_renders(client, auth, household, caplog):
     household["theme"] = RuntimeError("theme db gone")
     resp = await _get(client, auth, "/")
-    assert resp.status == 200
-    assert "--dash-accent" not in _board_style(await resp.text())[0]
+    assert resp.status_code == 200
+    assert "--dash-accent" not in _board_style(resp.text)[0]
     assert "theme read failed" in caplog.text
 
 
@@ -1981,8 +1977,8 @@ async def test_person_page_reader(client, auth, snapshots, settings_service):
         patch={"idle_return_minutes": 10, "keep_screen_on": False},
     )
     resp = await _get(client, auth, "/p/u-anna")
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     _assert_board_csp(resp, html)
     assert snapshots.calls == ["person:u-anna"]
     assert (
@@ -2001,7 +1997,7 @@ async def test_person_page_reader(client, auth, snapshots, settings_service):
 
 
 async def test_person_page_school_day(client, auth):
-    html = await (await _get(client, auth, "/p/u-mia")).text()
+    html = (await _get(client, auth, "/p/u-mia")).text
     assert "School today" in html
     # Cancelled: struck through (class) AND labelled.
     assert re.search(r'class="dash-row k\d+ dash-st-cancelled"', html)
@@ -2022,7 +2018,7 @@ async def test_tomorrow_lists_events_and_the_first_lesson_in_time_order(
     gym = event("g", "Gym", at(7, day=TOMORROW), at(7, 20, day=TOMORROW), "u-mia")
     late = event("l", "Party", at(19, day=TOMORROW), at(21, day=TOMORROW), "u-mia")
     snapshots.pages["u-mia"] = replace(page, tomorrow_items=(late, gym))
-    html = await (await _get(client, auth, "/p/u-mia")).text()
+    html = (await _get(client, auth, "/p/u-mia")).text
     tomorrow = html[html.index("dash-agenda-tomorrow") :]
     assert (
         tomorrow.index("Gym") < tomorrow.index("First lesson") < tomorrow.index("Party")
@@ -2080,8 +2076,8 @@ def _assert_only_names_and_icons(html: str, people) -> None:
 async def test_picture_page(client, auth, snapshots):
     snapshots.pages["u-leo"] = leo_page()
     resp = await _get(client, auth, "/p/u-leo")
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     _assert_board_csp(resp, html)
     assert "data-picture-view" in html and "dash-person-name" not in html
     _assert_only_names_and_icons(html, PEOPLE)
@@ -2153,7 +2149,7 @@ async def test_picture_page(client, auth, snapshots):
 
 async def test_picture_page_without_now_shows_free_time(client, auth, snapshots):
     snapshots.pages["u-leo"] = leo_page(now=at(12), now_item=None)
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert 'aria-label="Free time">🧸</span>' in html  # Leo is away
     assert _captions(html)[:2] == ["Free time", "Swimming · 15:00"]
     assert "dash-pv-arrow" in html
@@ -2171,7 +2167,7 @@ async def test_picture_page_empty_day_is_a_balloon(client, auth, snapshots):
         chores=(),
         people=(LEO,),
     )
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert 'aria-label="Nothing planned today">🎈</span>' in html
     assert "dash-pv-nownext" not in html and "dash-pv-parts" not in html
     assert "dash-pv-more" not in html and "dash-pv-wedge" not in html
@@ -2180,7 +2176,7 @@ async def test_picture_page_empty_day_is_a_balloon(client, auth, snapshots):
 
 async def test_picture_page_offline_banner_is_wordless(client, auth, snapshots):
     snapshots.pages["u-leo"] = leo_page()
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert (
         '<span class="dash-offline-text dash-visually-hidden">'
         "Can&#39;t reach Social Home — showing info from 10:30</span>"
@@ -2190,10 +2186,10 @@ async def test_picture_page_offline_banner_is_wordless(client, auth, snapshots):
 async def test_picture_page_never_shows_hidden_people(client, auth, snapshots):
     # The snapshot service leaves hidden people out; nothing re-adds them.
     snapshots.pages["u-leo"] = leo_page(people=(PASCAL, LEO))
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     for name in ("Anna", "Mia", "u-anna", "u-mia"):
         assert name not in html, name
-    assert (await _get(client, auth, "/p/u-hidden")).status == 404
+    assert (await _get(client, auth, "/p/u-hidden")).status_code == 404
 
 
 async def test_picture_page_is_locked_like_any_other(pin_client, auth, snapshots):
@@ -2201,7 +2197,7 @@ async def test_picture_page_is_locked_like_any_other(pin_client, auth, snapshots
     page = await pin_client.get("/p/u-leo", headers=await _locked(auth))
     frag = await pin_client.get("/fragment/p/u-leo", headers=await _locked(auth))
     assert frag.headers["X-Dashboard-Locked"] == "1"
-    for html in (await page.text(), await frag.text()):
+    for html in (page.text, frag.text):
         assert "Leo" not in html and "data-picture-view" not in html
         assert "Kunst" not in html and "🎨" not in html
         assert "Swimming" not in html and "Katze" not in html
@@ -2211,8 +2207,8 @@ async def test_picture_page_is_locked_like_any_other(pin_client, auth, snapshots
 
 async def test_picture_fragment_matches_the_page(client, auth, snapshots):
     snapshots.pages["u-leo"] = leo_page()
-    page = await (await _get(client, auth, "/p/u-leo")).text()
-    frag = await (await _get(client, auth, "/fragment/p/u-leo")).text()
+    page = (await _get(client, auth, "/p/u-leo")).text
+    frag = (await _get(client, auth, "/fragment/p/u-leo")).text
     assert "data-picture-view" in frag and "<nav" not in frag
     assert _attr(frag, "data-view-key") == _attr(page, "data-view-key")
 
@@ -2221,11 +2217,9 @@ async def test_turning_the_picture_view_on_changes_the_view_key(
     client, auth, snapshots
 ):
     snapshots.pages["u-leo"] = leo_page()
-    picture = _attr(
-        await (await _get(client, auth, "/p/u-leo")).text(), "data-view-key"
-    )
+    picture = _attr((await _get(client, auth, "/p/u-leo")).text, "data-view-key")
     snapshots.pages["u-leo"] = leo_page(person=replace(LEO, picture_view=False))
-    reader = await (await _get(client, auth, "/fragment/p/u-leo")).text()
+    reader = (await _get(client, auth, "/fragment/p/u-leo")).text
     assert "dash-person-name" in reader
     assert _attr(reader, "data-view-key") != picture
 
@@ -2235,7 +2229,7 @@ async def test_picture_night_mode(client, auth, snapshots):
         now=at(22, 47), is_night=True, now_item=None, next_item=None
     )
     resp = await _get(client, auth, "/p/u-leo")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     night = html[
         html.index('<section class="dash-night-view') : html.index(
@@ -2259,7 +2253,7 @@ async def test_picture_night_mode_small_hours(client, auth, snapshots):
     snapshots.pages["u-leo"] = leo_page(
         now=at(5), is_night=True, now_item=None, next_item=SWIM
     )
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     night = html[
         html.index('<section class="dash-night-view') : html.index(
             '<div class="dash-day"'
@@ -2279,7 +2273,7 @@ async def test_picture_night_mode_with_nothing_ahead(client, auth, snapshots):
         tomorrow_items=(),
         school_tomorrow_first=None,
     )
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert "dash-pv-night-next" not in html
     assert "dash-pv-clock-night" in html
 
@@ -2287,8 +2281,8 @@ async def test_picture_night_mode_with_nothing_ahead(client, auth, snapshots):
 @pytest.mark.parametrize("path", ["/p/u-nobody", "/p/u-hidden"])
 async def test_unknown_or_hidden_person_is_404(client, auth, path):
     resp = await _get(client, auth, path)
-    assert resp.status == 404
-    html = await resp.text()
+    assert resp.status_code == 404
+    html = resp.text
     assert "This page isn&#39;t on the dashboard." in html
     assert 'href="/"' in html
     assert "<nav" not in html and "u-anna" not in html
@@ -2296,10 +2290,10 @@ async def test_unknown_or_hidden_person_is_404(client, auth, path):
 
 
 async def test_home_fragment_is_main_only(client, auth):
-    page = await (await _get(client, auth, "/")).text()
+    page = (await _get(client, auth, "/")).text
     resp = await _get(client, auth, "/fragment/home")
-    assert resp.status == 200
-    frag = await resp.text()
+    assert resp.status_code == 200
+    frag = resp.text
     assert frag.lstrip().startswith('<div class="dash-view" data-view-key=')
     assert "<html" not in frag and "<style" not in frag
     assert "dash-rail" not in frag  # the rail is outside <main>
@@ -2309,40 +2303,40 @@ async def test_home_fragment_is_main_only(client, auth):
 
 
 async def test_person_fragment(client, auth):
-    page = await (await _get(client, auth, "/p/u-anna")).text()
-    frag = await (await _get(client, auth, "/fragment/p/u-anna")).text()
+    page = (await _get(client, auth, "/p/u-anna")).text
+    frag = (await _get(client, auth, "/fragment/p/u-anna")).text
     assert "<nav" not in frag and "Dinner with Gran" in frag
     assert _attr(frag, "data-view-key") == _attr(page, "data-view-key")
     # The view key differs between pages (a swap never crosses pages).
-    home = await (await _get(client, auth, "/fragment/home")).text()
+    home = (await _get(client, auth, "/fragment/home")).text
     assert _attr(home, "data-view-key") != _attr(frag, "data-view-key")
 
 
 async def test_person_fragment_for_a_hidden_person_is_404(client, auth):
     resp = await _get(client, auth, "/fragment/p/u-hidden")
-    assert resp.status == 404
-    assert "<" not in await resp.text()
+    assert resp.status_code == 404
+    assert "<" not in resp.text
 
 
 async def test_view_key_changes_with_the_colours(client, auth, snapshots):
-    frag = await (await _get(client, auth, "/fragment/home")).text()
+    frag = (await _get(client, auth, "/fragment/home")).text
     before = _attr(frag, "data-view-key")
     snap = snapshots.home_snapshot
     snapshots.home_snapshot = replace(
         snap, people=(replace(snap.people[0], color="#000000"), *snap.people[1:])
     )
-    frag = await (await _get(client, auth, "/fragment/home")).text()
+    frag = (await _get(client, auth, "/fragment/home")).text
     assert _attr(frag, "data-view-key") != before
 
 
 async def test_fragment_without_a_session_is_401(client):
     for path in ("/fragment/home", "/fragment/p/u-anna"):
-        resp = await client.get(path, allow_redirects=False)
-        assert resp.status == 401
+        resp = await client.get(path, follow_redirects=False)
+        assert resp.status_code == 401
 
 
 async def test_offline_banner_is_rendered_hidden_with_the_snapshot_time(client, auth):
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert '<div class="dash-offline" data-offline role="status" hidden>' in html
     assert "Can&#39;t reach Social Home — showing info from 14:32" in html
     assert 'data-reload aria-label="Try again"' in html
@@ -2356,8 +2350,8 @@ async def test_offline_banner_is_rendered_hidden_with_the_snapshot_time(client, 
 )
 async def test_locked_tablet_never_reads_a_snapshot(pin_client, auth, snapshots, path):
     resp = await pin_client.get(path, headers=await _locked(auth))
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     assert "Anna" not in html and "Swimming" not in html
     if path.startswith("/fragment/"):
         assert resp.headers["X-Dashboard-Locked"] == "1"
@@ -2369,12 +2363,12 @@ async def test_locked_tablet_never_reads_a_snapshot(pin_client, auth, snapshots,
 async def test_locked_real_avatar_is_423(pin_client, auth, snapshots):
     snapshots.pictures["u-anna"] = (b"RIFF\0\0\0\0WEBPVP8 ", "pic1")
     resp = await pin_client.get("/avatar/u-anna", headers=await _locked(auth))
-    assert resp.status == 423
+    assert resp.status_code == 423
     assert snapshots.calls == []
 
 
 async def test_lock_button_in_the_rail_with_a_pin(pin_client, auth):
-    html = await (await _get(pin_client, auth, "/")).text()
+    html = (await _get(pin_client, auth, "/")).text
     rail = html[html.index("<nav") : html.index("</nav>")]
     assert 'class="dash-rail-lock"' in rail and 'action="/lock"' in rail
     assert 'aria-label="Lock screen"' in rail
@@ -2386,7 +2380,7 @@ async def test_lock_button_in_the_rail_with_a_pin(pin_client, auth):
 async def test_one_person_has_no_rail_but_keeps_the_lock(pin_client, auth, snapshots):
     snap = snapshots.home_snapshot
     snapshots.home_snapshot = replace(snap, people=(snap.people[0],))
-    html = await (await _get(pin_client, auth, "/")).text()
+    html = (await _get(pin_client, auth, "/")).text
     assert '<nav class="dash-rail' not in html
     assert 'class="dash-corner"' in html and 'action="/lock"' in html
     assert "dash-presence" not in html  # no "who's home" for one person
@@ -2395,7 +2389,7 @@ async def test_one_person_has_no_rail_but_keeps_the_lock(pin_client, auth, snaps
 async def test_one_person_without_a_pin_has_no_corner(client, auth, snapshots):
     snap = snapshots.home_snapshot
     snapshots.home_snapshot = replace(snap, people=(snap.people[0],))
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-corner" not in html and '<nav class="dash-rail' not in html
 
 
@@ -2411,7 +2405,7 @@ async def test_more_than_six_people_scroll_and_list(client, auth, snapshots):
         school=(replace(MIA_SCHOOL, person_id="u-2"),),
         next_up=None,
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-rail dash-rail-many" in html
     assert "dash-timeline" not in html
     assert '<ol class="dash-agenda">' in html
@@ -2431,7 +2425,7 @@ async def test_empty_day_and_empty_columns(client, auth, snapshots):
         shopping_total=0,
         stickies=(),
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "Nothing planned today" in html and "🎈" in html
     assert "dash-columns" not in html
     assert "dash-next" not in html
@@ -2443,7 +2437,7 @@ async def test_many_people_with_an_empty_day(client, auth, snapshots):
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, people=many, events_today=(), school=()
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "Nothing planned today" in html
 
 
@@ -2451,7 +2445,7 @@ async def test_sections_off_leave_their_parts_out(client, auth, snapshots):
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, sections=frozenset({"shopping"})
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-today" not in html
     assert "Chores today" not in html and "Notes" not in html
     assert "dash-presence" not in html
@@ -2466,7 +2460,7 @@ async def test_person_page_sections_off_and_empty(client, auth, snapshots):
         today_items=(),
         tomorrow_items=(),
     )
-    html = await (await _get(client, auth, "/p/u-anna")).text()
+    html = (await _get(client, auth, "/p/u-anna")).text
     assert "Nothing planned today" in html
     assert "dash-nownext" not in html
     assert "Chores" not in html
@@ -2478,12 +2472,12 @@ async def test_person_page_sections_off_and_empty(client, auth, snapshots):
 
 
 async def test_night_mode_home(client, auth, snapshots):
-    day = _attr(await (await _get(client, auth, "/")).text(), "data-view-key")
+    day = _attr((await _get(client, auth, "/")).text, "data-view-key")
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, is_night=True, now=at(22, 47)
     )
     resp = await _get(client, auth, "/")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     assert '<body class="dash-board dash-night"' in html
     night = html[html.index("dash-night-view") : html.index("data-day-view")]
@@ -2501,14 +2495,14 @@ async def test_night_mode_without_a_morning_item(client, auth, snapshots):
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, is_night=True, now=at(22, 47), tomorrow_first=None
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-night-next" not in html
 
 
 async def test_night_mode_person_with_an_event(client, auth, snapshots):
     gym = event("g", "Gym", at(7, day=TOMORROW), at(8, day=TOMORROW), "u-anna")
     snapshots.pages["u-anna"] = person(is_night=True, now=at(23), tomorrow_items=(gym,))
-    html = await (await _get(client, auth, "/p/u-anna")).text()
+    html = (await _get(client, auth, "/p/u-anna")).text
     night = html[html.index("dash-night-view") : html.index("data-day-view")]
     assert "Tomorrow" in night and "07:00" in night and "Gym" in night
     assert "dash-faces" not in night  # her own page: no face needed
@@ -2519,14 +2513,14 @@ async def test_night_mode_person_with_an_event(client, auth, snapshots):
 
 async def test_board_in_german(client, auth, settings_service):
     await settings_service.update(actor_is_admin=True, patch={"locale": "de"})
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert '<html lang="de"' in html
     assert "Montag, 12. Oktober" in html
     assert "in 28 Min." in html
     assert "Aufgaben heute · 2 offen" in html
     assert "2 Tage überfällig" in html
     assert "Fällt aus" in html
-    page = await (await _get(client, auth, "/p/u-anna")).text()
+    page = (await _get(client, auth, "/p/u-anna")).text
     assert "bis 17:00" in page and "Ganztägig" in page
 
 
@@ -2537,9 +2531,9 @@ async def test_avatar_of_a_shown_person(client, auth, snapshots):
     body = b"RIFF\0\0\0\0WEBPVP8 data"
     snapshots.pictures["u-anna"] = (body, "pic1")
     resp = await _get(client, auth, "/avatar/u-anna")
-    assert resp.status == 200
-    assert await resp.read() == body
-    assert resp.content_type == "image/webp"
+    assert resp.status_code == 200
+    assert resp.content == body
+    assert resp.headers["Content-Type"].split(";")[0] == "image/webp"
     assert resp.headers["ETag"] == '"pic1"'
     assert resp.headers["Cache-Control"] == "private, no-cache"
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
@@ -2547,14 +2541,14 @@ async def test_avatar_of_a_shown_person(client, auth, snapshots):
         "/avatar/u-anna",
         headers={**await _cookie(auth), "If-None-Match": '"pic1"'},
     )
-    assert again.status == 304
+    assert again.status_code == 304
     assert again.headers["Cache-Control"] == "private, no-cache"
 
 
 async def test_avatar_hidden_unknown_or_without_picture_is_404(client, auth, snapshots):
     for uid in ("u-hidden", "u-nobody", "u-pascal"):
         resp = await _get(client, auth, f"/avatar/{uid}")
-        assert resp.status == 404
+        assert resp.status_code == 404
         assert resp.headers["Cache-Control"] == "no-store"
     assert snapshots.calls == [
         "avatar:u-hidden",
@@ -2567,14 +2561,14 @@ async def test_avatar_etag_never_echoes_an_odd_hash(client, auth, snapshots):
     body = b"\x89PNG\r\n\x1a\n...."
     snapshots.pictures["u-anna"] = (body, 'x"\r\nSet-Cookie: a=b')
     resp = await _get(client, auth, "/avatar/u-anna")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert re.fullmatch(r'"[0-9a-f]{32}"', resp.headers["ETag"])
-    assert resp.content_type == "image/png"
+    assert resp.headers["Content-Type"].split(";")[0] == "image/png"
 
 
 async def test_avatar_without_a_session_redirects_to_login(client):
-    resp = await client.get("/avatar/u-anna", allow_redirects=False)
-    assert resp.status == 302
+    resp = await client.get("/avatar/u-anna", follow_redirects=False)
+    assert resp.status_code == 302
     assert resp.headers["Location"].startswith("/login?next=")
 
 
@@ -2604,7 +2598,7 @@ async def test_next_band_falls_back_to_tomorrow_when_today_is_done(
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, now=at(21), next_up=None, tomorrow_first=gym
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     start = html.index("dash-next")
     band = html[start : html.index("</section>", start)]
     assert "dash-next-tomorrow" in band
@@ -2617,14 +2611,14 @@ async def test_next_band_falls_back_to_tomorrow_when_today_is_done(
 
 async def test_next_band_tomorrow_lesson_says_school(client, auth, snapshots):
     snapshots.home_snapshot = replace(snapshots.home_snapshot, next_up=None)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     start = html.index("dash-next")
     band = html[start : html.index("</section>", start)]
     assert "🎒</span> School" in band and "07:30" in band
 
 
 async def test_home_has_the_phone_list_next_to_the_lanes(client, auth):
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-timeline" in html
     narrow = html[html.index('class="dash-agenda dash-agenda-narrow"') :]
     narrow = narrow[: narrow.index("</ol>")]
@@ -2639,7 +2633,7 @@ async def test_no_phone_list_without_lanes(client, auth, snapshots):
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, events_today=(), school=()
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-agenda-narrow" not in html
 
 
@@ -2648,7 +2642,7 @@ async def test_person_page_paints_events_in_the_persons_colour(client, auth, sna
     merge — on Anna's page it is painted in Anna's colour instead."""
     shared = replace(DINNER, color=PASCAL.color)
     snapshots.pages["u-anna"] = person(next_item=shared, today_items=(WORK, shared))
-    html = await (await _get(client, auth, "/p/u-anna")).text()
+    html = (await _get(client, auth, "/p/u-anna")).text
     style = _board_style(html)[0]
     anna_cls = re.search(r"\.(k\d+)\{--kc:#c44d72", style).group(1)
     pascal = re.search(r"\.(k\d+)\{--kc:#357bbb", style).group(1)
@@ -2685,8 +2679,8 @@ async def test_only_page_routes_renew_the_cookie(
     snapshots.home_snapshot = replace(snapshots.home_snapshot, messages_on=True)
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 60)
-    resp = await pin_client.get(path, headers=headers, allow_redirects=False)
-    assert COOKIE_NAME not in resp.cookies, (path, resp.status)
+    resp = await pin_client.get(path, headers=headers, follow_redirects=False)
+    assert COOKIE_NAME not in resp.cookies, (path, resp.status_code)
 
 
 @pytest.mark.parametrize("path", ["/", "/p/u-anna", "/messages", "/notes"])
@@ -2694,8 +2688,8 @@ async def test_page_routes_still_renew(pin_client, auth, clock, snapshots, path)
     snapshots.home_snapshot = replace(snapshots.home_snapshot, messages_on=True)
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 60)
-    resp = await pin_client.get(path, headers=headers, allow_redirects=False)
-    assert resp.status == 200
+    resp = await pin_client.get(path, headers=headers, follow_redirects=False)
+    assert resp.status_code == 200
     assert COOKIE_NAME in resp.cookies
 
 
@@ -2707,11 +2701,11 @@ async def test_head_on_a_page_is_the_get_without_a_body(
     snapshots.home_snapshot = replace(snapshots.home_snapshot, messages_on=True)
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 60)
-    resp = await pin_client.head(path, headers=headers, allow_redirects=False)
-    assert resp.status == 200
+    resp = await pin_client.head(path, headers=headers, follow_redirects=False)
+    assert resp.status_code == 200
     assert resp.headers["Content-Type"].startswith("text/html")
     assert "Content-Security-Policy" in resp.headers
-    assert await resp.read() == b""
+    assert resp.content == b""
     assert COOKIE_NAME in resp.cookies  # renews like the GET
 
 
@@ -2720,13 +2714,13 @@ async def test_head_follows_the_get_status(client, auth, snapshots):
         snapshots.home_snapshot, messages_on=True, is_night=True, now=at(22, 47)
     )
     resp = await client.head(
-        "/messages", headers=await _cookie(auth), allow_redirects=False
+        "/messages", headers=await _cookie(auth), follow_redirects=False
     )
-    assert resp.status == 303 and resp.headers["Location"] == "/"
+    assert resp.status_code == 303 and resp.headers["Location"] == "/"
     resp = await client.head(
-        "/p/u-nobody", headers=await _cookie(auth), allow_redirects=False
+        "/p/u-nobody", headers=await _cookie(auth), follow_redirects=False
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 @pytest.mark.parametrize("path", ["/messages", "/notes"])
@@ -2740,13 +2734,13 @@ async def test_tab_that_did_not_render_never_renews(
     snapshots.home_snapshot = replace(
         snap, messages_on=False, sections=snap.sections - {"stickies"}
     )
-    resp = await pin_client.get(path, headers=headers, allow_redirects=False)
-    assert resp.status == 404 and COOKIE_NAME not in resp.cookies
+    resp = await pin_client.get(path, headers=headers, follow_redirects=False)
+    assert resp.status_code == 404 and COOKIE_NAME not in resp.cookies
     snapshots.home_snapshot = replace(
         snap, messages_on=True, is_night=True, now=at(22, 47)
     )
-    resp = await pin_client.get(path, headers=headers, allow_redirects=False)
-    assert resp.status == 303 and COOKIE_NAME not in resp.cookies
+    resp = await pin_client.get(path, headers=headers, follow_redirects=False)
+    assert resp.status_code == 303 and COOKIE_NAME not in resp.cookies
 
 
 async def test_late_avatar_response_cannot_lift_the_lock(
@@ -2763,19 +2757,17 @@ async def test_late_avatar_response_cannot_lift_the_lock(
     lock = await _lock(pin_client, before)
     late = await pin_client.get("/avatar/u-mia", headers=before)
     assert COOKIE_NAME not in late.cookies
-    page = await pin_client.get("/", headers=_jar(lock), allow_redirects=False)
-    assert "data-lock" in await page.text()
-    again = await pin_client.get("/", headers=before, allow_redirects=False)
-    assert "data-lock" in await again.text()
+    page = await pin_client.get("/", headers=_jar(lock), follow_redirects=False)
+    assert "data-lock" in page.text
+    again = await pin_client.get("/", headers=before, follow_redirects=False)
+    assert "data-lock" in again.text
 
 
 # Review round: quality.
 
 
 async def _home_key(client, auth) -> str:
-    return _attr(
-        await (await _get(client, auth, "/fragment/home")).text(), "data-view-key"
-    )
+    return _attr((await _get(client, auth, "/fragment/home")).text, "data-view-key")
 
 
 @pytest.mark.parametrize(
@@ -2819,7 +2811,7 @@ async def test_overflowing_bars_show_plus_n(client, auth, snapshots):
         ),
         school=(),
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert '<span class="dash-block-more" aria-hidden="true">+2</span>' in html
     assert "10:00–14:00 Thing 2; 10:00–14:00 Thing 3; 10:00–14:00 Thing 4" in html
 
@@ -2835,7 +2827,7 @@ async def test_school_day_without_events_has_no_empty_today_card(
         tomorrow_items=(),
         school_tomorrow_first=None,
     )
-    html = await (await _get(client, auth, "/p/u-mia")).text()
+    html = (await _get(client, auth, "/p/u-mia")).text
     assert "School today" in html
     assert 'id="dash-day-label"' not in html
     assert "Nothing planned today" not in html
@@ -2851,7 +2843,7 @@ _SAY_ANNA = (
 async def test_home_messages_card_under_next(client, auth, snapshots):
     snapshots.home_snapshot = replace(snapshots.home_snapshot, messages=MESSAGES)
     resp = await _get(client, auth, "/")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     # In the header's side column, right under NEXT; who's home sits in
     # the clock column, under the date.
@@ -2885,7 +2877,7 @@ async def test_home_messages_card_under_next(client, auth, snapshots):
 
 
 async def test_home_without_messages_has_no_card(client, auth):
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-msgs" not in html and "data-say=" not in html
     assert "dash-say-hint" not in html
 
@@ -2894,7 +2886,7 @@ async def test_home_messages_without_a_next_band(client, auth, snapshots):
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, next_up=None, tomorrow_first=None, messages=MESSAGES
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-next" not in html
     assert '<div class="dash-top-side">' in html and 'class="dash-msgs"' in html
 
@@ -2905,7 +2897,7 @@ async def test_home_without_next_or_messages_has_no_side_column(
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, next_up=None, tomorrow_first=None
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-top-side" not in html
 
 
@@ -2914,15 +2906,15 @@ async def test_messages_of_people_not_shown_are_left_out(client, auth, snapshots
         snapshots.home_snapshot,
         messages=(message("x", "u-hidden", 2, text="Secret plan"), *MESSAGES),
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "Secret plan" not in html and 'data-msg="x"' not in html
     assert 'data-msg="m1"' in html
 
 
 async def test_messages_swap_in_without_a_reload(client, auth, snapshots):
-    page = await (await _get(client, auth, "/")).text()
+    page = (await _get(client, auth, "/")).text
     snapshots.home_snapshot = replace(snapshots.home_snapshot, messages=MESSAGES)
-    frag = await (await _get(client, auth, "/fragment/home")).text()
+    frag = (await _get(client, auth, "/fragment/home")).text
     assert _SAY_ANNA in frag
     # Same view key: a new (or deleted) message just swaps in.
     assert _attr(frag, "data-view-key") == _attr(page, "data-view-key")
@@ -2932,11 +2924,11 @@ async def test_no_messages_at_night(client, auth, snapshots):
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, is_night=True, now=at(22, 47), messages=MESSAGES
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-night-view" in html
     assert "data-say=" not in html and "Dinner at 7" not in html
     snapshots.pages["u-leo"] = leo_page(is_night=True, messages=MESSAGES)
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert "data-say=" not in html and "dash-pv-msg" not in html
 
 
@@ -2944,7 +2936,7 @@ async def test_no_messages_at_night(client, auth, snapshots):
 async def test_a_locked_tablet_shows_no_message(pin_client, auth, snapshots, path):
     snapshots.home_snapshot = replace(snapshots.home_snapshot, messages=MESSAGES)
     snapshots.pages["u-leo"] = leo_page(messages=MESSAGES)
-    html = await (await pin_client.get(path, headers=await _locked(auth))).text()
+    html = (await pin_client.get(path, headers=await _locked(auth))).text
     assert "Dinner" not in html and "data-say=" not in html
     assert snapshots.calls == []
 
@@ -2952,7 +2944,7 @@ async def test_a_locked_tablet_shows_no_message(pin_client, auth, snapshots, pat
 async def test_picture_page_message_tiles(client, auth, snapshots):
     snapshots.pages["u-leo"] = leo_page(now=NOW, messages=MESSAGES)
     resp = await _get(client, auth, "/p/u-leo")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     # Faces and 💬, plus one small line of each message for a grown-up
     # reading along (the whole sentence stays in data-say).
@@ -2992,7 +2984,7 @@ async def test_picture_page_messages_without_now_or_next(client, auth, snapshots
     snapshots.pages["u-leo"] = leo_page(
         now_item=None, next_item=None, messages=MESSAGES[:1]
     )
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert "dash-pv-nownext" not in html
     assert '<div class="dash-pv-top">' in html and 'data-msg="m1"' in html
 
@@ -3002,7 +2994,7 @@ async def test_picture_page_message_captions_are_one_short_line(
 ):
     long = message("m9", "u-anna", 2, text="Please bring " + "the blue bag " * 10)
     snapshots.pages["u-leo"] = leo_page(now=NOW, messages=(long,))
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     (cap,) = _captions(_pv_section(html, "dash-pv-msgs"))
     assert cap.startswith("Please bring the blue bag") and cap.endswith("…")
     assert len(cap) <= 40
@@ -3018,7 +3010,7 @@ async def test_picture_page_shows_no_caption_for_senders_not_on_the_page(
     snapshots.pages["u-leo"] = leo_page(
         now=NOW, people=(PASCAL, LEO), messages=MESSAGES, mentions=MENTIONS
     )
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert _captions(_pv_section(html, "dash-pv-msgs")) == ["📷 Photo"]
     for text in ("Dinner at 7", "Lena", "Dinner is", "call grandma"):
         assert text not in html, text
@@ -3026,7 +3018,7 @@ async def test_picture_page_shows_no_caption_for_senders_not_on_the_page(
 
 async def test_reader_page_never_shows_messages(client, auth, snapshots):
     snapshots.pages["u-anna"] = person(messages=MESSAGES)
-    html = await (await _get(client, auth, "/p/u-anna")).text()
+    html = (await _get(client, auth, "/p/u-anna")).text
     assert "data-say=" not in html and "Dinner at 7" not in html
 
 
@@ -3041,7 +3033,7 @@ def _banner(html: str) -> str:
 async def test_home_here_banner(client, auth, snapshots):
     snapshots.home_snapshot = replace(snapshots.home_snapshot, mentions=MENTIONS)
     resp = await _get(client, auth, "/")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     banner = _banner(html)
     # Above everything else on Home.
@@ -3065,7 +3057,7 @@ async def test_home_without_here_has_no_banner(client, auth, snapshots):
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, mentions=(FOR_LEO, FOR_MIA)
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-alerts" not in html and 'action="/ack"' not in html
 
 
@@ -3079,7 +3071,7 @@ def _badge(html: str, user_id: str) -> str:
 
 async def test_rail_badges_people_with_a_mention_waiting(client, auth, snapshots):
     snapshots.home_snapshot = replace(snapshots.home_snapshot, mentions=MENTIONS)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert not _badge(html, "u-leo").endswith(" hidden>")
     assert not _badge(html, "u-mia").endswith(" hidden>")
     assert _badge(html, "u-anna").endswith(" hidden>")  # @here badges nobody
@@ -3088,10 +3080,10 @@ async def test_rail_badges_people_with_a_mention_waiting(client, auth, snapshots
 
 
 async def test_mentions_swap_in_without_a_reload(client, auth, snapshots):
-    page = await (await _get(client, auth, "/")).text()
+    page = (await _get(client, auth, "/")).text
     assert _attr(page, "data-mention-badges") == ""
     snapshots.home_snapshot = replace(snapshots.home_snapshot, mentions=MENTIONS)
-    frag = await (await _get(client, auth, "/fragment/home")).text()
+    frag = (await _get(client, auth, "/fragment/home")).text
     # Same view key: the banner swaps in; the script re-badges the rail
     # and chimes from the marker.
     assert _attr(frag, "data-view-key") == _attr(page, "data-view-key")
@@ -3110,12 +3102,12 @@ async def test_only_rendered_mentions_are_listed_for_the_tone(client, auth, snap
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, mentions=(*heres, FOR_LEO)
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert _banner(html).count('<li class="dash-alert">') == 3
     assert "number 4" not in html
     assert _attr(html, "data-mention-keys") == "h1:here h2:here h3:here p1:u-leo"
     snapshots.pages["u-anna"] = person(mentions=(*heres, FOR_LEO))
-    html = await (await _get(client, auth, "/p/u-anna")).text()
+    html = (await _get(client, auth, "/p/u-anna")).text
     assert _attr(html, "data-mention-keys") == "p1:u-leo"
 
 
@@ -3123,7 +3115,7 @@ async def test_without_a_rail_only_the_own_mention_is_listed(client, auth, snaps
     """One shown person: no rail, so no badges — only their own card counts."""
     from_anna = mention("p5", "u-anna", 2, person="u-anna", text="@anna hi")
     snapshots.pages["u-anna"] = person(people=(ANNA,), mentions=(from_anna,))
-    html = await (await _get(client, auth, "/p/u-anna")).text()
+    html = (await _get(client, auth, "/p/u-anna")).text
     assert "dash-rail-badge" not in html
     assert _attr(html, "data-mention-badges") == ""
     assert _attr(html, "data-mention-keys") == "p5:u-anna"
@@ -3134,7 +3126,7 @@ async def test_mention_sound_follows_the_admin_setting(
 ):
     await settings_service.update(actor_is_admin=True, patch={"mention_sound": False})
     snapshots.home_snapshot = replace(snapshots.home_snapshot, mentions=MENTIONS)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert _attr(html, "data-mention-sound") == "0"
 
 
@@ -3142,12 +3134,12 @@ async def test_no_mentions_at_night(client, auth, snapshots):
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, is_night=True, now=at(22, 47), mentions=MENTIONS
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-alerts" not in html and "Dinner is" not in html
     assert _attr(html, "data-mention-keys") == ""
     assert _attr(html, "data-mention-badges") == ""
     snapshots.pages["u-leo"] = leo_page(is_night=True, mentions=MENTIONS)
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert "dash-pv-mentions" not in html and "shoes on" not in html
 
 
@@ -3157,7 +3149,7 @@ async def test_no_mentions_at_night(client, auth, snapshots):
 async def test_a_locked_tablet_shows_no_mention(pin_client, auth, snapshots, path):
     snapshots.home_snapshot = replace(snapshots.home_snapshot, mentions=MENTIONS)
     snapshots.pages["u-leo"] = leo_page(mentions=MENTIONS)
-    html = await (await pin_client.get(path, headers=await _locked(auth))).text()
+    html = (await pin_client.get(path, headers=await _locked(auth))).text
     assert "Dinner is" not in html and "shoes on" not in html
     # No tone marker, no badge, no form.
     assert "data-mention" not in html and "dash-rail-badge" not in html
@@ -3169,7 +3161,7 @@ async def test_reader_page_mention_card(client, auth, snapshots):
     for_anna = mention("p9", "u-pascal", 5, person="u-anna", text="@anna keys?")
     snapshots.pages["u-anna"] = person(mentions=(HERE, for_anna, FOR_LEO))
     resp = await _get(client, auth, "/p/u-anna")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     start = html.index('class="dash-for-you"')
     card = html[start : html.index("</section>", start)]
@@ -3190,7 +3182,7 @@ async def test_reader_page_mention_card(client, auth, snapshots):
 async def test_picture_page_mention_tile(client, auth, snapshots):
     snapshots.pages["u-leo"] = leo_page(now=NOW, mentions=MENTIONS)
     resp = await _get(client, auth, "/p/u-leo")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     # The face, 💬, ✓ and one small line of the text.
     _assert_only_names_and_icons(html, PEOPLE)
@@ -3213,7 +3205,7 @@ async def test_picture_page_mention_without_now_or_next(client, auth, snapshots)
     snapshots.pages["u-leo"] = leo_page(
         now_item=None, next_item=None, mentions=(FOR_LEO,)
     )
-    html = await (await _get(client, auth, "/p/u-leo")).text()
+    html = (await _get(client, auth, "/p/u-leo")).text
     assert '<div class="dash-pv-top">' in html and "dash-pv-mentions" in html
 
 
@@ -3225,14 +3217,14 @@ async def _ack(client, headers, data, page: str = "/"):
         "/ack",
         data=data,
         headers={**headers, **_origin(client, page)},
-        allow_redirects=False,
+        follow_redirects=False,
     )
 
 
 async def test_ack_here_redirects_home(client, auth, snapshots):
     snapshots.ackable = {("h1", None)}
     resp = await _ack(client, await _cookie(auth), {"message_id": "h1"})
-    assert resp.status == 303 and resp.headers["Location"] == "/"
+    assert resp.status_code == 303 and resp.headers["Location"] == "/"
     assert snapshots.acks == [("h1", None)]
 
 
@@ -3244,7 +3236,7 @@ async def test_ack_on_a_person_page_redirects_back_there(client, auth, snapshots
         {"message_id": "p1", "person_id": "u-leo"},
         page="/p/u-leo",
     )
-    assert resp.status == 303 and resp.headers["Location"] == "/p/u-leo"
+    assert resp.status_code == 303 and resp.headers["Location"] == "/p/u-leo"
     assert snapshots.acks == [("p1", "u-leo")]
 
 
@@ -3263,7 +3255,7 @@ async def test_ack_on_a_person_page_redirects_back_there(client, auth, snapshots
 async def test_ack_anything_else_is_a_plain_404(client, auth, snapshots, data):
     snapshots.ackable = {("p1", "u-leo"), ("h1", None), ("x" * 300, None)}
     resp = await _ack(client, await _cookie(auth), data)
-    assert resp.status == 404
+    assert resp.status_code == 404
     assert "Location" not in resp.headers
     assert snapshots.acks == []
 
@@ -3283,13 +3275,13 @@ async def test_ack_never_redirects_anywhere_but_home_or_the_page(
         await _cookie(auth),
         {"message_id": "h1", "person_id": "", "next": "https://evil.example"},
     )
-    assert resp.status == 303 and resp.headers["Location"] == "/"
+    assert resp.status_code == 303 and resp.headers["Location"] == "/"
 
 
 async def test_ack_without_a_session_is_401(client, snapshots):
     snapshots.ackable = {("h1", None)}
     resp = await _ack(client, {}, {"message_id": "h1"})
-    assert resp.status == 401
+    assert resp.status_code == 401
     assert snapshots.acks == []
 
 
@@ -3299,16 +3291,16 @@ async def test_ack_from_a_foreign_origin_is_403(client, auth, snapshots):
         "/ack",
         data={"message_id": "h1"},
         headers={**await _cookie(auth), "Origin": "http://evil.example"},
-        allow_redirects=False,
+        follow_redirects=False,
     )
-    assert resp.status == 403
+    assert resp.status_code == 403
     assert snapshots.acks == []
 
 
 async def test_ack_on_a_locked_tablet_is_423(pin_client, auth, snapshots):
     snapshots.ackable = {("h1", None)}
     resp = await _ack(pin_client, await _locked(auth), {"message_id": "h1"})
-    assert resp.status == 423
+    assert resp.status_code == 423
     assert snapshots.calls == [] and snapshots.acks == []
 
 
@@ -3316,16 +3308,16 @@ async def test_ack_is_rate_limited_per_tablet(client, auth, snapshots):
     snapshots.ackable = {("h1", None)}
     headers = await _cookie(auth)
     for _ in range(ACK_MAX):
-        assert (await _ack(client, headers, {"message_id": "h1"})).status == 303
+        assert (await _ack(client, headers, {"message_id": "h1"})).status_code == 303
     resp = await _ack(client, headers, {"message_id": "h1"})
-    assert resp.status == 429
+    assert resp.status_code == 429
     assert 0 < int(resp.headers["Retry-After"]) <= ACK_WINDOW_S
     assert len(snapshots.acks) == ACK_MAX
 
 
 async def test_get_ack_goes_home(client, auth, snapshots):
-    resp = await client.get("/ack", headers=await _cookie(auth), allow_redirects=False)
-    assert resp.status == 303 and resp.headers["Location"] == "/"
+    resp = await client.get("/ack", headers=await _cookie(auth), follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["Location"] == "/"
     assert snapshots.calls == []
 
 
@@ -3370,8 +3362,8 @@ def _main(html: str) -> str:
 async def test_every_home_tab_has_the_bar(client, auth, snapshots, path):
     _tabs_on(snapshots)
     resp = await _get(client, auth, path)
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     _assert_board_csp(resp, html)
     bar = _tab_bar(html)
     assert '<nav class="dash-tabs" aria-label="Home">' in html
@@ -3399,14 +3391,14 @@ async def test_tab_pages_wire_their_own_fragment_and_idle_return(
         actor_is_admin=True, patch={"idle_return_minutes": 10}
     )
     _tabs_on(snapshots)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert 'data-fragment="/fragment/home"' in html
     assert 'data-idle-minutes="0"' in html
     for path, fragment in (
         ("/messages", "/fragment/home/messages"),
         ("/notes", "/fragment/home/notes"),
     ):
-        html = await (await _get(client, auth, path)).text()
+        html = (await _get(client, auth, path)).text
         assert f'data-fragment="{fragment}"' in html
         assert 'data-idle-minutes="10"' in html  # back to Overview
 
@@ -3417,31 +3409,31 @@ async def test_no_tab_bar_with_only_overview(client, auth, snapshots):
         messages_on=False,
         sections=snapshots.home_snapshot.sections - {"stickies"},
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "dash-tabs" not in html and 'href="/messages"' not in html
     for path in ("/messages", "/notes"):
         resp = await _get(client, auth, path)
-        assert resp.status == 404
-        assert "This page isn&#39;t on the dashboard." in await resp.text()
+        assert resp.status_code == 404
+        assert "This page isn&#39;t on the dashboard." in resp.text
     for path in ("/fragment/home/messages", "/fragment/home/notes"):
         resp = await _get(client, auth, path)
-        assert resp.status == 404 and "<" not in await resp.text()
+        assert resp.status_code == 404 and "<" not in resp.text
 
 
 async def test_messages_tab_needs_the_opt_in(client, auth, snapshots):
     """Notes on, messages off: Overview · Notes, and /messages is 404."""
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert 'href="/messages"' not in html
     assert re.findall(r'href="([^"]+)"', _tab_bar(html)) == ["/", "/notes"]
-    assert (await _get(client, auth, "/messages")).status == 404
-    assert (await _get(client, auth, "/notes")).status == 200
+    assert (await _get(client, auth, "/messages")).status_code == 404
+    assert (await _get(client, auth, "/notes")).status_code == 200
 
 
 async def test_notes_tab_needs_the_stickies_section(client, auth, snapshots):
     _tabs_on(snapshots, sections=snapshots.home_snapshot.sections - {"stickies"})
-    html = await (await _get(client, auth, "/messages")).text()
+    html = (await _get(client, auth, "/messages")).text
     assert re.findall(r'href="([^"]+)"', _tab_bar(html)) == ["/", "/messages"]
-    assert (await _get(client, auth, "/notes")).status == 404
+    assert (await _get(client, auth, "/notes")).status_code == 404
 
 
 async def test_tab_views_never_share_a_view_key(client, auth, snapshots):
@@ -3452,10 +3444,10 @@ async def test_tab_views_never_share_a_view_key(client, auth, snapshots):
         ("/messages", "/fragment/home/messages"),
         ("/notes", "/fragment/home/notes"),
     ):
-        page = await (await _get(client, auth, path)).text()
+        page = (await _get(client, auth, path)).text
         resp = await _get(client, auth, fragment)
-        assert resp.status == 200
-        frag = await resp.text()
+        assert resp.status_code == 200
+        frag = resp.text
         assert frag.lstrip().startswith('<div class="dash-view" data-view-key=')
         assert "<html" not in frag and 'class="dash-rail' not in frag
         assert _attr(frag, "data-view-key") == _attr(page, "data-view-key")
@@ -3468,10 +3460,10 @@ async def test_tab_views_never_share_a_view_key(client, auth, snapshots):
 async def test_messages_badge_counts_new_messages_off_its_tab(client, auth, snapshots):
     _tabs_on(snapshots, messages=CHAT)  # h1 and m1 are under 15 min old
     for path in ("/", "/notes"):
-        bar = _tab_bar(await (await _get(client, auth, path)).text())
+        bar = _tab_bar((await _get(client, auth, path)).text)
         assert '<span class="dash-tab-badge" aria-hidden="true">2</span>' in bar
         assert '<span class="dash-visually-hidden">, 2 new</span>' in bar
-    bar = _tab_bar(await (await _get(client, auth, "/messages")).text())
+    bar = _tab_bar((await _get(client, auth, "/messages")).text)
     assert "dash-tab-badge" not in bar and " new<" not in bar
 
 
@@ -3479,27 +3471,27 @@ async def test_badge_never_counts_a_bannered_message(client, auth, snapshots):
     """Review: a lone @here showed badge "1" next to an empty Messages
     tab that said there were no messages."""
     _tabs_on(snapshots, messages=(HERE_MSG,), mentions=(HERE,))
-    assert "dash-tab-badge" not in await (await _get(client, auth, "/")).text()
-    html = await (await _get(client, auth, "/messages")).text()
+    assert "dash-tab-badge" not in (await _get(client, auth, "/")).text
+    html = (await _get(client, auth, "/messages")).text
     assert "Dinner is" in _banner(html)
     # The banner shows the only message: no "No messages" claim under it.
     assert "No messages in the last day" not in html
     assert "dash-tab-empty" not in html
     # With m1 too, only m1 counts.
     _tabs_on(snapshots, messages=(HERE_MSG, *MESSAGES), mentions=(HERE,))
-    bar = _tab_bar(await (await _get(client, auth, "/notes")).text())
+    bar = _tab_bar((await _get(client, auth, "/notes")).text)
     assert '<span class="dash-tab-badge" aria-hidden="true">1</span>' in bar
 
 
 async def test_no_badge_without_new_messages(client, auth, snapshots):
     _tabs_on(snapshots, messages=(EVENING_MSG,))
-    assert "dash-tab-badge" not in await (await _get(client, auth, "/")).text()
+    assert "dash-tab-badge" not in (await _get(client, auth, "/")).text
 
 
 @pytest.mark.parametrize("path", ["/", "/messages", "/notes"])
 async def test_here_banner_on_every_tab(client, auth, snapshots, path):
     _tabs_on(snapshots, messages=CHAT, mentions=MENTIONS)
-    html = await (await _get(client, auth, path)).text()
+    html = (await _get(client, auth, path)).text
     banner = _banner(html)
     assert "@here Dinner is &lt;b&gt;ready&lt;/b&gt;!" in banner
     assert "Got it</button>" in banner
@@ -3513,26 +3505,26 @@ async def test_here_banner_on_every_tab(client, auth, snapshots, path):
 
 async def test_bannered_here_is_left_out_of_the_lists(client, auth, snapshots):
     _tabs_on(snapshots, messages=CHAT, mentions=MENTIONS)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     card = html[html.index('class="dash-msgs"') : html.index("</header>")]
     # The newest three minus the banner's: not backfilled.
     assert re.findall(r'data-msg="([^"]+)"', card) == ["m1", "m2"]
-    html = await (await _get(client, auth, "/messages")).text()
+    html = (await _get(client, auth, "/messages")).text
     listed = re.findall(r'data-msg="([^"]+)"', _main(html))
     assert "h1" not in listed and listed[0] == "m1"
     # After "Got it" it is back in its place in time order.
     _tabs_on(snapshots, messages=CHAT, mentions=(FOR_LEO,))
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     card = html[html.index('class="dash-msgs"') : html.index("</header>")]
     assert re.findall(r'data-msg="([^"]+)"', card) == ["h1", "m1", "m2"]
-    html = await (await _get(client, auth, "/messages")).text()
+    html = (await _get(client, auth, "/messages")).text
     assert re.findall(r'data-msg="([^"]+)"', _main(html))[:2] == ["h1", "m1"]
 
 
 async def test_messages_tab(client, auth, snapshots):
     _tabs_on(snapshots, messages=CHAT)
     resp = await _get(client, auth, "/messages")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     main = _main(html)
     assert '<h1 class="dash-visually-hidden">Messages</h1>' in main
@@ -3588,7 +3580,7 @@ async def test_messages_tab_same_privacy_filters_as_overview(client, auth, snaps
     block — the read model never hands those over) stays off the tab."""
     stranger = message("x1", "u-hidden", 2, text="secret from a hidden member")
     _tabs_on(snapshots, messages=(stranger, *MESSAGES))
-    html = await (await _get(client, auth, "/messages")).text()
+    html = (await _get(client, auth, "/messages")).text
     assert "secret from a hidden member" not in html
     assert re.findall(r'data-msg="([^"]+)"', _main(html)) == ["m1", "m2", "m3"]
 
@@ -3601,14 +3593,14 @@ async def test_messages_tab_keeps_its_window_even_past_the_read(
     flood = tuple(message(f"f{i}", "u-anna", i + 1, text="hi") for i in range(35))
     stale = message("stale", "u-anna", 24 * 60 + 5, text="old news")
     _tabs_on(snapshots, messages=(*flood, stale))
-    html = await (await _get(client, auth, "/messages")).text()
+    html = (await _get(client, auth, "/messages")).text
     listed = re.findall(r'data-msg="([^"]+)"', _main(html))
     assert len(listed) == 30 and "stale" not in listed
 
 
 async def test_messages_tab_empty_state(client, auth, snapshots):
     _tabs_on(snapshots, messages=())
-    html = await (await _get(client, auth, "/messages")).text()
+    html = (await _get(client, auth, "/messages")).text
     main = _main(html)
     assert '<div class="dash-tab-empty">' in main
     assert '<span class="dash-tab-empty-icon" aria-hidden="true">💬</span>' in main
@@ -3622,7 +3614,7 @@ async def test_messages_tab_empty_state(client, auth, snapshots):
 async def test_notes_tab(client, auth, snapshots):
     _tabs_on(snapshots, stickies=NOTES, stickies_total=6)
     resp = await _get(client, auth, "/notes")
-    html = await resp.text()
+    html = resp.text
     _assert_board_csp(resp, html)
     main = _main(html)
     assert '<h1 class="dash-visually-hidden">Notes</h1>' in main
@@ -3638,7 +3630,7 @@ async def test_notes_tab(client, auth, snapshots):
 
 async def test_notes_tab_empty_state(client, auth, snapshots):
     _tabs_on(snapshots, stickies=(), stickies_total=0)
-    html = await (await _get(client, auth, "/notes")).text()
+    html = (await _get(client, auth, "/notes")).text
     main = _main(html)
     assert '<span class="dash-tab-empty-icon" aria-hidden="true">📝</span>' in main
     assert ">No notes yet<" in main and ">Add one in the Social Home app.<" in main
@@ -3647,7 +3639,7 @@ async def test_notes_tab_empty_state(client, auth, snapshots):
 
 async def test_overview_shows_three_notes_and_a_see_all(client, auth, snapshots):
     _tabs_on(snapshots, stickies=NOTES, stickies_total=6)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     col = html[html.index('id="dash-notes-label"') :]
     col = col[: col.index("</section>")]
     assert ">Notes · 6</h2>" in col
@@ -3658,7 +3650,7 @@ async def test_overview_shows_three_notes_and_a_see_all(client, auth, snapshots)
         "See all" in html
     )
     _tabs_on(snapshots, stickies=NOTES[:3], stickies_total=3)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert 'href="/notes" aria-describedby' not in html
     assert ">Notes · 3</h2>" in html
 
@@ -3671,19 +3663,19 @@ async def test_notes_count_is_the_true_total(client, auth, snapshots):
         for i in range(100)
     )
     _tabs_on(snapshots, stickies=many, stickies_total=120)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert ">Notes · 120</h2>" in html
-    main = _main(await (await _get(client, auth, "/notes")).text())
+    main = _main((await _get(client, auth, "/notes")).text)
     assert main.count('<li class="dash-note k') == 100
     assert '<p class="dash-more">+ 20 more</p>' in main
     _tabs_on(snapshots, stickies=NOTES, stickies_total=6)
-    main = _main(await (await _get(client, auth, "/notes")).text())
+    main = _main((await _get(client, auth, "/notes")).text)
     assert "dash-more" not in main
 
 
 async def test_overview_messages_see_all_only_with_more(client, auth, snapshots):
     _tabs_on(snapshots, messages=CHAT)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     head = html[html.index('class="dash-msgs"') : html.index("</header>")]
     assert '<div class="dash-card-head">' in head
     assert (
@@ -3692,18 +3684,18 @@ async def test_overview_messages_see_all_only_with_more(client, auth, snapshots)
     )
     assert '<span class="dash-see-all-arrow" aria-hidden="true">›</span>' in head
     _tabs_on(snapshots, messages=MESSAGES)  # the card shows them all
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert 'href="/messages" aria-describedby' not in html
     # Without the opt-in there is no Messages tab to see.
     snapshots.home_snapshot = replace(
         snapshots.home_snapshot, messages_on=False, messages=CHAT
     )
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert 'href="/messages"' not in html
 
 
 async def test_overview_whos_home_sits_under_the_date(client, auth):
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     clock = html[html.index('<div class="dash-top-clock">') :]
     clock = clock[: clock.index('<div class="dash-top-side">')]
     assert clock.index('class="dash-date"') < clock.index('class="dash-presence"')
@@ -3713,9 +3705,9 @@ async def test_overview_whos_home_sits_under_the_date(client, auth):
 @pytest.mark.parametrize("path", ["/messages", "/notes"])
 async def test_tabs_go_to_overview_at_night(client, auth, snapshots, path):
     _tabs_on(snapshots, is_night=True, now=at(22, 47))
-    resp = await _get(client, auth, path, allow_redirects=False)
-    assert resp.status == 303 and resp.headers["Location"] == "/"
-    html = await (await _get(client, auth, "/")).text()
+    resp = await _get(client, auth, path, follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["Location"] == "/"
+    html = (await _get(client, auth, "/")).text
     assert "dash-night-view" in html
 
 
@@ -3741,9 +3733,9 @@ async def test_night_starting_on_a_tab_reloads_it(client, auth, snapshots, fragm
     page reloads — into the 303 to Overview."""
     _tabs_on(snapshots)
     path = fragment.removeprefix("/fragment/home")
-    day = _attr(await (await _get(client, auth, path)).text(), "data-view-key")
+    day = _attr((await _get(client, auth, path)).text, "data-view-key")
     _tabs_on(snapshots, is_night=True, now=at(22, 47))
-    frag = await (await _get(client, auth, fragment)).text()
+    frag = (await _get(client, auth, fragment)).text
     assert _attr(frag, "data-view-key") != day
 
 
@@ -3756,8 +3748,8 @@ async def test_a_locked_tablet_shows_no_tab_content(pin_client, auth, snapshots,
         snapshots, messages=CHAT, mentions=MENTIONS, stickies=NOTES, stickies_total=6
     )
     resp = await pin_client.get(path, headers=await _locked(auth))
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     for text in ("Anna", "Mia", "Dinner", "Lena", "Note number", "plumber"):
         assert text not in html, text
     if path.startswith("/fragment/"):
@@ -3769,8 +3761,8 @@ async def test_a_locked_tablet_shows_no_tab_content(pin_client, auth, snapshots,
 
 @pytest.mark.parametrize("path", ["/messages", "/notes"])
 async def test_tab_pages_send_a_signed_out_tablet_to_login(client, path):
-    resp = await client.get(path, allow_redirects=False)
-    assert resp.status == 302
+    resp = await client.get(path, follow_redirects=False)
+    assert resp.status_code == 302
     assert resp.headers["Location"] == f"/login?next=%2F{path[1:]}"
 
 
@@ -3789,7 +3781,7 @@ def _map_main(html: str) -> str:
 async def test_map_tab_in_the_bar_while_someone_is_located(client, auth, snapshots):
     _map_on(snapshots)
     for path in ("/", "/messages", "/notes", "/map"):
-        bar = _tab_bar(await (await _get(client, auth, path)).text())
+        bar = _tab_bar((await _get(client, auth, path)).text)
         assert re.findall(r'href="([^"]+)"', bar) == [
             "/",
             "/messages",
@@ -3805,8 +3797,8 @@ async def test_map_page(client, auth, snapshots, settings_service):
     )
     _map_on(snapshots)
     resp = await _get(client, auth, "/map")
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     _assert_board_csp(resp, html)
     assert _current_tab(html) == "/map"
     assert 'data-fragment="/fragment/home/map"' in html
@@ -3846,10 +3838,10 @@ async def test_map_page(client, auth, snapshots, settings_service):
 
 async def test_map_fragment(client, auth, snapshots):
     _map_on(snapshots)
-    page = await (await _get(client, auth, "/map")).text()
+    page = (await _get(client, auth, "/map")).text
     resp = await _get(client, auth, "/fragment/home/map")
-    assert resp.status == 200
-    frag = await resp.text()
+    assert resp.status_code == 200
+    frag = resp.text
     assert frag.lstrip().startswith('<div class="dash-view" data-view-key=')
     assert _attr(frag, "data-view-key") == _attr(page, "data-view-key")
     assert 'data-select="u-anna"' in frag and "<html" not in frag
@@ -3858,31 +3850,33 @@ async def test_map_fragment(client, auth, snapshots):
 async def test_map_with_nobody_located_goes_to_overview(client, auth, snapshots):
     """Sharing flips at runtime: 303 to Overview, never a 404 page."""
     _tabs_on(snapshots, people=PEOPLE)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert 'href="/map"' not in html
     for path in ("/map", "/fragment/home/map"):
-        resp = await _get(client, auth, path, allow_redirects=False)
-        assert resp.status == 303 and resp.headers["Location"] == "/"
+        resp = await _get(client, auth, path, follow_redirects=False)
+        assert resp.status_code == 303 and resp.headers["Location"] == "/"
     _map_on(snapshots, people=(located(PASCAL, 24 * 60, presence="home"),))
-    resp = await _get(client, auth, "/map", allow_redirects=False)
-    assert resp.status == 303
+    resp = await _get(client, auth, "/map", follow_redirects=False)
+    assert resp.status_code == 303
 
 
 async def test_map_at_night_goes_to_overview(client, auth, snapshots):
     _map_on(snapshots, is_night=True, now=at(22, 47))
     for path in ("/map", "/fragment/home/map"):
-        resp = await _get(client, auth, path, allow_redirects=False)
-        assert resp.status == 303 and resp.headers["Location"] == "/"
-    resp = await client.head("/map", headers=await _cookie(auth), allow_redirects=False)
-    assert resp.status == 303
+        resp = await _get(client, auth, path, follow_redirects=False)
+        assert resp.status_code == 303 and resp.headers["Location"] == "/"
+    resp = await client.head(
+        "/map", headers=await _cookie(auth), follow_redirects=False
+    )
+    assert resp.status_code == 303
 
 
 @pytest.mark.parametrize("path", ["/map", "/fragment/home/map"])
 async def test_a_locked_map_shows_no_location(pin_client, auth, snapshots, path):
     _map_on(snapshots)
     resp = await pin_client.get(path, headers=await _locked(auth))
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     for text in ("Anna", "Mia", "Pascal", "School", "Work", "52.", "13.", "data-lat"):
         assert text not in html, text
     if path.startswith("/fragment/"):
@@ -3896,24 +3890,24 @@ async def test_unlock_from_the_map_lands_on_overview(pin_client, auth, snapshots
     _map_on(snapshots)
     headers = await _locked(auth)
     resp = await _unlock(pin_client, headers)
-    assert resp.status == 303 and resp.headers["Location"] == "/"
+    assert resp.status_code == 303 and resp.headers["Location"] == "/"
 
 
 async def test_the_map_page_renews_the_cookie(pin_client, auth, clock, snapshots):
     _map_on(snapshots)
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 60)
-    resp = await pin_client.get("/map", headers=headers, allow_redirects=False)
-    assert resp.status == 200 and COOKIE_NAME in resp.cookies
-    resp = await pin_client.head("/map", headers=headers, allow_redirects=False)
-    assert resp.status == 200 and COOKIE_NAME in resp.cookies
+    resp = await pin_client.get("/map", headers=headers, follow_redirects=False)
+    assert resp.status_code == 200 and COOKIE_NAME in resp.cookies
+    resp = await pin_client.head("/map", headers=headers, follow_redirects=False)
+    assert resp.status_code == 200 and COOKIE_NAME in resp.cookies
     for path in ("/fragment/home/map", "/tiles/3/1/2"):
-        resp = await pin_client.get(path, headers=headers, allow_redirects=False)
+        resp = await pin_client.get(path, headers=headers, follow_redirects=False)
         assert COOKIE_NAME not in resp.cookies, path
     # A 303 (nobody located) renews nothing.
     _tabs_on(snapshots, people=PEOPLE)
-    resp = await pin_client.get("/map", headers=headers, allow_redirects=False)
-    assert resp.status == 303 and COOKIE_NAME not in resp.cookies
+    resp = await pin_client.get("/map", headers=headers, follow_redirects=False)
+    assert resp.status_code == 303 and COOKIE_NAME not in resp.cookies
 
 
 async def test_stale_rows_say_last_seen(client, auth, snapshots):
@@ -3924,7 +3918,7 @@ async def test_stale_rows_say_last_seen(client, auth, snapshots):
             located(MIA, 5, presence="home"),
         ),
     )
-    main = _map_main(await (await _get(client, auth, "/map")).text())
+    main = _map_main((await _get(client, auth, "/map")).text)
     assert 'class="dash-mp-row dash-mp-stale" data-select="u-pascal"' in main
     assert '<span aria-hidden="true">⏱</span> last seen 2 h ago' in main
 
@@ -3935,7 +3929,7 @@ async def test_a_crowded_bubble_folds_into_plus_n(client, auth, snapshots):
         for i, p in enumerate((PASCAL, PASCAL, PASCAL, PASCAL, PASCAL))
     )
     _map_on(snapshots, people=people)
-    main = _map_main(await (await _get(client, auth, "/map")).text())
+    main = _map_main((await _get(client, auth, "/map")).text)
     bubble = main[main.index('data-bubble="zone:hz_home"') :]
     bubble = bubble[: bubble.index('<span class="dash-mp-callout')]
     assert bubble.count('data-face="') == 5
@@ -3952,7 +3946,7 @@ async def test_map_markup_escapes_names(client, auth, snapshots):
         lon=13.4,
     )
     _map_on(snapshots, people=(evil,))
-    html = await (await _get(client, auth, "/map")).text()
+    html = (await _get(client, auth, "/map")).text
     assert '<b>"x"</b>' not in html and "<i>" not in html
     assert "&lt;i&gt;&#34;Gym&#34;&lt;/i&gt;" in html
     assert "<b>&lt;b&gt;&#34;x&#34;&lt;/b&gt;</b>" in html  # the callout
@@ -3963,31 +3957,31 @@ async def test_map_markup_escapes_names(client, auth, snapshots):
 
 async def test_tiles_come_from_the_shared_proxy(client, auth, tiles):
     resp = await _get(client, auth, "/tiles/12/2200/1343")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["Content-Type"] == "image/png"
     # Review M-2: revalidated on every use, so a lock (423) wins at once;
     # the ETag makes that a 304 from the shared in-memory tile cache.
     assert resp.headers["Cache-Control"] == "private, no-cache"
     etag = resp.headers["ETag"]
-    assert await resp.read() == b"\x89PNG\r\n\x1a\ntile"
+    assert resp.content == b"\x89PNG\r\n\x1a\ntile"
     assert tiles.calls == [(12, 2200, 1343)]
     again = await client.get(
         "/tiles/12/2200/1343", headers={**await _cookie(auth), "If-None-Match": etag}
     )
-    assert again.status == 304 and await again.read() == b""
+    assert again.status_code == 304 and again.content == b""
     assert again.headers["Cache-Control"] == "private, no-cache"
 
 
 async def test_tiles_need_a_session(client, tiles):
-    resp = await client.get("/tiles/1/0/0", allow_redirects=False)
-    assert resp.status == 401  # an <img> load: no login redirect
+    resp = await client.get("/tiles/1/0/0", follow_redirects=False)
+    assert resp.status_code == 401  # an <img> load: no login redirect
     assert tiles.calls == []
 
 
 async def test_a_locked_tablet_gets_no_tiles(pin_client, auth, tiles):
     """Tiles say which area the wall looks at — none while locked."""
     resp = await pin_client.get("/tiles/1/0/0", headers=await _locked(auth))
-    assert resp.status == 423
+    assert resp.status_code == 423
     assert tiles.calls == []
 
 
@@ -3995,26 +3989,26 @@ async def test_a_locked_tablet_gets_no_tiles(pin_client, auth, tiles):
     "path", ["/tiles/20/0/0", "/tiles/2/4/0", "/tiles/a/0/0", "/tiles/1/0", "/tiles/"]
 )
 async def test_bad_tile_coordinates_are_404(client, auth, path):
-    assert (await _get(client, auth, path)).status == 404
+    assert (await _get(client, auth, path)).status_code == 404
 
 
 async def test_upstream_failure_is_503(client, auth, tiles):
     tiles.fail = TileUnavailableError("down")
     resp = await _get(client, auth, "/tiles/1/0/0")
-    assert resp.status == 503
+    assert resp.status_code == 503
 
 
 async def test_tiles_are_rate_limited_per_session(client, auth, tiles):
     headers = await _cookie(auth)
     for _ in range(TILE_MAX):
-        assert (await client.get("/tiles/0/0/0", headers=headers)).status == 200
+        assert (await client.get("/tiles/0/0/0", headers=headers)).status_code == 200
     resp = await client.get("/tiles/0/0/0", headers=headers)
-    assert resp.status == 429 and int(resp.headers["Retry-After"]) > 0
+    assert resp.status_code == 429 and int(resp.headers["Retry-After"]) > 0
     # Another tablet has its own budget.
-    assert (await _get(client, auth, "/tiles/0/0/0")).status == 200
+    assert (await _get(client, auth, "/tiles/0/0/0")).status_code == 200
 
 
-async def test_no_tile_source_is_404(aiohttp_client, settings_service, auth, snapshots):
+async def test_no_tile_source_is_404(app_client, settings_service, auth, snapshots):
     await settings_service.set_password(actor_is_admin=True, password=PASSWORD)
     app = build_dashboard_app(
         settings_service=settings_service,
@@ -4026,8 +4020,8 @@ async def test_no_tile_source_is_404(aiohttp_client, settings_service, auth, sna
         household_theme=default_theme,
         snapshots=snapshots,
     )
-    client = await aiohttp_client(app, cookie_jar=aiohttp.DummyCookieJar())
-    assert (await _get(client, auth, "/tiles/0/0/0")).status == 404
+    client = await app_client(app, cookie_jar=False)
+    assert (await _get(client, auth, "/tiles/0/0/0")).status_code == 404
 
 
 async def _const(value: str) -> str:
@@ -4077,9 +4071,9 @@ def test_dashboard_js_follows_a_fragment_redirect_home_and_tells_map_js():
 async def test_only_the_map_page_loads_map_js(client, auth, snapshots):
     _map_on(snapshots)
     for path in ("/", "/messages", "/notes", "/p/u-anna"):
-        assert "map.js" not in await (await _get(client, auth, path)).text()
+        assert "map.js" not in (await _get(client, auth, path)).text
     resp = await client.get("/static/map.js")
-    assert resp.status == 200
+    assert resp.status_code == 200
     assert resp.headers["Content-Type"].startswith(
         ("text/javascript", "application/javascript")
     )
@@ -4137,7 +4131,7 @@ async def test_renewal_in_flight_across_a_key_replacement_issues_nothing(
     headers = await _cookie(auth)
     clock.advance(RENEW_AFTER_S + 1)
     with _replace_key_after_verify():
-        resp = await pin_client.get("/", headers=headers, allow_redirects=False)
+        resp = await pin_client.get("/", headers=headers, follow_redirects=False)
     assert COOKIE_NAME not in resp.cookies
 
 
@@ -4147,10 +4141,10 @@ async def test_full_revocation_list_then_password_signs_back_in(pin_client, auth
     old = await _cookie(auth)
     auth._max_revoked = 0
     await auth.revoke(await auth.verify(old["Cookie"].split("=", 1)[1]), REVOKED_LOCKED)
-    page = await pin_client.get("/", headers=old, allow_redirects=False)
-    assert page.status == 302
+    page = await pin_client.get("/", headers=old, follow_redirects=False)
+    assert page.status_code == 302
     login = await _login(pin_client)
-    assert (await pin_client.get("/", headers=_jar(login))).status == 200
+    assert (await pin_client.get("/", headers=_jar(login))).status_code == 200
 
 
 async def test_concurrent_locks_of_one_session_mint_one_locked_session(
@@ -4162,7 +4156,7 @@ async def test_concurrent_locks_of_one_session_mint_one_locked_session(
     responses = await asyncio.gather(*(_lock(pin_client, headers) for _ in range(5)))
     minted = [r for r in responses if COOKIE_NAME in r.cookies]
     assert len(minted) == 1
-    assert all(r.status == 303 for r in responses)
+    assert all(r.status_code == 303 for r in responses)
     assert auth.revoked_count == 1
 
 
@@ -4177,7 +4171,7 @@ async def _frame_on(settings_service, **extra) -> None:
 
 
 async def test_board_carries_no_screensaver_while_it_is_off(client, auth):
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "data-frame-minutes" not in html
     assert "frame.js" not in html
     assert "data-frame " not in html
@@ -4186,7 +4180,7 @@ async def test_board_carries_no_screensaver_while_it_is_off(client, auth):
 async def test_board_carries_the_screensaver_when_on(client, auth, settings_service):
     await _frame_on(settings_service, photo_frame_minutes=2)
     for path in ("/", "/p/u-anna"):
-        html = await (await _get(client, auth, path)).text()
+        html = (await _get(client, auth, path)).text
         assert 'data-frame-minutes="2"' in html, path
         assert '<script src="/static/frame.js" defer></script>' in html
         assert 'class="dash-frame" data-frame hidden' in html
@@ -4197,9 +4191,9 @@ async def test_turning_the_screensaver_on_changes_the_view_key(
     client, auth, settings_service
 ):
     """A board open on the wall reloads to pick it up (the view key)."""
-    before = await (await _get(client, auth, "/fragment/home")).text()
+    before = (await _get(client, auth, "/fragment/home")).text
     await _frame_on(settings_service)
-    after = await (await _get(client, auth, "/fragment/home")).text()
+    after = (await _get(client, auth, "/fragment/home")).text
     key = re.compile(r'data-view-key="([^"]+)"')
     assert key.search(before).group(1) != key.search(after).group(1)
 
@@ -4209,7 +4203,7 @@ async def test_night_board_has_no_screensaver(
 ):
     await _frame_on(settings_service)
     snapshots.home_snapshot = replace(snapshots.home_snapshot, is_night=True)
-    html = await (await _get(client, auth, "/")).text()
+    html = (await _get(client, auth, "/")).text
     assert "data-frame-minutes" not in html
     assert "frame.js" not in html
 
@@ -4217,8 +4211,8 @@ async def test_night_board_has_no_screensaver(
 async def test_frame_fragment_lists_the_round(client, auth, settings_service, photos):
     await _frame_on(settings_service)
     resp = await _get(client, auth, "/fragment/frame")
-    assert resp.status == 200
-    html = await resp.text()
+    assert resp.status_code == 200
+    html = resp.text
     assert 'data-frame-round data-interval="20" data-fade="2000"' in html
     assert (
         '<li data-photo="/photo/ph-lake" data-date="July 12, 2026"'
@@ -4235,7 +4229,7 @@ async def test_frame_fragment_escapes_album_names(
 ):
     await _frame_on(settings_service)
     photos.shown = [replace(photos.shown[0], album_name='"><script>x</script>')]
-    html = await (await _get(client, auth, "/fragment/frame")).text()
+    html = (await _get(client, auth, "/fragment/frame")).text
     assert "<script>" not in html
     assert "&#34;&gt;&lt;script&gt;" in html
 
@@ -4243,16 +4237,16 @@ async def test_frame_fragment_escapes_album_names(
 async def test_frame_fragment_is_404_when_off_empty_or_at_night(
     client, auth, settings_service, photos
 ):
-    assert (await _get(client, auth, "/fragment/frame")).status == 404
+    assert (await _get(client, auth, "/fragment/frame")).status_code == 404
     await _frame_on(settings_service)
     photos.shown = []
-    assert (await _get(client, auth, "/fragment/frame")).status == 404
+    assert (await _get(client, auth, "/fragment/frame")).status_code == 404
     photos.shown = list(FRAME_PHOTOS)
     # 09:00 in Berlin (FakeClock): a night window around it.
     await settings_service.update(
         actor_is_admin=True, patch={"night_start": "08:30", "night_end": "09:30"}
     )
-    assert (await _get(client, auth, "/fragment/frame")).status == 404
+    assert (await _get(client, auth, "/fragment/frame")).status_code == 404
 
 
 async def test_frame_fragment_and_photo_while_locked(client, auth, settings_service):
@@ -4261,35 +4255,35 @@ async def test_frame_fragment_and_photo_while_locked(client, auth, settings_serv
     headers = await _cookie(auth, locked=True)
     resp = await client.get("/fragment/frame", headers=headers)
     assert resp.headers.get("X-Dashboard-Locked") == "1"
-    assert "ph-lake" not in await resp.text()
+    assert "ph-lake" not in resp.text
     resp = await client.get("/photo/ph-lake", headers=headers)
-    assert resp.status == 423
+    assert resp.status_code == 423
 
 
 async def test_photo_is_the_stored_webp(client, auth, settings_service, photos):
     await _frame_on(settings_service)
     resp = await _get(client, auth, "/photo/ph-lake")
-    assert resp.status == 200
-    assert resp.content_type == "image/webp"
-    assert await resp.read() == photos.files["ph-lake.webp"]
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].split(";")[0] == "image/webp"
+    assert resp.content == photos.files["ph-lake.webp"]
     assert resp.headers["Cache-Control"] == "private, no-cache"
     again = await client.get(
         "/photo/ph-lake",
         headers={**await _cookie(auth), "If-None-Match": resp.headers["ETag"]},
     )
-    assert again.status == 304
+    assert again.status_code == 304
 
 
 async def test_photo_rules(client, auth, settings_service, photos):
     # Off: nothing, even a photo of a picked album.
-    assert (await _get(client, auth, "/photo/ph-lake")).status == 404
+    assert (await _get(client, auth, "/photo/ph-lake")).status_code == 404
     await _frame_on(settings_service)
-    assert (await _get(client, auth, "/photo/ph-other")).status == 404
+    assert (await _get(client, auth, "/photo/ph-other")).status_code == 404
     photos.files.pop("ph-cake.webp")
-    assert (await _get(client, auth, "/photo/ph-cake")).status == 404
+    assert (await _get(client, auth, "/photo/ph-cake")).status_code == 404
     # No session: never the photo.
-    resp = await client.get("/photo/ph-lake", allow_redirects=False)
-    assert resp.status in (302, 401)
+    resp = await client.get("/photo/ph-lake", follow_redirects=False)
+    assert resp.status_code in (302, 401)
 
 
 def test_frame_js_wakes_on_a_tap_and_never_at_night():

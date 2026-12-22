@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import socket
 
-import aiohttp
 import pytest
 from aiohttp import web
+from wirehawk.client import AsyncClient
+from wirehawk.exceptions import ConnectError
 
 from socialhome.dashboard.server import DashboardServer
 from socialhome.domain.household_dashboard import (
@@ -33,11 +34,8 @@ def _build() -> web.Application:
 
 
 async def _get(port: int) -> str:
-    async with (
-        aiohttp.ClientSession() as session,
-        session.get(f"http://{HOST}:{port}/") as resp,
-    ):
-        return await resp.text()
+    async with AsyncClient(trust_env=False) as session:
+        return (await session.get(f"http://{HOST}:{port}/")).text
 
 
 @pytest.fixture
@@ -55,7 +53,7 @@ async def test_start_serves_and_stop(server):
     assert await _get(port) == "hi"
     await server.stop()
     assert server.running_port is None
-    with pytest.raises(aiohttp.ClientConnectionError):
+    with pytest.raises(ConnectError):
         await _get(port)
 
 
@@ -96,7 +94,7 @@ async def test_apply_transitions(server):
     await server.apply(DashboardSettings(enabled=True, port=p2))
     assert server.running_port == p2
     assert await _get(p2) == "hi"
-    with pytest.raises(aiohttp.ClientConnectionError):
+    with pytest.raises(ConnectError):
         await _get(p1)
 
     await server.apply(DashboardSettings(enabled=False, port=p2))
@@ -108,7 +106,7 @@ async def test_start_while_running_restarts(server):
     await server.start(p1)
     await server.start(p2)
     assert server.running_port == p2
-    with pytest.raises(aiohttp.ClientConnectionError):
+    with pytest.raises(ConnectError):
         await _get(p1)
 
 

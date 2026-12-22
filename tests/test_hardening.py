@@ -19,10 +19,11 @@ from socialhome.hardening import (
     read_body_capped,
     read_part_capped,
 )
+from tests.http_harness import post_streamed
 
 # pytest-homeassistant-custom-component (a transitive dev dep when this
 # repo's venv is shared with the ha-integration repo) installs a
-# socket-blocking guard. The aiohttp TestClient needs a real port; CI
+# socket-blocking guard. The server test client needs a real port; CI
 # doesn't install that plugin, so this fixture is a no-op there.
 try:
     import pytest_socket  # noqa: F401
@@ -39,7 +40,7 @@ except ImportError:  # pragma: no cover - CI path
 
 
 @pytest.fixture
-async def body_client(aiohttp_client):
+async def body_client(app_client):
     """Tiny app with the body-size middleware + an echo handler."""
 
     async def echo(request: web.Request) -> web.Response:
@@ -51,7 +52,7 @@ async def body_client(aiohttp_client):
         ]
     )
     app.router.add_post("/", echo)
-    return await aiohttp_client(app)
+    return await app_client(app)
 
 
 def test_default_caps_match_spec():
@@ -62,30 +63,30 @@ def test_default_caps_match_spec():
 async def test_body_size_under_cap_passes(body_client):
     r = await body_client.post(
         "/",
-        data=b'{"x":"y"}',
+        content=b'{"x":"y"}',
         headers={"Content-Type": "application/json"},
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_body_size_json_over_cap_413(body_client):
     big = b'{"x":"' + (b"y" * 2000) + b'"}'
     r = await body_client.post(
         "/",
-        data=big,
+        content=big,
         headers={"Content-Type": "application/json"},
     )
-    assert r.status == 413
+    assert r.status_code == 413
 
 
 async def test_body_size_media_separate_cap(body_client):
     """Media uses the larger cap; 5 KiB octet-stream is fine."""
     r = await body_client.post(
         "/",
-        data=b"x" * 5000,
+        content=b"x" * 5000,
         headers={"Content-Type": "application/octet-stream"},
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_bad_content_length_classified_as_400():
@@ -110,7 +111,7 @@ async def test_bad_content_length_classified_as_400():
 async def test_body_size_no_content_length_passes(body_client):
     """Chunked / no length → middleware lets it through (aiohttp guards it)."""
     r = await body_client.post("/")
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_large_upload_route_has_its_own_declared_cap():
@@ -159,7 +160,7 @@ async def test_large_upload_route_has_its_own_declared_cap():
 
 
 @pytest.fixture
-async def capped_client(aiohttp_client):
+async def capped_client(app_client):
     """Default ``client_max_size`` (1 MiB) + handlers that stream through
     the helpers with a 10 MiB cap of their own."""
 
@@ -185,11 +186,11 @@ async def capped_client(aiohttp_client):
     app = web.Application()
     app.router.add_post("/raw", raw)
     app.router.add_post("/part", part)
-    return await aiohttp_client(app)
+    return await app_client(app)
 
 
 @pytest.fixture
-async def tiny_cap_client(aiohttp_client):
+async def tiny_cap_client(app_client):
     """Same handlers with a 4 KiB cap so the over-cap branches are cheap."""
 
     cap = 4096
@@ -217,31 +218,27 @@ async def tiny_cap_client(aiohttp_client):
     app = web.Application()
     app.router.add_post("/raw", raw)
     app.router.add_post("/part", part)
-    return await aiohttp_client(app)
+    return await app_client(app)
 
 
-def _form(data: bytes) -> aiohttp.FormData:
-    fd = aiohttp.FormData()
-    fd.add_field(
-        "file", data, filename="f.bin", content_type="application/octet-stream"
-    )
-    return fd
+def _form(data: bytes) -> dict[str, tuple[str, bytes, str]]:
+    return {"file": ("f.bin", data, "application/octet-stream")}
 
 
 async def test_read_body_capped_under_cap_returns_exact_bytes(tiny_cap_client):
     body = bytes(range(256)) * 8  # 2 KiB
-    r = await tiny_cap_client.post("/raw", data=body)
-    assert r.status == 200
-    assert await r.text() == str(len(body))
+    r = await tiny_cap_client.post("/raw", content=body)
+    assert r.status_code == 200
+    assert r.text == str(len(body))
 
 
 async def test_read_body_capped_refuses_declared_content_length_over_cap(
     tiny_cap_client,
 ):
     body = b"x" * 5000
-    r = await tiny_cap_client.post("/raw", data=body)
-    assert r.status == 413
-    assert await r.json() == {"max_mb": 1}
+    r = await tiny_cap_client.post("/raw", content=body)
+    assert r.status_code == 413
+    assert r.json() == {"max_mb": 1}
 
 
 async def test_read_body_capped_refuses_chunked_body_over_cap(tiny_cap_client):
@@ -252,24 +249,24 @@ async def test_read_body_capped_refuses_chunked_body_over_cap(tiny_cap_client):
         for _ in range(10):
             yield b"y" * 1000
 
-    r = await tiny_cap_client.post(
-        "/raw", data=gen(), headers={"X-Expect-Chunked": "1"}
+    r = await post_streamed(
+        tiny_cap_client, "/raw", gen(), headers={"X-Expect-Chunked": "1"}
     )
-    assert r.status == 413
-    assert await r.json() == {"max_mb": 1}
+    assert r.status_code == 413
+    assert r.json() == {"max_mb": 1}
 
 
 async def test_read_part_capped_under_cap_returns_bytes(tiny_cap_client):
     body = b"z" * 3000
-    r = await tiny_cap_client.post("/part", data=_form(body))
-    assert r.status == 200
-    assert await r.text() == str(len(body))
+    r = await tiny_cap_client.post("/part", files=_form(body))
+    assert r.status_code == 200
+    assert r.text == str(len(body))
 
 
 async def test_read_part_capped_refuses_part_over_cap(tiny_cap_client):
-    r = await tiny_cap_client.post("/part", data=_form(b"z" * 5000))
-    assert r.status == 413
-    assert await r.json() == {"max_mb": 1}
+    r = await tiny_cap_client.post("/part", files=_form(b"z" * 5000))
+    assert r.status_code == 413
+    assert r.json() == {"max_mb": 1}
 
 
 async def test_read_part_capped_reads_past_aiohttp_default_client_max_size(
@@ -282,9 +279,9 @@ async def test_read_part_capped_reads_past_aiohttp_default_client_max_size(
     by an app that never widened ``client_max_size``."""
     body = b"\x01\x02\x03\x04" + b"m" * (3 * 1024 * 1024)
     assert len(body) > DEFAULT_JSON_MAX_BYTES
-    r = await capped_client.post("/part", data=_form(body))
-    assert r.status == 200
-    assert await r.json() == {"n": len(body), "sha": "01020304"}
+    r = await capped_client.post("/part", files=_form(body))
+    assert r.status_code == 200
+    assert r.json() == {"n": len(body), "sha": "01020304"}
 
 
 async def test_read_body_capped_reads_past_aiohttp_default_client_max_size(
@@ -294,16 +291,16 @@ async def test_read_body_capped_reads_past_aiohttp_default_client_max_size(
     streaming helper does not, so a 3 MiB raw body passes a 10 MiB cap."""
     body = b"\x0a\x0b\x0c\x0d" + b"r" * (3 * 1024 * 1024)
     assert len(body) > DEFAULT_JSON_MAX_BYTES
-    r = await capped_client.post("/raw", data=body)
-    assert r.status == 200
-    assert await r.json() == {"n": len(body), "sha": "0a0b0c0d"}
+    r = await capped_client.post("/raw", content=body)
+    assert r.status_code == 200
+    assert r.json() == {"n": len(body), "sha": "0a0b0c0d"}
 
 
 # ─── CORS-deny middleware ────────────────────────────────────────────────
 
 
 @pytest.fixture
-async def cors_client(aiohttp_client):
+async def cors_client(app_client):
     async def echo(request: web.Request) -> web.Response:
         return web.Response(text="ok")
 
@@ -317,18 +314,18 @@ async def cors_client(aiohttp_client):
     app.router.add_get("/", echo)
     app.router.add_post("/", echo)
     app.router.add_route("OPTIONS", "/", echo)
-    return await aiohttp_client(app)
+    return await app_client(app)
 
 
 async def test_no_origin_passes(cors_client):
     """Same-origin / native-client requests carry no Origin and pass through."""
     r = await cors_client.get("/")
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_unallowed_origin_403(cors_client):
     r = await cors_client.get("/", headers={"Origin": "https://evil.example"})
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_allowed_origin_passes_with_acao(cors_client):
@@ -336,7 +333,7 @@ async def test_allowed_origin_passes_with_acao(cors_client):
         "/",
         headers={"Origin": "https://allowed.example"},
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Access-Control-Allow-Origin"] == "https://allowed.example"
     assert r.headers["Access-Control-Allow-Credentials"] == "true"
 
@@ -349,7 +346,7 @@ async def test_preflight_returns_204_with_headers(cors_client):
             "Access-Control-Request-Method": "POST",
         },
     )
-    assert r.status == 204
+    assert r.status_code == 204
     assert r.headers["Access-Control-Allow-Origin"] == "https://allowed.example"
     assert "POST" in r.headers["Access-Control-Allow-Methods"]
 
@@ -362,10 +359,10 @@ async def test_unallowed_preflight_403(cors_client):
             "Access-Control-Request-Method": "POST",
         },
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
-async def test_default_deny_all_when_allowlist_empty(aiohttp_client):
+async def test_default_deny_all_when_allowlist_empty(app_client):
     async def echo(request: web.Request) -> web.Response:
         return web.Response(text="ok")
 
@@ -375,18 +372,18 @@ async def test_default_deny_all_when_allowlist_empty(aiohttp_client):
         ]
     )
     app.router.add_get("/", echo)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     # No Origin: pass.
-    assert (await tc.get("/")).status == 200
+    assert (await tc.get("/")).status_code == 200
     # Any cross-origin: deny.
     r = await tc.get("/", headers={"Origin": "https://anything.example"})
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── Same-origin allow path (the haos / ha-prod / standalone-prod case) ──
 
 
-async def test_same_origin_post_passes_without_allowlist(aiohttp_client):
+async def test_same_origin_post_passes_without_allowlist(app_client):
     """Modern browsers send Origin on every same-origin POST. The
     middleware must let that through without an env-var allowlist —
     otherwise haos production (SPA at HA-host serving the API at
@@ -401,15 +398,15 @@ async def test_same_origin_post_passes_without_allowlist(aiohttp_client):
         middlewares=[build_cors_deny_middleware(allowed_origins=())],
     )
     app.router.add_post("/", echo)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     # The TestClient hits 127.0.0.1:<port>, so synthesise a matching
     # Origin to mimic what a same-origin browser fetch would send.
-    host = f"{tc.host}:{tc.port}"
+    host = f"{tc.server.host}:{tc.server.port}"
     r = await tc.post("/", headers={"Origin": f"http://{host}"})
-    assert r.status == 200
+    assert r.status_code == 200
 
 
-async def test_x_forwarded_host_drives_same_origin_detection(aiohttp_client):
+async def test_x_forwarded_host_drives_same_origin_detection(app_client):
     """Behind HA Ingress / a reverse proxy, the request's Host header
     is often the proxy's internal name while the browser's Origin
     matches the public hostname forwarded as X-Forwarded-Host."""
@@ -421,7 +418,7 @@ async def test_x_forwarded_host_drives_same_origin_detection(aiohttp_client):
         middlewares=[build_cors_deny_middleware(allowed_origins=())],
     )
     app.router.add_post("/", echo)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     r = await tc.post(
         "/",
         headers={
@@ -429,10 +426,10 @@ async def test_x_forwarded_host_drives_same_origin_detection(aiohttp_client):
             "X-Forwarded-Host": "ha.example",
         },
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
-async def test_same_origin_match_is_case_insensitive(aiohttp_client):
+async def test_same_origin_match_is_case_insensitive(app_client):
     async def echo(request: web.Request) -> web.Response:
         return web.Response(text="ok")
 
@@ -440,7 +437,7 @@ async def test_same_origin_match_is_case_insensitive(aiohttp_client):
         middlewares=[build_cors_deny_middleware(allowed_origins=())],
     )
     app.router.add_post("/", echo)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     r = await tc.post(
         "/",
         headers={
@@ -448,11 +445,11 @@ async def test_same_origin_match_is_case_insensitive(aiohttp_client):
             "X-Forwarded-Host": "ha.example",
         },
     )
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_genuine_cross_origin_still_denied_when_origin_host_differs(
-    aiohttp_client,
+    app_client,
 ):
     async def echo(request: web.Request) -> web.Response:
         return web.Response(text="ok")
@@ -461,7 +458,7 @@ async def test_genuine_cross_origin_still_denied_when_origin_host_differs(
         middlewares=[build_cors_deny_middleware(allowed_origins=())],
     )
     app.router.add_post("/", echo)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     # Attacker's Origin doesn't match Host or X-Forwarded-Host.
     r = await tc.post(
         "/",
@@ -470,14 +467,14 @@ async def test_genuine_cross_origin_still_denied_when_origin_host_differs(
             "X-Forwarded-Host": "ha.example",
         },
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── Security-headers middleware ─────────────────────────────────────────
 
 
 async def test_permissions_policy_allows_same_origin_camera_and_microphone(
-    aiohttp_client,
+    app_client,
 ):
     """Calls, voice notes, STT and the QR scanner all call getUserMedia
     from the same-origin SPA — ``camera=()`` / ``microphone=()`` made the
@@ -490,7 +487,7 @@ async def test_permissions_policy_allows_same_origin_camera_and_microphone(
     app = web.Application()
     install_security_headers(app)
     app.router.add_get("/", echo)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     r = await tc.get("/")
     policy = {
         part.split("=", 1)[0].strip(): part.split("=", 1)[1].strip()
@@ -503,7 +500,7 @@ async def test_permissions_policy_allows_same_origin_camera_and_microphone(
     assert r.headers["X-Frame-Options"] == "SAMEORIGIN"
 
 
-async def test_security_headers_let_the_ha_ingress_panel_frame_the_spa(aiohttp_client):
+async def test_security_headers_let_the_ha_ingress_panel_frame_the_spa(app_client):
     """Under ``haos`` HA's add-on ingress panel renders the SPA as a
     same-origin ``<iframe src="/api/hassio_ingress/<token>/">``. ``DENY``
     made the browser refuse to display that frame at all; ``SAMEORIGIN``
@@ -515,13 +512,13 @@ async def test_security_headers_let_the_ha_ingress_panel_frame_the_spa(aiohttp_c
     app = web.Application()
     install_security_headers(app)
     app.router.add_get("/", echo)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     r = await tc.get("/")
     assert r.headers["X-Frame-Options"] != "DENY"
     assert r.headers["X-Frame-Options"] == "SAMEORIGIN"
 
 
-async def test_security_headers_reach_streamed_responses(aiohttp_client):
+async def test_security_headers_reach_streamed_responses(app_client):
     """A handler that ``prepare()``s its own ``StreamResponse`` (media,
     app bundles) sends its headers before any middleware sees the
     response again — the hardening headers must be added at prepare
@@ -537,7 +534,7 @@ async def test_security_headers_reach_streamed_responses(aiohttp_client):
     app = web.Application()
     install_security_headers(app)
     app.router.add_get("/", stream)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     r = await tc.get("/")
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert r.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
@@ -546,7 +543,7 @@ async def test_security_headers_reach_streamed_responses(aiohttp_client):
     assert r.headers["X-Frame-Options"] == "DENY"
 
 
-async def test_iter_part_chunks_hands_out_the_whole_part(aiohttp_client):
+async def test_iter_part_chunks_hands_out_the_whole_part(app_client):
     """A part is handed out chunk by chunk — past aiohttp's 1 MiB
     ``client_max_size`` — for a caller that writes it to disk."""
     got: list[int] = []
@@ -562,16 +559,15 @@ async def test_iter_part_chunks_hands_out_the_whole_part(aiohttp_client):
 
     app = web.Application()
     app.router.add_post("/", handler)
-    client = await aiohttp_client(app)
-    form = aiohttp.FormData()
-    form.add_field("file", b"v" * (3 * 1024 * 1024 + 7), filename="v.mp4")
-    r = await client.post("/", data=form)
-    assert r.status == 200
-    assert int(await r.text()) == 3 * 1024 * 1024 + 7
+    client = await app_client(app)
+    form = {"file": ("v.mp4", b"v" * (3 * 1024 * 1024 + 7))}
+    r = await client.post("/", files=form)
+    assert r.status_code == 200
+    assert int(r.text) == 3 * 1024 * 1024 + 7
     assert len(got) >= 3
 
 
-async def test_read_body_capped_counts_an_already_read_prefix(aiohttp_client):
+async def test_read_body_capped_counts_an_already_read_prefix(app_client):
     """The federation inbox peeks a few bytes before it picks the cap; they
     lead the result and count toward the cap."""
 
@@ -585,13 +581,13 @@ async def test_read_body_capped_counts_an_already_read_prefix(aiohttp_client):
 
     app = web.Application()
     app.router.add_post("/raw", raw)
-    client = await aiohttp_client(app)
+    client = await app_client(app)
 
     async def gen(body: bytes):
         yield body
 
-    r = await client.post("/raw", data=gen(b"abcdefghij"))
-    assert r.status == 200
-    assert await r.read() == b"abcdefghij"
-    r = await client.post("/raw", data=gen(b"abcdefghijk"))
-    assert r.status == 413
+    r = await post_streamed(client, "/raw", gen(b"abcdefghij"))
+    assert r.status_code == 200
+    assert r.content == b"abcdefghij"
+    r = await post_streamed(client, "/raw", gen(b"abcdefghijk"))
+    assert r.status_code == 413
