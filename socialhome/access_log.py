@@ -79,8 +79,12 @@ def redact_query_string(line: str) -> str:
 _SL = r"(?:/|%2f)"
 #: One path segment: no separator (literal or encoded), query, fragment or
 #: whitespace. Excluding ``%2F`` keeps segment boundaries unambiguous, so
-#: matching stays linear on a long run of encoded slashes.
-_SEG = r"(?:(?!%2f)[^/?#\s'\"])+"
+#: matching stays linear on a long run of encoded slashes. A quote is an
+#: ordinary path character, so it belongs to the segment: of a path quoted in
+#: a traceback the closing quote is redacted along with the token.
+#: A token segment has no condition on what follows: a request with a trailing
+#: slash or a mistyped suffix still carries the credential.
+_SEG = r"(?:(?!%2f)[^/?#\s])+"
 #: Where a URL path may start in a log field: the start of the value
 #: (``%{Referer}i`` relative form), after whitespace (``%r`` request
 #: line ``GET /…``), after a quote or parenthesis (a path quoted in a
@@ -88,10 +92,6 @@ _SEG = r"(?:(?!%2f)[^/?#\s'\"])+"
 #: Anchoring here keeps ``/api/…/join/x`` or ``/static/highlight/…``
 #: from matching a root-level shape.
 _PATH_START = r"(^|[\s'\"(]|//[^/?#\s]*)"
-#: The end of a token segment: end of value, a separator, query, fragment,
-#: space or quote. Any suffix is accepted on purpose: a request with a trailing
-#: slash or a mistyped suffix still carries the credential.
-_SEG_BOUNDARY = r"(?=$|[/?#\s'\"]|%2f)"
 
 
 def _lit(path: str) -> str:
@@ -112,7 +112,7 @@ def _token_re(*parts: str) -> re.Pattern[str]:
     ``"{seg}"``, which stands for one non-secret path segment.
     """
     prefix = "".join(_SEG if part == "{seg}" else _lit(part) for part in parts)
-    return re.compile(rf"{_PATH_START}({prefix})({_SEG}){_SEG_BOUNDARY}", re.IGNORECASE)
+    return re.compile(rf"{_PATH_START}({prefix})({_SEG})", re.IGNORECASE)
 
 
 #: URL paths whose segment IS a bearer credential — anyone holding the

@@ -7,18 +7,22 @@ from __future__ import annotations
 import base64
 from types import SimpleNamespace
 
+import nbjson
 import pytest
 from wirehawk import WirehawkError
 
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
+from socialhome.domain.errors import TextTooLongError
 from socialhome.domain.federation import GfsConnection
 from socialhome.domain.media_constraints import (
     SPACE_IMAGE_DATA_URI_MAX_CHARS,
     SPACE_IMAGE_DATA_URI_PREFIX,
 )
+from socialhome.global_server.routes.base import SIGNED_JSON_MAX_BYTES
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services.gfs_connection_service import (
+    APPEAL_MESSAGE_MAX_CHARS,
     GfsConnectionError,
     GfsConnectionService,
 )
@@ -419,6 +423,38 @@ async def test_send_appeal_200_returns_true(env):
     )
     assert ok is True
     assert session.calls[0][1].endswith("/gfs/appeal")
+
+
+async def test_send_appeal_caps_the_message_below_the_gfs_body_limit(env):
+    """A longer text would die on the GFS's body cap with a 413 the admin
+    never sees; the longest allowed one fits, however it is escaped."""
+    await env.save(_conn("g1"))
+    bodies: list[dict] = []
+
+    class _Recording(_StubSession):
+        def post(self, url, *, json=None, **kw):
+            bodies.append(json)
+            return super().post(url, json=json, **kw)
+
+    svc = GfsConnectionService(env, http_client=_Recording(status=200))
+
+    async def send(message: str) -> bool:
+        return await svc.send_appeal(
+            "g1",
+            target_type="space",
+            target_id="s" * 64,
+            message=message,
+            from_instance="i" * 64,
+            signing_key=b"\x00" * 32,
+        )
+
+    with pytest.raises(TextTooLongError) as exc:
+        await send("x" * (APPEAL_MESSAGE_MAX_CHARS + 1))
+    assert exc.value.params == {"field": "message", "max": APPEAL_MESSAGE_MAX_CHARS}
+    assert bodies == []
+    for char in ("x", "\x01", "🌴"):
+        assert await send(char * APPEAL_MESSAGE_MAX_CHARS) is True
+        assert len(nbjson.dumps(bodies[-1])) <= SIGNED_JSON_MAX_BYTES
 
 
 async def test_send_appeal_non_2xx_returns_false(env):

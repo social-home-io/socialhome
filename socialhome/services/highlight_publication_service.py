@@ -29,7 +29,7 @@ from wirehawk.client import AsyncClient
 from ..canonical_json import canonical_bytes
 from ..crypto import b64url_encode, sign_ed25519
 from ..domain.child_protection import ProtectedCapability
-from ..domain.errors import CodedError
+from ..domain.errors import CodedError, TextTooLongError
 from ..domain.federation import GfsConnection
 from ..http_client import response_json, total_timeout
 from ..pinned_viewer import (
@@ -49,6 +49,9 @@ from .highlight_public_seal import (
 from .protection_gate import ProtectionGateMixin
 
 log = logging.getLogger(__name__)
+
+#: The longest name of a share link ("for-twitter").
+HIGHLIGHT_LABEL_MAX_CHARS: int = 120
 
 
 class HighlightPublicationError(Exception):
@@ -158,7 +161,12 @@ class HighlightPublicationService(ProtectionGateMixin):
         calls — each call mints a *new* token (one per platform pattern),
         but the parent ``gfs_highlight_publications`` row is upserted, so
         the second call doesn't double-up that row.
+
+        Raises :class:`TextTooLongError` for a *label* over
+        :data:`HIGHLIGHT_LABEL_MAX_CHARS`.
         """
+        if label is not None and len(label) > HIGHLIGHT_LABEL_MAX_CHARS:
+            raise TextTooLongError("label", HIGHLIGHT_LABEL_MAX_CHARS)
         # §CP.R: a protected account can't put a highlight on the open web.
         await self._require_unrestricted(
             author_user_id, ProtectedCapability.PUBLIC_LINKS

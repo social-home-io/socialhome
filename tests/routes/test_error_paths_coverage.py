@@ -1395,6 +1395,18 @@ async def test_gfs_appeal_missing_target_422(client):
     assert r.status_code == 422
 
 
+async def test_gfs_appeal_overlong_message_422(client):
+    r = await client.post(
+        "/api/gfs/connections/x/appeal",
+        json={"target_type": "space", "target_id": "sp", "message": "m" * 2001},
+        headers=_auth(client._tok),
+    )
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "TEXT_TOO_LONG"
+    assert err["params"] == {"field": "message", "max": 2000}
+
+
 # ─── spaces.py ─────────────────────────────────────────────────────────────
 
 

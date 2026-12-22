@@ -74,6 +74,7 @@ from ..crypto import b64url_encode, ed25519_public_key, sign_ed25519
 from ..domain.errors import (
     GfsKeyRotationUnsupportedError,
     SpaceNotPublishableError,
+    TextTooLongError,
     TierChangeRequiredError,
 )
 from ..domain.federation import GfsConnection, GfsSpacePublication
@@ -148,6 +149,10 @@ from .gfs_server_targets import resolve_server_targets
 from .space_authority_pin import owner_authority_cert
 
 log = logging.getLogger(__name__)
+
+#: The longest appeal text. The GFS takes a signed body of 16 KiB: this
+#: fits it even when every character is escaped to six bytes.
+APPEAL_MESSAGE_MAX_CHARS: int = 2000
 
 #: How long one space media upload may take (an 8 MiB blob on a home uplink).
 SPACE_MEDIA_PUT_TIMEOUT_S: float = 120.0
@@ -4750,7 +4755,11 @@ class GfsConnectionService:
         """Sign + POST an appeal to a GFS that banned us.
 
         Returns ``True`` on a 2xx response. Logs + drops on any failure.
+        Raises :class:`TextTooLongError` for a *message* over
+        :data:`APPEAL_MESSAGE_MAX_CHARS`.
         """
+        if len(message) > APPEAL_MESSAGE_MAX_CHARS:
+            raise TextTooLongError("message", APPEAL_MESSAGE_MAX_CHARS)
         conn = await self._repo.get(gfs_id)
         if conn is None or conn.status != "active":
             return False

@@ -537,6 +537,9 @@ Cloudflare:
 - An appended header keeps whatever the client sent first, so a client
   that reaches the proxy directly could pick its own address.
 
+An entry must be a bare address: a proxy that writes ports into it
+(`203.0.113.7:51234`) makes all its clients share one budget, the proxy's.
+
 The fix is to have the proxy **set** a single `X-Forwarded-For`: the TCP
 peer, or `CF-Connecting-IP` when — and only when — the peer is one of
 Cloudflare's addresses. Then list only that proxy in `trusted_proxies`.

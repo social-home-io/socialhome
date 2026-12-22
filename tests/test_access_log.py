@@ -104,6 +104,20 @@ def test_redact_does_not_touch_short_lookalike_params():
             "https://gfs.example:8443/highlight/i/h/tok123#x",
             "https://gfs.example:8443/highlight/i/h/***#x",
         ),
+        # A quote is an ordinary path character.
+        ("GET /join/'TOK HTTP/1.1", "GET /join/*** HTTP/1.1"),
+        ('GET /join/"TOK/x HTTP/1.1', "GET /join/***/x HTTP/1.1"),
+        ("GET /join/T'OK?x=1 HTTP/1.1", "GET /join/***?x=1 HTTP/1.1"),
+        (
+            "GET /highlight/a'b/h/TOK HTTP/1.1",
+            "GET /highlight/a'b/h/*** HTTP/1.1",
+        ),
+        (
+            "DELETE /gfs/spaces/s\"p/invite/'TOK' HTTP/1.1",
+            'DELETE /gfs/spaces/s"p/invite/*** HTTP/1.1',
+        ),
+        # A path quoted in a traceback: the closing quote goes with the token.
+        ("KeyError: '/join/TOK'", "KeyError: '/join/***"),
     ],
 )
 def test_redact_path_bearer_tokens(line, expected):

@@ -7,6 +7,7 @@ import logging
 from urllib.parse import urlsplit
 
 import pytest
+from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectionClosedError
 
 from socialhome.global_server import public
@@ -83,18 +84,32 @@ async def test_an_encoded_separator_in_the_query_is_fine(client):
     assert resp.status_code == 200
 
 
-async def test_a_connection_closed_in_a_handler_is_no_error(
+async def test_a_peer_gone_from_an_outgoing_call_is_a_logged_500(
     client, monkeypatch, caplog
 ):
-    async def closed(self):
-        raise ConnectionClosedError("client went away")
+    """``ConnectionClosedError`` from a call the handler makes itself (a
+    cluster sibling, a household) is a failure like any other: the client
+    is still there and gets its 500, the log the traceback."""
 
-    monkeypatch.setattr(HealthzView, "get", closed)
-    caplog.set_level(logging.DEBUG, logger="wirehawk.web")
-    with pytest.raises(Exception):  # noqa: B017 - any transport error
-        await client.get("/healthz")
-    await asyncio.sleep(0.05)
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    async def hang_up(_reader, writer):
+        writer.close()
+
+    peer = await asyncio.start_server(hang_up, "127.0.0.1", 0)
+    port = peer.sockets[0].getsockname()[1]
+
+    async def call_out(self):
+        async with AsyncClient(trust_env=False) as outgoing:
+            with pytest.raises(ConnectionClosedError) as caught:
+                await outgoing.get(f"http://127.0.0.1:{port}/")
+            raise caught.value
+
+    monkeypatch.setattr(HealthzView, "get", call_out)
+    try:
+        resp = await client.get("/healthz")
+    finally:
+        peer.close()
+    assert resp.status_code == 500
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 async def test_a_client_gone_mid_body_writes_no_error(client, caplog):

@@ -202,6 +202,17 @@ class SpaceEmojiTooLongError(CodedError, ValueError):
         super().__init__(params={"max": max_chars})
 
 
+class TextTooLongError(CodedError, ValueError):
+    """A free text over its cap (``max`` characters); ``field`` names it."""
+
+    status = 422
+    code = "TEXT_TOO_LONG"
+    detail = "This text is too long."
+
+    def __init__(self, field: str, max_chars: int) -> None:
+        super().__init__(params={"field": field, "max": max_chars})
+
+
 class CalendarRuleInvalidError(CodedError, ValueError):
     """A recurrence rule this build cannot read, or over ``max``
     characters."""

@@ -14,7 +14,7 @@ import pytest
 from wirehawk import WirehawkError
 
 from socialhome.crypto import b64url_encode
-from socialhome.domain.errors import CodedError
+from socialhome.domain.errors import CodedError, TextTooLongError
 from socialhome.domain.federation import GfsConnection
 from socialhome.domain.highlight import Highlight, HighlightAudience
 from socialhome.pinned_viewer import PinnedViewer, load_pinned_viewer
@@ -26,6 +26,7 @@ from socialhome.services.highlight_public_seal import (
     token_digest,
 )
 from socialhome.services.highlight_publication_service import (
+    HIGHLIGHT_LABEL_MAX_CHARS,
     GfsTooOldError,
     HighlightNotFoundError,
     HighlightPublicationError,
@@ -164,6 +165,27 @@ async def test_publish_signs_body_and_marks_local_flag(repos, seeded_highlight):
     refreshed = await repos["highlights"].get_highlight(seeded_highlight.id)
     assert refreshed.public_gfs_id == "gfs-abc"
     assert refreshed.public_published_at is not None
+
+
+async def test_publish_refuses_an_overlong_label(repos, seeded_highlight):
+    sess = _StubSession(body={"token": "tok-A", "url": "https://gfs/u/s/A"})
+    svc = _make_service(repos, session=sess)
+    with pytest.raises(TextTooLongError) as exc:
+        await svc.publish(
+            seeded_highlight.id,
+            "u1",
+            gfs_id="gfs-abc",
+            label="x" * (HIGHLIGHT_LABEL_MAX_CHARS + 1),
+        )
+    assert exc.value.params == {"field": "label", "max": HIGHLIGHT_LABEL_MAX_CHARS}
+    assert sess.posts == []
+    out = await svc.publish(
+        seeded_highlight.id,
+        "u1",
+        gfs_id="gfs-abc",
+        label="x" * HIGHLIGHT_LABEL_MAX_CHARS,
+    )
+    assert out["label"] == "x" * HIGHLIGHT_LABEL_MAX_CHARS
 
 
 async def test_publish_mints_a_pinned_viewer_link(repos, seeded_highlight):
