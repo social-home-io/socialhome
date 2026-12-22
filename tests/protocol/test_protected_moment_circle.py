@@ -69,7 +69,7 @@ def _moment(mid: str, author: str, via: str, hop: int, **kw) -> Moment:
 
 
 @pytest.fixture
-async def hh(aiohttp_client, tmp_dir):
+async def hh(app_client, tmp_dir):
     """A household with an admin (adult) and a protected kid; a moment the
     admin wrote, one from a paired household, one each from 2 and 3 hops
     away and one through a GFS; replies to the admin's moment from each;
@@ -91,7 +91,7 @@ async def hh(aiohttp_client, tmp_dir):
         ),
     )
     app = create_app(cfg)
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[db_key]
     row = await db.fetchone(
         "SELECT identity_public_key FROM instance_identity WHERE id='self'"
@@ -140,8 +140,8 @@ async def hh(aiohttp_client, tmp_dir):
 
 
 async def _ids(resp) -> set[str]:
-    assert resp.status == 200, await resp.text()
-    body = await resp.json()
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
     return {item["id"] for item in body}
 
 
@@ -161,38 +161,38 @@ async def test_the_inbox_and_archive_hold_the_circle_only(hh):
 async def test_a_far_moment_is_an_unknown_id_for_the_protected_account(hh):
     for mid in _FAR:
         r = await hh.get(f"/api/moments/{mid}", headers=_h("kid-tok"))
-        assert r.status == 404, mid
+        assert r.status_code == 404, mid
         r = await hh.put(
             f"/api/moments/{mid}/reaction", json={"emoji": "🔥"}, headers=_h("kid-tok")
         )
-        assert r.status == 404, mid
+        assert r.status_code == 404, mid
         r = await hh.put(f"/api/moments/{mid}/save", headers=_h("kid-tok"))
-        assert r.status == 404, mid
+        assert r.status_code == 404, mid
         r = await hh.get(f"/api/moments/{mid}", headers=_h("admin-tok"))
-        assert r.status == 200, mid
+        assert r.status_code == 200, mid
     r = await hh.get("/api/moments/m-hop1", headers=_h("kid-tok"))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 async def test_a_thread_shows_and_counts_circle_replies_only(hh):
     r = await hh.get("/api/moments/m-home", headers=_h("kid-tok"))
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     assert {x["id"] for x in body["replies"]} == {"r-m-hop1"}
     assert body["moment"]["reply_count"] == 1
-    inbox = await (await hh.get("/api/moments", headers=_h("kid-tok"))).json()
+    inbox = (await hh.get("/api/moments", headers=_h("kid-tok"))).json()
     home = next(m for m in inbox if m["id"] == "m-home")
     assert home["reply_count"] == 1
-    adult = await (await hh.get("/api/moments/m-home", headers=_h("admin-tok"))).json()
+    adult = (await hh.get("/api/moments/m-home", headers=_h("admin-tok"))).json()
     assert len(adult["replies"]) == 4
 
 
 async def test_trending_tags_count_circle_moments_only(hh):
     r = await hh.get("/api/moments/hashtags", headers=_h("kid-tok"))
-    assert r.status == 200, await r.text()
-    kid = {t["tag"]: t["count"] for t in (await r.json())["hashtags"]}
+    assert r.status_code == 200, r.text
+    kid = {t["tag"]: t["count"] for t in r.json()["hashtags"]}
     r = await hh.get("/api/moments/hashtags", headers=_h("admin-tok"))
-    adult = {t["tag"]: t["count"] for t in (await r.json())["hashtags"]}
+    adult = {t["tag"]: t["count"] for t in r.json()["hashtags"]}
     # Counts are top-level moments only, like the tag view lists them
     # (replies are never counted): m-home and m-hop1 for the kid; all five
     # roots for the adult.
@@ -206,7 +206,7 @@ async def test_saves_from_before_protection_stay_hidden(hh):
 
 
 async def _ws(hh, name: str):
-    return await hh.ws_connect(f"/api/ws?token={name}-tok")
+    return await hh.websocket(f"/api/ws?token={name}-tok")
 
 
 async def _moment_frames(ws, until: str) -> list[dict]:

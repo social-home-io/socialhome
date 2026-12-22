@@ -35,8 +35,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from aiohttp import ClientSession, CookieJar, web
+from aiohttp import web
 from aiohttp.test_utils import TestServer
+from wirehawk.client import AsyncClient
 
 from socialhome.crypto import b64url_encode, ed25519_public_key, sign_ed25519
 from socialhome.global_server.admin import hash_password
@@ -54,6 +55,7 @@ from socialhome.global_server.cluster import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClusterNode, GfsFraudReport
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import AsyncTestServer
 
 pytestmark = pytest.mark.security
 
@@ -152,7 +154,7 @@ def _frame(
 
 
 @pytest.fixture
-async def gfs(tmp_dir: Path) -> AsyncIterator[TestServer]:
+async def gfs(tmp_dir: Path) -> AsyncIterator[AsyncTestServer]:
     """GFS node "A", listening on a real port, with an admin password."""
     app = create_gfs_app(
         GfsConfig(
@@ -166,8 +168,8 @@ async def gfs(tmp_dir: Path) -> AsyncIterator[TestServer]:
             cluster_peers=(),
         )
     )
-    server = TestServer(app)
-    await server.start_server()
+    server = AsyncTestServer(app)
+    await server.start()
     await app[gfs_admin_repo_key].set_config(
         "admin_password_hash", hash_password("admin-pw")
     )
@@ -177,41 +179,37 @@ async def gfs(tmp_dir: Path) -> AsyncIterator[TestServer]:
         await server.close()
 
 
-def _url(server: TestServer) -> str:
-    return str(server.make_url("")).rstrip("/")
+def _url(server: AsyncTestServer) -> str:
+    return server.base_url
 
 
-async def _post(server: TestServer, raw: bytes, sig: str) -> tuple[int, dict]:
-    async with (
-        ClientSession() as http,
-        http.post(
+async def _post(server: AsyncTestServer, raw: bytes, sig: str) -> tuple[int, dict]:
+    async with AsyncClient(trust_env=False) as http:
+        resp = await http.post(
             f"{_url(server)}/cluster/sync",
-            data=raw,
+            content=raw,
             headers={"Content-Type": "application/json", "X-Node-Signature": sig},
-        ) as resp,
-    ):
-        return resp.status, await resp.json()
+        )
+        return resp.status_code, resp.json()
 
 
-async def _admin_add_peer(server: TestServer, body: dict) -> tuple[int, dict]:
+async def _admin_add_peer(server: AsyncTestServer, body: dict) -> tuple[int, dict]:
     # The admin session cookie is set for a bare IP host.
-    async with ClientSession(cookie_jar=CookieJar(unsafe=True)) as http:
+    async with AsyncClient(trust_env=False) as http:
         await http.post(f"{_url(server)}/admin/login", json={"password": "admin-pw"})
-        async with http.post(
-            f"{_url(server)}/admin/api/cluster/peers", json=body
-        ) as resp:
-            return resp.status, await resp.json()
+        resp = await http.post(f"{_url(server)}/admin/api/cluster/peers", json=body)
+        return resp.status_code, resp.json()
 
 
-async def _roster(server: TestServer) -> dict[str, ClusterNode]:
+async def _roster(server: AsyncTestServer) -> dict[str, ClusterNode]:
     return {n.node_id: n for n in await server.app[gfs_cluster_repo_key].list_nodes()}
 
 
-def _own_seed(server: TestServer) -> bytes:
+def _own_seed(server: AsyncTestServer) -> bytes:
     return server.app[gfs_cluster_key]._signing_key
 
 
-def _own_key(server: TestServer) -> str:
+def _own_key(server: AsyncTestServer) -> str:
     return server.app[gfs_cluster_key].own_public_key_hex
 
 
@@ -537,7 +535,7 @@ class _Listener:
 
     @property
     def url(self) -> str:
-        return _url(self.server)
+        return str(self.server.make_url("")).rstrip("/")
 
     def types(self) -> list[str]:
         """The ``type`` of every ``/cluster/sync`` frame received."""
@@ -632,11 +630,9 @@ async def test_a_tofu_row_is_never_the_signaling_node(gfs, tmp_dir, listeners):
 async def test_a_tofu_row_is_not_listed_on_cluster_health(gfs, tmp_dir, listeners):
     member, tofu = listeners
     await _member_and_tofu_rows(gfs, tmp_dir, member, tofu)
-    async with (
-        ClientSession() as http,
-        http.get(f"{_url(gfs)}/cluster/health") as resp,
-    ):
-        body = await resp.json()
+    async with AsyncClient(trust_env=False) as http:
+        resp = await http.get(f"{_url(gfs)}/cluster/health")
+        body = resp.json()
     assert [p["node_id"] for p in body["peers"]] == ["node-b"]
     assert tofu.url not in json.dumps(body)
 

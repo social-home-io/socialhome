@@ -69,8 +69,8 @@ async def test_a_members_create_queues_and_writes_no_row(client, space, feature)
     for method, path, body in _cases(ids, feature, "create"):
         before = await _snapshot(client)
         r = await _send(client, method, path, body, space["mem"])
-        assert r.status == 202, (path, await r.text())
-        assert (await r.json())["queued"] is True
+        assert r.status_code == 202, (path, r.text)
+        assert r.json()["queued"] is True
         assert await _snapshot(client) == before, path
 
 
@@ -82,7 +82,7 @@ async def test_a_members_edit_and_delete_of_others_items_queue(client, space, fe
         for method, path, body in _cases(ids, feature, kind):
             before = await _snapshot(client)
             r = await _send(client, method, path, body, space["mem"])
-            assert r.status == 202, (kind, path, await r.text())
+            assert r.status_code == 202, (kind, path, r.text)
             assert await _snapshot(client) == before, path
 
 
@@ -93,7 +93,7 @@ async def test_a_members_edit_of_their_own_item_proceeds(client, space, feature)
     for method, path, body in _cases(ids, feature, "edit"):
         before = await _snapshot(client)
         r = await _send(client, method, path, body, space["mem"])
-        assert r.status in (200, 201), (path, await r.text())
+        assert r.status_code in (200, 201), (path, r.text)
         assert await _snapshot(client) != before, path
 
 
@@ -104,9 +104,9 @@ async def test_a_moderator_proceeds(client, space, feature):
     for kind in ("create", "edit"):
         for method, path, body in _cases(ids, feature, kind):
             r = await _send(client, method, path, body, space["mod"])
-            assert r.status in (200, 201), (kind, path, await r.text())
+            assert r.status_code in (200, 201), (kind, path, r.text)
     r = await client.get(f"/api/spaces/{SID}/moderation", headers=space["mod"])
-    assert await r.json() == []
+    assert r.json() == []
 
 
 @pytest.mark.parametrize("feature", FEATURES)
@@ -128,5 +128,5 @@ async def test_a_space_with_remote_households_still_queues_never_writes(
         for method, path, body in _cases(ids, feature, kind):
             before = await _snapshot(client)
             r = await _send(client, method, path, body, space["mem"])
-            assert r.status == 202, (kind, path, await r.text())
+            assert r.status_code == 202, (kind, path, r.text)
             assert await _snapshot(client) == before, path

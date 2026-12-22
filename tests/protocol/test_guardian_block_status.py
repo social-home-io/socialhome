@@ -67,12 +67,12 @@ def _config(tmp_dir) -> Config:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     """admin (guardian) · kid (protected) · bob, carol (adults) · rex on a
     paired household, ann's household paired too. kid has a status set
     *before* bob and rex are blocked for kid."""
     app = create_app(_config(tmp_dir))
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[db_key]
     ids = {name: f"u-{name}" for name in LOCALS}
     for name, uid in ids.items():
@@ -135,7 +135,7 @@ async def env(aiohttp_client, tmp_dir, monkeypatch):
         json={"status_emoji": "🏫", "status_text": "At school"},
         headers=_h("kid"),
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
 
     cp = app[child_protection_service_key]
     await cp.enable_protection(
@@ -201,7 +201,7 @@ async def test_later_status_sends_the_blocked_household_nothing(env):
         json={"status_emoji": "🛝", "status_text": "At the park"},
         headers=_h("kid"),
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     sends = _status_sends(env)
     assert REX_HOME not in sends
     assert sends[ANN_HOME][-1]["text"] == "At the park"
@@ -236,8 +236,8 @@ async def test_turning_protection_back_on_clears_it_again(env):
 
 async def _presence_ids(env, viewer: str) -> set[str]:
     resp = await env.get("/api/presence", headers=_h(viewer))
-    assert resp.status == 200, await resp.text()
-    return {row["user_id"] for row in await resp.json()}
+    assert resp.status_code == 200, resp.text
+    return {row["user_id"] for row in resp.json()}
 
 
 @pytest.mark.parametrize(
@@ -260,15 +260,15 @@ async def test_user_directory_reads_the_status_as_unset_across_a_block(env):
         json={"status_emoji": "🍕", "status_text": "Lunch"},
         headers=_h("bob"),
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     await _block(env, env._ids["bob"])
     for viewer, seen in (("kid", None), ("carol", "Lunch")):
         resp = await env.get("/api/users", headers=_h(viewer))
-        rows = {r["user_id"]: r for r in await resp.json()}
+        rows = {r["user_id"]: r for r in resp.json()}
         assert rows["u-bob"]["status"]["text"] == seen
     for viewer, seen in (("bob", None), ("carol", "At school")):
         resp = await env.get("/api/users", headers=_h(viewer))
-        rows = {r["user_id"]: r for r in await resp.json()}
+        rows = {r["user_id"]: r for r in resp.json()}
         # The directory itself keeps everyone (mentions, household chat).
         assert "u-kid" in rows
         assert rows["u-kid"]["status"]["text"] == seen
@@ -293,8 +293,8 @@ async def test_blocked_remote_persons_status_never_reaches_the_account(env):
         )
     for viewer, visible in (("kid", False), ("carol", True)):
         resp = await env.get("/api/friends", headers=_h(viewer))
-        assert resp.status == 200, await resp.text()
-        body = await resp.json()
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
         members = [m for h in body["households"] for m in h["members"]]
         assert any(m["user_id"] == REX for m in members) is visible
         assert ("Gaming" in str(body)) is visible

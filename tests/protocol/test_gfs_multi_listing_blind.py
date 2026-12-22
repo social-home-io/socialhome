@@ -42,7 +42,6 @@ from datetime import UTC, datetime
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 from wirehawk.client import AsyncClient
 
 from socialhome.crypto import (
@@ -74,6 +73,7 @@ from socialhome.services.gfs_server_selection_service import (
 )
 from socialhome.services.gfs_server_targets import listing_target_id
 from tests.http_fakes import StreamFromVerbs
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 pytestmark = pytest.mark.security
 
@@ -119,7 +119,7 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-async def _gfs(tmp_dir, gid: str, seen: list) -> TestClient:
+async def _gfs(tmp_dir, gid: str, seen: list) -> AsyncTestClient:
     # The server's base_url is the address households reach it at, so its
     # proof of possession (bound to that URL) verifies for the listed URL.
     port = _free_port()
@@ -136,8 +136,8 @@ async def _gfs(tmp_dir, gid: str, seen: list) -> TestClient:
     (tmp_dir / gid).mkdir()
     app = create_gfs_app(cfg)
     app.middlewares.append(_recorder(seen))
-    tc = TestClient(TestServer(app, host="127.0.0.1", port=port))
-    await tc.start_server()
+    tc = AsyncTestClient(AsyncTestServer(app, host="127.0.0.1", port=port))
+    await tc.start()
     return tc
 
 
@@ -161,12 +161,12 @@ class _Session(StreamFromVerbs):
         return None
 
 
-async def _info(tc: TestClient) -> dict:
+async def _info(tc: AsyncTestClient) -> dict:
     resp = await tc.get("/gfs/info")
-    return await resp.json()
+    return resp.json()
 
 
-async def _prepare_gfs(tc: TestClient, owner: _Household, follower: _Household):
+async def _prepare_gfs(tc: AsyncTestClient, owner: _Household, follower: _Household):
     """The space listed there with the owner's (trusted-mode) epoch notice
     applied — epoch confirmed, writer key pinned — and a follower seated."""
     fed = tc.app[gfs_fed_repo_key]
@@ -210,8 +210,8 @@ async def world(tmp_dir):
         )
     )
     info_a, info_b = await _info(a), await _info(b)
-    url_a = str(a.make_url("")).rstrip("/")
-    url_b = str(b.make_url("")).rstrip("/")
+    url_a = a.server.base_url
+    url_b = b.server.base_url
     db = AsyncDatabase(tmp_dir / "household.db", batch_timeout_ms=10)
     await db.startup()
     repo = SqliteGfsConnectionRepo(db)
@@ -229,9 +229,7 @@ async def world(tmp_dir):
     # Cookie-carrying shared session (a sticky cookie for every host), the
     # cookie-less publish session, and the listing session factory.
     identified_raw = new_client()
-    identified_raw.cookies.set(
-        "sticky", "household-session", domain=a.make_url("/").host
-    )
+    identified_raw.cookies.set("sticky", "household-session", domain=a.server.host)
     anon_raw = new_client(cookie_jar=False)
     listing_opened: list[str] = []
 

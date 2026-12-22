@@ -93,9 +93,9 @@ def _webp_b64() -> str:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir):
+async def env(app_client, tmp_dir):
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     await db.enqueue(
         "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",

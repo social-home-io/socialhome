@@ -60,7 +60,7 @@ async def test_the_gfs_never_carries_a_plaintext_moment(world):
     r = await w["gfs"].post(
         "/gfs/moments/publish", json=sign_wire(author.ident.private_key, plain)
     )
-    assert r.status == 422
+    assert r.status_code == 422
     assert w["pushed"] == []
 
 

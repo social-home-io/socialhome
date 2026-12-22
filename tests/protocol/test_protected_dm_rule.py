@@ -135,7 +135,7 @@ class Household:
 
 
 async def _household(
-    aiohttp_client,
+    app_client,
     tmp_dir,
     monkeypatch,
     *,
@@ -146,7 +146,7 @@ async def _household(
     by the §11 trust relay (``relay_via`` the introducer) — with Kiki
     hidden from it or not (the admin's per-pair visibility)."""
     app = create_app(_config(tmp_dir, "kid"))
-    client = await aiohttp_client(app)
+    client = await app_client(app)
     db = app[db_key]
     outbound = _Outbound()
     dm = app[dm_service_key]
@@ -237,27 +237,27 @@ async def _protect_kiki(h: Household) -> None:
 
 
 @pytest.fixture
-async def refused(aiohttp_client, tmp_dir, monkeypatch):
+async def refused(app_client, tmp_dir, monkeypatch):
     """Paired by QR, but Kiki is hidden from Anna's household."""
     return await _household(
-        aiohttp_client, tmp_dir, monkeypatch, relay_via=None, kiki_hidden=True
+        app_client, tmp_dir, monkeypatch, relay_via=None, kiki_hidden=True
     )
 
 
 @pytest.fixture
-async def fresh(aiohttp_client, tmp_dir, monkeypatch):
+async def fresh(app_client, tmp_dir, monkeypatch):
     """A new pair: nobody set Kiki's switch for Anna's household yet."""
     return await _household(
-        aiohttp_client, tmp_dir, monkeypatch, relay_via=None, kiki_hidden=None
+        app_client, tmp_dir, monkeypatch, relay_via=None, kiki_hidden=None
     )
 
 
 @pytest.fixture
-async def allowed(aiohttp_client, tmp_dir, monkeypatch):
+async def allowed(app_client, tmp_dir, monkeypatch):
     """Introduced by the §11 trust relay, and the admin allowed Kiki there
     (a protected account is hidden until then)."""
     return await _household(
-        aiohttp_client, tmp_dir, monkeypatch, relay_via=INTRODUCER, kiki_hidden=False
+        app_client, tmp_dir, monkeypatch, relay_via=INTRODUCER, kiki_hidden=False
     )
 
 
@@ -729,7 +729,7 @@ async def _set_visible(h: Household, user_id: str, visible: bool) -> None:
         json={"updates": [{"user_id": user_id, "visible": visible}]},
         headers={"Authorization": "Bearer mum-tok"},
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
 
 
 async def test_hiding_the_child_from_a_household_steps_her_out_of_its_groups(
@@ -796,7 +796,7 @@ async def test_one_hide_steps_the_child_out_once_and_a_resent_hide_again(
         },
         headers={"Authorization": "Bearer mum-tok"},
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     assert calls == ["u-kiki"]
     await _set_visible(h, "u-kiki", False)
     assert calls == ["u-kiki", "u-kiki"]
@@ -823,8 +823,8 @@ async def test_a_failed_step_out_is_reported_and_a_resent_hide_retries_it(
         json={"updates": [{"user_id": "u-kiki", "visible": False}]},
         headers={"Authorization": "Bearer mum-tok"},
     )
-    assert resp.status == 422, await resp.text()
-    assert "Try again" in (await resp.json())["error"]["detail"]
+    assert resp.status_code == 422, resp.text
+    assert "Try again" in resp.json()["error"]["detail"]
     assert mixed.id in await _groups_of(h, "kiki")
     # The hide itself was written.
     assert not await h.app[child_protection_service_key].is_dm_allowed(
@@ -983,8 +983,8 @@ async def _get(h: Household, path: str, username: str):
         "UPDATE api_tokens SET revoked_at=NULL WHERE token_id=?", (f"t-{username}",)
     )
     resp = await h.client.get(path, headers={"Authorization": f"Bearer {username}-tok"})
-    assert resp.status == 200, await resp.text()
-    return await resp.json()
+    assert resp.status_code == 200, resp.text
+    return resp.json()
 
 
 async def test_no_unread_count_counts_what_the_protected_reader_is_not_shown(
@@ -1270,7 +1270,7 @@ async def test_a_new_pair_sees_no_protected_account_until_allowed(fresh):
         f"/api/pairing/connections/{ORG}/visible-users",
         headers={"Authorization": "Bearer mum-tok"},
     )
-    users = {u["user_id"]: u["visible"] for u in (await resp.json())["users"]}
+    users = {u["user_id"]: u["visible"] for u in resp.json()["users"]}
     assert users["u-kiki"] is False and users["u-mum"] is True
 
 

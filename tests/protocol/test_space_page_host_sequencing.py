@@ -119,7 +119,7 @@ USERS = {"H": "hanna", "A": "anna", "B": "bert", "C": "carl"}
 
 
 @pytest.fixture
-async def mesh(request, aiohttp_client, tmp_dir, monkeypatch):
+async def mesh(request, app_client, tmp_dir, monkeypatch):
     """H, A, B and C, each a real app, seated in one space whose wiki has
     the access level ``request.param`` (default ``open``)."""
     access = getattr(request, "param", "open")
@@ -132,7 +132,7 @@ async def mesh(request, aiohttp_client, tmp_dir, monkeypatch):
     houses: dict[str, House] = {}
     for name in ("H", "A", "B", "C"):
         app = create_app(_config(tmp_dir, name))
-        tc = await aiohttp_client(app)
+        tc = await app_client(app)
         db = app[db_key]
         row = await db.fetchone("SELECT instance_id FROM instance_identity")
         uid = f"u-{USERS[name]}"
@@ -287,9 +287,9 @@ async def _create(mesh, content: str = BASE, *, by: str = "H") -> str:
         json={"title": "Rules", "content": content},
         headers=house.headers,
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     await _pump(mesh)
-    return (await r.json())["id"]
+    return r.json()["id"]
 
 
 async def _edit(house: House, pid: str, content: str, *, expect: int = 200):
@@ -298,14 +298,14 @@ async def _edit(house: House, pid: str, content: str, *, expect: int = 200):
         json={"content": content},
         headers=house.headers,
     )
-    assert r.status == expect, await r.text()
-    return await r.json()
+    assert r.status_code == expect, r.text
+    return r.json()
 
 
 async def _page(house: House, pid: str) -> dict:
     r = await house.tc.get(f"/api/spaces/{SID}/pages/{pid}", headers=house.headers)
-    assert r.status == 200, await r.text()
-    return await r.json()
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
 async def _content(house: House, pid: str) -> str | None:
@@ -477,7 +477,7 @@ async def test_p4_a_cover_change_converges_live_and_by_sync(mesh):
         json={"cover_image_url": "/api/media/new.webp"},
         headers=h.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     _take(h, a)  # A misses it live
     await _pump(mesh)
     assert await _cover(b, pid) == "/api/media/new.webp"
@@ -491,7 +491,7 @@ async def test_p4_a_cover_change_converges_live_and_by_sync(mesh):
         json={"cover_image_url": "/api/media/anna.webp"},
         headers=a.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh)
     anna = space_direct_media_name(SID, a.iid, "anna.webp")
     for house in mesh.values():
@@ -537,14 +537,14 @@ async def test_p5_one_side_per_user_and_one_resolution_converges(mesh):
         json={"resolution": "side", "side": current, "sides": sides},
         headers=a.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh)
     content, sides, _s, pending = _converged(await _states(mesh, pid))
     assert sides == () and pending is None
     assert content == _with(BASE, p2="anna p2", p4="anna p4", p5="hanna p5")
     # The resolved sides live on in the host's history.
     r = await h.tc.get(f"/api/spaces/{SID}/pages/{pid}/versions", headers=h.headers)
-    kept = [v["content"] for v in await r.json()]
+    kept = [v["content"] for v in r.json()]
     assert _with(BASE, p2="carl p2") in kept
     assert _with(BASE, p2="bert p2") in kept  # bert's older side
 
@@ -562,7 +562,7 @@ async def test_p5b_a_resolution_keeping_a_side_converges(mesh):
         json={"resolution": "side", "side": side["hash"], "sides": [side["hash"]]},
         headers=b.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh)
     content, sides, _s, _p = _converged(await _states(mesh, pid))
     assert content == side["content"] and sides == ()
@@ -722,7 +722,7 @@ async def test_a_gone_refusal_keeps_the_words_but_stops_proposing(mesh):
     a, h = mesh["A"], mesh["H"]
     pid = await _create(mesh)
     r = await h.tc.delete(f"/api/spaces/{SID}/pages/{pid}", headers=h.headers)
-    assert r.status == 200
+    assert r.status_code == 200
     _drop(h)  # A never heard of the delete
     await _edit(a, pid, _with(BASE, p1="anna"))
     await _pump(mesh)
@@ -788,22 +788,22 @@ async def test_moderated_edit_stale_then_force_fast_forwards(mesh):
         json={"content": _with(BASE, p1="anna")},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     await _edit(h, pid, _with(BASE, p5="hanna"))
     await _pump(mesh)
     r = await h.tc.post(
         f"/api/spaces/{SID}/moderation/{item_id}/approve", json={}, headers=h.headers
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "STALE"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "STALE"
     r = await h.tc.post(
         f"/api/spaces/{SID}/moderation/{item_id}/approve",
         json={"force": True},
         headers=h.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh)
     # The item's patch, exactly — never merged with hanna's newer edit.
     content, sides, _s, _p = _converged(await _states(mesh, pid))
@@ -824,13 +824,13 @@ async def test_moderated_queued_resolution_is_released_everywhere(mesh):
         json={"resolution": "side", "side": sides[0], "sides": sides},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     r = await h.tc.post(
         f"/api/spaces/{SID}/moderation/{item_id}/approve", json={}, headers=h.headers
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh)
     content, s, _, _p = _converged(await _states(mesh, pid))
     assert content == _with(BASE, p2="carl's p2") and s == ()
@@ -894,7 +894,7 @@ async def test_delete_while_pending_or_conflicted(mesh):
     await _edit(a, pid, _with(BASE, p3="pending"))  # A's draft, undelivered
     _take(a, h)
     r = await h.tc.delete(f"/api/spaces/{SID}/pages/{pid}", headers=h.headers)
-    assert r.status == 200
+    assert r.status_code == 200
     await _pump(mesh)
     for house in mesh.values():
         assert await _content(house, pid) is None, house.name
@@ -917,8 +917,8 @@ async def test_a_same_household_stale_save_is_still_409(mesh):
         json={"content": "second tab", "base_updated_at": loaded},
         headers=a.headers,
     )
-    assert r.status == 409
-    assert (await r.json())["error"] == "stale_update"
+    assert r.status_code == 409
+    assert r.json()["error"] == "stale_update"
 
 
 # ── Wire shape ───────────────────────────────────────────────────────────
@@ -945,8 +945,8 @@ async def test_a_members_new_page_is_sequenced_by_the_host(mesh):
         json={"title": "Anna's", "content": "hello"},
         headers=a.headers,
     )
-    assert r.status == 201, await r.text()
-    page = await r.json()
+    assert r.status_code == 201, r.text
+    page = r.json()
     assert (page["seq"], page["pending"]) == (0, True)
     pid = page["id"]
     # Proposed to the host alone, as a create.
@@ -1071,7 +1071,7 @@ async def test_i4_a_member_chunk_never_creates_a_page_on_the_host(mesh):
         json={"title": "Anna's", "content": "hello"},
         headers=a.headers,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     held = _take(a, h)  # the create proposal is in flight
     records = [
         r
@@ -1232,7 +1232,7 @@ async def test_a_stale_capability_resume_never_resurrects_a_deleted_page(
     a, b, h = mesh["A"], mesh["B"], mesh["H"]
     pid = await _create(mesh)
     r = await h.tc.delete(f"/api/spaces/{SID}/pages/{pid}", headers=h.headers)
-    assert r.status == 200
+    assert r.status_code == 200
     h.sent[:] = [(t, e, p) for t, e, p in h.sent if t != a.iid]  # A misses it
     await _pump(mesh)
     assert await _content(b, pid) is None and await _content(a, pid) is not None
@@ -1288,7 +1288,7 @@ async def test_m7_a_demoted_author_still_edits_their_own_page(mesh):
         json={"title": "Anna's", "content": "hello"},
         headers=a.headers,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     await _pump(mesh)
     # Anna is demoted to a read-only seat; her household keeps a writer.
     await h.db.enqueue(
@@ -1418,8 +1418,8 @@ async def test_r3_2_a_stale_view_members_live_create_reaches_everyone(mesh):
         json={"title": "Anna's", "content": "hello"},
         headers=a.headers,
     )
-    assert r.status == 201
-    pid = (await r.json())["id"]
+    assert r.status_code == 201
+    pid = r.json()["id"]
     (to_h,) = _sent_to(a, h, FET.SPACE_PAGE_CREATED)
     assert to_h["base_seq"] == 0
     await _pump(mesh)
@@ -1551,7 +1551,7 @@ async def test_r4_1_an_unsent_side_resolution_survives_a_newer_host_version(mesh
         json={"resolution": "side", "side": sides[0], "sides": sides},
         headers=a.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert _sent_to(a, h) == []
     # The host edits elsewhere; bert's side stays open in that version.
     await _edit(h, pid, _with(BASE, p2="hanna p2", p5="hanna p5"))
@@ -1572,7 +1572,7 @@ async def test_r4_1_an_unsent_mine_resolution_survives_a_newer_host_version(mesh
         json={"resolution": "mine", "sides": sides},
         headers=a.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     # A newer host version with the same body: carl's conflicting edit
     # only adds a side.
     seq_before = await _seq(h, pid)

@@ -115,9 +115,9 @@ def _mirror(row_id: str, *, instance: str, remote_id: str, organiser: str):
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir):
+async def env(app_client, tmp_dir):
     app = create_app(_config(tmp_dir))
-    await aiohttp_client(app)
+    await app_client(app)
     db = app[db_key]
     for username, user_id in (("anna", ANNA), ("carl", CARL)):
         await db.enqueue(

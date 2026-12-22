@@ -107,7 +107,7 @@ async def _chunk(
 
 async def _delete(house: House, pid: str) -> None:
     r = await house.tc.delete(f"/api/spaces/{SID}/pages/{pid}", headers=house.headers)
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 async def _delete_missed_by(mesh, pid: str, *missing: House, by: str = "H") -> None:
@@ -165,7 +165,7 @@ async def test_a_host_stub_keeps_a_stale_copy_out_of_a_household_that_never_held
         json={"title": "Rules", "content": BASE},
         headers=h.headers,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     _take(h, b)  # B never got the page …
     await _pump(mesh)
     await _delete_missed_by(mesh, pid, a, b)  # … nor (with A) its delete
@@ -184,7 +184,7 @@ async def test_a_member_tombstone_record_never_stubs_an_unseen_id(mesh):
         json={"title": "Rules", "content": BASE},
         headers=h.headers,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     _take(h, b)
     await _pump(mesh)
     # A (a member) claims a delete of a page B never held: no stub.
@@ -305,7 +305,7 @@ async def test_a_create_proposal_for_a_tombstoned_id_is_refused_gone(mesh):
         json={"title": "Anna's", "content": "hello"},
         headers=a.headers,
     )
-    pid = (await r.json())["id"]
+    pid = r.json()["id"]
     create = _take(a, h)
     await h.app[page_repo_key].tombstone(pid, space_id=SID, created_by=a.user_id)
     for et, payload in create:

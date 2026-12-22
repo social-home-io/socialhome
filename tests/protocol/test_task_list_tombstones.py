@@ -140,11 +140,11 @@ async def _set_tasks_level(app, level: str) -> None:
 
 
 @pytest.fixture
-async def households(aiohttp_client, tmp_path):
+async def households(app_client, tmp_path):
     host = create_app(_config(tmp_path, "host"))
     member = create_app(_config(tmp_path, "member"))
-    await aiohttp_client(host)
-    await aiohttp_client(member)
+    await app_client(host)
+    await app_client(member)
     await _seed(host[db_key], seats=(MEMBER, OTHER))
     await _seed(member[db_key], seats=(HOST, OTHER))
     return host, member

@@ -147,12 +147,12 @@ async def _seed(db, *, local: str | None = None) -> None:
 
 
 @pytest.fixture
-async def houses(aiohttp_client, tmp_path):
+async def houses(app_client, tmp_path):
     h = create_app(_config(tmp_path, "h"))
     c = create_app(_config(tmp_path, "c"))
     d = create_app(_config(tmp_path, "d"))
     for app in (h, c, d):
-        await aiohttp_client(app)
+        await app_client(app)
     await _seed(h[db_key])
     await _seed(c[db_key], local=CORA)
     await _seed(d[db_key])

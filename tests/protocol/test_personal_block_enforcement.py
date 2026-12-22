@@ -78,11 +78,11 @@ async def _seat(db, conv_id: str, *, locals_: tuple[str, ...], rex: bool) -> Non
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     """ann · bob · carol here, rex on a paired household. Seeded before ann
     blocks bob and rex: 1:1s ann↔bob, ann↔rex and carol↔rex."""
     app = create_app(_config(tmp_dir))
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[db_key]
 
     async def _no_wire(self, **_kw):
@@ -130,7 +130,7 @@ async def env(aiohttp_client, tmp_dir, monkeypatch):
     await _seat(db, "c-cr", locals_=("carol",), rex=True)
     for blocked in ("u-bob", REX):
         r = await tc.post("/api/blocks", json={"user_id": blocked}, headers=_h("ann"))
-        assert r.status in (200, 201, 204), await r.text()
+        assert r.status_code in (200, 201, 204), r.text
     tc._app = app
     tc._db = db
     return tc
@@ -220,16 +220,16 @@ async def test_blocker_cannot_send_into_an_earlier_remote_dm(env):
         json={"content": "hello"},
         headers=_h("ann"),
     )
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
     assert await _messages(env._db, "c-ar") == []
 
 
 async def test_earlier_remote_dm_drops_out_of_the_blockers_list(env):
     r = await env.get("/api/conversations", headers=_h("ann"))
-    assert r.status == 200
-    assert {c["id"] for c in await r.json()}.isdisjoint({"c-ar", "c-ab"})
+    assert r.status_code == 200
+    assert {c["id"] for c in r.json()}.isdisjoint({"c-ar", "c-ab"})
     r = await env.get("/api/conversations", headers=_h("carol"))
-    assert "c-cr" in {c["id"] for c in await r.json()}
+    assert "c-cr" in {c["id"] for c in r.json()}
 
 
 def _history(conv_id: str, message_id: str) -> dict:
@@ -294,7 +294,7 @@ async def test_a_hidden_one_to_one_still_refuses_both_sides(env, hider):
             json={"content": "hello"},
             headers=_h(actor),
         )
-        assert r.status in (403, 404), (actor, r.status, await r.text())
+        assert r.status_code in (403, 404), (actor, r.status_code, r.text)
     assert await _messages(env._db, "c-ab") == []
 
 
@@ -316,7 +316,7 @@ async def test_groups_ignore_personal_blocks(env):
         json={"conversation_id": "g-ab", "sdp_offer": "v=0", "call_type": "audio"},
         headers=_h("bob"),
     )
-    assert r.status in (200, 201), await r.text()
+    assert r.status_code in (200, 201), r.text
 
 
 # ── 1:1 calls ────────────────────────────────────────────────────────────
@@ -329,7 +329,7 @@ async def test_no_one_to_one_call_across_a_personal_block(env, actor):
         json={"conversation_id": "c-ab", "sdp_offer": "v=0", "call_type": "audio"},
         headers=_h(actor),
     )
-    assert r.status == 403, await r.text()
+    assert r.status_code == 403, r.text
 
 
 async def test_inbound_call_from_a_blocked_remote_caller_never_rings(env):
@@ -371,8 +371,8 @@ async def test_household_post_and_comment_by_a_blocked_author_never_notify(env):
         json={"type": "text", "content": "hello all"},
         headers=_h("bob"),
     )
-    assert r.status == 201, await r.text()
-    post_id = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    post_id = r.json()["id"]
     notified = await _notified(env, type="post_created")
     assert "u-carol" in notified and "u-ann" not in notified
     r = await env.post(
@@ -380,7 +380,7 @@ async def test_household_post_and_comment_by_a_blocked_author_never_notify(env):
         json={"content": "me too"},
         headers=_h("bob"),
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     notified = await _notified(env, type="comment_added")
     assert "u-carol" in notified and "u-ann" not in notified
 
@@ -389,10 +389,10 @@ async def test_a_blocked_persons_follow_never_notifies(env):
     r = await env.post(
         "/api/moments/follows", json={"user_id": "u-ann"}, headers=_h("bob")
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     assert "u-ann" not in await _notified(env, type="user_followed")
     r = await env.post(
         "/api/moments/follows", json={"user_id": "u-ann"}, headers=_h("carol")
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     assert "u-ann" in await _notified(env, type="user_followed")

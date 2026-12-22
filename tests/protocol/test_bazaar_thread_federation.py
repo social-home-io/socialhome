@@ -121,7 +121,7 @@ def _far() -> str:
 
 
 @pytest.fixture
-async def mesh(aiohttp_client, tmp_dir, monkeypatch):
+async def mesh(app_client, tmp_dir, monkeypatch):
     monkeypatch.setattr(FederationService, "send_with_mesh_fallback", _fake_send)
     monkeypatch.setattr(FederationService, "peer_supports", _fake_supports)
     monkeypatch.setattr(FederationService, "space_member_supports", _fake_supports)
@@ -130,7 +130,7 @@ async def mesh(aiohttp_client, tmp_dir, monkeypatch):
     houses: dict[str, House] = {}
     for name, username in USERS.items():
         app = create_app(_config(tmp_dir, name))
-        tc = await aiohttp_client(app)
+        tc = await app_client(app)
         db = app[db_key]
         row = await db.fetchone("SELECT instance_id FROM instance_identity")
         uid = f"u-{username}"
@@ -303,8 +303,8 @@ async def _say(house: House, conv_id: str, text: str):
 
 async def _open_thread(mesh) -> str:
     r = await _ask(mesh["B"])
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["kind"] == "thread"
     return body["conversation_id"]
 
@@ -334,7 +334,7 @@ async def test_a_question_and_its_answer_reach_only_the_other_household(mesh):
     conv_id = await _open_thread(mesh)
     assert conv_id == listing_thread_id(BIKE, "u-ben")
     r = await _say(b, conv_id, SECRET)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     sends = _thread_sends()
     # Exactly one envelope, to sam's household — not the host, not the
     # follower, not the older member, not the non-member.
@@ -346,7 +346,7 @@ async def test_a_question_and_its_answer_reach_only_the_other_household(mesh):
     assert await _messages(s) == [("u-ben", SECRET)]
     # Sam sees the thread under his listing, with ben's name and an unread.
     r = await s.tc.get(f"/api/bazaar/{BIKE}/threads", headers=s.headers)
-    threads = await r.json()
+    threads = r.json()
     assert [
         (t["conversation_id"], t["other_display_name"], t["unread"]) for t in threads
     ] == [(conv_id, "Ben", 1)]
@@ -358,13 +358,13 @@ async def test_a_question_and_its_answer_reach_only_the_other_household(mesh):
     assert row["link_url"] == f"/dms/{conv_id}"
     # Sam answers; only ben's household hears it.
     r = await _say(s, conv_id, "Sure, Thursday works.")
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     assert [(frm, to) for frm, to, _p in _thread_sends()] == [(s.iid, b.iid)]
     await _pump(mesh)
     assert await _messages(b) == [("u-ben", SECRET), ("u-sam", "Sure, Thursday works.")]
     # The thread row carries the listing card for the SPA.
     r = await b.tc.get(f"/api/conversations/{conv_id}", headers=b.headers)
-    card = (await r.json())["bazaar_listing"]
+    card = r.json()["bazaar_listing"]
     assert card["post_id"] == BIKE and card["role"] == "buyer" and card["writable"]
     # Nobody else stored a word of it.
     for name in ("H", "C", "D", "R"):
@@ -388,8 +388,8 @@ async def test_a_paired_buyer_gets_the_normal_dm(mesh):
         (s.iid,),
     )
     r = await _ask(b)
-    assert r.status == 201, await r.text()
-    body = await r.json()
+    assert r.status_code == 201, r.text
+    body = r.json()
     assert body["kind"] == "dm"
     conv = await b.db.fetchone(
         "SELECT bazaar_listing_id FROM conversations WHERE id=?",
@@ -404,8 +404,8 @@ async def test_a_paired_buyer_gets_the_normal_dm(mesh):
 
 async def test_a_follower_cannot_ask(mesh):
     r = await _ask(mesh["C"])
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "SUBSCRIBER_READ_ONLY"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "SUBSCRIBER_READ_ONLY"
     assert _thread_sends() == []
 
 
@@ -415,27 +415,27 @@ async def test_a_protected_account_cannot_ask(mesh):
         "UPDATE users SET child_protection_enabled=1 WHERE user_id='u-ben'", ()
     )
     r = await _ask(b)
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "ACCOUNT_PROTECTED"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "ACCOUNT_PROTECTED"
     assert _thread_sends() == []
 
 
 async def test_an_older_sellers_household_is_sent_nothing(mesh):
     r = await _ask(mesh["B"], LAMP)
-    assert r.status == 409
-    assert (await r.json())["error"]["code"] == "SELLER_HOUSEHOLD_TOO_OLD"
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "SELLER_HOUSEHOLD_TOO_OLD"
     assert _thread_sends() == []
 
 
 async def test_the_seller_cannot_ask_themselves(mesh):
     r = await _ask(mesh["S"])
-    assert r.status == 422 or r.status == 409, await r.text()
-    assert (await r.json())["error"]["code"] == "OWN_LISTING"
+    assert r.status_code == 422 or r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "OWN_LISTING"
 
 
 async def test_a_non_member_cannot_even_see_the_listing(mesh):
     r = await _ask(mesh["R"])
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_media_edits_and_reactions_stay_out(mesh):
@@ -447,19 +447,18 @@ async def test_media_edits_and_reactions_stay_out(mesh):
         headers=b.headers,
     )
     assert (
-        r.status == 422
-        and (await r.json())["error"]["code"] == "LISTING_THREAD_TEXT_ONLY"
+        r.status_code == 422 and r.json()["error"]["code"] == "LISTING_THREAD_TEXT_ONLY"
     )
     r = await _say(b, conv_id, "hello")
-    mid = (await r.json())["id"]
+    mid = r.json()["id"]
     r = await b.tc.patch(
         f"/api/conversations/{conv_id}/messages/{mid}",
         json={"content": "edited"},
         headers=b.headers,
     )
     assert (
-        r.status == 422
-        and (await r.json())["error"]["code"] == "LISTING_THREAD_NO_CHANGES"
+        r.status_code == 422
+        and r.json()["error"]["code"] == "LISTING_THREAD_NO_CHANGES"
     )
     assert len(_thread_sends()) == 1  # the one text message
 
@@ -476,9 +475,7 @@ async def test_a_closed_thread_is_read_only_on_both_sides(mesh):
             (long_ago, BIKE),
         )
     r = await _say(b, conv_id, "hello?")
-    assert (
-        r.status == 409 and (await r.json())["error"]["code"] == "LISTING_THREAD_CLOSED"
-    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "LISTING_THREAD_CLOSED"
     # A household that sends anyway is refused on receipt.
     await _receive(s, _event(b, _thread_payload(content="late"), s))
     assert ("u-ben", "late") not in await _messages(s)
@@ -539,10 +536,10 @@ async def test_a_block_stops_the_thread_both_ways(mesh):
     await _say(b, conv_id, "first")
     await _pump(mesh)
     r = await s.tc.post("/api/blocks", json={"user_id": "u-ben"}, headers=s.headers)
-    assert r.status == 201
+    assert r.status_code == 201
     # Sam can't write to ben any more …
     r = await _say(s, conv_id, "hi")
-    assert r.status == 403
+    assert r.status_code == 403
     # … and ben's household's next message is dropped on arrival.
     await _receive(s, _event(b, _thread_payload(content="second"), s))
     assert await _messages(s) == [("u-ben", "first")]
@@ -657,7 +654,7 @@ async def test_an_unpaired_sellers_household_gets_it_sealed_in_space_routed(
     monkeypatch.setattr(FederationService, "send_event", _no_direct)
     conv_id = await _open_thread(mesh)
     r = await _say(b, conv_id, SECRET)
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     inner = [x for x in routed.sent if x["inner_event_type"] is THREAD]
     assert len(inner) == 1
     assert inner[0]["path"][-1] == s.iid
@@ -688,8 +685,8 @@ async def _deliver(mesh, event_type: FederationEventType) -> list[str]:
 
 async def _card(house: House, conv_id: str) -> dict:
     r = await house.tc.get(f"/api/conversations/{conv_id}", headers=house.headers)
-    assert r.status == 200, await r.text()
-    return (await r.json())["bazaar_listing"]
+    assert r.status_code == 200, r.text
+    return r.json()["bazaar_listing"]
 
 
 async def test_a_withdrawn_listings_threads_close_14_days_after_the_withdrawal(mesh):
@@ -702,7 +699,7 @@ async def test_a_withdrawn_listings_threads_close_14_days_after_the_withdrawal(m
     await _pump(mesh)
     before = datetime.now(UTC)
     r = await s.tc.delete(f"/api/bazaar/{BIKE}", headers=s.headers)
-    assert r.status in (200, 204), await r.text()
+    assert r.status_code in (200, 204), r.text
     reached = await _deliver(mesh, FET.BAZAAR_LISTING_UPDATED)
     assert "B" in reached
     seller_side, buyer_side = await _card(s, conv_id), await _card(b, conv_id)
@@ -720,7 +717,7 @@ async def test_a_withdrawn_listings_threads_close_14_days_after_the_withdrawal(m
             "UPDATE bazaar_listings SET end_time=? WHERE post_id=?", (long_ago, BIKE)
         )
     r = await _say(b, conv_id, "hello?")
-    assert (await r.json())["error"]["code"] == "LISTING_THREAD_CLOSED"
+    assert r.json()["error"]["code"] == "LISTING_THREAD_CLOSED"
     assert await _receive(s, _event(b, _thread_payload(content="late"), s))
     assert ("u-ben", "late") not in await _messages(s)
 
@@ -734,12 +731,12 @@ async def test_one_buyer_is_capped_on_both_households(mesh):
     (_hour, per_hour), _ = LISTING_THREAD_RATE_CAPS
     for i in range(per_hour):
         r = await _say(b, conv_id, f"question {i}")
-        assert r.status == 201, await r.text()
+        assert r.status_code == 201, r.text
     await _pump(mesh)
     assert len(await _messages(s)) == per_hour
     r = await _say(b, conv_id, "one more")
-    assert r.status == 429
-    assert (await r.json())["error"]["code"] == "LISTING_THREAD_RATE_LIMITED"
+    assert r.status_code == 429
+    assert r.json()["error"]["code"] == "LISTING_THREAD_RATE_LIMITED"
     assert _thread_sends() == []
     # A household sending anyway — fresh or backdated — is refused.
     long_ago = (datetime.now(UTC) - timedelta(days=2)).isoformat()
@@ -750,4 +747,4 @@ async def test_one_buyer_is_capped_on_both_households(mesh):
     assert ("u-ben", "flood") not in await _messages(s)
     # The seller still answers: the cap is per person.
     r = await _say(s, conv_id, "Slow down, please.")
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text

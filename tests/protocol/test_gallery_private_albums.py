@@ -51,14 +51,14 @@ SECRET = _jpeg((10, 200, 30))
 
 
 @pytest.fixture
-async def home(aiohttp_client, tmp_dir):
-    return await build_home(aiohttp_client, tmp_dir)
+async def home(app_client, tmp_dir):
+    return await build_home(app_client, tmp_dir)
 
 
-async def build_home(aiohttp_client, tmp_dir):
+async def build_home(app_client, tmp_dir):
     """The household above, as a signed-in test client (shared with
     ``test_gallery_private_media_refs``)."""
-    client = await _authed_client(aiohttp_client, tmp_dir, None)
+    client = await _authed_client(app_client, tmp_dir, None)
     toks: dict[str, str] = {"admin": client._tok}
     uids: dict[str, str] = {"admin": client._uid}
     for name in ("anna", "tom", "lena", "mia"):
@@ -90,18 +90,18 @@ async def build_home(aiohttp_client, tmp_dir):
         json={"name": "Gifts", "audience": "chosen", "user_ids": [uids["tom"]]},
         headers=_auth(toks["anna"]),
     )
-    assert r.status == 201, await r.text()
-    client.album = (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    client.album = r.json()["id"]
     r = await _upload(client, client.album, SECRET, "anna")
-    assert r.status == 201, await r.text()
-    client.item = await r.json()
+    assert r.status_code == 201, r.text
+    client.item = r.json()
     return client
 
 
 async def _upload(client, album_id: str, data: bytes, who: str):
     return await client.post(
         f"/api/gallery/albums/{album_id}/items",
-        data=data,
+        content=data,
         headers={**_auth(client.toks[who]), "Content-Type": "image/jpeg"},
     )
 
@@ -112,8 +112,8 @@ async def _album(client, who: str, name: str = "Summer", **extra) -> str:
         json={"name": name, **extra},
         headers=_auth(client.toks[who]),
     )
-    assert r.status == 201, await r.text()
-    return (await r.json())["id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 def _h(client, who: str) -> dict:
@@ -130,7 +130,7 @@ def _file(url: str) -> str:
 @pytest.mark.parametrize("who", ["lena", "admin"])
 async def test_outsiders_never_get_the_album_or_its_items(home, who):
     r = await home.get("/api/gallery/albums", headers=_h(home, who))
-    for a in await r.json():
+    for a in r.json():
         if a["id"] == home.album:
             # Only the admin's locked tile: no name, no cover, can't open.
             assert who == "admin" and a["locked"] is True
@@ -147,9 +147,9 @@ async def test_outsiders_never_get_the_album_or_its_items(home, who):
         f"/api/gallery/albums/{home.album}/audience",
     ):
         r = await home.get(path, headers=_h(home, who))
-        assert r.status == 404, path
+        assert r.status_code == 404, path
     r = await home.post(f"/api/gallery/albums/{home.album}/seen", headers=_h(home, who))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_the_people_inside_see_it(home):
@@ -157,7 +157,7 @@ async def test_the_people_inside_see_it(home):
         r = await home.get(
             f"/api/gallery/albums/{home.album}/items", headers=_h(home, who)
         )
-        assert [i["id"] for i in await r.json()] == [home.item["id"]]
+        assert [i["id"] for i in r.json()] == [home.item["id"]]
 
 
 @pytest.mark.parametrize("who", ["lena", "admin"])
@@ -166,9 +166,9 @@ async def test_the_file_url_refuses_outsiders(home, who):
     404 — for the photo and its thumbnail."""
     for url in (home.item["url"], home.item["thumbnail_url"]):
         r = await home.get(f"/api/media/{_file(url)}", headers=_h(home, who))
-        assert r.status == 404
+        assert r.status_code == 404
     r = await home.get(f"/api/media/{_file(home.item['url'])}", headers=_h(home, "tom"))
-    assert r.status == 200
+    assert r.status_code == 200
 
 
 @pytest.mark.parametrize("who", ["lena", "admin"])
@@ -178,13 +178,13 @@ async def test_downloads_and_zips_leave_it_out(home, who):
         json={"item_ids": [home.item["id"]]},
         headers=_h(home, who),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     # The admin's "photos of Anna" (leaving the household) skips it too.
     r = await home.get("/api/gallery/people/anna/photos", headers=_h(home, "admin"))
-    assert (await r.json())["count"] == 0
+    assert r.json()["count"] == 0
     r = await home.get("/api/gallery/people/anna/photos/zip", headers=_h(home, "admin"))
-    if r.status == 200:
-        assert zipfile.ZipFile(io.BytesIO(await r.read())).namelist() == []
+    if r.status_code == 200:
+        assert zipfile.ZipFile(io.BytesIO(r.content)).namelist() == []
 
 
 @pytest.mark.parametrize("who", ["lena", "admin", "tom"])
@@ -194,8 +194,8 @@ async def test_only_the_uploader_shares_it(home, who):
         json={"item_ids": [home.item["id"]], "target": "feed"},
         headers=_h(home, who),
     )
-    assert r.status == 200
-    body = await r.json()
+    assert r.status_code == 200
+    body = r.json()
     assert body["shared"] == 0 and len(body["skipped"]) == 1
 
 
@@ -204,9 +204,9 @@ async def test_favourites_refuse_it(home, who):
     r = await home.put(
         f"/api/gallery/items/{home.item['id']}/favourite", headers=_h(home, who)
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await home.get("/api/gallery/favourites", headers=_h(home, who))
-    assert await r.json() == []
+    assert r.json() == []
 
 
 async def test_a_favourite_marked_inside_stays_inside(home):
@@ -214,23 +214,23 @@ async def test_a_favourite_marked_inside_stays_inside(home):
     r = await home.put(
         f"/api/gallery/items/{home.item['id']}/favourite", headers=_h(home, "tom")
     )
-    assert r.status in (200, 204)
+    assert r.status_code in (200, 204)
     r = await home.put(
         f"/api/gallery/albums/{home.album}/audience",
         json={"audience": "chosen", "user_ids": []},
         headers=_h(home, "anna"),
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     r = await home.get("/api/gallery/favourites", headers=_h(home, "tom"))
-    assert await r.json() == []
+    assert r.json() == []
 
 
 async def test_a_duplicate_upload_is_no_oracle(home):
     """Lena uploading the very same bytes isn't told it is "already here"."""
     mine = await _album(home, "lena")
     r = await _upload(home, mine, SECRET, "lena")
-    assert r.status == 201
-    assert "duplicate" not in await r.json()
+    assert r.status_code == 201
+    assert "duplicate" not in r.json()
 
 
 # ─── Writing to it ───────────────────────────────────────────────────────
@@ -238,30 +238,30 @@ async def test_a_duplicate_upload_is_no_oracle(home):
 
 @pytest.mark.parametrize("who", ["lena", "admin"])
 async def test_outsiders_cant_upload_move_or_change_it(home, who):
-    assert (await _upload(home, home.album, _jpeg((1, 2, 3)), who)).status == 404
+    assert (await _upload(home, home.album, _jpeg((1, 2, 3)), who)).status_code == 404
     r = await home.patch(
         f"/api/gallery/items/{home.item['id']}",
         json={"caption": "seen"},
         headers=_h(home, who),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     mine = await _album(home, who)
     r = await home.post(
         "/api/gallery/bulk",
         json={"action": "move", "item_ids": [home.item["id"]], "album_id": mine},
         headers=_h(home, who),
     )
-    assert (await r.json())["refused"] == [home.item["id"]]
+    assert r.json()["refused"] == [home.item["id"]]
     r = await home.put(
         f"/api/gallery/albums/{home.album}/audience",
         json={"audience": "everyone"},
         headers=_h(home, who),
     )
-    assert r.status == 404
+    assert r.status_code == 404
     r = await home.patch(
         f"/api/gallery/albums/{home.album}", json={"name": "x"}, headers=_h(home, who)
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_a_chosen_person_cant_move_it_out_or_open_it_up(home):
@@ -273,29 +273,29 @@ async def test_a_chosen_person_cant_move_it_out_or_open_it_up(home):
         json={"album_id": open_album},
         headers=_h(home, "tom"),
     )
-    assert r.status in (403, 409)
+    assert r.status_code in (403, 409)
     r = await home.put(
         f"/api/gallery/albums/{home.album}/audience",
         json={"audience": "chosen", "user_ids": [home.uids["lena"]]},
         headers=_h(home, "tom"),
     )
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 async def test_moving_a_photo_into_a_private_album_never_hides_it(home):
     """Privacy follows the upload: a photo everyone sees can't be moved
     into a private album (it would vanish for the others)."""
     family = await _album(home, "anna", "Family")
-    item = await (await _upload(home, family, _jpeg((9, 9, 9)), "anna")).json()
+    item = (await _upload(home, family, _jpeg((9, 9, 9)), "anna")).json()
     r = await home.patch(
         f"/api/gallery/items/{item['id']}",
         json={"album_id": home.album},
         headers=_h(home, "anna"),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["params"]["reason"] == "would_hide"
+    assert r.status_code == 409
+    assert r.json()["error"]["params"]["reason"] == "would_hide"
     r = await home.get(f"/api/gallery/albums/{family}/items", headers=_h(home, "lena"))
-    assert [i["id"] for i in await r.json()] == [item["id"]]
+    assert [i["id"] for i in r.json()] == [item["id"]]
 
 
 async def test_an_album_with_photos_cant_turn_private(home):
@@ -306,8 +306,8 @@ async def test_an_album_with_photos_cant_turn_private(home):
         json={"audience": "chosen", "user_ids": [home.uids["tom"]]},
         headers=_h(home, "anna"),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["params"]["reason"] == "not_empty"
+    assert r.status_code == 409
+    assert r.json()["error"]["params"]["reason"] == "not_empty"
 
 
 async def test_someone_elses_private_photos_are_never_opened_to_everyone(home):
@@ -317,16 +317,16 @@ async def test_someone_elses_private_photos_are_never_opened_to_everyone(home):
         json={"audience": "everyone"},
         headers=_h(home, "anna"),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["params"]["reason"] == "others_photos"
+    assert r.status_code == 409
+    assert r.json()["error"]["params"]["reason"] == "others_photos"
     # …nor is Tom taken out while his photo is in it.
     r = await home.put(
         f"/api/gallery/albums/{home.album}/audience",
         json={"audience": "chosen", "user_ids": []},
         headers=_h(home, "anna"),
     )
-    assert r.status == 409
-    assert (await r.json())["error"]["params"]["reason"] == "has_photos"
+    assert r.status_code == 409
+    assert r.json()["error"]["params"]["reason"] == "has_photos"
 
 
 async def test_an_upload_in_flight_never_lands_hidden_from_its_uploader(home):
@@ -340,7 +340,7 @@ async def test_an_upload_in_flight_never_lands_hidden_from_its_uploader(home):
         json={"audience": "chosen", "user_ids": [home.uids["tom"]]},
         headers=_h(home, "anna"),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     # The upload had checked the album while it was everyone's:
     stale = GalleryItem(
         id="it-race",
@@ -364,15 +364,15 @@ async def test_the_trash_shows_outsiders_nothing_and_an_admin_one_locked_tile(ho
     r = await home.delete(
         f"/api/gallery/items/{home.item['id']}", headers=_h(home, "anna")
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await home.get("/api/gallery/trash", headers=_h(home, "lena"))
-    assert await r.json() == []
+    assert r.json() == []
     r = await home.get("/api/gallery/trash/locked", headers=_h(home, "lena"))
-    assert await r.json() == []
+    assert r.json() == []
     r = await home.get("/api/gallery/trash", headers=_h(home, "admin"))
-    assert await r.json() == []
+    assert r.json() == []
     r = await home.get("/api/gallery/trash/locked", headers=_h(home, "admin"))
-    (tile,) = await r.json()
+    (tile,) = r.json()
     assert tile == {
         "album_id": home.album,
         "owner_user_id": home.uids["anna"],
@@ -385,24 +385,24 @@ async def test_the_trash_shows_outsiders_nothing_and_an_admin_one_locked_tile(ho
         r = await home.post(
             f"/api/gallery/items/{home.item['id']}/restore", headers=_h(home, who)
         )
-        assert r.status == 404
+        assert r.status_code == 404
         r = await home.delete(
             f"/api/gallery/trash/{home.item['id']}", headers=_h(home, who)
         )
-        assert r.status == 404
+        assert r.status_code == 404
     # Emptying the trash leaves what the admin can't see.
     await home.delete("/api/gallery/trash", headers=_h(home, "admin"))
     r = await home.get("/api/gallery/trash", headers=_h(home, "anna"))
-    assert [t["id"] for t in await r.json()] == [home.item["id"]]
+    assert [t["id"] for t in r.json()] == [home.item["id"]]
 
 
 async def test_an_admin_deletes_it_without_opening_it_and_the_owner_is_told(home):
     r = await home.delete(
         f"/api/gallery/albums/{home.album}", headers=_h(home, "admin")
     )
-    assert r.status == 204
+    assert r.status_code == 204
     r = await home.get("/api/notifications", headers=_h(home, "anna"))
-    body = await r.json()
+    body = r.json()
     rows = body["notifications"] if isinstance(body, dict) else body
     trashed = [n for n in rows if n["type"] == "gallery_album_trashed"]
     assert len(trashed) == 1 and "Gifts" in trashed[0]["title"]
@@ -410,18 +410,18 @@ async def test_an_admin_deletes_it_without_opening_it_and_the_owner_is_told(home
     r = await home.post(
         f"/api/gallery/albums/{home.album}/restore", headers=_h(home, "anna")
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await home.get(
         f"/api/gallery/albums/{home.album}/items", headers=_h(home, "admin")
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_a_member_cant_delete_it(home):
     r = await home.delete(f"/api/gallery/albums/{home.album}", headers=_h(home, "lena"))
-    assert r.status == 204  # idempotent, like an unknown id …
+    assert r.status_code == 204  # idempotent, like an unknown id …
     r = await home.get(f"/api/gallery/albums/{home.album}", headers=_h(home, "anna"))
-    assert r.status == 200  # … and nothing happened
+    assert r.status_code == 200  # … and nothing happened
 
 
 # ─── Notifications and live frames ───────────────────────────────────────
@@ -455,54 +455,54 @@ async def test_a_childs_private_album_always_shows_to_her_guardian(home):
     mine = await _album(home, "mia", "Diary", audience="chosen", user_ids=[])
     await _upload(home, mine, _jpeg((4, 4, 4)), "mia")
     r = await home.get(f"/api/gallery/albums/{mine}/items", headers=_h(home, "tom"))
-    assert len(await r.json()) == 1
+    assert len(r.json()) == 1
     r = await home.get(f"/api/gallery/albums/{mine}/audience", headers=_h(home, "mia"))
-    assert (await r.json())["guardian_ids"] == [home.uids["tom"]]
+    assert r.json()["guardian_ids"] == [home.uids["tom"]]
     # Mia "removing" him changes nothing: guardians are outside the list.
     r = await home.put(
         f"/api/gallery/albums/{mine}/audience",
         json={"audience": "chosen", "user_ids": []},
         headers=_h(home, "mia"),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await home.get(f"/api/gallery/albums/{mine}/items", headers=_h(home, "tom"))
-    assert len(await r.json()) == 1
+    assert len(r.json()) == 1
     r = await home.get(f"/api/gallery/albums/{mine}/items", headers=_h(home, "lena"))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_children_upload_unless_an_admin_turns_it_off(home):
     mine = await _album(home, "mia", "Mine")
-    assert (await _upload(home, mine, _jpeg((3, 3, 3)), "mia")).status == 201
+    assert (await _upload(home, mine, _jpeg((3, 3, 3)), "mia")).status_code == 201
     r = await home.patch(
         "/api/gallery/settings",
         json={"children_may_upload": False},
         headers=_h(home, "lena"),
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await home.patch(
         "/api/gallery/settings",
         json={"children_may_upload": False},
         headers=_h(home, "admin"),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await _upload(home, mine, _jpeg((2, 2, 2)), "mia")
-    assert r.status == 403
-    assert (await r.json())["error"]["code"] == "CHILD_UPLOAD_OFF"
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "CHILD_UPLOAD_OFF"
     r = await home.post(
         "/api/gallery/albums", json={"name": "x"}, headers=_h(home, "mia")
     )
-    assert r.status == 403
+    assert r.status_code == 403
     r = await home.get("/api/gallery/settings", headers=_h(home, "mia"))
-    assert (await r.json())["may_add"] is False
-    assert (await _upload(home, mine, _jpeg((1, 1, 1)), "lena")).status == 201
+    assert r.json()["may_add"] is False
+    assert (await _upload(home, mine, _jpeg((1, 1, 1)), "lena")).status_code == 201
 
 
 async def test_a_child_deletes_only_her_own(home):
     shared = await _album(home, "lena", "Shared")
-    theirs = await (await _upload(home, shared, _jpeg((6, 1, 1)), "lena")).json()
+    theirs = (await _upload(home, shared, _jpeg((6, 1, 1)), "lena")).json()
     r = await home.delete(f"/api/gallery/items/{theirs['id']}", headers=_h(home, "mia"))
-    assert r.status == 403
+    assert r.status_code == 403
 
 
 # ─── Wall, On this day, sync ─────────────────────────────────────────────
@@ -543,8 +543,8 @@ async def test_a_space_album_can_never_be_private(home):
 
 async def _search(home, who: str, q: str) -> tuple[list[str], list[str]]:
     r = await home.get(f"/api/gallery/search?q={q}", headers=_h(home, who))
-    assert r.status == 200, await r.text()
-    body = await r.json()
+    assert r.status_code == 200, r.text
+    body = r.json()
     return [i["id"] for i in body["items"]], [a["id"] for a in body["albums"]]
 
 
@@ -554,7 +554,7 @@ async def test_search_never_finds_a_private_name_or_caption_for_outsiders(home):
         json={"caption": "bicycle surprise"},
         headers=_h(home, "anna"),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     for who in ("lena", "admin", "mia"):
         assert await _search(home, who, "bicycle") == ([], []), who
         items, albums = await _search(home, who, "Gifts")
@@ -569,6 +569,6 @@ async def test_search_never_finds_a_private_name_or_caption_for_outsiders(home):
         json={"audience": "chosen", "user_ids": []},
         headers=_h(home, "anna"),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert await _search(home, "tom", "bicycle") == ([], [])
     assert await _search(home, "tom", "Gifts") == ([], [])

@@ -35,7 +35,6 @@ from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.app import create_app
 from socialhome.app_keys import (
@@ -94,6 +93,7 @@ from socialhome.services.moment_reaction_counts import (
     NEW_REVS_PER_ORIGIN_PER_MIN,
 )
 from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import serve
 
 pytestmark = pytest.mark.security
 
@@ -173,9 +173,9 @@ async def _react(db, mid: str, who: str, emoji: str) -> None:
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
-    client = await aiohttp_client(app)
+    client = await app_client(app)
     # The startup announcer (a background task ``on_startup`` starts) sends
     # our capabilities, and after an upgrade a re-sync request, to every
     # CONFIRMED peer. Under load it ran after the peers below were seeded
@@ -643,7 +643,7 @@ def _gfs_config(tmp_dir):
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_gfs_config(tmp_dir))
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         tc._app = app
         yield tc
 
@@ -704,7 +704,7 @@ async def world(gfs):
             },
         ),
     )
-    assert resp.status == 201
+    assert resp.status_code == 201
     for iid, suites in (
         ("inst-fan", {**_SUITES, "ops": ["counts"]}),
         ("inst-plain", _SUITES),
@@ -721,7 +721,7 @@ async def world(gfs):
                 },
             ),
         )
-        assert resp.status == 201, await resp.text()
+        assert resp.status_code == 201, resp.text
     return keys
 
 
@@ -757,14 +757,14 @@ async def test_gfs_pushes_totals_only_to_connected_followers_that_take_them(
     frames.clear()
     env = _envelope(world["inst-author"])
     resp = await _counts(gfs, env)
-    assert resp.status == 202
+    assert resp.status_code == 202
     assert frames == [("inst-fan", {"type": FRAME_MOMENT_COUNTS, "payload": env})]
 
 
 async def test_gfs_never_queues_totals_for_an_offline_follower(gfs, world, frames):
     frames.offline.add("inst-fan")
     resp = await _counts(gfs, _envelope(world["inst-author"]))
-    assert resp.status == 202
+    assert resp.status_code == 202
     frames.offline.clear()
     frames.clear()
     assert await gfs._app[gfs_envelope_relay_key].drain("inst-fan") == 0
@@ -773,14 +773,14 @@ async def test_gfs_never_queues_totals_for_an_offline_follower(gfs, world, frame
 
 async def test_gfs_refuses_totals_from_another_household(gfs, world, frames):
     resp = await _counts(gfs, _envelope(world["inst-stranger"], sender="inst-stranger"))
-    assert resp.status == 403
+    assert resp.status_code == 403
 
 
 async def test_gfs_refuses_an_earlier_days_step(gfs, world, frames):
     resp = await _counts(
         gfs, _envelope(world["inst-author"], gen=int(time.time()) - 3 * 86_400)
     )
-    assert resp.status == 409
+    assert resp.status_code == 409
 
 
 async def test_gfs_refuses_anything_but_the_bare_envelope(gfs, world, frames):
@@ -789,24 +789,26 @@ async def test_gfs_refuses_anything_but_the_bare_envelope(gfs, world, frames):
     body = {k: v for k, v in env.items() if k != "signature"}
     body["counts"] = {"🔥": 3}  # plaintext totals — never
     resp = await _counts(gfs, _sign(kp, body))
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 async def test_gfs_holds_one_moment_to_three_updates_a_day(gfs, world, frames):
     kp = world["inst-author"]
     for n in range(3):
         env = _envelope(kp)
-        assert (await _counts(gfs, env)).status == 202, n
-    assert (await _counts(gfs, _envelope(kp))).status == 429
+        assert (await _counts(gfs, env)).status_code == 202, n
+    assert (await _counts(gfs, _envelope(kp))).status_code == 429
     # Another moment still goes.
-    assert (await _counts(gfs, _envelope(kp, moment_id="m-2"))).status == 202
+    assert (await _counts(gfs, _envelope(kp, moment_id="m-2"))).status_code == 202
 
 
 async def test_gfs_holds_an_author_household_to_ten_a_minute(gfs, world, frames):
     kp = world["inst-author"]
     for n in range(10):
-        assert (await _counts(gfs, _envelope(kp, moment_id=f"m-{n}"))).status == 202
-    assert (await _counts(gfs, _envelope(kp, moment_id="m-x"))).status == 429
+        assert (
+            await _counts(gfs, _envelope(kp, moment_id=f"m-{n}"))
+        ).status_code == 202
+    assert (await _counts(gfs, _envelope(kp, moment_id="m-x"))).status_code == 429
 
 
 async def test_a_retried_post_is_pushed_once_and_spends_nothing(gfs, world, frames):
@@ -814,9 +816,9 @@ async def test_a_retried_post_is_pushed_once_and_spends_nothing(gfs, world, fram
     env = _envelope(kp)
     frames.clear()
     for _ in range(5):
-        assert (await _counts(gfs, env)).status == 202
+        assert (await _counts(gfs, env)).status_code == 202
     assert len(frames) == 1
-    assert (await _counts(gfs, _envelope(kp))).status == 202  # budget intact
+    assert (await _counts(gfs, _envelope(kp))).status_code == 202  # budget intact
 
 
 class _FanOut:
@@ -836,7 +838,7 @@ async def test_gfs_forwards_totals_to_the_cluster_without_queueing(gfs, world, f
     fan_out = _FanOut()
     registry._fan_out_fwd = fan_out
     env = _envelope(world["inst-author"])
-    assert (await _counts(gfs, env)).status == 202
+    assert (await _counts(gfs, env)).status_code == 202
     assert fan_out.forwarded == [
         {
             "kind": "count_followers",
@@ -851,7 +853,7 @@ async def test_updates_another_node_took_count_against_the_day(gfs, world, frame
     kp = world["inst-author"]
     for _ in range(3):
         registry.note_forwarded_counts({"payload": _envelope(kp)})
-    assert (await _counts(gfs, _envelope(kp))).status == 429
+    assert (await _counts(gfs, _envelope(kp))).status_code == 429
 
 
 async def test_gfs_refuses_an_unknown_op_in_a_declaration(gfs, world):
@@ -865,7 +867,7 @@ async def test_gfs_refuses_an_unknown_op_in_a_declaration(gfs, world):
             },
         ),
     )
-    assert resp.status == 422
+    assert resp.status_code == 422
 
 
 def test_the_counts_frame_is_live_only_on_every_node():
@@ -881,7 +883,7 @@ def test_the_gfs_counts_budgets():
 
 
 async def test_gfs_info_declares_moment_counts(gfs):
-    info = await (await gfs.get("/gfs/info")).json()
+    info = (await gfs.get("/gfs/info")).json()
     assert info["capabilities"]["moment_counts"] is True
 
 

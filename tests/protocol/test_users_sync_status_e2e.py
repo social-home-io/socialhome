@@ -82,11 +82,11 @@ async def _pin(app, peer_id: str, peer_pk: bytes) -> None:
 
 
 @pytest.fixture
-async def houses(aiohttp_client, tmp_path):
+async def houses(app_client, tmp_path):
     a = create_app(_config(tmp_path, "a"))
     b = create_app(_config(tmp_path, "b"))
     for app in (a, b):
-        await aiohttp_client(app)
+        await app_client(app)
         # Background startup steps (the roster re-send among them) finish
         # before any peer is pinned, so none of them sends to the pair.
         await app[startup_announcer_key].wait()

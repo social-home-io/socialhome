@@ -300,14 +300,14 @@ class _Home:
 
 
 @pytest.fixture
-async def homes(aiohttp_client, tmp_dir, monkeypatch):
+async def homes(app_client, tmp_dir, monkeypatch):
     """Two member households, a and b. What each broadcasts to the space's
     members is recorded (``sent``) — the test decides when the other one
     gets it, so "offline" is simply "not delivered yet"."""
     homes = []
     for name, user in (("a", "u-anna"), ("b", "u-ben")):
         app = create_app(_config(tmp_dir, name))
-        await aiohttp_client(app)
+        await app_client(app)
         homes.append(_Home(app, user))
     a, b = homes
     by_service = {id(home.fed): home for home in homes}

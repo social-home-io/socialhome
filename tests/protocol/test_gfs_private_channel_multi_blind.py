@@ -24,7 +24,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from socialhome.crypto import b64url_encode, derive_instance_id, ed25519_public_key
@@ -48,6 +47,7 @@ from socialhome.services.gfs_channel_service import GfsChannelService
 from socialhome.services.gfs_member_publish_service import GfsMemberPublishService
 from socialhome.services.gfs_server_targets import resolve_server_targets
 from socialhome.writer_cert import bind_writer_users, sign_writer_cert
+from tests.http_harness import serve
 
 pytestmark = pytest.mark.security
 
@@ -405,7 +405,7 @@ def _conn(tc, name: str, key: str) -> GfsConnection:
         gfs_instance_id=f"gfs-{name}",
         display_name=name.upper(),
         public_key=key,
-        inbox_url=str(tc.make_url("")).rstrip("/"),
+        inbox_url=tc.server.base_url,
         status="active",
         paired_at="",
     )
@@ -415,9 +415,9 @@ def _conn(tc, name: str, key: str) -> GfsConnection:
 async def world(tmp_dir):
     apps = {n: _gfs_app(tmp_dir, n) for n in ("a", "b", "c")}
     async with (
-        TestClient(TestServer(apps["a"])) as tca,
-        TestClient(TestServer(apps["b"])) as tcb,
-        TestClient(TestServer(apps["c"])) as tcc,
+        serve(apps["a"]) as tca,
+        serve(apps["b"]) as tcb,
+        serve(apps["c"]) as tcc,
         new_client() as http,
     ):
         owner_h = _Household(OWNER_SEED)

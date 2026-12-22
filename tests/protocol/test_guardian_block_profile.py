@@ -64,7 +64,7 @@ def _png() -> bytes:
 async def kid(env):  # noqa: F811 — pytest fixture injection
     """The protected account has a bio and a picture before any block."""
     resp = await env.patch("/api/me", json={"bio": BIO}, headers=_h("kid"))
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     user = await env._app[user_service_key].set_picture(KID, _png())
     assert user.picture_hash
     env._picture_hash = user.picture_hash
@@ -133,7 +133,7 @@ async def test_later_edits_reach_the_blocked_household_as_name_only(kid):
         json={"display_name": "Kiddo", "bio": BIO + "!"},
         headers=_h("kid"),
     )
-    assert resp.status == 200, await resp.text()
+    assert resp.status_code == 200, resp.text
     await kid._app[user_service_key].set_picture(KID, _png())
     for payload in _profile_sends(kid, REX_HOME):
         assert payload["bio"] is None and payload["picture_hash"] is None
@@ -234,7 +234,7 @@ async def test_visible_again_republish_is_name_only_to_the_blocked_household(kid
             json={"updates": [{"user_id": KID, "visible": visible}]},
             headers=_h("admin"),
         )
-        assert resp.status == 200, await resp.text()
+        assert resp.status_code == 200, resp.text
     _assert_name_only(kid, _profile_sends(kid, REX_HOME)[-1])
 
 
@@ -245,7 +245,7 @@ async def test_visible_again_republish_carries_the_picture_bytes_otherwise(kid):
             json={"updates": [{"user_id": KID, "visible": visible}]},
             headers=_h("admin"),
         )
-        assert resp.status == 200, await resp.text()
+        assert resp.status_code == 200, resp.text
     _assert_full(kid, _profile_sends(kid, ANN_HOME)[-1], with_bytes=True)
 
 
@@ -254,7 +254,7 @@ async def test_the_picture_is_not_served_to_anyone_without_a_local_session(kid):
     URL either — the picture only ever travels inside a gated payload."""
     await _block(kid, REX)
     resp = await kid.get(f"/api/users/{KID}/picture?v={kid._picture_hash}")
-    assert resp.status == 401
+    assert resp.status_code == 401
 
 
 async def test_block_drops_a_stale_queued_profile_and_sends_a_fresh_snapshot(kid):

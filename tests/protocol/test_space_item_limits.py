@@ -126,8 +126,8 @@ async def test_a_page_calendar_event_or_description_over_its_limit_is_413(mesh):
         ),
     ):
         r = await getattr(h.tc, method)(path, json=body, headers=h.headers)
-        assert r.status == 413, path
-        error = (await r.json())["error"]
+        assert r.status_code == 413, path
+        error = r.json()["error"]
         assert error["code"] == "SPACE_ITEM_TOO_LARGE", path
         assert error["params"] == {"max_kb": limit // 1000}, path
     assert await _pages(h) == host_pages
@@ -136,7 +136,7 @@ async def test_a_page_calendar_event_or_description_over_its_limit_is_413(mesh):
     r = await a.tc.patch(
         f"/api/spaces/{SID}", json={"description": big}, headers=a.headers
     )
-    assert r.status == 403
+    assert r.status_code == 403
     # A's pages are reviewed: the queue's own (smaller) cap answers.
     queue_before = await _queue_rows(a)
     r = await a.tc.post(
@@ -144,7 +144,7 @@ async def test_a_page_calendar_event_or_description_over_its_limit_is_413(mesh):
         json={"title": "Big", "content": big},
         headers=a.headers,
     )
-    assert r.status == 413
+    assert r.status_code == 413
     assert await _queue_rows(a) == queue_before
     # Under the limit — 450 KiB, more than any JSON relay envelope: taken.
     r = await h.tc.post(
@@ -152,14 +152,14 @@ async def test_a_page_calendar_event_or_description_over_its_limit_is_413(mesh):
         json={"title": "Fits", "content": secrets.token_hex(225 * 1024)},
         headers=h.headers,
     )
-    assert r.status in (200, 201)
+    assert r.status_code in (200, 201)
     # The owner's description within the limit: taken.
     r = await h.tc.patch(
         f"/api/spaces/{SID}",
         json={"description": "d" * 100_000},
         headers=h.headers,
     )
-    assert r.status == 200, (await r.text())[:300]
+    assert r.status_code == 200, (r.text)[:300]
     assert (await _space_row(h))["description"] == "d" * 100_000
 
 
@@ -177,8 +177,8 @@ async def test_a_calendar_event_is_measured_whole(mesh):
         json=_event_body(description=description, rrule=rule, location="L" * 400),
         headers=h.headers,
     )
-    assert r.status == 413, (await r.text())[:300]
-    assert (await r.json())["error"]["params"] == {
+    assert r.status_code == 413, (r.text)[:300]
+    assert r.json()["error"]["params"] == {
         "max_kb": SPACE_CALENDAR_ITEM_MAX_BYTES // 1000
     }
     assert await _calendar_rows(h) == []
@@ -188,15 +188,15 @@ async def test_a_calendar_event_is_measured_whole(mesh):
         json=_event_body(description="d" * (SPACE_CALENDAR_ITEM_MAX_BYTES - 1000)),
         headers=h.headers,
     )
-    assert r.status == 201, (await r.text())[:300]
-    event_id = (await r.json())["id"]
+    assert r.status_code == 201, (r.text)[:300]
+    event_id = r.json()["id"]
     # An edit that grows it past the limit through the rule alone: 413.
     r = await h.tc.patch(
         f"{url}/{event_id}",
         json={"rrule": rule, "location": "L" * 500},
         headers=h.headers,
     )
-    assert r.status == 413, (await r.text())[:300]
+    assert r.status_code == 413, (r.text)[:300]
     row = await h.db.fetchone("SELECT rrule FROM space_calendar_events", ())
     assert row["rrule"] is None
 
@@ -224,16 +224,16 @@ async def test_attendees_and_the_rule_are_validated_where_a_person_saves(mesh, e
     h = mesh["H"]
     url = f"/api/spaces/{SID}/calendar/events"
     r = await h.tc.post(url, json=_event_body(**extra), headers=h.headers)
-    assert r.status == 422, (await r.text())[:300]
+    assert r.status_code == 422, (r.text)[:300]
     # A coded refusal the SPA translates.
-    code = (await r.json())["error"]["code"]
+    code = r.json()["error"]["code"]
     assert code in ("CALENDAR_ATTENDEES_INVALID", "CALENDAR_RRULE_INVALID")
     assert await _calendar_rows(h) == []
     # And on an edit.
     r = await h.tc.post(url, json=_event_body(summary="Ok"), headers=h.headers)
-    event_id = (await r.json())["id"]
+    event_id = r.json()["id"]
     r = await h.tc.patch(f"{url}/{event_id}", json=extra, headers=h.headers)
-    assert r.status == 422, (await r.text())[:300]
+    assert r.status_code == 422, (r.text)[:300]
 
 
 async def test_attendee_ids_are_kept_once_each(mesh):
@@ -243,8 +243,8 @@ async def test_attendee_ids_are_kept_once_each(mesh):
         json=_event_body(attendees=["u-x", "u-y", "u-x"], rrule="FREQ=WEEKLY"),
         headers=h.headers,
     )
-    assert r.status == 201, (await r.text())[:300]
-    body = await r.json()
+    assert r.status_code == 201, (r.text)[:300]
+    body = r.json()
     assert body["attendees"] == ["u-x", "u-y"]
     assert body["rrule"] == "FREQ=WEEKLY"
 
@@ -265,20 +265,20 @@ async def test_authorization_comes_before_the_size_check(mesh):
         json=_event_body(description=big),
         headers=a.headers,
     )
-    assert r.status == 403, (await r.text())[:300]
+    assert r.status_code == 403, (r.text)[:300]
     r = await a.tc.post(
         f"/api/spaces/{SID}/pages",
         json={"title": "Big", "content": big},
         headers=a.headers,
     )
-    assert r.status == 403, (await r.text())[:300]
+    assert r.status_code == 403, (r.text)[:300]
     # Nor a 422 about its lists first.
     r = await a.tc.post(
         f"/api/spaces/{SID}/calendar/events",
         json=_event_body(attendees=[""], rrule="NOT A RULE"),
         headers=a.headers,
     )
-    assert r.status == 403, (await r.text())[:300]
+    assert r.status_code == 403, (r.text)[:300]
     assert await _calendar_rows(a) == []
 
 
@@ -292,8 +292,8 @@ async def test_a_page_edit_for_review_is_checked_before_it_is_queued(mesh, monke
         json={"title": "Plan", "content": "short"},
         headers=h.headers,
     )
-    assert r.status in (200, 201)
-    page_id = (await r.json())["id"]
+    assert r.status_code in (200, 201)
+    page_id = r.json()["id"]
     await _pump(mesh)
     monkeypatch.setattr(page_conflict_service, "SPACE_PAGE_ITEM_MAX_BYTES", 3000)
     queue_before = await _queue_rows(a)
@@ -302,14 +302,14 @@ async def test_a_page_edit_for_review_is_checked_before_it_is_queued(mesh, monke
         json={"content": "x" * 5000},
         headers=a.headers,
     )
-    assert r.status == 413, (await r.text())[:300]
+    assert r.status_code == 413, (r.text)[:300]
     assert await _queue_rows(a) == queue_before
     r = await a.tc.patch(
         f"/api/spaces/{SID}/pages/{page_id}",
         json={"content": "fits"},
         headers=a.headers,
     )
-    assert r.status == 202, (await r.text())[:300]
+    assert r.status_code == 202, (r.text)[:300]
 
 
 async def test_a_new_space_is_held_to_the_config_limit_and_its_caps(mesh):
@@ -332,8 +332,8 @@ async def test_a_new_space_is_held_to_the_config_limit_and_its_caps(mesh):
         ),
     ):
         r = await h.tc.post("/api/spaces", json=body, headers=h.headers)
-        assert r.status == status, (body.keys(), (await r.text())[:300])
-        assert (await r.json())["error"]["code"] == code
+        assert r.status_code == status, (body.keys(), (r.text)[:300])
+        assert r.json()["error"]["code"] == code
     assert (await h.db.fetchone("SELECT COUNT(*) AS n FROM spaces", ()))["n"] == count
     # The same caps on an edit.
     for body in (
@@ -341,7 +341,7 @@ async def test_a_new_space_is_held_to_the_config_limit_and_its_caps(mesh):
         {"emoji": "🏡" * (MAX_EMOJI_CODEPOINTS + 1)},
     ):
         r = await h.tc.patch(f"/api/spaces/{SID}", json=body, headers=h.headers)
-        assert r.status == 422, (await r.text())[:300]
+        assert r.status_code == 422, (r.text)[:300]
     assert (await _space_row(h))["name"] == "Club"
     # Within every cap: created.
     r = await h.tc.post(
@@ -353,7 +353,7 @@ async def test_a_new_space_is_held_to_the_config_limit_and_its_caps(mesh):
         },
         headers=h.headers,
     )
-    assert r.status in (200, 201), (await r.text())[:300]
+    assert r.status_code in (200, 201), (r.text)[:300]
 
 
 # ── Where a household receives ────────────────────────────────────────────
@@ -371,7 +371,7 @@ async def test_an_over_limit_calendar_event_from_a_member_is_not_stored(mesh, ca
         json=_event_body(description="Bring cake"),
         headers=h.headers,
     )
-    assert r.status in (200, 201)
+    assert r.status_code in (200, 201)
     ((_to, created),) = _sends(h, FET.SPACE_CALENDAR_EVENT_CREATED)[:1]
     await _pump(mesh)
     assert await _calendar_rows(c) == [("Picnic", 10)]
@@ -470,7 +470,7 @@ async def test_a_calendar_event_stored_before_the_limit_keeps_arriving(mesh):
         json=_event_body(description="small"),
         headers=h.headers,
     )
-    assert r.status in (200, 201)
+    assert r.status_code in (200, 201)
     ((_to, created),) = _sends(h, FET.SPACE_CALENDAR_EVENT_CREATED)[:1]
     await _pump(mesh)
     old = "o" * (SPACE_CALENDAR_ITEM_MAX_BYTES + 10_000)
@@ -650,7 +650,7 @@ async def test_an_over_limit_page_version_from_the_host_is_not_stored(mesh):
         json={"title": "Plan", "content": "short"},
         headers=h.headers,
     )
-    assert r.status in (200, 201)
+    assert r.status_code in (200, 201)
     ((_to, created),) = _sends(h, FET.SPACE_PAGE_CREATED)[:1]
     big = {**created, "content": "x" * SPACE_PAGE_ITEM_MAX_BYTES}
     await _receive(d, _event(h, FET.SPACE_PAGE_CREATED, big, d))

@@ -33,7 +33,6 @@ import io
 from types import MappingProxyType
 
 import pytest
-from aiohttp import FormData
 from PIL import Image
 
 from socialhome.app import create_app
@@ -80,21 +79,20 @@ def _png(color: str) -> bytes:
 
 
 async def _upload_picture(tc, name: str, color: str) -> None:
-    form = FormData()
-    form.add_field("file", _png(color), filename="p.png", content_type="image/png")
-    resp = await tc.post("/api/me/picture", data=form, headers=_h(name))
-    assert resp.status == 200, await resp.text()
+    form = {"file": ("p.png", _png(color), "image/png")}
+    resp = await tc.post("/api/me/picture", files=form, headers=_h(name))
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     """admin (guardian) · kid (protected) · bob (blocked for kid) · carol.
 
     Before the block: kid and bob each set a picture and a bio, and bob
     follows kid. A space
     carol owns seats kid and bob together after the block."""
     app = create_app(_config(tmp_dir))
-    tc = await aiohttp_client(app)
+    tc = await app_client(app)
     db = app[db_key]
 
     async def _no_wire(self, **_kw):
@@ -151,7 +149,7 @@ async def env(aiohttp_client, tmp_dir, monkeypatch):
     for name, color, bio in (("kid", "red", "I like trains"), ("bob", "blue", "Bob")):
         await _upload_picture(tc, name, color)
         resp = await tc.patch("/api/me", json={"bio": bio}, headers=_h(name))
-        assert resp.status == 200, await resp.text()
+        assert resp.status_code == 200, resp.text
 
     await app[user_service_key].follow("bob", ids["kid"])
 
@@ -190,8 +188,8 @@ async def env(aiohttp_client, tmp_dir, monkeypatch):
 
 async def _rows(env, path: str, viewer: str) -> list[dict]:
     resp = await env.get(path, headers=_h(viewer))
-    assert resp.status == 200, await resp.text()
-    return await resp.json()
+    assert resp.status_code == 200, resp.text
+    return resp.json()
 
 
 def _by_id(rows: list[dict]) -> dict[str, dict]:
@@ -230,10 +228,10 @@ async def test_directory_is_unchanged_for_everyone_else(env):
 @pytest.mark.parametrize(("viewer", "other"), PAIRS)
 async def test_picture_is_404_for_the_counterpart(env, viewer, other):
     resp = await env.get(f"/api/users/{other}/picture", headers=_h(viewer))
-    assert resp.status == 404
+    assert resp.status_code == 404
     resp = await env.get(f"/api/users/{other}/picture", headers=_h("carol"))
-    assert resp.status == 200
-    assert resp.content_type == "image/webp"
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].split(";")[0] == "image/webp"
 
 
 async def test_a_signed_url_minted_for_someone_else_still_loads(env):
@@ -241,7 +239,7 @@ async def test_a_signed_url_minted_for_someone_else_still_loads(env):
     holds it; the directory just never hands a counterpart one."""
     row = _by_id(await _rows(env, "/api/users", "carol"))["u-kid"]
     resp = await env.get("/" + row["picture_url"].lstrip("/"))
-    assert resp.status == 200
+    assert resp.status_code == 200
 
 
 @pytest.mark.parametrize(("viewer", "other"), PAIRS)
@@ -256,27 +254,27 @@ async def test_shared_space_shows_the_counterpart_by_name_only(env, viewer, othe
     assert carol_rows[other]["picture_url"]
 
     path = f"/api/spaces/{sid}/members/{other}/picture"
-    assert (await env.get(path, headers=_h(viewer))).status == 404
-    assert (await env.get(path, headers=_h("carol"))).status == 200
+    assert (await env.get(path, headers=_h(viewer))).status_code == 404
+    assert (await env.get(path, headers=_h("carol"))).status_code == 200
 
 
 @pytest.mark.parametrize(("viewer", "other"), PAIRS)
 async def test_space_map_drops_the_counterparts_pin(env, viewer, other):
     path = f"/api/spaces/{env._space_id}/presence"
     resp = await env.get(path, headers=_h(viewer))
-    assert resp.status == 200, await resp.text()
-    assert other not in {e["user_id"] for e in (await resp.json())["entries"]}
+    assert resp.status_code == 200, resp.text
+    assert other not in {e["user_id"] for e in resp.json()["entries"]}
     resp = await env.get(path, headers=_h("carol"))
-    assert other in {e["user_id"] for e in (await resp.json())["entries"]}
+    assert other in {e["user_id"] for e in resp.json()["entries"]}
 
 
 @pytest.mark.parametrize(("viewer", "other"), PAIRS)
 async def test_dashboard_whereabouts_leave_the_counterpart_out(env, viewer, other):
     resp = await env.get("/api/me/corner", headers=_h(viewer))
-    assert resp.status == 200, await resp.text()
-    assert other not in {p["user_id"] for p in (await resp.json())["presence"]}
+    assert resp.status_code == 200, resp.text
+    assert other not in {p["user_id"] for p in resp.json()["presence"]}
     resp = await env.get("/api/me/corner", headers=_h("carol"))
-    assert other in {p["user_id"] for p in (await resp.json())["presence"]}
+    assert other in {p["user_id"] for p in resp.json()["presence"]}
 
 
 @pytest.mark.parametrize(("viewer", "other"), PAIRS)
@@ -286,8 +284,8 @@ async def test_household_chat_roster_shows_the_counterpart_by_name_only(
     """The household chat seats every local user — the block can't take
     the counterpart out of it, so the roster names them, nothing more."""
     resp = await env.get("/api/household/chat", headers=_h(viewer))
-    assert resp.status == 200, await resp.text()
-    conv_id = (await resp.json())["conversation_id"]
+    assert resp.status_code == 200, resp.text
+    conv_id = resp.json()["conversation_id"]
     assert conv_id
     await env.get("/api/household/chat", headers=_h("carol"))
     path = f"/api/conversations/{conv_id}/members"
@@ -301,8 +299,8 @@ async def test_household_chat_roster_shows_the_counterpart_by_name_only(
 
 async def test_follows_list_names_the_account_without_its_picture(env):
     resp = await env.get("/api/moments/follows", headers=_h("bob"))
-    assert resp.status == 200, await resp.text()
-    follows = _by_id((await resp.json())["follows"])
+    assert resp.status_code == 200, resp.text
+    follows = _by_id(resp.json()["follows"])
     assert follows["u-kid"]["display_name"] == "Kid"
     assert follows["u-kid"]["picture_url"] is None
 
@@ -329,4 +327,4 @@ async def test_lifting_the_block_restores_picture_and_bio(env):
     assert row["bio"] == "I like trains"
     assert row["picture_url"]
     resp = await env.get("/api/users/u-kid/picture", headers=_h("bob"))
-    assert resp.status == 200
+    assert resp.status_code == 200

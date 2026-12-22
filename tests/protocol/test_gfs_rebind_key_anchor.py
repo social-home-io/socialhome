@@ -20,7 +20,6 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from aiohttp.test_utils import TestServer
 
 from socialhome.crypto import ed25519_public_key
 from socialhome.db.database import AsyncDatabase
@@ -31,6 +30,7 @@ from socialhome.global_server.server import create_gfs_app
 from socialhome.http_client import new_client
 from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.services.gfs_connection_service import GfsConnectionService
+from tests.http_harness import AsyncTestServer
 
 pytestmark = pytest.mark.security
 
@@ -40,7 +40,7 @@ IMPOSTOR_SEED = "3c" * 32
 
 async def _gfs(
     data_dir: Path, *, seed_hex: str, instance_id: str, aliases=("gfs-0",)
-) -> TestServer:
+) -> AsyncTestServer:
     """A GFS serving *instance_id* and signing that it replaces *aliases*."""
     app = create_gfs_app(
         GfsConfig(
@@ -53,8 +53,8 @@ async def _gfs(
             signing_seed_hex=seed_hex,
         )
     )
-    server = TestServer(app)
-    await server.start_server()
+    server = AsyncTestServer(app)
+    await server.start()
     return server
 
 
@@ -68,7 +68,7 @@ async def household(tmp_path: Path) -> AsyncIterator[SqliteGfsConnectionRepo]:
         await db.shutdown()
 
 
-async def _pin(repo: SqliteGfsConnectionRepo, server: TestServer) -> None:
+async def _pin(repo: SqliteGfsConnectionRepo, server: AsyncTestServer) -> None:
     """The connection the household made at pairing: the ORIGINAL server's
     key under its old per-node id, at the address *server* now answers."""
     await repo.save(
@@ -77,7 +77,7 @@ async def _pin(repo: SqliteGfsConnectionRepo, server: TestServer) -> None:
             gfs_instance_id="gfs-0",
             display_name="GFS",
             public_key=ed25519_public_key(bytes.fromhex(PINNED_SEED)).hex(),
-            inbox_url=str(server.make_url("")).rstrip("/"),
+            inbox_url=server.base_url,
             status="active",
             paired_at="2026-10-01T00:00:00+00:00",
         )

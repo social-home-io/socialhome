@@ -102,9 +102,9 @@ async def _seed_moment(db, moment_id: str, author: str, origin: str) -> None:
 
 def _env_factory(origin_version: int):
     @pytest.fixture
-    async def _env(aiohttp_client, tmp_dir, monkeypatch):
+    async def _env(app_client, tmp_dir, monkeypatch):
         app = create_app(_config(tmp_dir))
-        await aiohttp_client(app)
+        await app_client(app)
         db = app[db_key]
         await db.enqueue(
             "INSERT INTO users(username, user_id, display_name) VALUES(?,?,?)",

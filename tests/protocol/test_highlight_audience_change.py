@@ -183,9 +183,9 @@ class _Net:
 
 
 @pytest.fixture
-async def net(aiohttp_client, tmp_dir, monkeypatch):
+async def net(app_client, tmp_dir, monkeypatch):
     author = create_app(_config(tmp_dir, "anna"))
-    await aiohttp_client(author)
+    await app_client(author)
     adb = author[db_key]
     for user_id in ("u-anna", "u-carl"):
         await _local_user(adb, user_id)
@@ -196,7 +196,7 @@ async def net(aiohttp_client, tmp_dir, monkeypatch):
     receivers = {}
     for home, user_ids in PEOPLE.items():
         app = create_app(_config(tmp_dir, home))
-        client = await aiohttp_client(app)
+        client = await app_client(app)
         rdb = app[db_key]
         await _seed_peer(rdb, author_instance, ("u-anna",))
         headers = {uid: await _local_user(rdb, uid) for uid in user_ids}
@@ -219,8 +219,8 @@ async def _cannot_read(client, headers: dict, highlight_id: str, frame_id: str) 
     """Every read and frame action answers the unknown-id 404 (the list
     omits it) — the receiver holds nothing this user may see."""
     listed = await client.get("/api/highlights", headers=headers)
-    assert listed.status == 200
-    assert highlight_id not in {r["highlight"]["id"] for r in await listed.json()}
+    assert listed.status_code == 200
+    assert highlight_id not in {r["highlight"]["id"] for r in listed.json()}
     calls = [
         ("get", f"/api/highlights/{highlight_id}", None),
         ("post", f"/api/highlights/frames/{frame_id}/view", {}),
@@ -242,7 +242,7 @@ async def _cannot_read(client, headers: dict, highlight_id: str, frame_id: str) 
     ]
     for method, url, body in calls:
         r = await getattr(client, method)(url, json=body, headers=headers)
-        assert r.status == 404, (method, url, r.status)
+        assert r.status_code == 404, (method, url, r.status_code)
 
 
 async def test_narrowing_removes_it_where_households_drop_out(net):
@@ -267,7 +267,7 @@ async def test_narrowing_removes_it_where_households_drop_out(net):
     assert await net.held(BOB_HOME, highlight.id) == (1, 2)
     _, bob_client, bob = net.receivers[BOB_HOME]
     r = await bob_client.get(f"/api/highlights/{highlight.id}", headers=bob["u-bob"])
-    assert r.status == 200
+    assert r.status_code == 200
 
     # A later frame goes to Bob's household only.
     await net.post_frame(3, "households", [BOB_HOME])
@@ -295,7 +295,7 @@ async def test_narrowing_people_regates_a_household_that_stays(net):
     r = await bob_client.get(
         f"/api/highlights/{highlight.id}", headers=headers["u-bea"]
     )
-    assert r.status == 200
+    assert r.status_code == 200
     await _cannot_read(bob_client, headers["u-bob"], highlight.id, f1.id)
     _, dora_client, dora = net.receivers[DORA_HOME]
     await _cannot_read(dora_client, dora["u-dora"], highlight.id, f1.id)
@@ -334,8 +334,8 @@ async def test_widening_sends_todays_frames_only_to_new_households(net):
     assert await net.held(DORA_HOME, old.id) == (0, 0)
     _, dora_client, dora = net.receivers[DORA_HOME]
     r = await dora_client.get(f"/api/highlights/{highlight.id}", headers=dora["u-dora"])
-    assert r.status == 200
-    assert [f["sequence"] for f in (await r.json())["frames"]] == [1, 2, 3]
+    assert r.status_code == 200
+    assert [f["sequence"] for f in r.json()["frames"]] == [1, 2, 3]
 
 
 async def test_a_refused_change_sends_nothing(net):
@@ -407,7 +407,7 @@ async def test_a_stale_frame_after_narrowing_does_not_resurrect_it(net):
     assert await net.held(DORA_HOME, highlight.id) == (0, 0)
     _, dora_client, dora = net.receivers[DORA_HOME]
     r = await dora_client.get(f"/api/highlights/{highlight.id}", headers=dora["u-dora"])
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_a_stale_first_frame_after_narrowing_does_not_resurrect_it(net):
@@ -456,7 +456,7 @@ async def test_a_stale_resent_slice_does_not_roll_the_audience_back(net):
     r = await bob_client.get(
         f"/api/highlights/{highlight.id}", headers=headers["u-bob"]
     )
-    assert r.status == 404
+    assert r.status_code == 404
     net.sent.clear()
     # Same with the newest slice delivered first and an older, wider one after.
     await net.change(highlight.id, "users", ["u-bob", "u-bea"])
@@ -469,7 +469,7 @@ async def test_a_stale_resent_slice_does_not_roll_the_audience_back(net):
     r = await bob_client.get(
         f"/api/highlights/{highlight.id}", headers=headers["u-bob"]
     )
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_a_frame_racing_a_narrowing_skips_the_dropped_household(net, monkeypatch):

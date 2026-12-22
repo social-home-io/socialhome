@@ -50,8 +50,8 @@ pytestmark = pytest.mark.security
 
 
 @pytest.fixture
-async def home(aiohttp_client, tmp_dir):
-    return await build_home(aiohttp_client, tmp_dir)
+async def home(app_client, tmp_dir):
+    return await build_home(app_client, tmp_dir)
 
 
 def _ref(home) -> str:
@@ -60,10 +60,10 @@ def _ref(home) -> str:
 
 async def _feed_has(home, who: str, fname: str) -> bool:
     r = await home.get("/api/feed", headers=_h(home, who))
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     return any(
         fname in u
-        for p in await r.json()
+        for p in r.json()
         for u in [*(p.get("image_urls") or []), p.get("media_url") or ""]
     )
 
@@ -82,16 +82,16 @@ async def test_nobody_but_the_uploader_posts_a_private_file_to_the_feed(home, wh
         json={"type": "image", "content": "x", "image_urls": [_ref(home)]},
         headers=_h(home, who),
     )
-    assert r.status == 422
-    assert (await r.json())["error"]["code"] == "INVALID_MEDIA_URL"
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVALID_MEDIA_URL"
     fname = _file(home.item["url"])
     assert not await _feed_has(home, "lena", fname)
     r = await home.get("/api/gallery/albums", headers=_h(home, "lena"))
-    for a in [a for a in await r.json() if a.get("is_system")]:
+    for a in [a for a in r.json() if a.get("is_system")]:
         r = await home.get(
             f"/api/gallery/albums/{a['id']}/items", headers=_h(home, "lena")
         )
-        assert all(fname not in i["url"] for i in await r.json())
+        assert all(fname not in i["url"] for i in r.json())
 
 
 async def test_the_uploader_may_post_their_own_private_photo(home):
@@ -101,7 +101,7 @@ async def test_the_uploader_may_post_their_own_private_photo(home):
         json={"type": "image", "content": "x", "image_urls": [_ref(home)]},
         headers=_h(home, "anna"),
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
 
 
 async def test_a_feed_comment_can_not_carry_it_either(home):
@@ -110,13 +110,13 @@ async def test_a_feed_comment_can_not_carry_it_either(home):
         json={"type": "text", "content": "hi"},
         headers=_h(home, "lena"),
     )
-    post = await r.json()
+    post = r.json()
     r = await home.post(
         f"/api/feed/posts/{post['id']}/comments",
         json={"type": "image", "content": "", "media_url": _ref(home)},
         headers=_h(home, "lena"),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_a_household_page_can_not_carry_it(home):
@@ -125,20 +125,20 @@ async def test_a_household_page_can_not_carry_it(home):
         json={"title": "Wiki", "content": f"![x]({_ref(home)})"},
         headers=_h(home, "lena"),
     )
-    assert r.status == 422
+    assert r.status_code == 422
     r = await home.post(
         "/api/pages",
         json={"title": "Wiki", "content": "plain"},
         headers=_h(home, "lena"),
     )
-    assert r.status == 201
-    page = await r.json()
+    assert r.status_code == 201
+    page = r.json()
     r = await home.patch(
         f"/api/pages/{page['id']}",
         json={"cover_image_url": _ref(home)},
         headers=_h(home, "lena"),
     )
-    assert r.status == 422
+    assert r.status_code == 422
 
 
 async def test_someone_elses_chat_attachment_can_not_be_reposted(home):
@@ -230,7 +230,7 @@ async def test_the_admin_export_leaves_out_private_albums(home):
     )
     # Her own export keeps all of it (GDPR: her own data).
     r = await home.get("/api/me/export", headers=_h(home, "anna"))
-    raw = nbjson.dumps(nbjson.loads(await r.read())).decode()
+    raw = nbjson.dumps(nbjson.loads(r.content)).decode()
     assert "Gifts" in raw and _file(home.item["url"]) in raw
     # The admin's: neither the album, nor its photo, nor the notice of
     # the admin's own delete (it names the album).
@@ -238,8 +238,8 @@ async def test_the_admin_export_leaves_out_private_albums(home):
     r = await home.get(
         f"/api/users/{home.uids['anna']}/export", headers=_h(home, "admin")
     )
-    assert r.status == 200, await r.text()
-    raw = nbjson.dumps(nbjson.loads(await r.read())).decode()
+    assert r.status_code == 200, r.text
+    raw = nbjson.dumps(nbjson.loads(r.content)).decode()
     assert "Gifts" not in raw
     assert "bicycle" not in raw
     assert _file(home.item["url"]) not in raw
@@ -255,17 +255,17 @@ async def test_a_guardian_keeps_sight_of_their_own_upload(home):
         json={"name": "Diary", "audience": "chosen", "user_ids": []},
         headers=_h(home, "mia"),
     )
-    alb = (await r.json())["id"]
-    assert (await _upload(home, alb, _jpeg((9, 9, 9)), "tom")).status == 201
+    alb = r.json()["id"]
+    assert (await _upload(home, alb, _jpeg((9, 9, 9)), "tom")).status_code == 201
     await home._db.enqueue(
         "UPDATE users SET child_protection_enabled=0 WHERE user_id=?",
         (home.uids["mia"],),
     )
     r = await home.get(f"/api/gallery/albums/{alb}/items", headers=_h(home, "tom"))
-    assert r.status == 200 and len(await r.json()) == 1
-    assert (await _upload(home, alb, _jpeg((9, 9, 8)), "tom")).status == 403
+    assert r.status_code == 200 and len(r.json()) == 1
+    assert (await _upload(home, alb, _jpeg((9, 9, 8)), "tom")).status_code == 403
     r = await home.get(f"/api/gallery/albums/{alb}/items", headers=_h(home, "lena"))
-    assert r.status == 404
+    assert r.status_code == 404
 
 
 async def test_a_private_file_is_never_cached(home):
@@ -276,10 +276,10 @@ async def test_a_private_file_is_never_cached(home):
     r = await home.get(
         f"/api/media/{_file(home.item['url'])}", headers=_h(home, "anna")
     )
-    assert r.status == 200
+    assert r.status_code == 200
     assert r.headers["Cache-Control"] == "private, no-store"
     family = await _album(home, "lena", "Family")
-    it = await (await _upload(home, family, _jpeg((1, 99, 1)), "lena")).json()
+    it = (await _upload(home, family, _jpeg((1, 99, 1)), "lena")).json()
     r = await home.get(f"/api/media/{_file(it['url'])}", headers=_h(home, "lena"))
     assert r.headers["Cache-Control"] == "private, max-age=86400"
 
@@ -288,24 +288,24 @@ async def test_the_same_bytes_elsewhere_are_a_different_file(home):
     """An outsider uploading the same photo gets their own stored file —
     never the private one's name."""
     mine = await _album(home, "lena")
-    it = await (await _upload(home, mine, SECRET, "lena")).json()
+    it = (await _upload(home, mine, SECRET, "lena")).json()
     assert _file(it["url"]) != _file(home.item["url"])
 
 
 async def test_the_owner_may_add_people_after_others_uploaded(home):
     """Documented (LOW 4, the owner's call): Anna adding Lena shows Tom's
     photo in her private album to Lena; Tom chose Anna's album."""
-    toms = await (await _upload(home, home.album, _jpeg((5, 5, 250)), "tom")).json()
+    toms = (await _upload(home, home.album, _jpeg((5, 5, 250)), "tom")).json()
     r = await home.put(
         f"/api/gallery/albums/{home.album}/audience",
         json={"audience": "chosen", "user_ids": [home.uids["tom"], home.uids["lena"]]},
         headers=_h(home, "anna"),
     )
-    assert r.status == 200
+    assert r.status_code == 200
     r = await home.get(
         f"/api/gallery/albums/{home.album}/items", headers=_h(home, "lena")
     )
-    assert toms["id"] in [i["id"] for i in await r.json()]
+    assert toms["id"] in [i["id"] for i in r.json()]
 
 
 async def test_live_frames_fail_closed_without_an_album_row(home):

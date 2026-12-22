@@ -142,9 +142,9 @@ async def _seed_peer(db, instance_id: str, pk: bytes, proto_version: int) -> Non
 
 
 @pytest.fixture
-async def env(aiohttp_client, tmp_dir, monkeypatch):
+async def env(app_client, tmp_dir, monkeypatch):
     app = create_app(_config(tmp_dir))
-    client = await aiohttp_client(app)
+    client = await app_client(app)
     db = app[db_key]
     own = app[federation_service_key].own_instance_id
     own_pk = app[instance_public_key_key]

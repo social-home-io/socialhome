@@ -163,7 +163,7 @@ USERS = {"H": "hanna", "A": "anna", "C": "carl", "D": "dora"}
 
 
 @pytest.fixture
-async def mesh(aiohttp_client, tmp_dir, monkeypatch):
+async def mesh(app_client, tmp_dir, monkeypatch):
     """H, A, C and D, each a real app, seated in one space that reviews
     every feature."""
     monkeypatch.setattr(FederationService, "send_with_mesh_fallback", _fake_send)
@@ -175,7 +175,7 @@ async def mesh(aiohttp_client, tmp_dir, monkeypatch):
     houses: dict[str, House] = {}
     for name in ("H", "A", "C", "D"):
         app = create_app(_config(tmp_dir, name))
-        tc = await aiohttp_client(app)
+        tc = await app_client(app)
         db = app[db_key]
         row = await db.fetchone("SELECT instance_id FROM instance_identity")
         uid = f"u-{USERS[name]}"
@@ -344,8 +344,8 @@ async def _submit_task(mesh, title: str = "Buy milk") -> str:
         json={"title": title},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    return (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    return r.json()["item_id"]
 
 
 async def _approve(house: House, item_id: str) -> None:
@@ -354,7 +354,7 @@ async def _approve(house: House, item_id: str) -> None:
         json={},
         headers=house.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
 
 
 # ── Confidentiality + approve anywhere ──────────────────────────────────
@@ -376,15 +376,15 @@ async def test_a_member_submits_a_moderator_elsewhere_approves_everyone_sees_it(
     assert not [s for s in d.seen if s[0] is FET.SPACE_MODERATION_SUBMITTED]
     # The moderator's queue on their own household lists it.
     r = await c.tc.get(f"/api/spaces/{SID}/moderation", headers=c.headers)
-    listed = await r.json()
+    listed = r.json()
     assert [i["id"] for i in listed] == [item_id]
     assert listed[0]["submitted_by_display"] == "Anna"
 
     r = await c.tc.post(
         f"/api/spaces/{SID}/moderation/{item_id}/approve", json={}, headers=c.headers
     )
-    assert r.status == 200, await r.text()
-    assert (await r.json())["status"] == "publishing"
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "publishing"
     # C applies nothing itself: its approval goes to the host alone.
     assert await _tasks(c) == []
     assert [
@@ -392,7 +392,7 @@ async def test_a_member_submits_a_moderator_elsewhere_approves_everyone_sees_it(
     ] == [(h.iid, "approved")]
     assert not _sends(c, FET.SPACE_TASK_CREATED)
     r = await c.tc.get(f"/api/spaces/{SID}/moderation?status=all", headers=c.headers)
-    assert [i["publishing"] for i in await r.json()] == [True]
+    assert [i["publishing"] for i in r.json()] == [True]
     await _pump(mesh, only={FET.SPACE_MODERATION_DECIDED}, once=True)
     # The host applied it from its own copy and published it as anna's.
     created = _sends(h, FET.SPACE_TASK_CREATED)
@@ -412,7 +412,7 @@ async def test_a_member_submits_a_moderator_elsewhere_approves_everyone_sees_it(
         (row,) = await _queue_rows(house)
         assert row["status"] == "approved", house.name
     r = await a.tc.get(f"/api/spaces/{SID}/moderation/mine", headers=a.headers)
-    assert [i["status"] for i in await r.json()] == ["approved"]
+    assert [i["status"] for i in r.json()] == ["approved"]
 
 
 @pytest.mark.parametrize("feature", ["posts", "pages", "stickies", "calendar"])
@@ -455,8 +455,8 @@ async def test_every_feature_round_trips_and_the_author_household_accepts_it(
         ),
     }[feature]
     r = await a.tc.post(path, json=body, headers=a.headers)
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     await _approve(c, item_id)
     await _pump(mesh)
@@ -488,8 +488,8 @@ async def test_a_reviewed_event_with_a_capacity_is_released_everywhere(mesh):
         },
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     await _approve(c, item_id)
     await _pump(mesh, only={FET.SPACE_MODERATION_DECIDED}, once=True)
@@ -525,8 +525,8 @@ async def test_a_reviewed_picture_keeps_one_file_per_delivering_household(mesh):
         json={"type": "image", "image_urls": ["api/media/pic.webp"]},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     from_a = space_direct_media_name(SID, a.iid, "pic.webp")
     for reviewer in (h, c):
@@ -570,8 +570,8 @@ async def _submit_event_with_cover(mesh, cover: str = "api/media/cover.webp") ->
         },
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    return (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    return r.json()["item_id"]
 
 
 async def _covers(house: House) -> list[str | None]:
@@ -823,15 +823,15 @@ async def test_an_edit_of_a_reviewed_page_keeps_its_pictures_and_ships_new_ones(
         headers=e.headers,
     )
     if editor == "D":
-        assert r.status == 202, await r.text()
-        edit_id = (await r.json())["item_id"]
+        assert r.status_code == 202, r.text
+        edit_id = r.json()["item_id"]
         await _pump(mesh)
         sent = await _ship_files(mesh, e)
         assert sent == sorted([("n.webp", h.iid), ("n.webp", c.iid)])
         await _approve(c, edit_id)
     else:
-        assert r.status == 200, await r.text()
-        assert (await r.json())["pending"] is True
+        assert r.status_code == 200, r.text
+        assert r.json()["pending"] is True
         await _pump(mesh)
         sent = await _ship_files(mesh, e)
         assert sent == [("n.webp", h.iid)]
@@ -872,7 +872,7 @@ async def test_a_reviewed_edit_restoring_a_history_picture_keeps_its_name(page_m
         json={"content": f"Rules ![one](api/media/{from_a['p1.webp']})"},
         headers=h.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh)
     # D (another member, reviewed) brings it back as the page showed it.
     restored = (
@@ -884,8 +884,8 @@ async def test_a_reviewed_edit_restoring_a_history_picture_keeps_its_name(page_m
         json={"content": restored},
         headers=d.headers,
     )
-    assert r.status == 202, await r.text()
-    edit_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    edit_id = r.json()["item_id"]
     await _pump(mesh)
     await _approve(c, edit_id)
     await _pump(mesh)
@@ -908,8 +908,8 @@ async def test_a_reviewed_page_naming_a_reserved_file_never_shows_it(page_mesh):
         json={"title": "Rules", "content": f"![x](api/media/{dm})"},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     row = await h.db.fetchone(
         "SELECT payload_json FROM space_moderation_queue WHERE id=?", (item_id,)
@@ -922,16 +922,16 @@ async def test_a_member_edit_of_someone_elses_sticky_is_released_everywhere(mesh
     r = await h.tc.post(
         f"/api/spaces/{SID}/stickies", json={"content": "Old"}, headers=h.headers
     )
-    assert r.status == 201, await r.text()
+    assert r.status_code == 201, r.text
     await _pump(mesh)
-    sticky_id = (await r.json())["id"]
+    sticky_id = r.json()["id"]
     r = await a.tc.patch(
         f"/api/spaces/{SID}/stickies/{sticky_id}",
         json={"content": "New"},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     await _approve(c, item_id)
     await _pump(mesh)
@@ -1168,8 +1168,8 @@ async def test_admin_only_in_between_refuses_a_moderators_release(mesh):
     r = await c.tc.post(
         f"/api/spaces/{SID}/moderation/{item_id}/approve", json={}, headers=c.headers
     )
-    assert r.status == 403, await r.text()
-    assert (await r.json())["error"]["code"] == "ACCESS_ADMIN_ONLY"
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == "ACCESS_ADMIN_ONLY"
     # Content released under the block anyway is refused where admin-only.
     target = (
         await c.db.fetchone(
@@ -1198,7 +1198,7 @@ async def test_approve_beats_reject_whatever_the_order(mesh):
         json={"reason": "no"},
         headers=c.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh, only={FET.SPACE_MODERATION_DECIDED})
     await _approve(h, item_id)
     await _pump(mesh)
@@ -1231,8 +1231,8 @@ async def test_a_stub_whose_host_is_below_v43_cannot_submit(mesh):
         json={"title": "x"},
         headers=a.headers,
     )
-    assert r.status == 409, await r.text()
-    assert (await r.json())["error"]["code"] == "HOST_TOO_OLD"
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "HOST_TOO_OLD"
     assert await _queue_rows(a) == []
     assert a.sent == []
 
@@ -1267,8 +1267,8 @@ async def test_an_approved_announce_card_reaches_every_household(mesh):
         },
         headers=a.headers,
     )
-    assert r.status in (200, 201), await r.text()
-    event_id = (await r.json())["id"]
+    assert r.status_code in (200, 201), r.text
+    event_id = r.json()["id"]
     await _pump(mesh)
     (card,) = await _queue_rows(c)
     assert card["feature"] == "posts"
@@ -1306,7 +1306,7 @@ async def test_the_before_values_come_from_our_copy_never_the_senders(mesh):
     r = await h.tc.post(
         f"/api/spaces/{SID}/stickies", json={"content": "Old"}, headers=h.headers
     )
-    sticky_id = (await r.json())["id"]
+    sticky_id = r.json()["id"]
     sub = _submission(mesh)
     sub.update(
         action="edit",
@@ -1350,14 +1350,14 @@ async def _pending_status_edit(mesh) -> tuple[str, str]:
         json={"title": "Host task"},
         headers=h.headers,
     )
-    assert r.status in (200, 201), await r.text()
-    task_id = (await r.json())["id"]
+    assert r.status_code in (200, 201), r.text
+    task_id = r.json()["id"]
     await _pump(mesh)
     r = await a.tc.patch(
         f"/api/spaces/{SID}/tasks/{task_id}", json={"status": "done"}, headers=a.headers
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh, only={FET.SPACE_MODERATION_SUBMITTED})
     return task_id, item_id
 
@@ -1512,7 +1512,7 @@ async def test_a_decision_before_its_submission_leaves_a_tombstone(mesh):
     )
     assert [r["status"] for r in rows] == ["rejected"]
     r = await h.tc.get(f"/api/spaces/{SID}/moderation", headers=h.headers)
-    assert await r.json() == []
+    assert r.json() == []
 
 
 async def test_a_household_that_stops_reviewing_drops_others_pending_items(mesh):
@@ -1579,7 +1579,7 @@ async def test_a_pending_posts_media_goes_to_the_reviewers_only(mesh):
         json={"type": "image", "image_urls": ["api/media/pending-pic.webp"]},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
+    assert r.status_code == 202, r.text
     rows = await a.db.fetchall(
         "SELECT target_instance_id FROM space_media_outbox WHERE blob_id=?",
         ("pending-pic.webp",),
@@ -1733,7 +1733,7 @@ async def test_a_late_submission_fills_its_tombstone_and_keeps_the_decision(mesh
     r = await h.tc.post(
         f"/api/spaces/{SID}/moderation/{item_id}/approve", json={}, headers=h.headers
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh)
     assert await _tasks(a) == [("Buy milk", a.user_id)]
 
@@ -1752,8 +1752,8 @@ async def test_approving_a_contentless_tombstone_is_409_already_decided(mesh):
     r = await h.tc.post(
         f"/api/spaces/{SID}/moderation/ghost/approve", json={}, headers=h.headers
     )
-    assert r.status == 409, await r.text()
-    assert (await r.json())["error"]["code"] == "ALREADY_DECIDED"
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "ALREADY_DECIDED"
 
 
 async def test_early_decision_tombstones_are_capped_per_household(mesh):
@@ -1798,7 +1798,7 @@ async def test_a_moderator_cannot_overturn_the_owners_rejection(mesh):
         json={"reason": "no"},
         headers=h.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _receive(
         h, _event(c, FET.SPACE_MODERATION_DECIDED, _decision(item_id, c.user_id), h)
     )
@@ -1922,7 +1922,7 @@ async def _promote(mesh, house: House, role: str = "moderator") -> None:
         json={"role": role},
         headers=h.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     await _pump(mesh, only=_ROSTER_EVENTS)
     for sender in _by_iid(mesh).values():
         sender.sent[:] = [s for s in sender.sent if s[1] not in _ROSTER_EVENTS]
@@ -1962,7 +1962,7 @@ async def test_a_household_promoted_later_gets_the_items_already_pending(mesh):
         (item_id, "pending")
     ]
     r = await d.tc.get(f"/api/spaces/{SID}/moderation", headers=d.headers)
-    assert [i["id"] for i in await r.json()] == [item_id]
+    assert [i["id"] for i in r.json()] == [item_id]
     await _approve(d, item_id)
     await _pump(mesh)
     for house in (a, h, c, d):
@@ -2007,7 +2007,7 @@ async def test_a_missed_decision_is_caught_up_on_sync(mesh, decision):
             json={"reason": "not here"},
             headers=h.headers,
         )
-        assert r.status == 200, await r.text()
+        assert r.status_code == 200, r.text
     assert _drop_sends(h, FET.SPACE_MODERATION_DECIDED, c) == 1
     await _pump(mesh)
     assert [r["status"] for r in await _queue_rows(c)] == ["pending"]
@@ -2142,8 +2142,8 @@ async def test_a_pending_posts_media_follows_a_resent_item_to_that_household(mes
         json={"type": "image", "image_urls": ["api/media/pending-pic.webp"]},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     await _promote(mesh, d)
     await _begin(mesh, d)
@@ -2307,7 +2307,7 @@ async def test_a_repromoted_household_gets_its_purged_items_back_once(mesh):
     await _pump(mesh)
     assert await _row(c, item_id) == ("pending", True)
     r = await c.tc.get(f"/api/spaces/{SID}/moderation", headers=c.headers)
-    assert [i["id"] for i in await r.json()] == [item_id]
+    assert [i["id"] for i in r.json()] == [item_id]
     # Nothing repeats — not on the next sync, not after the rate window.
     _federated(h)._caught_up_at.clear()
     await _begin(mesh, c)
@@ -2351,7 +2351,7 @@ async def test_a_rejection_the_host_missed_reaches_it_with_the_echo(mesh):
         json={"reason": "off topic"},
         headers=c.headers,
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     assert _drop_sends(c, FET.SPACE_MODERATION_DECIDED, h) == 1
     await _pump(mesh)
     assert (await _row(h, item_id))[0] == "pending"
@@ -2430,7 +2430,7 @@ async def test_a_mesh_only_reviewer_household_gets_items_and_decisions(
     r = await h.tc.post(
         f"/api/spaces/{SID}/moderation/{item_id}/reject", json={}, headers=h.headers
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     # The live announcement reaches the mesh-only reviewer household…
     assert c.iid in {to for to, _p in _sends(h, FET.SPACE_MODERATION_DECIDED)}
     # …and so does the catch-up when it was lost.
@@ -2513,7 +2513,7 @@ async def test_a_resend_that_did_not_get_out_is_tried_again(mesh, monkeypatch):
     r = await h.tc.post(
         f"/api/spaces/{SID}/moderation/{item_id}/reject", json={}, headers=h.headers
     )
-    assert r.status == 200, await r.text()
+    assert r.status_code == 200, r.text
     h.sent.clear()
     monkeypatch.setattr(FederationService, "send_with_mesh_fallback", _refused)
     _federated(h)._caught_up_at.clear()
@@ -2617,8 +2617,8 @@ async def test_a_large_item_reaches_a_gfs_only_moderator_and_a_paired_one(
         json={"title": "Big", "content": content},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     sent = _sends(a, FET.SPACE_MODERATION_SUBMITTED)
     assert sorted(to for to, _p in sent) == sorted([h.iid, c.iid])
     for _to, p in sent:
@@ -2659,7 +2659,7 @@ async def test_a_large_item_reaches_a_gfs_only_moderator_and_a_paired_one(
         json={"title": "Big two", "content": content},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
+    assert r.status_code == 202, r.text
     assert sorted(to for to, _p in _sends(a, FET.SPACE_MODERATION_SUBMITTED)) == sorted(
         [h.iid, c.iid, d.iid]
     )
@@ -2681,8 +2681,8 @@ async def test_a_relay_frame_is_sent_again_after_the_rate_window(mesh, monkeypat
         json={"title": "Big", "content": secrets.token_hex(120 * 1024)},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
-    big = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    big = r.json()["item_id"]
     await _pump(mesh)
     await h.db.enqueue(
         "UPDATE remote_instances SET source='space_session' WHERE id=?", (d.iid,)
@@ -2732,15 +2732,15 @@ async def test_an_item_that_cannot_reach_the_host_is_refused_at_submit(
         json={"title": "Big", "content": secrets.token_hex(120 * 1024)},
         headers=a.headers,
     )
-    assert r.status == 413, await r.text()
-    assert (await r.json())["error"]["code"] == "PAYLOAD_TOO_LARGE"
+    assert r.status_code == 413, r.text
+    assert r.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
     assert await _queue_rows(a) == [] and not a.sent
     r = await a.tc.post(
         f"/api/spaces/{SID}/pages",
         json={"title": "Fits", "content": secrets.token_hex(40 * 1024)},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
+    assert r.status_code == 202, r.text
     assert h.iid in {to for to, _p in _sends(a, FET.SPACE_MODERATION_SUBMITTED)}
     a.sent.clear()
 
@@ -2753,7 +2753,7 @@ async def test_an_item_that_cannot_reach_the_host_is_refused_at_submit(
         json={"title": "Big", "content": secrets.token_hex(120 * 1024)},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
+    assert r.status_code == 202, r.text
     assert h.iid in {to for to, _p in _sends(a, FET.SPACE_MODERATION_SUBMITTED)}
 
 
@@ -2786,7 +2786,7 @@ async def test_an_items_files_go_only_where_the_item_goes(
         json={"type": "image", "image_urls": ["api/media/pending-pic.webp"]},
         headers=a.headers,
     )
-    assert r.status == 202, await r.text()
+    assert r.status_code == 202, r.text
     rows = await a.db.fetchall(
         "SELECT target_instance_id FROM space_media_outbox WHERE blob_id=?",
         ("pending-pic.webp",),
@@ -2836,8 +2836,8 @@ async def test_a_release_of_item_x_that_writes_row_y_lands_nowhere(mesh, feature
         ),
     }[feature]
     r = await a.tc.post(path, json=body, headers=a.headers)
-    assert r.status == 202, await r.text()
-    item_id = (await r.json())["item_id"]
+    assert r.status_code == 202, r.text
+    item_id = r.json()["item_id"]
     await _pump(mesh)
     await _approve(c, item_id)
     await _pump(mesh, only={FET.SPACE_MODERATION_DECIDED}, once=True)

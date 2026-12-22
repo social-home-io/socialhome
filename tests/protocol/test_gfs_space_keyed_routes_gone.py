@@ -29,7 +29,6 @@ import re
 from pathlib import Path
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from socialhome.capabilities_sig import verify_capabilities
 from socialhome.domain.gfs_space_media import (
@@ -40,6 +39,7 @@ from socialhome.domain.gfs_space_media import (
 from socialhome.global_server.app_keys import gfs_db_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
+from tests.http_harness import serve
 
 pytestmark = pytest.mark.security
 
@@ -87,7 +87,7 @@ async def gfs(tmp_dir):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc:
+    async with serve(app) as tc:
         tc.app_ = app
         yield tc
 
@@ -97,8 +97,8 @@ async def test_every_space_keyed_route_is_gone(gfs, route, body):
     # 404, never 405: a 405 means the path is still registered under another
     # verb — a half-removed view would pass.
     resp = await gfs.post(route, json=body)
-    assert resp.status == 404
-    assert (await gfs.get(route)).status == 404
+    assert resp.status_code == 404
+    assert (await gfs.get(route)).status_code == 404
 
 
 def test_no_retired_path_is_registered(gfs):
@@ -119,7 +119,7 @@ async def test_the_subscriber_roster_read_is_gone(gfs):
         "/gfs/spaces/sp-1/subscribers",
         params={"ts": "1", "authority_sig": "x", "authority_sig_suite": "ed25519"},
     )
-    assert resp.status == 404
+    assert resp.status_code == 404
 
 
 async def test_the_gfs_database_keeps_no_follow_graph(gfs):
@@ -133,7 +133,7 @@ async def test_the_gfs_database_keeps_no_follow_graph(gfs):
 
 
 async def test_the_signed_block_names_no_retired_capability(gfs):
-    body = await (await gfs.get("/gfs/info")).json()
+    body = (await gfs.get("/gfs/info")).json()
     caps = body["capabilities"]
     for name in RETIRED_CAPABILITIES:
         assert name not in caps

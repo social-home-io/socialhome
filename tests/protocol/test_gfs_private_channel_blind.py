@@ -26,7 +26,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from socialhome.crypto import (
@@ -61,6 +60,7 @@ from socialhome.services.gfs_member_publish_service import (
     parse_item_plaintext,
 )
 from socialhome.writer_cert import bind_writer_users, sign_writer_cert
+from tests.http_harness import serve
 
 pytestmark = pytest.mark.security
 
@@ -356,7 +356,7 @@ async def world(tmp_dir, caplog):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with TestClient(TestServer(app)) as tc, new_client() as http:
+    async with serve(app) as tc, new_client() as http:
         owner_h, a_h, b_h = _Household(), _Household(), _Household()
         fed = app[gfs_fed_repo_key]
         for h in (owner_h, a_h, b_h):
@@ -374,7 +374,7 @@ async def world(tmp_dir, caplog):
             gfs_instance_id=GFS_ID,
             display_name="GFS",
             public_key="00" * 32,
-            inbox_url=str(tc.make_url("")).rstrip("/"),
+            inbox_url=tc.server.base_url,
             status="active",
             paired_at="",
         )
