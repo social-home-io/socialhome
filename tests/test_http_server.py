@@ -14,6 +14,7 @@ from wirehawk.client import AsyncClient
 from wirehawk.exceptions import ConnectionClosedError
 from wirehawk.testing import make_mocked_async_request
 
+from socialhome.http_client import new_client
 from socialhome.http_server import (
     BODY_READ_IDLE_TIMEOUT_S,
     HANG_UP_LOG_FILTER,
@@ -22,6 +23,7 @@ from socialhome.http_server import (
     MAX_HEADER_BYTES,
     WRITE_IDLE_TIMEOUT_S,
     StrictMethodView,
+    _can_bind,
     client_hung_up,
     drop_closed_exchange,
     has_encoded_separator,
@@ -95,12 +97,15 @@ def test_listen_on_an_unknown_name_leaves_the_error_to_the_bind(monkeypatch):
     assert [c.host for c in listen_on("nowhere.invalid", 1)] == ["nowhere.invalid"]
 
 
-async def test_an_empty_host_serves_ipv4():
+@pytest.mark.parametrize("host", ["", "::"])
+async def test_every_interface_serves_ipv4(host):
     """``::`` takes IPv4 connections too."""
+    if host == "::" and not _can_bind("::"):
+        pytest.skip("no IPv6 here")
     with socket.create_server(("127.0.0.1", 0)) as probe:
         port = probe.getsockname()[1]
     app = _app()
-    server = web.AsyncServer(app, web.ServerConfig(listen=listen_on("", port)))
+    server = web.AsyncServer(app, web.ServerConfig(listen=listen_on(host, port)))
     await server.start()
     try:
         _reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -489,7 +494,22 @@ async def test_a_cancelled_file_download_is_quiet(app_client, tmp_path, caplog):
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
-def test_the_hang_up_filter_keeps_every_other_error():
+async def _outgoing_call_to_a_peer_that_hangs_up() -> ConnectionClosedError:
+    """What the client raises when the server closes without an answer."""
+
+    async def hang_up(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.close()
+
+    server = await asyncio.start_server(hang_up, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, new_client() as client:
+        with pytest.raises(ConnectionClosedError) as caught:
+            await client.post(f"http://127.0.0.1:{port}/", content=b"x")
+    return caught.value
+
+
+async def test_the_hang_up_filter_keeps_every_other_error():
     def record(exc):
         return logging.LogRecord(
             "wirehawk.web",
@@ -498,13 +518,15 @@ def test_the_hang_up_filter_keeps_every_other_error():
             0,
             "x",
             None,
-            exc and (type(exc), exc, None),
+            exc and (type(exc), exc, exc.__traceback__),
         )
 
     assert HANG_UP_LOG_FILTER.filter(record(None))
     assert HANG_UP_LOG_FILTER.filter(record(ValueError("bug")))
-    # An outgoing call whose peer closed: not raised by the server.
-    assert HANG_UP_LOG_FILTER.filter(record(ConnectionClosedError("peer")))
+    # An outgoing call of a handler's whose peer closed: not our client.
+    peer = await _outgoing_call_to_a_peer_that_hangs_up()
+    assert peer.__traceback__ is not None
+    assert HANG_UP_LOG_FILTER.filter(record(peer))
 
 
 @pytest.mark.parametrize(
