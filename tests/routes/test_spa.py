@@ -24,6 +24,7 @@ from socialhome.config import Config
 from socialhome.csp import build_spa_csp
 from socialhome.platform.adapter import Capability
 from socialhome.routes import spa as spa_module
+from tests.http_harness import mime
 
 #: Repo root — the inline-script guard reads the real SPA template.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -119,7 +120,7 @@ async def test_api_routes_not_shadowed_by_spa(spa_client):
     """``/api/me`` still 401s — the SPA mount must not touch /api/."""
     resp = await spa_client.get("/api/me")
     assert resp.status_code == 401
-    assert resp.headers["Content-Type"].split(";")[0] == "application/json"
+    assert mime(resp) == "application/json"
 
 
 async def test_healthz_not_shadowed_by_spa(spa_client):
@@ -137,7 +138,7 @@ async def test_unknown_top_level_path_served_as_spa_shell(spa_client):
     ``preact-iso`` then picks the right view client-side."""
     resp = await spa_client.get("/feed")
     assert resp.status_code == 200
-    assert resp.headers["Content-Type"].split(";")[0] == "text/html"
+    assert mime(resp) == "text/html"
     body = resp.text
     assert "<title>spa</title>" in body
 

@@ -59,7 +59,7 @@ from socialhome.global_server.space_media_auth import (
     is_space_media_write,
 )
 from socialhome.moment_public_media import MAX_BLOB_BYTES, PAD_BUCKETS
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 SMALL = PAD_BUCKETS[1] + BLOB_OVERHEAD
 CHANNEL = "0f" * 16
@@ -90,7 +90,7 @@ async def _app(tmp_dir, **cfg_over):
 @pytest.fixture
 async def gfs(tmp_dir, request):
     app = await _app(tmp_dir, **(getattr(request, "param", None) or {}))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         fed = app[gfs_fed_repo_key]
         await fed.upsert_instance(
             ClientInstance(

@@ -19,7 +19,6 @@ from socialhome.hardening import (
     read_body_capped,
     read_part_capped,
 )
-from tests.http_harness import post_streamed
 
 # pytest-homeassistant-custom-component (a transitive dev dep when this
 # repo's venv is shared with the ha-integration repo) installs a
@@ -249,8 +248,8 @@ async def test_read_body_capped_refuses_chunked_body_over_cap(tiny_cap_client):
         for _ in range(10):
             yield b"y" * 1000
 
-    r = await post_streamed(
-        tiny_cap_client, "/raw", gen(), headers={"X-Expect-Chunked": "1"}
+    r = await tiny_cap_client.post(
+        "/raw", content=gen(), headers={"X-Expect-Chunked": "1"}
     )
     assert r.status_code == 413
     assert r.json() == {"max_mb": 1}
@@ -586,8 +585,8 @@ async def test_read_body_capped_counts_an_already_read_prefix(app_client):
     async def gen(body: bytes):
         yield body
 
-    r = await post_streamed(client, "/raw", gen(b"abcdefghij"))
+    r = await client.post("/raw", content=gen(b"abcdefghij"))
     assert r.status_code == 200
     assert r.content == b"abcdefghij"
-    r = await post_streamed(client, "/raw", gen(b"abcdefghijk"))
+    r = await client.post("/raw", content=gen(b"abcdefghijk"))
     assert r.status_code == 413

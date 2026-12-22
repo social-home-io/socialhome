@@ -10,7 +10,7 @@ from socialhome.app_keys import notification_delivery_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -29,7 +29,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"

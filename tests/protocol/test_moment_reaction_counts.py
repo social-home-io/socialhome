@@ -93,7 +93,7 @@ from socialhome.services.moment_reaction_counts import (
     NEW_REVS_PER_ORIGIN_PER_MIN,
 )
 from tests.http_fakes import FakeResponse, StreamFromVerbs
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -643,7 +643,7 @@ def _gfs_config(tmp_dir):
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_gfs_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 

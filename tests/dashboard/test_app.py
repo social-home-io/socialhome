@@ -20,6 +20,7 @@ from socialhome.dashboard.auth import COOKIE_NAME, RENEW_AFTER_S, DashboardAuth
 from socialhome.dashboard.render import DashboardRenderer
 from socialhome.i18n import Catalog
 from socialhome.services.dashboard_display_service import DashboardDisplayService
+from tests.http_harness import response_cookies
 
 from .conftest import PASSWORD, default_theme
 from .factories import FakeDashboardService
@@ -135,7 +136,7 @@ async def test_old_cookie_is_renewed(client, auth, clock):
     clock.advance(RENEW_AFTER_S + 1)
     resp = await client.get("/", headers=headers, follow_redirects=False)
     assert resp.status_code == 200
-    morsel = resp.cookies[COOKIE_NAME]
+    morsel = response_cookies(resp)[COOKIE_NAME]
     claims = await auth.verify(morsel.value)
     assert claims is not None
     assert claims.issued_at == int(clock.now)
@@ -155,7 +156,7 @@ async def test_renewed_cookie_secure_behind_https_address(
         "/", headers={**headers, "Host": "dash.example.lan"}, follow_redirects=False
     )
     assert resp.status_code == 200
-    assert resp.cookies[COOKIE_NAME]["secure"] is True
+    assert response_cookies(resp)[COOKIE_NAME]["secure"] is True
 
 
 async def test_not_found_person_page_never_renews(client, auth, clock):
@@ -165,14 +166,14 @@ async def test_not_found_person_page_never_renews(client, auth, clock):
     clock.advance(RENEW_AFTER_S + 1)
     resp = await client.get("/p/nobody", headers=headers, follow_redirects=False)
     assert resp.status_code == 404
-    assert COOKIE_NAME not in resp.cookies
+    assert COOKIE_NAME not in response_cookies(resp)
 
 
 async def test_fresh_cookie_not_renewed(client, auth, clock):
     headers = await _cookie(auth, keep=True)
     clock.advance(RENEW_AFTER_S)
     resp = await client.get("/", headers=headers, follow_redirects=False)
-    assert COOKIE_NAME not in resp.cookies
+    assert COOKIE_NAME not in response_cookies(resp)
 
 
 async def test_public_paths(client):

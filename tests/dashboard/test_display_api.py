@@ -55,6 +55,7 @@ from socialhome.services.dashboard_display_service import (
     DashboardDisplayService,
 )
 from socialhome.services.dashboard_settings_service import DashboardSettingsService
+from tests.http_harness import mime
 
 from .conftest import PASSWORD, default_theme
 from .factories import (
@@ -702,7 +703,7 @@ async def test_board_endpoints_match_schema_and_fixture(
     _, token = await _paired(client, displays)
     resp = await _get(client, path, token)
     assert resp.status_code == 200, resp.text
-    assert resp.headers["Content-Type"].split(";")[0] == "application/json"
+    assert mime(resp) == "application/json"
     assert resp.headers["Cache-Control"] == "private, no-cache"
     payload = resp.json()
     assert payload["api_version"] == 1
@@ -947,10 +948,7 @@ async def test_avatar_png(client, displays, snapshots):
     snapshots.pictures["u-anna"] = (_webp(), "pic1")
     _, token = await _paired(client, displays)
     resp = await _get(client, "/api/display/v1/avatar/u-anna?size=64", token)
-    assert (
-        resp.status_code == 200
-        and resp.headers["Content-Type"].split(";")[0] == "image/png"
-    )
+    assert resp.status_code == 200 and mime(resp) == "image/png"
     assert _png_size(resp.content) == (64, 64)
     assert resp.headers["ETag"] == '"pic1-64"'
     default = await _get(client, "/api/display/v1/avatar/u-anna", token)
@@ -1517,10 +1515,7 @@ async def test_map_png_is_the_map_json_image(client, displays, snapshots, tiles)
     image = ((await _get(client, "/api/display/v1/map", token)).json())["map"]["image"]
     assert image["url"] == MAP_PNG and (image["width"], image["height"]) == (748, 560)
     resp = await _map_png(client, token)
-    assert (
-        resp.status_code == 200
-        and resp.headers["Content-Type"].split(";")[0] == "image/png"
-    )
+    assert resp.status_code == 200 and mime(resp) == "image/png"
     assert resp.headers["Cache-Control"] == "private, no-cache"
     assert resp.headers["ETag"] == image["etag"]
     assert _size(resp.content) == (748, 560)
@@ -1709,10 +1704,7 @@ async def test_locked_panel_gets_no_map_png(
     _, token = await _locked(client, displays, settings_service)
     snapshots.calls.clear()
     resp = await _map_png(client, token)
-    assert (
-        resp.status_code == 423
-        and resp.headers["Content-Type"].split(";")[0] == "application/json"
-    )
+    assert resp.status_code == 423 and mime(resp) == "application/json"
     assert tiles.calls == [] and snapshots.calls == []
 
 
@@ -1835,7 +1827,7 @@ async def test_photo_png_is_fitted_to_the_panel(
     _, token = await _paired(client, displays)
     resp = await _get(client, "/api/display/v1/photo/ph-lake.png", token)
     assert resp.status_code == 200, resp.text
-    assert resp.headers["Content-Type"].split(";")[0] == "image/png"
+    assert mime(resp) == "image/png"
     assert resp.headers["Cache-Control"] == "private, no-cache"
     body = resp.content
     assert _photo_png_size(body) == (1067, 800)

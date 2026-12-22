@@ -39,7 +39,7 @@ from socialhome.domain.gfs_space_media import (
 from socialhome.global_server.app_keys import gfs_db_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -87,7 +87,7 @@ async def gfs(tmp_dir):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc.app_ = app
         yield tc
 

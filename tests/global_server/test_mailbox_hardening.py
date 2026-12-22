@@ -11,8 +11,8 @@ import time
 from dataclasses import replace
 
 import pytest
+from wirehawk import WebSocketHandshakeError
 from wirehawk.client import AsyncClient
-from wirehawk.exceptions import ProtocolError
 
 from socialhome.crypto import derive_instance_id, ed25519_public_key
 from socialhome.global_server import cluster as cluster_mod
@@ -392,8 +392,9 @@ async def test_a_second_claim_socket_from_one_address_is_429(tmp_dir):
     try:
         first = await tc.websocket("/gfs/mailbox/ws")
         await first.receive_json(timeout=2)
-        with pytest.raises(ProtocolError, match="status 429"):
+        with pytest.raises(WebSocketHandshakeError) as exc:
             await tc.websocket("/gfs/mailbox/ws")
+        assert exc.value.status_code == 429
         await first.close()
         await asyncio.sleep(0.05)
         again = await tc.websocket("/gfs/mailbox/ws")

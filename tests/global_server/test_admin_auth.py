@@ -15,7 +15,7 @@ from socialhome.global_server.admin import (
 from socialhome.global_server.app_keys import gfs_admin_repo_key
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient, response_cookies
 
 
 def _test_config(tmp_dir):
@@ -31,7 +31,7 @@ def _test_config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_test_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         # Seed the admin password via the already-wired admin repo —
         # equivalent to `socialhome-global-server --set-password`.
         await app[gfs_admin_repo_key].set_config(
@@ -50,7 +50,7 @@ async def test_hash_and_verify_password_roundtrip():
 
 async def test_login_without_password_set_returns_503(tmp_dir):
     app = create_gfs_app(_test_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.post("/admin/login", json={"password": "x"})
         assert resp.status_code == 503
 
@@ -60,7 +60,7 @@ async def test_login_success_sets_session_cookie(client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert SESSION_COOKIE in resp.cookies
+    assert SESSION_COOKIE in response_cookies(resp)
 
 
 async def test_login_wrong_password_returns_401(client):
@@ -82,7 +82,7 @@ async def test_brute_force_lockout_survives_a_rotating_forwarded_for(tmp_dir):
     fresh throttle bucket per request just because they rotate a header they
     control — that would make the 5-attempt lockout unlimited."""
     app = create_gfs_app(replace(_test_config(tmp_dir), trusted_proxies=()))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
             hash_password("test-pw-123"),

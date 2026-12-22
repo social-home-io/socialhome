@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import pytest
 from aiohttp import web
-from wirehawk import WSMsgType
-from wirehawk.exceptions import ProtocolError
+from wirehawk import WebSocketHandshakeError, WSMsgType
 
 from socialhome.app_keys import startup_announcer_key
-from tests.app_overrides import ProductionLikeTestServer
-from tests.http_harness import AsyncTestClient, AsyncTestServer, post_streamed, serve
+from tests.http_harness import (
+    AsyncTestClient,
+    AsyncTestServer,
+    mime,
+    response_cookies,
+)
 
 
 async def _json(request: web.Request) -> web.Response:
@@ -26,6 +29,17 @@ async def _echo(request: web.Request) -> web.Response:
     body = await request.read()
     return web.Response(
         body=body, content_type=request.content_type or "application/octet-stream"
+    )
+
+
+async def _upload(request: web.Request) -> web.Response:
+    """What arrived: the framing headers and the body."""
+    return web.json_response(
+        {
+            "chunked": request.headers.get("Transfer-Encoding") == "chunked",
+            "length": request.headers.get("Content-Length"),
+            "body": (await request.read()).decode(),
+        }
     )
 
 
@@ -70,6 +84,7 @@ def _app() -> web.Application:
     app.router.add_get("/json", _json)
     app.router.add_post("/echo", _echo)
     app.router.add_post("/form", _form)
+    app.router.add_post("/upload", _upload)
     app.router.add_get("/redirect", _redirect)
     app.router.add_get("/text", _text)
     app.router.add_get("/ws", _ws)
@@ -84,6 +99,7 @@ async def test_response_status_json_and_headers(app_client):
     assert resp.headers["content-type"].startswith("application/json")
     assert resp.headers.get("CONTENT-TYPE") == resp.headers["Content-Type"]
     assert resp.headers.get_all("x-multi") == ["one", "two"]
+    assert mime(resp) == "application/json"
 
 
 async def test_text_content_and_reason(app_client):
@@ -113,11 +129,12 @@ async def test_request_bodies(app_client):
 async def test_response_cookies(app_client):
     client = await app_client(_app())
     resp = await client.get("/json")
-    morsel = resp.cookies["sid"]
+    cookies = response_cookies(resp)
+    morsel = cookies["sid"]
     assert morsel.value == "abc"
     assert morsel["httponly"] is True
     assert morsel["secure"] is True
-    assert "other" not in resp.cookies
+    assert "other" not in cookies
 
 
 async def test_redirects_follow_by_default_and_can_be_turned_off(app_client):
@@ -163,13 +180,14 @@ async def test_websocket_async_iteration(app_client):
 
 async def test_websocket_refused_handshake(app_client):
     client = await app_client(_app())
-    with pytest.raises(ProtocolError, match="401"):
+    with pytest.raises(WebSocketHandshakeError) as exc:
         await client.websocket("/ws?deny=1")
+    assert exc.value.status_code == 401
 
 
-async def test_serve_and_server_urls():
+async def test_client_over_an_app_and_server_urls():
     app = _app()
-    async with serve(app) as client:
+    async with AsyncTestClient(app) as client:
         assert client.app is app
         assert client.server.app is app
         assert client.url("/json") == f"{client.server.base_url}/json"
@@ -193,13 +211,6 @@ async def test_cookie_jar_off(app_client):
     assert client.config.cookie_jar is False
 
 
-async def test_adopts_an_aiohttp_test_server(app_client):
-    app = _app()
-    client = await app_client(ProductionLikeTestServer(app))
-    assert client.app is app
-    assert (await client.get("/text")).text == "héllo"
-
-
 async def test_app_client_waits_for_startup_announcer(app_client):
     class _Announcer:
         waited = False
@@ -213,17 +224,17 @@ async def test_app_client_waits_for_startup_announcer(app_client):
     assert _Announcer.waited
 
 
-async def test_post_streamed_sends_a_chunked_body(app_client):
+async def test_an_async_iterable_body_goes_out_chunked(app_client):
+    """A streamed upload: no Content-Length, chunked framing, every chunk
+    arrives (what the over-cap upload tests rely on)."""
     client = await app_client(_app())
 
     async def gen():
         yield b'{"a":'
         yield b" 1}"
 
-    resp = await post_streamed(
-        client, "/echo", gen(), headers={"Content-Type": "application/json"}
+    resp = await client.post(
+        "/upload", content=gen(), headers={"Content-Type": "application/json"}
     )
     assert resp.status_code == 200
-    assert resp.json() == {"a": 1}
-    assert resp.text == '{"a": 1}'
-    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.json() == {"chunked": True, "length": None, "body": '{"a": 1}'}

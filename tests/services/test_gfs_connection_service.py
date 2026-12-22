@@ -58,7 +58,7 @@ from socialhome.services.gfs_connection_service import (
 )
 from socialhome.services.gfs_server_targets import listing_target, listing_target_id
 from tests.http_fakes import FakeResponse, StreamFromVerbs
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 # ─── Helpers ────────────────────────────────────────────────────────────
 
@@ -2366,7 +2366,7 @@ def _ws_hello(instance_id: str, seed: bytes) -> dict:
 @pytest.fixture
 async def real_gfs(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs-e2e.db")
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 

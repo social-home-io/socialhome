@@ -37,7 +37,7 @@ from tests.global_server.test_mailboxes import (  # noqa: F401 — fixture
     _settle,
     gfs,
 )
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 ROUTE = "/gfs/mailbox/unregister"
 
@@ -246,7 +246,7 @@ async def test_mailboxes_off_refuses_unregister(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(enabled=False))
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         assert (await tc.post(ROUTE, json=_unregister_body(Box()))).status_code == 404
 
 

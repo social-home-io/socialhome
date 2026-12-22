@@ -32,7 +32,7 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.moment_public_media import MAX_BLOB_BYTES
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 #: A household whose id is the one its key derives (the GFS refuses others).
 _HOME_PK_HEX = ed25519_public_key(b"\x05" * 32).hex()
@@ -43,7 +43,7 @@ _HOME_ID = derive_instance_id(bytes.fromhex(_HOME_PK_HEX))
 async def gfs_client(tmp_path):
     """A running GFS app client backed by a temp SQLite database."""
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 

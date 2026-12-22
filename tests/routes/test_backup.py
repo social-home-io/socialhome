@@ -20,6 +20,7 @@ from socialhome.app_keys import db_key as _db_key
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
 from socialhome.crypto import derive_user_id
+from tests.http_harness import mime
 
 from .conftest import _auth
 
@@ -153,7 +154,7 @@ async def test_post_backup_non_admin_403(ha_client):
 async def test_export_admin_returns_gzip(ha_client):
     r = await ha_client.get("/api/backup/export", headers=_auth(ha_client._tok))
     assert r.status_code == 200
-    assert r.headers["Content-Type"].split(";")[0] == "application/gzip"
+    assert mime(r) == "application/gzip"
     body = r.content
     assert body.startswith(b"\x1f\x8b")
 

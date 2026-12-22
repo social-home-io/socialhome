@@ -28,7 +28,7 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.routes import ws as ws_routes
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -87,7 +87,7 @@ async def ws_client(tmp_dir):
     )
     app = create_gfs_app(cfg)
     seed, pub_hex = _gen_ed25519()
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id="peer.home",

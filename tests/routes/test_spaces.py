@@ -32,7 +32,7 @@ from socialhome.routes.spaces import _features_from_body
 from socialhome.services.gfs_connection_service import GfsConnectionService
 from socialhome.services.space_service import SpaceService
 from tests.http_fakes import FakeResponse, StreamFromVerbs
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 #: The space icon "Home Assistant" as the SPA stores it in ``emoji``
 #: (client/src/features/spaces/spaceGlyph.ts ``HA_SPACE_SYMBOL``).
@@ -81,7 +81,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"

@@ -43,7 +43,7 @@ from socialhome.global_server.envelope_relay import (
     GfsEnvelopeRelay,
 )
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 CIPHERTEXT = "bm9uY2U:Y2lwaGVydGV4dC1ieXRlcw"
 EPH_PK = "ZXBoZW1lcmFsLXB1YmxpYy1rZXktYnl0ZXM"
@@ -99,7 +99,7 @@ async def gfs(tmp_dir):
     )
     app = create_gfs_app(cfg)
     seed, pub_hex = _gen_ed25519()
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id="recipient2home2222222222222222aa",
@@ -305,7 +305,7 @@ async def test_shutdown_settles_in_flight_envelope_work(tmp_dir, monkeypatch):
     monkeypatch.setattr(GfsEnvelopeRelay, "accept", _forever)
     monkeypatch.setattr(envelope_relay_mod, "ENVELOPE_CLOSE_TIMEOUT_S", 0.05)
     app = create_gfs_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.post(
             "/gfs/envelope", json=_envelope("recipient2home2222222222222222aa")
         )
@@ -575,7 +575,7 @@ async def test_media_off_drops_the_capability_and_refuses_the_body(tmp_dir):
         cluster_peers=(),
         envelope_media=EnvelopeMediaConfig(enabled=False),
     )
-    async with serve(create_gfs_app(cfg)) as tc:
+    async with AsyncTestClient(create_gfs_app(cfg)) as tc:
         info = (await tc.get("/gfs/info")).json()
         assert "envelope_media" not in info["capabilities"]
         resp = await tc.post("/gfs/envelope", content=_media_body())

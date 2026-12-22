@@ -67,7 +67,7 @@ from socialhome.global_server.domain import (
 )
 from socialhome.global_server.server import create_gfs_app
 from socialhome.moment_public_seal import MOMENT_SEAL_SUITE_AESGCM256, seal_body
-from tests.http_harness import AsyncTestServer, serve
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 #: Every node advertises this as its own URL in its HELLO, so each also learns
 #: a peer row it can never reach (see ``fast_sync_retry``). A closed loopback
@@ -462,7 +462,7 @@ async def _async_eq(awaitable, expected) -> bool:
 async def started_app(tmp_dir):
     """A GFS app with lifecycle started (db + services) under TestClient."""
     app = create_gfs_app(_config(tmp_dir, instance_id="solo"))
-    async with serve(app):
+    async with AsyncTestClient(app):
         yield app
 
 
@@ -480,7 +480,7 @@ async def disabled_app(tmp_dir):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with serve(app):
+    async with AsyncTestClient(app):
         yield app
 
 

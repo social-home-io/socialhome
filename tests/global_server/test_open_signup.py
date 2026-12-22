@@ -22,7 +22,7 @@ from socialhome.global_server import public
 from socialhome.global_server.app_keys import gfs_admin_repo_key, gfs_db_key
 from socialhome.global_server.config import EXAMPLE_TOML, GfsConfig
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 def _cfg(tmp_path, *, open_signup: bool) -> GfsConfig:
@@ -39,14 +39,14 @@ def _cfg(tmp_path, *, open_signup: bool) -> GfsConfig:
 @pytest.fixture
 async def open_client(tmp_path):
     app = create_gfs_app(_cfg(tmp_path, open_signup=True))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
 @pytest.fixture
 async def closed_client(tmp_path):
     app = create_gfs_app(_cfg(tmp_path, open_signup=False))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
@@ -169,7 +169,7 @@ async def test_signup_token_global_rate_limit(tmp_path, monkeypatch):
     does not depend on believing a client address."""
     monkeypatch.setattr(public, "SIGNUP_MAX_PER_MINUTE_GLOBAL", 3)
     app = create_gfs_app(_cfg(tmp_path, open_signup=True))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         ok = [
             (await tc.post("/gfs/signup-token", headers=_ip(20 + i))).status_code
             for i in range(3)

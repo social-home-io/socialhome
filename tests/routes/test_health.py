@@ -6,7 +6,7 @@ import pytest
 
 from socialhome.app import create_app
 from socialhome.config import Config
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 @pytest.fixture
@@ -20,7 +20,7 @@ async def client(tmp_dir):
         log_level="WARNING",
     )
     app = create_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 

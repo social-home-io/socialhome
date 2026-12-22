@@ -60,7 +60,7 @@ from socialhome.services.gfs_member_publish_service import (
     parse_item_plaintext,
 )
 from socialhome.writer_cert import bind_writer_users, sign_writer_cert
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -356,7 +356,7 @@ async def world(tmp_dir, caplog):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with serve(app) as tc, new_client() as http:
+    async with AsyncTestClient(app) as tc, new_client() as http:
         owner_h, a_h, b_h = _Household(), _Household(), _Household()
         fed = app[gfs_fed_repo_key]
         for h in (owner_h, a_h, b_h):

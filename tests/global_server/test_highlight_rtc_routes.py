@@ -35,7 +35,7 @@ from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.relay_bridge import MAX_CHANNELS_PER_CLIENT
 from socialhome.global_server.rtc_transport import MAX_SESSIONS_PER_CLIENT
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import AsyncTestClient, AsyncTestServer, serve
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 # ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -123,7 +123,7 @@ async def keypair():
 async def client(tmp_dir, keypair):
     seed, pk_hex = keypair
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         tc._seed = seed
         await app[gfs_fed_repo_key].upsert_instance(
@@ -501,7 +501,7 @@ def _turn_config(tmp_dir, **kw) -> GfsConfig:
 
 
 async def _ice(config: GfsConfig) -> tuple[int, dict, dict]:
-    async with serve(create_gfs_app(config)) as client:
+    async with AsyncTestClient(create_gfs_app(config)) as client:
         resp = await client.get("/gfs/highlights/ice-servers")
         return resp.status_code, resp.json(), dict(resp.headers)
 
@@ -537,7 +537,7 @@ async def test_ice_servers_mint_a_short_lived_turn_credential(tmp_dir):
 @pytest.mark.security
 async def test_each_answer_gets_its_own_unlinkable_turn_user(tmp_dir):
     config = _turn_config(tmp_dir, turn_secret="s")
-    async with serve(create_gfs_app(config)) as client:
+    async with AsyncTestClient(create_gfs_app(config)) as client:
         users = set()
         for _ in range(3):
             resp = await client.get("/gfs/highlights/ice-servers")

@@ -31,7 +31,7 @@ from socialhome.services.gfs_connection_service import (
     GfsConnectionService,
     GfsSignupError,
 )
-from tests.http_harness import AsyncTestServer, serve
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 pytestmark = pytest.mark.security
 
@@ -58,7 +58,7 @@ async def real_gfs(tmp_path):
         data_dir=str(tmp_path),
         instance_id="gfs-genuine",
     )
-    async with serve(
+    async with AsyncTestClient(
         AsyncTestServer(create_gfs_app(cfg), host="127.0.0.1", port=port)
     ) as tc:
         yield tc

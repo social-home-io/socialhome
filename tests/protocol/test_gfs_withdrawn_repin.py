@@ -28,7 +28,7 @@ from socialhome.repositories.gfs_connection_repo import SqliteGfsConnectionRepo
 from socialhome.repositories.space_repo import SqliteSpaceRepo
 from socialhome.services.gfs_connection_service import GfsConnectionService
 from tests.http_fakes import StreamFromVerbs
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -44,7 +44,7 @@ async def _served_key(gfs) -> str:
 @pytest.fixture
 async def world(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with serve(app) as gfs:
+    async with AsyncTestClient(app) as gfs:
         owner = generate_identity_keypair()
         owner_id = derive_instance_id(owner.public_key)
         await gfs.server.app[gfs_fed_repo_key].upsert_instance(
@@ -166,8 +166,8 @@ async def test_one_gfs_cannot_replay_the_pin_only_publish_to_another(tmp_path):
     app_a = create_gfs_app(db_path=tmp_path / "a" / "gfs.db")
     app_b = create_gfs_app(db_path=tmp_path / "b" / "gfs.db")
     async with (
-        serve(app_a) as ga,
-        serve(app_b) as gb,
+        AsyncTestClient(app_a) as ga,
+        AsyncTestClient(app_b) as gb,
     ):
         owner = generate_identity_keypair()
         owner_id = derive_instance_id(owner.public_key)
@@ -277,8 +277,8 @@ async def test_one_gfs_cannot_replay_a_listing_publish_to_another(tmp_path):
     app_a = create_gfs_app(db_path=tmp_path / "a" / "gfs.db")
     app_b = create_gfs_app(db_path=tmp_path / "b" / "gfs.db")
     async with (
-        serve(app_a) as ga,
-        serve(app_b) as gb,
+        AsyncTestClient(app_a) as ga,
+        AsyncTestClient(app_b) as gb,
     ):
         owner = generate_identity_keypair()
         owner_id = derive_instance_id(owner.public_key)

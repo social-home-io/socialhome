@@ -40,7 +40,7 @@ from socialhome.services.gfs_connection_service import (
     GfsConnectionService,
     GfsSignupError,
 )
-from tests.http_harness import AsyncTestClient, AsyncTestServer, serve
+from tests.http_harness import AsyncTestClient, AsyncTestServer, mime
 
 #: The id the household key derives (the GFS refuses any other).
 ALPHA_ID = derive_instance_id(bytes.fromhex("aa" * 32))
@@ -78,7 +78,7 @@ async def gfs(tmp_dir):
         data_dir=str(tmp_dir / "gfs"),
         instance_id="gfs-real",
     )
-    async with serve(
+    async with AsyncTestClient(
         AsyncTestServer(create_gfs_app(cfg), host="127.0.0.1", port=port)
     ) as tc:
         yield tc
@@ -349,7 +349,7 @@ async def _cluster(tmp_dir, aiohttp_server, ids: tuple[str, ...]):
         return web.Response(
             body=resp.content,
             status=resp.status_code,
-            content_type=resp.headers["Content-Type"].split(";")[0],
+            content_type=mime(resp),
         )
 
     app = web.Application()

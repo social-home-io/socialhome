@@ -19,13 +19,13 @@ from tests.global_server.test_space_publish_routes import (
     _register_owner,
     _sign_publish_body,
 )
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 @pytest.fixture
 async def gfs_client(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 

@@ -77,8 +77,8 @@ async def make_client(tmp_dir):
                 },
             )
         tc = AsyncTestClient(app)
+        clients.append(tc)  # before start(): a failed start still closes
         await tc.start()
-        clients.append(tc)
         return await _seed(app, tc)
 
     yield _make

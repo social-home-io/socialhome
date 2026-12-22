@@ -26,7 +26,7 @@ from socialhome.repositories.notification_repo import (
 )
 from socialhome.routes.conversations import _conversation_row
 from socialhome.services.dm_service import DmService
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -45,7 +45,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         _row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'"

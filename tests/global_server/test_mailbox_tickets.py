@@ -52,7 +52,7 @@ from tests.federation.test_gfs_mailbox import (
 )
 from tests.global_server.test_mailbox_cluster import nodes  # noqa: F401
 from tests.global_server.test_mailboxes import Box, _cfg
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -83,7 +83,7 @@ async def _home(app, *, status: str = "active") -> None:
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app)
         yield tc
 
@@ -179,7 +179,7 @@ async def test_an_unsigned_or_forged_request_is_refused(gfs):
 
 async def test_a_pending_household_gets_no_tickets(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app, status="pending")
         resp, _b, _s = await _issue(tc, 1)
         assert (resp.status_code, resp.json()["error"]) == (403, "unauthorized")
@@ -189,7 +189,7 @@ async def test_the_daily_batch_is_counted_per_household(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_tickets_per_day=5))
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app)
         assert len(await _tokens(tc, 3)) == 3
         assert len(await _tokens(tc, 3)) == 2  # what is left today
@@ -213,7 +213,7 @@ async def test_tickets_off_drops_route_and_capability(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(enabled=False))
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         assert (await tc.post("/gfs/mailbox/tickets", json={})).status_code == 404
         info = (await tc.get("/gfs/info")).json()
         assert "mailbox_tickets" not in info["capabilities"]
@@ -233,7 +233,7 @@ async def test_a_refused_spend_gives_the_address_count_back(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_max_per_ip=2))
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app)
         (token,) = await _tokens(tc, 1)
         assert (await _register(tc, token)).status_code == 200
@@ -249,7 +249,7 @@ async def test_the_address_backstop_still_binds_and_keeps_the_ticket(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_max_per_ip=1))
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await _home(app)
         first, second = await _tokens(tc, 2)
         assert (await _register(tc, first)).status_code == 200
@@ -301,7 +301,7 @@ async def test_a_token_for_another_challenge_is_refused(gfs):
 
 async def test_a_token_signed_under_another_gfs_key_is_refused(gfs, tmp_path):
     other = create_gfs_app(_cfg(tmp_path))
-    async with serve(other) as tc:
+    async with AsyncTestClient(other) as tc:
         await _home(other)
         (foreign,) = await _tokens(tc, 1)
     resp = await _register(gfs, foreign)

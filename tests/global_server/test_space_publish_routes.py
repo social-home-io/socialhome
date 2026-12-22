@@ -34,13 +34,13 @@ from socialhome.global_server.app_keys import (
 )
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.public import SPACE_PUBLISH_MAX_BODY_BYTES
-from tests.http_harness import post_streamed, serve
+from tests.http_harness import AsyncTestClient
 
 
 @pytest.fixture
 async def gfs_client(tmp_path):
     app = create_gfs_app(db_path=tmp_path / "gfs.db")
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
@@ -1261,10 +1261,9 @@ async def test_publish_space_body_over_the_route_cap_is_413(gfs_client):
         for off in range(0, len(oversized), 256 * 1024):
             yield oversized[off : off + 256 * 1024]
 
-    resp = await post_streamed(
-        gfs_client,
+    resp = await gfs_client.post(
         "/gfs/spaces/sp-huge/publish",
-        _chunks(),
+        content=_chunks(),
         headers={"Content-Type": "application/json"},
     )
     assert resp.status_code == 413

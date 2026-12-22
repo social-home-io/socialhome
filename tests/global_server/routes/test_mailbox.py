@@ -8,7 +8,7 @@ import pytest
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.routes.mailbox import REGISTER_MAX_BODY_BYTES
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ async def gfs(tmp_dir):
         cluster_node_id="gfs-node-a",
         cluster_peers=(),
     )
-    async with serve(create_gfs_app(cfg)) as tc:
+    async with AsyncTestClient(create_gfs_app(cfg)) as tc:
         yield tc
 
 

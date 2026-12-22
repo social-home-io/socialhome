@@ -27,7 +27,7 @@ from socialhome.global_server.cluster import MAX_SIGNALING_SESSIONS
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance, ClusterNode
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 def _config(tmp_dir, *, cluster=True):
@@ -51,7 +51,7 @@ async def signed_caller(tmp_dir):
     a valid signature attached, ready to POST.
     """
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         kp = generate_identity_keypair()
         fed_repo = app[gfs_fed_repo_key]
         await fed_repo.upsert_instance(
@@ -176,7 +176,7 @@ async def test_signaling_session_missing_sync_id_is_400(signed_caller):
 async def test_signaling_session_single_node_returns_null(tmp_dir):
     """``cluster_enabled=false`` → caller-omits-field semantics."""
     app = create_gfs_app(_config(tmp_dir, cluster=False))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         kp = generate_identity_keypair()
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(

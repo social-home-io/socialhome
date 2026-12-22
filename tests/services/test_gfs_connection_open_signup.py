@@ -37,7 +37,7 @@ from socialhome.services.gfs_connection_service import (
     GfsSignupError,
 )
 from tests.http_fakes import FakeResponse, StreamFromVerbs
-from tests.http_harness import AsyncTestClient, AsyncTestServer, serve
+from tests.http_harness import AsyncTestClient, AsyncTestServer
 
 #: The id the household key derives (the GFS refuses any other).
 ALPHA_ID = derive_instance_id(bytes.fromhex("aa" * 32))
@@ -112,7 +112,9 @@ async def _gfs(tmp_dir, *, open_signup: bool):
         open_signup=open_signup,
     )
     (tmp_dir / "gfs").mkdir(exist_ok=True)
-    return serve(AsyncTestServer(create_gfs_app(cfg), host="127.0.0.1", port=port))
+    return AsyncTestClient(
+        AsyncTestServer(create_gfs_app(cfg), host="127.0.0.1", port=port)
+    )
 
 
 def _url(tc: AsyncTestClient) -> str:

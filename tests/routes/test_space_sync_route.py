@@ -29,7 +29,7 @@ from socialhome.domain.federation import (
 from socialhome.federation.federation_service import FederationService
 from socialhome.federation.sync.space.scheduler import SpaceSyncScheduler
 from socialhome.routes.spaces import SYNC_NOW_RATE_LIMIT
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 def _auth(token: str) -> dict:
@@ -47,7 +47,7 @@ async def client(tmp_dir):
         db_write_batch_timeout_ms=10,
     )
     app = create_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         db = app[_db_key]
         row = await db.fetchone(
             "SELECT identity_public_key FROM instance_identity WHERE id='self'",

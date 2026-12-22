@@ -53,7 +53,7 @@ from socialhome.global_server.domain import ClusterNode
 from socialhome.global_server.repositories import SqliteClusterRepo
 from socialhome.global_server.server import create_gfs_app
 from tests.http_fakes import FakeResponse, StreamFromVerbs
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 # ``cluster_nodes.added_at`` is SQLite's naive ``datetime('now')`` default
 # shape — UTC, no ``T``, no zone designator. ``last_seen`` must match it.
@@ -1874,7 +1874,7 @@ async def test_healthz_never_fails_on_an_identity_mismatch(tmp_dir, hello_replie
     """Failing /healthz would pull EVERY node of a misconfigured cluster out
     of the balancer at once — an outage worse than the misconfiguration."""
     app = await _healthz_app(tmp_dir)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         svc = app[gfs_cluster_key]
         await svc.handle_hello(
             from_node_id="node-c",

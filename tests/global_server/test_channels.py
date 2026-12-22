@@ -72,7 +72,7 @@ from socialhome.global_server.channels import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 GFS_ID = "gfs-node-a"
 SPACE_SEED = os.urandom(32)
@@ -207,7 +207,7 @@ async def gfs(tmp_dir, request):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         fed = app[gfs_fed_repo_key]
         tc.app_ = app
         tc.member = _Household()

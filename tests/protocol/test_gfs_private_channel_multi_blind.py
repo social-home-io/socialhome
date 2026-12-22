@@ -47,7 +47,7 @@ from socialhome.services.gfs_channel_service import GfsChannelService
 from socialhome.services.gfs_member_publish_service import GfsMemberPublishService
 from socialhome.services.gfs_server_targets import resolve_server_targets
 from socialhome.writer_cert import bind_writer_users, sign_writer_cert
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -415,9 +415,9 @@ def _conn(tc, name: str, key: str) -> GfsConnection:
 async def world(tmp_dir):
     apps = {n: _gfs_app(tmp_dir, n) for n in ("a", "b", "c")}
     async with (
-        serve(apps["a"]) as tca,
-        serve(apps["b"]) as tcb,
-        serve(apps["c"]) as tcc,
+        AsyncTestClient(apps["a"]) as tca,
+        AsyncTestClient(apps["b"]) as tcb,
+        AsyncTestClient(apps["c"]) as tcc,
         new_client() as http,
     ):
         owner_h = _Household(OWNER_SEED)

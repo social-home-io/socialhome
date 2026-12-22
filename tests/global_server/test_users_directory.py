@@ -23,7 +23,7 @@ from socialhome.global_server.domain import (
     GfsUserRegistration,
 )
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient, mime
 
 from .conftest import assert_strict_public_page
 
@@ -41,7 +41,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
@@ -161,7 +161,7 @@ async def test_user_detail_html_renders_with_follow_cta(client, author):
     resp = await client.get("/moments/u-author")
     text = resp.text
     assert resp.status_code == 200
-    assert resp.headers["Content-Type"].split(";")[0] == "text/html"
+    assert mime(resp) == "text/html"
     assert "Alice In Bern" in text
     assert "Hello world" in text
     assert "Follow on your Social Home" in text

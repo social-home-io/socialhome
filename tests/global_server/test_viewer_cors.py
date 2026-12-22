@@ -14,7 +14,7 @@ from socialhome.global_server import public as gfs_public
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.server import create_gfs_app
 from socialhome.global_server.viewer_cors import is_viewer_cors_path
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 ORIGIN = "https://social-home-io.github.io"
 
@@ -86,7 +86,7 @@ async def client(tmp_dir):
             instance_id="gfs-test",
         )
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 

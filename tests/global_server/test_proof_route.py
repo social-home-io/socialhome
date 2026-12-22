@@ -35,7 +35,7 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.routes import relay as relay_routes
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import AsyncTestClient, serve
+from tests.http_harness import AsyncTestClient
 
 BASE_URL = "https://gfs.proof.test"
 
@@ -54,7 +54,7 @@ def _cfg(tmp_path, **kw) -> GfsConfig:
 @pytest.fixture
 async def client(tmp_path):
     app = create_gfs_app(_cfg(tmp_path))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         yield tc
 
 
@@ -198,7 +198,7 @@ async def test_wildcard_inferred_base_url_does_not_offer_the_proof(tmp_path):
     nobody's address, so the GFS offers no proof rather than one that fails
     for every household (which then pairs it as an older GFS)."""
     app = create_gfs_app(_cfg(tmp_path, base_url="http://0.0.0.0:8765"))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         info = (await tc.get("/gfs/info")).json()
         assert info["capabilities"][PROOF_CAPABILITY] is False
         assert "capabilities_sig" in info

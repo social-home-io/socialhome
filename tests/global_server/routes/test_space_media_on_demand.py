@@ -43,7 +43,7 @@ from socialhome.global_server.domain import ClientInstance, GfsSpaceMedia
 from socialhome.global_server.server import create_gfs_app
 from socialhome.moment_public_media import PAD_BUCKETS
 from socialhome.space_media_hint import SpaceMediaLocator, seal_space_media_hint
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 SEED = os.urandom(32)
 PK = ed25519_public_key(SEED)
@@ -101,7 +101,7 @@ async def gfs(tmp_dir, request):
         **params.get("cfg", {}),
     )
     app = create_gfs_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         fed = app[gfs_fed_repo_key]
         for iid, seed in (
             (HOST, HOST_SEED),

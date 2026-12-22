@@ -40,7 +40,7 @@ from socialhome.global_server.invites import (
 )
 from socialhome.global_server.public import LISTING_MAX_PER_MINUTE
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 #: A plausible invite blob: base64url text, opaque to this server.
 BLOB = "eyJ0b2tlbiI6ICJhYmMxMjMifQ"
@@ -62,7 +62,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 

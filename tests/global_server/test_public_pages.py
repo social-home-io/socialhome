@@ -33,7 +33,7 @@ from socialhome.global_server.public import (
     node_share,
 )
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import AsyncTestClient, serve
+from tests.http_harness import AsyncTestClient, mime
 
 from .conftest import assert_strict_public_page
 
@@ -62,7 +62,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
@@ -93,7 +93,7 @@ async def test_landing_loads_self_hosted_fonts(client):
 async def test_static_fonts_are_served_with_font_types(client):
     css_resp = await client.get("/static/fonts/fonts.css")
     assert css_resp.status_code == 200
-    assert css_resp.headers["Content-Type"].split(";")[0] == "text/css"
+    assert mime(css_resp) == "text/css"
     css = css_resp.text
     urls = re.findall(r"url\('([^']+)'\)", css)
     assert any(u.startswith("manrope-latin-") for u in urls)
@@ -103,7 +103,7 @@ async def test_static_fonts_are_served_with_font_types(client):
         assert re.fullmatch(r"[a-z0-9-]+\.woff2", url), url
         resp = await client.get(f"/static/fonts/{url}")
         assert resp.status_code == 200, url
-        assert resp.headers["Content-Type"].split(";")[0] == "font/woff2", url
+        assert mime(resp) == "font/woff2", url
     for licence in ("Manrope-OFL.txt", "Fraunces-OFL.txt"):
         resp = await client.get(f"/static/fonts/{licence}")
         assert resp.status_code == 200
@@ -159,7 +159,7 @@ async def test_landing_lists_active_spaces_only(client):
 async def test_landing_hides_the_space_list_when_turned_off(tmp_dir):
     cfg = replace(_config(tmp_dir), landing_space_list=False)
     app = create_gfs_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         fed_repo = app[gfs_fed_repo_key]
         await fed_repo.upsert_instance(
             ClientInstance(
@@ -446,7 +446,7 @@ async def test_landing_listing_rate_limit(client):
     assert 429 not in statuses
     resp = await client.get("/join/tok-none")
     assert resp.status_code == 429
-    assert resp.headers["Content-Type"].split(";")[0] == "text/html"
+    assert mime(resp) == "text/html"
     retry = int(resp.headers["Retry-After"])
     assert 1 <= retry <= 60
     text = resp.text
@@ -1023,7 +1023,7 @@ async def test_publish_limiter_cannot_be_bypassed_by_spoofed_forwarded_for(
     shed a flood even when every request carries a fresh ``X-Forwarded-For``."""
     cfg = replace(_config(tmp_dir), trusted_proxies=())
     app = create_gfs_app(cfg)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         body = {
             "channel_id": "0f" * 16,
             "payload": "x",
@@ -1046,7 +1046,7 @@ async def test_publish_limiter_buckets_per_client_behind_a_trusted_proxy(
     """With the loopback AsyncTestServer peer trusted, each distinct LAST entry is
     its own bucket — a real reverse-proxy deployment keeps per-client limits."""
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         body = {
             "channel_id": "0f" * 16,
             "payload": "x",
@@ -1114,7 +1114,7 @@ async def test_publish_limiter_buckets_ipv6_clients_by_64(tmp_dir):
     """Rotating through a /64 behind a trusted proxy hits ONE bucket; a
     different /64 keeps its own budget."""
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         body = {
             "channel_id": "0f" * 16,
             "payload": "x",

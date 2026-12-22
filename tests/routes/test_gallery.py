@@ -10,7 +10,6 @@ import pytest
 
 from socialhome.app_keys import config_key, gallery_repo_key
 from socialhome.domain.gallery import GalleryItem
-from tests.http_harness import post_streamed
 from tests.video_clips import make_clip
 
 from .conftest import _auth
@@ -515,10 +514,9 @@ async def test_video_over_the_household_cap_is_413(client, monkeypatch):
         for _ in range(3):
             yield b"\x00" * (1024 * 1024)
 
-    r = await post_streamed(
-        client,
+    r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        gen(),
+        content=gen(),
         headers={**_auth(client._tok), "Content-Type": "video/mp4"},
     )
     assert r.status_code == 413

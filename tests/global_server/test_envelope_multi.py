@@ -67,7 +67,7 @@ from tests.global_server.test_mailboxes import (
     _register,
     _settle,
 )
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 BODY = {"mr_suite": "mr-wrap-aesgcm-256", "ciphertext": "Ym9keS1jdA"}
 BODY_JSON_LEN = len(json.dumps(BODY, separators=(",", ":")))
@@ -93,7 +93,7 @@ def _entries(ids) -> list[dict]:
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id=INSTANCE,
@@ -301,7 +301,7 @@ async def test_mailboxes_off_means_no_route_and_no_capability(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(enabled=False))
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         assert (await _multi(tc, ["a" * 32])).status_code == 404
         info = (await tc.get("/gfs/info")).json()
         assert ENVELOPE_MULTI_CAPABILITY not in info["capabilities"]

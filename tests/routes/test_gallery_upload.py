@@ -16,7 +16,6 @@ from socialhome.app_keys import (
 )
 from socialhome.domain.media_constraints import IMAGE_MAX_DIMENSION
 from socialhome.hardening import DEFAULT_JSON_MAX_BYTES
-from tests.http_harness import post_streamed
 
 from .conftest import _auth
 
@@ -165,10 +164,9 @@ async def test_upload_chunked_multipart_without_content_length_over_1mib_is_201(
         for i in range(0, len(body), 64 * 1024):
             yield body[i : i + 64 * 1024]
 
-    r = await post_streamed(
-        client,
+    r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        gen(),
+        content=gen(),
         headers={**_auth(client._tok), "Content-Type": ctype},
     )
     assert r.status_code == 201, r.text
@@ -233,10 +231,9 @@ async def test_upload_raw_body_over_cap_is_413_payload_too_large(client, monkeyp
         for i in range(0, len(data), 64 * 1024):
             yield data[i : i + 64 * 1024]
 
-    r = await post_streamed(
-        client,
+    r = await client.post(
         f"/api/gallery/albums/{aid}/items",
-        gen(),
+        content=gen(),
         headers={**_auth(client._tok), "Content-Type": "image/jpeg"},
     )
     assert r.status_code == 413

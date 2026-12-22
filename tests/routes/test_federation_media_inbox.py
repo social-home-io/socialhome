@@ -54,7 +54,7 @@ from socialhome.routes.federation import (
     MEDIA_INBOX_RATE_LIMIT,
     MEDIA_INBOX_RATE_WINDOW_S,
 )
-from tests.http_harness import post_streamed, serve
+from tests.http_harness import AsyncTestClient, mime
 
 URL = "/federation/inbox/wh-media"
 OCTET = {"Content-Type": "application/octet-stream"}
@@ -268,7 +268,7 @@ async def test_a_chunked_media_body_over_the_cap_is_refused(client, env):
         "handle_inbound_media_https",
         new_callable=AsyncMock,
     ) as handler:
-        r = await post_streamed(client, URL, gen(), headers=OCTET)
+        r = await client.post(URL, content=gen(), headers=OCTET)
     assert r.status_code == 413
     handler.assert_not_awaited()
 
@@ -400,12 +400,12 @@ async def relay(client):
         return web.Response(
             status=resp.status_code,
             body=resp.content,
-            content_type=resp.headers["Content-Type"].split(";")[0],
+            content_type=mime(resp),
         )
 
     app = web.Application(client_max_size=16 * 1024 * 1024)
     app.router.add_post("/api/socialhome/inbox/{iid}", forward)
-    async with serve(app) as relay_client:
+    async with AsyncTestClient(app) as relay_client:
         yield relay_client
 
 

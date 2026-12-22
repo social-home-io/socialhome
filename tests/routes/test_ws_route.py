@@ -6,8 +6,7 @@ import asyncio
 import json
 
 import pytest
-from wirehawk import WSMsgType
-from wirehawk.exceptions import ProtocolError
+from wirehawk import WebSocketHandshakeError, WSMsgType
 
 
 async def test_ws_requires_auth(client):
@@ -33,11 +32,12 @@ async def test_ws_rejects_disallowed_origin(client):
     """§Audit #5: a cross-origin browser page (Origin: evil.com) MUST
     be rejected at the WS upgrade — the CORS-deny middleware already
     does this for plain HTTP, the WS route enforces the same allow-list."""
-    with pytest.raises(ProtocolError, match="status 403"):
+    with pytest.raises(WebSocketHandshakeError) as exc:
         await client.websocket(
             f"/api/ws?token={client._tok}",
             headers={"Origin": "https://evil.example"},
         )
+    assert exc.value.status_code == 403
 
 
 async def test_ws_accepts_same_origin(client):

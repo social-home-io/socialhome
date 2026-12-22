@@ -45,6 +45,7 @@ from socialhome.app_keys import (
 )
 from socialhome.auth import sha256_token_hash
 from socialhome.config import Config
+from tests.http_harness import mime
 
 pytestmark = pytest.mark.security
 
@@ -231,7 +232,7 @@ async def test_picture_is_404_for_the_counterpart(env, viewer, other):
     assert resp.status_code == 404
     resp = await env.get(f"/api/users/{other}/picture", headers=_h("carol"))
     assert resp.status_code == 200
-    assert resp.headers["Content-Type"].split(";")[0] == "image/webp"
+    assert mime(resp) == "image/webp"
 
 
 async def test_a_signed_url_minted_for_someone_else_still_loads(env):

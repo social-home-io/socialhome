@@ -22,7 +22,7 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.server import create_gfs_app
 from socialhome.moment_public_media import PAD_BUCKETS
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 def _config(tmp_dir):
@@ -38,7 +38,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
             hash_password("admin-pw"),
@@ -897,7 +897,7 @@ async def test_admin_cluster_returns_enriched_nodes(client):
 
 async def test_admin_cluster_requires_auth(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.get("/admin/api/cluster")
         assert resp.status_code == 401
 

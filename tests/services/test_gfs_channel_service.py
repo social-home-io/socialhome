@@ -62,7 +62,7 @@ from socialhome.services import gfs_channel_service as chan_mod
 from socialhome.services.gfs_channel_service import GfsChannelService
 from socialhome.services.gfs_server_targets import listing_target
 from tests.http_fakes import FakeResponse, StreamFromVerbs
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 GFS_ID = "gfs-node-a"
 #: The pinned key of the test connection (the owner's list names it).
@@ -411,7 +411,7 @@ async def env(tmp_dir, request):
         cluster_peers=(),
     )
     app = create_gfs_app(cfg)
-    async with serve(app) as tc, new_client() as session:
+    async with AsyncTestClient(app) as tc, new_client() as session:
         conn = GfsConnection(
             id="conn-1",
             gfs_instance_id=GFS_ID,

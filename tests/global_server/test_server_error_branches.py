@@ -35,7 +35,7 @@ from socialhome.global_server.server import (
     create_gfs_app,
     main,
 )
-from tests.http_harness import post_streamed, serve
+from tests.http_harness import AsyncTestClient
 
 
 def _config(tmp, *, instance_id="gfs-a"):
@@ -87,7 +87,7 @@ def _sign_canonical(body: dict, seed: bytes) -> tuple[bytes, str]:
 async def client(tmp_dir):
     """Authenticated GFS admin TestClient with one active peer registered."""
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
             hash_password("admin-pw"),
@@ -663,7 +663,7 @@ async def test_admin_audit_ip_ignores_forwarded_for_from_untrusted_peer(tmp_dir)
     """With no trusted proxies the header is inert — the audit log records the
     real TCP peer, not whatever the caller claimed."""
     app = create_gfs_app(replace(_config(tmp_dir), trusted_proxies=()))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
             hash_password("admin-pw"),
@@ -716,10 +716,9 @@ async def test_channel_publish_rejects_oversized_chunked_body(client):
         for _ in range((PUBLISH_MAX_BODY_BYTES // 4096) + 2):
             yield b"x" * 4096
 
-    resp = await post_streamed(
-        client,
+    resp = await client.post(
         "/gfs/channels/publish-anon",
-        _chunks(),
+        content=_chunks(),
         headers={"Content-Type": "application/json"},
     )
     assert resp.status_code == 413

@@ -50,7 +50,7 @@ from socialhome.global_server.public import RATE_LIMIT_MAX_TRACKED_IPS
 from socialhome.global_server.repositories import SqliteClusterRepo
 from socialhome.global_server.routes import cluster as cluster_routes
 from socialhome.global_server.server import SIGNING_SEED_FILENAME, create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 _GFS_MIGRATIONS_DIR = (
     Path(__file__).resolve().parent.parent.parent
@@ -110,7 +110,7 @@ def clock():
 async def client(tmp_dir, clock, monkeypatch):
     app = create_gfs_app(_config(tmp_dir))
     monkeypatch.setattr(app[gfs_cluster_key], "_clock", clock)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         # Seed an admin password so the admin routes accept our cookie.
         await app[gfs_admin_repo_key].set_config(
             "admin_password_hash",
@@ -669,7 +669,7 @@ async def test_admin_cluster_add_peer_missing_url_422(client):
 
 async def test_single_node_health_reports_single_node(tmp_dir):
     app = create_gfs_app(_config(tmp_dir, cluster=False))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await tc.get("/cluster/health")
         body = resp.json()
         assert body["status"] == "single-node"
@@ -1253,7 +1253,7 @@ async def test_upgrade_trusts_no_pre_existing_key_and_shared_seed_siblings_stay(
         [("sibling", own_key), ("old-peer", foreign_key), ("legacy-node", derived_key)],
     )
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         repo = app[gfs_cluster_repo_key]
         rows = {n.node_id: n for n in await repo.list_nodes()}
         assert {k: (r.public_key, r.approved_key) for k, r in rows.items()} == {

@@ -30,7 +30,7 @@ from socialhome.global_server.public import SlidingWindowCounter
 from socialhome.global_server.server import create_gfs_app
 from socialhome.global_server.ws_registry import GfsWebSocketRegistry
 from socialhome.moment_public_seal import MAX_CIPHERTEXT_CHARS, seal_body
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient, mime
 from tests.moment_public_wire import delete_cert, now_iso
 
 
@@ -47,7 +47,7 @@ def _config(tmp_dir):
 @pytest.fixture
 async def client(tmp_dir):
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
@@ -813,7 +813,7 @@ async def test_users_html_directory_renders(client, author):
     )
     resp = await client.get("/moments")
     assert resp.status_code == 200
-    assert resp.headers["Content-Type"].split(";")[0] == "text/html"
+    assert mime(resp) == "text/html"
     text = resp.text
     # SPA shell: actual rendering happens client-side via the
     # static JS bundle, not in the HTML response.

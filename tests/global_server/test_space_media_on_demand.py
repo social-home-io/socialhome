@@ -19,7 +19,7 @@ from socialhome.global_server.space_media_on_demand import (
     StreamFailed,
     build_space_media_wanted_rate_limit,
 )
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 class _Store:
@@ -135,7 +135,7 @@ async def test_the_wanted_limiter_sheds_per_client():
 
     app.router.add_post("/gfs/media/{blob_id:[0-9a-f]{64}}/wanted", ok)
     app.router.add_post("/other", ok)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         url = f"/gfs/media/{'a' * 64}/wanted"
         codes = [
             (await tc.post(url)).status_code

@@ -25,7 +25,7 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 from .conftest import assert_strict_public_page
 
@@ -76,7 +76,7 @@ async def keypair():
 async def client(tmp_dir, keypair):
     seed, pk_hex = keypair
     app = create_gfs_app(_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         tc._seed = seed
         # Seed the author instance — both the FK on

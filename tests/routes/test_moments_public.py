@@ -20,6 +20,7 @@ from socialhome.services.moment_public_service import (
     MomentPublicError,
     MomentPublicFollowAtHomeError,
 )
+from tests.http_harness import mime
 
 from .conftest import _auth, client_with_stubs
 
@@ -418,7 +419,7 @@ async def test_picture_proxy_returns_bytes(client, stub):
     assert r.status_code == 200
     assert r.headers["ETag"] == '"abc"'
     assert r.headers["Cache-Control"].startswith("public")
-    assert r.headers["Content-Type"].split(";")[0] == "image/webp"
+    assert mime(r) == "image/webp"
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
     assert (r.content) == b"\x00"
     assert stub.picture_calls == [("g1", "u-remote")]
@@ -432,7 +433,7 @@ async def test_picture_proxy_never_reflects_a_script_capable_type(client, stub):
         "/api/gfs/g1/moments/users/u-remote/picture", headers=_auth(client._tok)
     )
     assert r.status_code == 200
-    assert r.headers["Content-Type"].split(";")[0] == "application/octet-stream"
+    assert mime(r) == "application/octet-stream"
     assert r.headers["Content-Disposition"].startswith("attachment;")
     assert r.headers["Content-Security-Policy"] == MEDIA_CSP
 

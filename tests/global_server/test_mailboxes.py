@@ -40,7 +40,7 @@ from socialhome.global_server.config import EnvelopeMailboxConfig, GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.mailboxes import GfsMailboxService
 from socialhome.global_server.server import create_gfs_app
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 GFS_ID = "gfs-node-a"
 INSTANCE = "recipient2home2222222222222222aa"
@@ -64,7 +64,7 @@ def _cfg(tmp_dir, **kw) -> GfsConfig:
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         await app[gfs_fed_repo_key].upsert_instance(
             ClientInstance(
                 instance_id=INSTANCE,
@@ -284,7 +284,7 @@ async def test_per_ip_mailbox_cap(tmp_dir):
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(mailbox_max_per_ip=2))
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         boxes = [Box() for _ in range(3)]
         assert (await _register(tc, boxes[0])).status_code == 200
         assert (await _register(tc, boxes[1])).status_code == 200
@@ -299,7 +299,7 @@ async def test_mailboxes_off_refuses_both_routes_and_drops_the_capability(tmp_di
     app = create_gfs_app(
         _cfg(tmp_dir, envelope_mailbox=EnvelopeMailboxConfig(enabled=False))
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         assert (await _register(tc, Box())).status_code == 404
         assert (await tc.get("/gfs/mailbox/ws")).status_code == 404
         info = (await tc.get("/gfs/info")).json()

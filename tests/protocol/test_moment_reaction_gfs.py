@@ -83,7 +83,7 @@ from socialhome.moment_public_seal import (
 )
 from socialhome.services import moment_reaction_router as router_mod
 from socialhome.services.gfs_connection_service import GfsConnectionService
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 pytestmark = pytest.mark.security
 
@@ -514,7 +514,7 @@ def _gfs_config(tmp_dir):
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_gfs_config(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 

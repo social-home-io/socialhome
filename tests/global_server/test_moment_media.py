@@ -22,7 +22,7 @@ from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.repositories import SqliteGfsMomentMediaRepo
 from socialhome.global_server.server import create_gfs_app
 from socialhome.moment_public_media import MAX_BLOB_BYTES, blob_id_of, seal_media
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 ITEM = os.urandom(32)
 
@@ -38,7 +38,7 @@ async def client(tmp_dir):
             instance_id="gfs-test",
         )
     )
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 

@@ -6,7 +6,7 @@ from aiohttp import web
 from wirehawk import Headers
 
 from tests.http_fakes import FakeResponse, via_test_client
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 
 def test_headers_are_case_insensitive_like_a_real_response() -> None:
@@ -28,7 +28,7 @@ async def test_via_test_client_is_awaitable_and_a_context_manager() -> None:
 
     app = web.Application()
     app.router.add_post("/echo", echo)
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         resp = await via_test_client(tc.post("/echo", json={"n": 1}))
         assert resp.status_code == 200 and resp.json() == {"n": 1}
         async with via_test_client(tc.post("/echo", json={"n": 2})) as streamed:

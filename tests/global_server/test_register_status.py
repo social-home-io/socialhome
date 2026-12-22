@@ -22,7 +22,7 @@ from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.repositories import SqliteGfsFederationRepo
 from socialhome.global_server.server import create_gfs_app
 from tests.global_server.test_mailboxes import SEALED, _cfg
-from tests.http_harness import serve
+from tests.http_harness import AsyncTestClient
 
 PK = ed25519_public_key(b"\x21" * 32).hex()
 HOME = derive_instance_id(bytes.fromhex(PK))
@@ -31,7 +31,7 @@ HOME = derive_instance_id(bytes.fromhex(PK))
 @pytest.fixture
 async def gfs(tmp_dir):
     app = create_gfs_app(_cfg(tmp_dir))
-    async with serve(app) as tc:
+    async with AsyncTestClient(app) as tc:
         tc._app = app
         yield tc
 
