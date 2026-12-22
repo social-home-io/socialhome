@@ -1,30 +1,29 @@
 """The one place Social Home builds an outbound HTTP client (wirehawk).
 
 Every :class:`~wirehawk.client.AsyncClient` the household or the connection
-server opens goes through :func:`new_client`, so the defaults that differ
-between wirehawk and the aiohttp client this replaced are pinned once:
+server opens goes through :func:`new_client`, so the defaults Social Home
+needs that are not wirehawk's own are set once:
 
 * **No proxy from the environment** (``trust_env=False``). wirehawk honours
-  ``HTTPS_PROXY`` by default; aiohttp did not, and a household's federation
-  traffic must not silently start flowing through a proxy an add-on host
-  happens to export.
-* **aiohttp's default budget** (:data:`DEFAULT_TIMEOUT`): five minutes for
-  the whole request and 30 s to connect, no per-read limit. wirehawk's own
+  ``HTTPS_PROXY`` by default; a household's federation traffic must not
+  silently flow through a proxy an add-on host happens to export.
+* **A default budget** (:data:`DEFAULT_TIMEOUT`): five minutes for the
+  whole request and 30 s to connect, no per-read limit. wirehawk's own
   default has no total deadline but a 30 s read gap.
 * **nbjson for ``json=`` bodies** (:data:`JSON_CODEC`), with non-``str``
-  keys turned into strings. Bytes a signature
-  covers never go through it: callers pass those as ``content=``.
+  keys turned into strings. Bytes a signature covers never go through it:
+  callers pass those as ``content=``.
 
-:func:`total_timeout` is aiohttp's ``ClientTimeout(total=…)``: one deadline
-for the whole request and no per-phase limit. :func:`response_json` is
-aiohttp's ``await resp.json()``: it parses only an answer whose
+:func:`total_timeout` is one deadline for the whole request and no
+per-phase limit. :func:`response_json` parses only an answer whose
 ``Content-Type`` says JSON (:class:`UnexpectedContentType` otherwise) and
 reads an empty body as ``None``.
 
 :func:`read_capped` is the one capped read of a streamed body (with
-:func:`declared_length` as its early out). :func:`parse_dialled_url` is the one URL parser an outbound guard checks a
-URL from outside with: the client's own (WHATWG) parser, so the host and
-port a guard vets are the ones the client dials.
+:func:`declared_length` as its early out). :func:`parse_dialled_url` is the
+one URL parser an outbound guard checks a URL from outside with: the
+client's own (WHATWG) parser, so the host and port a guard vets are the
+ones the client dials.
 """
 
 from __future__ import annotations
@@ -41,7 +40,7 @@ from wirehawk.json import JSONCodec
 #: ``json=`` bodies: compact nbjson, non-``str`` dict keys as strings.
 JSON_CODEC: JSONCodec = JSONCodec(option=nbjson.OPT_NON_STR_KEYS)
 
-#: aiohttp's ``ClientSession`` default (``total=300, sock_connect=30``).
+#: Five minutes for the whole request, 30 s to connect, no per-read limit.
 DEFAULT_TIMEOUT: Timeout = Timeout(
     connect=30.0, read=None, write=None, pool=None, total=300.0
 )
@@ -75,9 +74,9 @@ class UnexpectedContentType(WirehawkError):
 def response_json(resp: Response, *, check_type: bool = True) -> Any:
     """*resp*'s body as JSON — only when its ``Content-Type`` is a JSON
     type (else :class:`UnexpectedContentType`; ``check_type=False`` parses
-    whatever the type, like aiohttp's ``json(content_type=None)``); ``None``
-    for an empty body; ``ValueError`` for a body that does not parse. A
-    streamed response is ``await resp.read()`` first."""
+    whatever the type); ``None`` for an empty body; ``ValueError`` for a
+    body that does not parse. A streamed response is ``await resp.read()``
+    first."""
     ctype = resp.headers.get("Content-Type", "").lower()
     if check_type and not _JSON_TYPE.match(ctype):
         raise UnexpectedContentType(resp.status_code, ctype)

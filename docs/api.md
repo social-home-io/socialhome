@@ -63,6 +63,10 @@ own log and needs the same treatment.
 
 - Content type is `application/json` unless otherwise stated.
   Multipart is used for avatar / cover / media uploads.
+- A JSON request body must be an object; anything else (an array, a
+  string, `null`, invalid JSON) is a `400 BAD_REQUEST`. Request bodies are
+  read as sent: one with `Content-Encoding: gzip` is not decompressed, so
+  gzipped JSON is a `400` too.
 - Errors use one shape, `{"error": {"code": "...", "detail": "...",
   "params": {…}}}` — see [Errors](#errors). HTTP status codes are
   standard: 200 / 201 / 204 for success, 400 for validation, 401 for
@@ -1738,7 +1742,7 @@ selected transparently by the server.  See [protocol/apps.md](./protocol/apps.md
 
 ## HFS — Household dashboard
 
-A wall-tablet view of the household, served by its **own aiohttp app on
+A wall-tablet view of the household, served by its **own app on
 its own port** (default `8100`, fixed at `8100` on the Home Assistant App)
 and unlocked with a household-wide dashboard password — see
 [architecture.md](./architecture.md#household-dashboard-own-port) and

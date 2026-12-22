@@ -3702,10 +3702,9 @@ def create_app(config: Config | None = None) -> web.Application:
     logging.captureWarnings(True)
 
     # Quiet the server's per-request access log — every request was
-    # being emitted at INFO and drowning real signal. Mirrors
-    # ``logging.getLogger("aiohttp.access").setLevel(WARNING)`` in
-    # both home-assistant/core (``homeassistant/bootstrap.py``) and
-    # the Supervisor (``supervisor/bootstrap.py``).
+    # being emitted at INFO and drowning real signal. Home Assistant
+    # Core (``homeassistant/bootstrap.py``) and the Supervisor
+    # (``supervisor/bootstrap.py``) set theirs to WARNING too.
     logging.getLogger("wirehawk.access").setLevel(logging.WARNING)
     # Its error log prints the path of a failed request, which may hold a
     # bearer token.

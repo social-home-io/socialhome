@@ -484,7 +484,8 @@ truth; the panel follows it.
 ### Testing
 
 - Unit tests: no real network/disk; all repos are in-memory stubs.
-- Integration tests: real SQLite in `tmp_path`, real aiohttp `TestClient`.
+- Integration tests: real SQLite in `tmp_path`, a real wirehawk server
+  (`tests/http_harness.py`).
 - **Every module under `socialhome/` has a same-named test** at
   `tests/<subpath>/test_<module>.py` (`services/foo.py` →
   `tests/services/test_foo.py`), added in the same commit as the production

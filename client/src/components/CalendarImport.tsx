@@ -17,7 +17,7 @@
  * re-importing the same file updates its events instead of adding them
  * again; events removed from the file are left on the calendar.
  *
- * Request bodies are capped at 1 MiB (aiohttp's ``client_max_size``), so
+ * Request bodies are capped at 1 MiB (the server's default), so
  * files are size-checked before upload and large photos are downscaled.
  * The AI paths only render when the platform exposes the ``ai``
  * capability (HA / HAOS with an ``ai_task`` backend).
@@ -48,7 +48,7 @@ export interface ImportedEvent {
 
 type Source = 'file' | 'photo' | 'text'
 
-/** Request-body ceiling (aiohttp's default ``client_max_size``). */
+/** Request-body ceiling (the server's default ``max_body_size``). */
 export const MAX_UPLOAD_BYTES = 1024 * 1024
 /** Longest edge a photo is downscaled to before the AI import. */
 const PHOTO_MAX_EDGE = 1600

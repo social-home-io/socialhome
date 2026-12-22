@@ -42,8 +42,8 @@ WRITE_IDLE_TIMEOUT_S = 24 * 3600.0
 #: changed networks mid-video gets five minutes, not wirehawk's 60 s.
 BODY_READ_IDLE_TIMEOUT_S = 300.0
 #: All request headers together. Behind Home Assistant's ingress a request
-#: carries the cookies of the whole HA origin; aiohttp capped each header at
-#: 8 KiB but not their sum, wirehawk caps the sum (16 KiB by default).
+#: carries the cookies of the whole HA origin; wirehawk's default for all of
+#: them is 16 KiB.
 MAX_HEADER_BYTES = 64 * 1024
 
 #: No request is read ahead of the one being answered. wirehawk would run up

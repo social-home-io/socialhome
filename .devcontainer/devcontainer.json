@@ -88,7 +88,7 @@
 	// No port forwarding: dev servers, test instances and headless Chromium
 	// debug ports (agents start many of them) must never be forwarded to the
 	// host automatically. Forward one by hand from the Ports view when you
-	// need it (8099 = aiohttp backend, 5173 = Vite dev server).
+	// need it (8099 = backend, 5173 = Vite dev server).
 	"otherPortsAttributes": { "onAutoForward": "ignore" },
 
 	"customizations": {

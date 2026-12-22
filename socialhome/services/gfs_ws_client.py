@@ -19,11 +19,11 @@ Lifecycle:
   callable.
 
 Heartbeat is WebSocket-protocol-level (``WebSocketConfig(ping_interval=30,
-ping_timeout=15)``, aiohttp's old ``heartbeat=30``). After
-the hello the SH sends only the v_97 channel-ring frames (``channel_watch``
-/ ``channel_fetch``, :meth:`GfsWebSocketClient.send_frame`) to a GFS that
-proved ``channel_ring``; the ring's answers and the position of every relay
-item go to ``on_ring`` (:mod:`socialhome.services.channel_ring_client`).
+ping_timeout=15)``). After the hello the SH sends only the v_97
+channel-ring frames (``channel_watch`` / ``channel_fetch``,
+:meth:`GfsWebSocketClient.send_frame`) to a GFS that proved
+``channel_ring``; the ring's answers and the position of every relay item go
+to ``on_ring`` (:mod:`socialhome.services.channel_ring_client`).
 """
 
 from __future__ import annotations
@@ -64,8 +64,8 @@ from ..federation.inbound_validator import LoggedRefusal
 log = logging.getLogger(__name__)
 
 #: Errors that mean "the GFS is down, unreachable or dropped the socket"
-#: (aiohttp's ``ClientConnectionError`` family, plus a WebSocket the peer
-#: or an oversize frame closed): logged as one line, no traceback.
+#: (a failed or lost connection, or a WebSocket the peer or an oversize
+#: frame closed): logged as one line, no traceback.
 _GFS_UNREACHABLE: tuple[type[BaseException], ...] = (
     ConnectError,
     ConnectionClosedError,
@@ -76,8 +76,7 @@ _GFS_UNREACHABLE: tuple[type[BaseException], ...] = (
     TimeoutError,
 )
 
-#: aiohttp's ``heartbeat=30``: a ping every 30 s, and a peer whose pong
-#: has not come 15 s later is dead.
+#: A ping every 30 s, and a peer whose pong has not come 15 s later is dead.
 _PING_INTERVAL_S: float = 30.0
 _PING_TIMEOUT_S: float = _PING_INTERVAL_S / 2
 

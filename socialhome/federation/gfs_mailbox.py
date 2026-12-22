@@ -921,7 +921,7 @@ class MailboxClaim:
             self._gfs_url + MAILBOX_WS_ROUTE,
             config=WebSocketConfig(
                 ping_interval=self._heartbeat,
-                # aiohttp's ``heartbeat=h`` waited h / 2 for the pong.
+                # A GFS whose pong takes longer than half a beat is dead.
                 ping_timeout=self._heartbeat / 2,
                 max_message_size=MAILBOX_CLIENT_MAX_MSG_BYTES,
             ),

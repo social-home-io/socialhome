@@ -75,9 +75,8 @@ def release_session() -> AsyncClient:
     """A short-lived session for the app catalog and bundle downloads with a
     :data:`RELEASE_TIMEOUT_S` cap. The client's default header cap (a 64 KiB
     block) has room for GitHub's release-download Content-Security-Policy
-    header, longer than aiohttp's old 8 190-byte per-field default (since
-    2026-10-23 that failed every catalog fetch and bundle download), and
-    still refuses a block past it."""
+    header (over 8 KiB since 2026-10-23; a smaller cap fails every catalog
+    fetch and bundle download) and still refuses a block past it."""
     return new_client(timeout=total_timeout(RELEASE_TIMEOUT_S))
 
 
