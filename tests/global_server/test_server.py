@@ -768,6 +768,7 @@ def test_http_defaults_give_the_server_wirehawks_own_settings():
     assert got.http2 == replace(plain.http2, max_concurrent_streams=32)
     assert got.limits.max_connections == plain.limits.max_connections
     assert got.listen[0].backlog == plain.listen[0].backlog
+    assert got.http1.max_pipelined == 1
     assert got.access_log.enabled is True
 
 

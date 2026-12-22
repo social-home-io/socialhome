@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 
 import pytest
@@ -352,6 +354,27 @@ async def test_allowed_origin_passes_with_acao(cors_client):
     assert r.status_code == 200
     assert r.headers["Access-Control-Allow-Origin"] == "https://allowed.example"
     assert r.headers["Access-Control-Allow-Credentials"] == "true"
+
+
+async def test_a_websocket_from_an_allowed_origin_ends_cleanly(app_client, caplog):
+    """A WebSocket handler returns ``None``: there is no response to annotate."""
+
+    async def socket(request):
+        ws = await request.websocket()
+        await ws.close()
+
+    app = web.Application(
+        middlewares=[
+            build_cors_deny_middleware(allowed_origins=("https://allowed.example",))
+        ]
+    )
+    app.router.add_route("GET", "/ws", socket)
+    client = await app_client(app)
+    ws = await client.websocket("/ws", headers={"Origin": "https://allowed.example"})
+    async for _ in ws:
+        pass
+    await asyncio.sleep(0.05)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 async def test_preflight_returns_204_with_headers(cors_client):

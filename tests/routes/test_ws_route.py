@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import pytest
 from wirehawk import WebSocketHandshakeError, WSMsgType
+
+from socialhome.routes import ws as ws_route
 
 
 async def test_ws_requires_auth(client):
@@ -117,3 +120,32 @@ async def test_a_socket_opened_as_its_person_is_deprovisioned_is_closed(
         assert msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
     finally:
         await ws.close()
+
+
+async def test_a_device_that_stops_answering_pings_is_no_warning(
+    client, monkeypatch, caplog
+):
+    """A sleeping phone ends as 1011 (keepalive timeout): routine, DEBUG."""
+    monkeypatch.setattr(
+        ws_route,
+        "WS_CONFIG",
+        ws_route.WebSocketConfig(ping_interval=0.1, ping_timeout=0.1),
+    )
+    caplog.set_level(logging.DEBUG, logger=ws_route.log.name)
+    reader, writer = await asyncio.open_connection(
+        client.server.host, client.server.port
+    )
+    writer.write(
+        f"GET /api/ws?token={client._tok} HTTP/1.1\r\nHost: h\r\n"
+        "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n".encode()
+    )
+    assert b" 101 " in await reader.readline()
+    async with asyncio.timeout(5):
+        while "ws error" not in caplog.text:
+            await asyncio.sleep(0.02)
+    writer.close()
+    [record] = [r for r in caplog.records if "ws error" in r.getMessage()]
+    assert "1011" in record.getMessage()
+    assert record.levelno == logging.DEBUG

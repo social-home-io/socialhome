@@ -85,7 +85,7 @@ own log and needs the same treatment.
 ## Errors
 
 Every error answer is `{"error": {"code", "detail", …}}`, built centrally by
-`BaseView._iter` (`socialhome/routes/base.py`):
+`BaseView` (`socialhome/routes/base.py`):
 
 - `code` — a stable, machine-readable code. Branch on this, never on `detail`.
 - `detail` — a short English sentence for API clients and logs. It never

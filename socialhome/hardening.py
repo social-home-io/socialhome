@@ -298,8 +298,9 @@ def build_cors_deny_middleware(
             )
         # Regular request — annotate the response with the allow header.
         response = await handler(request)
-        response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Access-Control-Allow-Credentials"] = "true"
+        if response is not None:  # ``None``: a WebSocket that has ended
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
         return response
 
     return middleware

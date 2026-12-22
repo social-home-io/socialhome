@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import nbjson
 import pytest
+from wirehawk import web
 from wirehawk.testing import make_mocked_async_request
 
 from socialhome.auth import USER_KEY
@@ -26,6 +27,23 @@ def test_require_user_raises_on_a_request_the_middleware_left_anonymous():
 class _BareKeyErrorView(BaseView):
     async def get(self):
         raise KeyError("x")
+
+
+class _BodyView(BaseView):
+    async def post(self):
+        return self._json(await self.body())
+
+
+@pytest.mark.parametrize("body", [b"[]", b"1", b'"x"', b"null", b"{", b""])
+async def test_a_body_that_is_no_json_object_is_a_400(app_client, body):
+    """Handlers read keys off the body: ``[]`` or ``1`` used to be a 500."""
+    app = web.Application()
+    app.router.add_route("POST", "/", _BodyView)
+    client = await app_client(app)
+    r = await client.post("/", content=body)
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "BAD_REQUEST"
+    assert (await client.post("/", content=b'{"a":1}')).json() == {"a": 1}
 
 
 class _NotFoundView(BaseView):

@@ -147,11 +147,12 @@ class WebSocketView(BaseView):
                         await self._on_text(ctx, ws, msg.data or "")
             # The loop ends on CLOSE and on ERROR alike. A tab that vanished
             # without a close frame (1006: a closed laptop, a lost network)
-            # is routine; only a protocol error is worth a warning.
+            # or stopped answering pings (1011: a sleeping phone) is routine;
+            # only a protocol error is worth a warning.
             if ws.exception() is not None:
                 log.log(
                     logging.DEBUG
-                    if ws.close_code == CloseCode.ABNORMAL
+                    if ws.close_code in (CloseCode.ABNORMAL, CloseCode.INTERNAL_ERROR)
                     else logging.WARNING,
                     "ws error from %s: code=%s %s",
                     ctx.user_id,

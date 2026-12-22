@@ -162,7 +162,8 @@ PR-only and verify-before-claiming gates still hold for anything that lands.
 - `log = logging.getLogger(__name__)` at module level — never `print()`.
 - **JSON is nbjson.** Bytes a signature or a hash covers go only through
   `socialhome/canonical_json.py` (the one module allowed stdlib `json`;
-  ruff `TID251` bans it elsewhere). aiohttp hooks take `json_text.dumps_str`.
+  ruff `TID251` bans it elsewhere). HTTP bodies, in and out, use
+  `http_client.JSON_CODEC`.
 - **All imports at file top** — never inside a function/method. Only
   exception: `if TYPE_CHECKING:` for circular-import type annotations. If a
   top-level import is circular, restructure or use `TYPE_CHECKING`.

@@ -254,9 +254,12 @@ class BaseView(StrictMethodView):
         return payload
 
     async def body(self) -> dict:
-        """Parse JSON request body; returns 400 on bad input."""
+        """The JSON object in the request body; 400 on anything else."""
         try:
-            return await self.request.json()
+            body = await self.request.json()
+            if not isinstance(body, dict):
+                raise TypeError("the body is not a JSON object")
+            return body
         except web.HTTPRequestEntityTooLarge:
             raise  # the server already answered 413
         except Exception as exc:

@@ -5,11 +5,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from wirehawk.testing import make_mocked_async_request
 
 from socialhome.auth import (
     BearerTokenStrategy,
     ChainedStrategy,
     HaIngressStrategy,
+    require_auth,
     sha256_token_hash,
 )
 
@@ -183,7 +185,7 @@ async def test_require_auth_blocks_unauthenticated():
     middleware = require_auth(NullStrategy())
     # Build a minimal mock request
     req = MagicMock()
-    req.path = "/api/protected"
+    req.path = req.raw_path = "/api/protected"
     handler = AsyncMock()
 
     resp = await middleware(req, handler)
@@ -207,7 +209,7 @@ async def test_require_auth_passes_authenticated():
 
     middleware = require_auth(GoodStrategy())
     req = MagicMock()
-    req.path = "/api/protected"
+    req.path = req.raw_path = "/api/protected"
     req.__setitem__ = MagicMock()
     handler = AsyncMock(return_value=MagicMock(status=200))
 
@@ -228,11 +230,30 @@ async def test_require_auth_skips_public_paths():
 
     middleware = require_auth(NullStrategy())
     req = MagicMock()
-    req.path = "/healthz"
+    req.path = req.raw_path = "/healthz"
     handler = AsyncMock(return_value=MagicMock(status=200))
 
     _resp = await middleware(req, handler)
     handler.assert_called_once()  # bypassed auth
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    ["/api/apps/x%2Fbundle%2Fy/store", "/api/spaces/x%2Fcalendar%2Fexport.ics"],
+)
+async def test_an_encoded_slash_does_not_make_a_path_public(raw_path):
+    """The path routes to the app named ``x/bundle/y``, not to a bundle."""
+
+    class NullStrategy:
+        async def authenticate(self, request):
+            return None
+
+    async def handler(request):
+        raise AssertionError("reached without a session")
+
+    request = make_mocked_async_request("GET", raw_path)
+    resp = await require_auth(NullStrategy())(request, handler)
+    assert resp.status == 401
 
 
 def test_current_user_raises_without_context():

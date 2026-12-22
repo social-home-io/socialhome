@@ -151,6 +151,7 @@ from .hardening import (
 )
 from .http_client import new_client, read_capped, total_timeout
 from .http_server import (
+    HANG_UP_LOG_FILTER,
     drop_closed_exchange,
     household_server_config,
     match_encoded_slashes,
@@ -3709,6 +3710,7 @@ def create_app(config: Config | None = None) -> web.Application:
     # Its error log prints the path of a failed request, which may hold a
     # bearer token.
     logging.getLogger("wirehawk.web").addFilter(SECRETS_LOG_FILTER)
+    logging.getLogger("wirehawk.web").addFilter(HANG_UP_LOG_FILTER)
 
     # Route libdatachannel's native ICE/DTLS/SCTP logs through Python's
     # logging module so operators see them in the same stream they

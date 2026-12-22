@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from wirehawk import web
 
 from .app_keys import media_signer_key
+from .http_server import segmented_path
 from .security import error_response
 
 if TYPE_CHECKING:
@@ -194,7 +195,7 @@ def require_auth(
         request: web.AsyncRequest,
         handler: Callable[[web.AsyncRequest], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
-        if _is_public(request.path):
+        if _is_public(segmented_path(request)):
             return await handler(request)
 
         ctx = await strategy.authenticate(request)

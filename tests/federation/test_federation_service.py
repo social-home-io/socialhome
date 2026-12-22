@@ -103,7 +103,6 @@ from socialhome.federation.web_address import (
 from socialhome.hardening import DEFAULT_JSON_MAX_BYTES
 from socialhome.infrastructure.event_bus import EventBus
 from socialhome.infrastructure.key_manager import KeyManager
-from socialhome.json_text import dumps_str
 from tests.http_fakes import StreamFromVerbs
 from tests.pairing_fakes import SavesPendingMixin
 
@@ -3750,7 +3749,7 @@ async def _routed_media_envelope_bytes(chunk_len: int) -> int:
     [envelope] = p.cap.json_envelopes
     assert envelope["event_type"] == FederationEventType.SPACE_ROUTED.value
     assert envelope["to_instance"] == p.b_id
-    return len(dumps_str(envelope).encode())
+    return len(nbjson.dumps(envelope))
 
 
 @pytest.mark.asyncio

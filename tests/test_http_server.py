@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import socket
 from urllib.parse import urlsplit
 
@@ -15,6 +16,8 @@ from wirehawk.testing import make_mocked_async_request
 
 from socialhome.http_server import (
     BODY_READ_IDLE_TIMEOUT_S,
+    HANG_UP_LOG_FILTER,
+    HTTP1_CONFIG,
     JSON_CODEC,
     MAX_HEADER_BYTES,
     WRITE_IDLE_TIMEOUT_S,
@@ -23,8 +26,10 @@ from socialhome.http_server import (
     drop_closed_exchange,
     has_encoded_separator,
     household_server_config,
+    listen_on,
     match_encoded_slashes,
     routed_path,
+    segmented_path,
 )
 
 _ERROR_HEADERS = {"X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff"}
@@ -69,6 +74,96 @@ def test_the_config_suits_slow_phones_and_paused_videos():
     assert config.timeouts.body_read == BODY_READ_IDLE_TIMEOUT_S == 300
     assert config.timeouts.write == WRITE_IDLE_TIMEOUT_S == 86400
     assert not config.http2.enabled
+
+
+def test_listen_on_covers_every_address_of_a_name(monkeypatch):
+    """``localhost`` must not lose 127.0.0.1 behind ``::1``."""
+    found = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 0, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: found)
+    monkeypatch.setattr("socialhome.http_server._can_bind", lambda a: True)
+    assert [(c.host, c.port) for c in listen_on("localhost", 8099)] == [
+        ("::1", 8099),
+        ("127.0.0.1", 8099),
+    ]
+    # A machine without IPv6 still starts.
+    monkeypatch.setattr("socialhome.http_server._can_bind", lambda a: ":" not in a)
+    assert [c.host for c in listen_on("localhost", 8099)] == ["127.0.0.1"]
+
+
+def test_listen_on_an_address_keeps_it():
+    for host in ("0.0.0.0", "::", "192.0.2.7"):
+        assert [c.host for c in listen_on(host, 1)] == [host]
+
+
+def test_listen_on_an_empty_host_is_every_interface(monkeypatch):
+    monkeypatch.setattr("socialhome.http_server._can_bind", lambda a: True)
+    assert [c.host for c in listen_on("", 1)] == ["::"]
+    monkeypatch.setattr("socialhome.http_server._can_bind", lambda a: False)
+    assert [c.host for c in listen_on("", 1)] == ["0.0.0.0"]
+
+
+def test_listen_on_an_unknown_name_leaves_the_error_to_the_bind(monkeypatch):
+    def fail(*a, **k):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    assert [c.host for c in listen_on("nowhere.invalid", 1)] == ["nowhere.invalid"]
+
+
+async def test_an_empty_host_serves_ipv4():
+    """``::`` takes IPv4 connections too."""
+    with socket.create_server(("127.0.0.1", 0)) as probe:
+        port = probe.getsockname()[1]
+    app = _app()
+    server = web.AsyncServer(app, web.ServerConfig(listen=listen_on("", port)))
+    await server.start()
+    try:
+        _reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.close()
+    finally:
+        await server.stop()
+
+
+async def test_unread_pipelined_files_hold_no_descriptors(app_client, tmp_path):
+    """Regression: 16 pipelined file requests of a client that reads nothing
+    kept 16 files open, for up to a day."""
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (32 * 1024 * 1024))
+    served = asyncio.Event()
+
+    async def send(request):
+        served.set()
+        return web.FileResponse(big)
+
+    app = _app()
+    app.router.add_route("GET", "/f", send)
+    client = await app_client(app)
+    url = urlsplit(client.url("/"))
+
+    def big_open() -> int:
+        links = []
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                links.append(os.readlink(f"/proc/self/fd/{fd}"))
+            except FileNotFoundError:
+                pass
+        return links.count(str(big))
+
+    _reader, writer = await asyncio.open_connection(url.hostname, url.port, limit=1024)
+    try:
+        writer.write(b"GET /f HTTP/1.1\r\nHost: h\r\n\r\n" * 16)
+        async with asyncio.timeout(5):
+            await served.wait()
+        await asyncio.sleep(0.5)
+        assert HTTP1_CONFIG.max_pipelined == 1
+        # The response being sent and the next one ready behind it, each with
+        # up to two descriptors.
+        assert 1 <= big_open() <= 4
+    finally:
+        writer.transport.abort()
 
 
 def test_json_allows_int_keys_and_writes_utf8():
@@ -383,6 +478,64 @@ async def test_a_peer_gone_from_an_outgoing_call_is_a_logged_500(app_client, cap
     assert r.status_code == 500
     assert seen and not client_hung_up(seen[0])
     assert [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+async def test_a_cancelled_file_download_is_quiet(app_client, tmp_path, caplog):
+    """A file is sent after the middlewares returned, so only the log filter
+    sees that its client hung up."""
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (32 * 1024 * 1024))
+
+    async def send(request):
+        return web.FileResponse(big)
+
+    app = _app(drop_closed_exchange)
+    app.router.add_route("GET", "/f", send)
+    client = await app_client(app)
+    logger = logging.getLogger("wirehawk.web")
+    logger.addFilter(HANG_UP_LOG_FILTER)
+    url = urlsplit(client.url("/"))
+    try:
+        for _ in range(3):
+            reader, writer = await asyncio.open_connection(url.hostname, url.port)
+            writer.write(b"GET /f HTTP/1.1\r\nHost: h\r\n\r\n" * 4)
+            await reader.read(1000)
+            writer.transport.abort()
+        await asyncio.sleep(0.5)
+    finally:
+        logger.removeFilter(HANG_UP_LOG_FILTER)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_the_hang_up_filter_keeps_every_other_error():
+    def record(exc):
+        return logging.LogRecord(
+            "wirehawk.web",
+            logging.ERROR,
+            "",
+            0,
+            "x",
+            None,
+            exc and (type(exc), exc, None),
+        )
+
+    assert HANG_UP_LOG_FILTER.filter(record(None))
+    assert HANG_UP_LOG_FILTER.filter(record(ValueError("bug")))
+    # An outgoing call whose peer closed: not raised by the server.
+    assert HANG_UP_LOG_FILTER.filter(record(ConnectionClosedError("peer")))
+
+
+@pytest.mark.parametrize(
+    ("raw_path", "path"),
+    [
+        ("/api/me", "/api/me"),
+        ("/api/a%20b", "/api/a b"),
+        ("/api/apps/x%2fbundle%2F", "/api/apps/x%2Fbundle%2F"),
+        ("/api/stores/7%2F11%20%C3%BC", "/api/stores/7%2F11 ü"),
+    ],
+)
+def test_segmented_path_keeps_an_encoded_slash_in_its_segment(raw_path, path):
+    assert segmented_path(make_mocked_async_request("GET", raw_path)) == path
 
 
 def test_an_error_never_raised_is_no_hang_up():

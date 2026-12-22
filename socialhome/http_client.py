@@ -12,8 +12,7 @@ between wirehawk and the aiohttp client this replaced are pinned once:
   the whole request and 30 s to connect, no per-read limit. wirehawk's own
   default has no total deadline but a 30 s read gap.
 * **nbjson for ``json=`` bodies** (:data:`JSON_CODEC`), with non-``str``
-  keys turned into strings — the same text :func:`socialhome.json_text.
-  dumps_str` produced for aiohttp's ``json_serialize``. Bytes a signature
+  keys turned into strings. Bytes a signature
   covers never go through it: callers pass those as ``content=``.
 
 :func:`total_timeout` is aiohttp's ``ClientTimeout(total=…)``: one deadline

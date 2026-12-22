@@ -17,6 +17,7 @@ from typing import Protocol
 from wirehawk import web
 
 from ..domain.household_dashboard import DashboardPortInUseError, DashboardSettings
+from ..http_server import listen_on
 
 log = logging.getLogger(__name__)
 
@@ -115,9 +116,10 @@ class DashboardServer:
     async def _bind(self, port: int) -> web.AsyncServer:
         """A server listening on ``port``; nothing changes on failure."""
         app = self._build_app()
+        listen = await asyncio.to_thread(listen_on, self._host, port)
         server = web.AsyncServer(
             app,
-            replace(app.config, listen=(web.ListenConfig(host=self._host, port=port),)),
+            replace(app.config, listen=listen),
         )
         try:
             await server.start()
