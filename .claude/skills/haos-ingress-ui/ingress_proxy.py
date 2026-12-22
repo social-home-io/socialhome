@@ -52,8 +52,21 @@ import argparse
 import asyncio
 import logging
 
-import aiohttp
-from aiohttp import WSMsgType, web
+from wirehawk import WebSocketConfig, WebSocketHandshakeError, WSMsgType
+from wirehawk.client import AsyncClient, Timeout
+from wirehawk.web import (
+    AppKey,
+    Application,
+    AsyncRequest,
+    AsyncStreamResponse,
+    HTTPNotFound,
+    Response,
+    ServerConfig,
+    ServerLimits,
+    json_response,
+    run_app,
+)
+from wirehawk.websocket import AsyncWebSocket
 
 log = logging.getLogger("ingress_proxy")
 
@@ -84,7 +97,8 @@ _DROP_UPSTREAM = frozenset(
     )
 )
 #: Never copied back to the browser (Core's RESPONSE_HEADERS_FILTER +
-#: hop-by-hop; aiohttp re-derives length / type from the body).
+#: hop-by-hop; the client decodes the body, so an encoded one's length is
+#: no longer true — see :func:`handler`).
 _DROP_DOWNSTREAM = frozenset(
     (
         "transfer-encoding",
@@ -95,20 +109,32 @@ _DROP_DOWNSTREAM = frozenset(
     )
 )
 
-STATE_KEY: web.AppKey[dict] = web.AppKey("state", dict)
-SESSION_KEY: web.AppKey[aiohttp.ClientSession] = web.AppKey(
-    "session", aiohttp.ClientSession
-)
+#: The proxy adds no pings of its own: only what the two ends send.
+_WS_CONFIG = WebSocketConfig(ping_interval=None)
+
+STATE_KEY: AppKey[dict] = AppKey("state", dict)
+CLIENT_KEY: AppKey[AsyncClient] = AppKey("client", AsyncClient)
 
 
-def upstream_headers(request: web.Request, state: dict) -> dict[str, str]:
+def _new_client() -> AsyncClient:
+    """What a proxy hop needs: no redirects followed, no cookies kept, no
+    proxy from the environment."""
+    return AsyncClient(
+        follow_redirects=False,
+        cookie_jar=False,
+        trust_env=False,
+        timeout=Timeout(connect=30.0, read=None, write=None, pool=None, total=300.0),
+    )
+
+
+def upstream_headers(request: AsyncRequest, state: dict) -> dict[str, str]:
     headers = {
         k: v for k, v in request.headers.items() if k.lower() not in _DROP_UPSTREAM
     }
     # HA Core hop.
     headers["X-Hass-Source"] = "core.ingress"
     headers["X-Ingress-Path"] = state["prefix"]
-    peer = request.remote or "127.0.0.1"
+    peer = request.remote_address.host
     xff = request.headers.get("X-Forwarded-For")
     headers["X-Forwarded-For"] = f"{xff}, {peer}" if xff else peer
     headers["X-Forwarded-Host"] = request.headers.get("X-Forwarded-Host", request.host)
@@ -179,40 +205,68 @@ def _frame_page(prefix: str) -> str:
 </body></html>"""
 
 
-async def control(request: web.Request) -> web.Response:
+async def control(request: AsyncRequest) -> Response:
     state = request.app[STATE_KEY]
     match request.path:
         case "/_proxy/user":
             name = request.query.get("name", "alice")
             if name != "none" and name not in state["users"]:
-                return web.json_response({"error": f"unknown user {name}"}, status=400)
+                return json_response({"error": f"unknown user {name}"}, status=400)
             state["user"] = name
-            return web.json_response({"user": name})
+            return json_response({"user": name})
         case "/_proxy/log":
-            return web.json_response(state["log"])
+            return json_response(state["log"])
         case "/_proxy/reset":
             state["log"].clear()
-            return web.json_response({"ok": True})
+            return json_response({"ok": True})
         case p if p == "/frame" or p.startswith("/frame/"):
-            return web.Response(
-                content_type="text/html", text=_frame_page(state["prefix"])
-            )
-    raise web.HTTPNotFound
+            return Response(content_type="text/html", text=_frame_page(state["prefix"]))
+    raise HTTPNotFound
 
 
-async def _pipe_ws(
-    src: web.WebSocketResponse | aiohttp.ClientWebSocketResponse,
-    dst: web.WebSocketResponse | aiohttp.ClientWebSocketResponse,
-) -> None:
+async def _pipe_ws(src: AsyncWebSocket, dst: AsyncWebSocket) -> None:
+    """Forward *src*'s messages to *dst*, then end *dst* the way *src* ended."""
     async for msg in src:
         if msg.type == WSMsgType.TEXT:
-            await dst.send_str(msg.data)
+            await dst.send_text(msg.data)
         elif msg.type == WSMsgType.BINARY:
             await dst.send_bytes(msg.data)
-    await dst.close()
+    match src.close_code:
+        case None | 1006:  # the connection dropped, no close frame
+            dst.abort()
+        case 1005:  # a close frame without a code
+            await dst.close()
+        case code:
+            await dst.close(code=code, reason=src.close_reason or "")
 
 
-async def handler(request: web.Request) -> web.StreamResponse:
+async def _proxy_ws(
+    request: AsyncRequest, url: str, headers: dict[str, str], entry: dict
+) -> Response | None:
+    # Upstream first, then accept the browser: when the browser sees
+    # ``open`` the backend socket already exists, so a check that
+    # waits for ``open`` never races the backend's registration. (HA
+    # Core accepts the browser first; the order isn't observable to
+    # the SPA beyond that timing.)
+    try:
+        backend = await request.app[CLIENT_KEY].websocket(
+            url.replace("http", "ws", 1), headers=headers, config=_WS_CONFIG
+        )
+    except WebSocketHandshakeError as exc:
+        entry["status"] = status = exc.status_code or 502
+        return Response(status=status, text=str(exc))
+    async with backend:
+        browser = await request.websocket(config=_WS_CONFIG)
+        entry["status"] = 101
+        await asyncio.gather(
+            _pipe_ws(browser, backend),
+            _pipe_ws(backend, browser),
+            return_exceptions=True,
+        )
+    return None
+
+
+async def handler(request: AsyncRequest) -> Response | AsyncStreamResponse | None:
     if (
         request.path.startswith("/_proxy/")
         or request.path == "/frame"
@@ -224,67 +278,59 @@ async def handler(request: web.Request) -> web.StreamResponse:
     is_ws = request.headers.get("Upgrade", "").lower() == "websocket"
     entry: dict = {"method": request.method, "path": request.path_qs, "ws": is_ws}
     state["log"].append(entry)
-    if not (request.path == prefix or request.path.startswith(prefix + "/")):
+    # The path as the browser sent it: percent-escapes reach the backend
+    # untouched.
+    path = request.raw_path
+    if not (path == prefix or path.startswith(prefix + "/")):
         entry["violation"] = True
         entry["status"] = 404
         log.warning(
             "VIOLATION: %s %s outside %s", request.method, request.path_qs, prefix
         )
-        return web.Response(
-            status=404, text="404: Not Found (outside the ingress prefix)"
-        )
-    sub = request.path[len(prefix) :] or "/"
-    url = state["backend"] + sub
+        return Response(status=404, text="404: Not Found (outside the ingress prefix)")
+    url = state["backend"] + (path[len(prefix) :] or "/")
     if request.query_string:
         url += "?" + request.query_string
-    session = request.app[SESSION_KEY]
     headers = upstream_headers(request, state)
     if is_ws:
-        # Upstream first, then accept the browser: when the browser sees
-        # ``open`` the backend socket already exists, so a check that
-        # waits for ``open`` never races the backend's registration. (HA
-        # Core accepts the browser first; the order isn't observable to
-        # the SPA beyond that timing.)
-        try:
-            client = await session.ws_connect(
-                url.replace("http", "ws", 1), headers=headers
-            )
-        except aiohttp.WSServerHandshakeError as exc:
-            entry["status"] = exc.status
-            return web.Response(status=exc.status, text=exc.message)
-        server = web.WebSocketResponse()
-        await server.prepare(request)
-        entry["status"] = 101
-        async with client:
-            await asyncio.gather(
-                _pipe_ws(server, client),
-                _pipe_ws(client, server),
-                return_exceptions=True,
-            )
-        return server
-    body = await request.read()
-    async with session.request(
-        request.method, url, headers=headers, data=body or None, allow_redirects=False
+        return await _proxy_ws(request, url, headers, entry)
+    body = None
+    if request.can_read_body:
+        body = request.content.iter_any()
+        if request.content_length is not None:
+            headers["Content-Length"] = str(request.content_length)
+    async with request.app[CLIENT_KEY].stream(
+        request.method, url, headers=headers, content=body
     ) as upstream:
-        payload = await upstream.read()
-        entry["status"] = upstream.status
-        out = {
-            k: v
-            for k, v in upstream.headers.items()
-            if k.lower() not in _DROP_DOWNSTREAM
-        }
-        return web.Response(status=upstream.status, body=payload, headers=out)
+        entry["status"] = upstream.status_code
+        response = AsyncStreamResponse(
+            status=upstream.status_code,
+            headers=[
+                (k, v)
+                for k, v in upstream.headers.multi_items()
+                if k.lower() not in _DROP_DOWNSTREAM
+            ],
+        )
+        length = upstream.headers.get("Content-Length")
+        if length is not None and "Content-Encoding" not in upstream.headers:
+            response.headers["Content-Length"] = length
+        await response.prepare(request)
+        async for chunk in upstream.iter_bytes():
+            await response.write(chunk)
+        await response.write_eof()
+        return response
 
 
 async def _load_users(users_url: str) -> dict[str, dict]:
-    async with aiohttp.ClientSession() as s, s.get(users_url) as r:
-        r.raise_for_status()
-        rows = await r.json()
+    async with _new_client() as client:
+        rows = (await client.get(users_url)).raise_for_status().json()
     return {u["username"]: u for u in rows if u.get("username")}
 
 
-def build_app(backend: str, token: str, users: dict[str, dict]) -> web.Application:
-    app = web.Application(client_max_size=64 * 1024 * 1024)
+def build_app(backend: str, token: str, users: dict[str, dict]) -> Application:
+    app = Application(
+        config=ServerConfig(limits=ServerLimits(max_body_size=64 * 1024 * 1024))
+    )
     app[STATE_KEY] = {
         "prefix": f"/api/hassio_ingress/{token}",
         "backend": backend.rstrip("/"),
@@ -293,15 +339,15 @@ def build_app(backend: str, token: str, users: dict[str, dict]) -> web.Applicati
         "log": [],
     }
 
-    async def on_startup(app: web.Application) -> None:
-        app[SESSION_KEY] = aiohttp.ClientSession(auto_decompress=True)
+    async def on_startup(app: Application) -> None:
+        app[CLIENT_KEY] = _new_client()
 
-    async def on_cleanup(app: web.Application) -> None:
-        await app[SESSION_KEY].close()
+    async def on_cleanup(app: Application) -> None:
+        await app[CLIENT_KEY].close()
 
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
-    app.router.add_route("*", "/{tail:.*}", handler)
+    app.add_route("*", "/{tail:.*}", handler)
     return app
 
 
@@ -314,11 +360,9 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     users = asyncio.run(_load_users(args.users_url))
-    web.run_app(
-        build_app(args.backend, args.token, users),
-        host="127.0.0.1",
-        port=args.port,
-        print=lambda *_: print(f"ingress proxy on {args.port}", flush=True),
+    log.info("ingress proxy on %d", args.port)
+    run_app(
+        build_app(args.backend, args.token, users), host="127.0.0.1", port=args.port
     )
 
 
