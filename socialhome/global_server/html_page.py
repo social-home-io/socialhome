@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from aiohttp import web
+from wirehawk import web
 
 from ..csp import build_public_page_csp
 

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import stat
+from dataclasses import replace
 from datetime import UTC
 
-import aiohttp
 import pytest
-from aiohttp import web
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from wirehawk import web
+from wirehawk.client import AsyncClient
 
 from socialhome.capabilities_sig import (
     CAPS_SIG_SUITE_ED25519,
@@ -60,20 +62,19 @@ async def _fresh_pair_token(app, client_ip: str = "127.0.0.99") -> str:
 
 
 async def test_create_gfs_app_returns_application(tmp_path):
-    """create_gfs_app() returns an aiohttp.web.Application instance."""
+    """create_gfs_app() returns a wirehawk.web.Application instance."""
     app = create_gfs_app(db_path=tmp_path / "gfs_check.db")
     assert isinstance(app, web.Application)
 
 
 def _route_paths(app):
-    """Return the set of canonical route paths registered on *app*.
+    """Return the set of route paths registered on *app*.
 
-    With the ``BaseView`` subclass refactor (Session 16e), routes are
-    registered via ``app.router.add_view`` which uses the ``*`` method
-    and dispatches internally; checking paths alone is sufficient for
-    smoke tests.
+    Routes are registered via ``app.router.add_view`` which uses the ``*``
+    method and dispatches internally; checking paths alone is sufficient
+    for smoke tests.
     """
-    return {r.resource.canonical for r in app.router.routes()}
+    return {r.path for r in app.router}
 
 
 async def test_gfs_app_has_register_route(tmp_path):
@@ -696,6 +697,35 @@ async def test_gfs_database_runs_the_configured_write_window(tmp_path):
     assert gfs.db.batch_window_ms == 37
 
 
+# ── Server settings ───────────────────────────────────────────────────────
+
+
+async def test_a_request_reaches_the_gfs_before_its_body_does(tmp_path):
+    """Every check runs on the headers, before the body is read (auth, the
+    body-read gates, the progress window): the server must not hold a
+    request back until a small body arrived. A header-only request is
+    answered at once."""
+    app = create_gfs_app(db_path=tmp_path / "gfs.db")
+    async with AsyncTestClient(app) as tc:
+        host, port = tc.server.host, tc.server.port
+        rd, wr = await asyncio.open_connection(host, port)
+        try:
+            wr.write(
+                b"PUT /no/such/route HTTP/1.1\r\nHost: gfs.test\r\n"
+                b"Content-Length: 100\r\n\r\n"
+            )
+            await wr.drain()
+            line = await asyncio.wait_for(rd.readline(), 5)
+        finally:
+            wr.close()
+    assert line.split()[1] == b"404"
+
+
+def test_the_server_never_buffers_a_body_before_the_handler():
+    limits = server.gfs_server_config(GfsConfig()).limits
+    assert limits.inline_body_limit == 0
+
+
 # ── Security headers ──────────────────────────────────────────────────────
 
 
@@ -743,8 +773,8 @@ def test_cluster_service_advertises_the_cluster_self_url(tmp_path):
 async def test_gfs_run_app_access_log_never_records_secrets(
     tmp_path, monkeypatch, caplog
 ):
-    """``main()`` hands ``run_app`` a redacting access logger, and that
-    logger — driving the real GFS app — keeps every bearer secret the GFS
+    """``main()`` runs the app with its own ``ServerConfig``, whose access
+    log — driving the real GFS app — keeps every bearer secret the GFS
     receives out of the log: the highlight relay's ``?token=``, the
     ``/join/{token}`` invite link, the ``/highlight/…/{token}`` share link
     (also as the ``Referer`` its viewer's static asset sends), and the two
@@ -768,15 +798,16 @@ async def test_gfs_run_app_access_log_never_records_secrets(
     monkeypatch.setattr(server.sys, "argv", ["socialhome-global-server"])
     server.main()
 
-    kwargs = captured["kwargs"]
-    assert "access_log_class" in kwargs, "GFS run_app logs secrets verbatim"
-    runner = web.AppRunner(captured["app"], access_log_class=kwargs["access_log_class"])
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = runner.addresses[0][1]
-    base = f"http://127.0.0.1:{port}"
-    caplog.set_level(logging.INFO, logger="aiohttp.access")
+    # run_app only sets the listen address; the rest is the app's config.
+    assert captured["kwargs"] == {"host": "127.0.0.1", "port": 0}
+    app = captured["app"]
+    assert app.config.access_log.enabled, "GFS runs without an access log"
+    srv = app.make_async_server(
+        replace(app.config, listen=(web.ListenConfig(host="127.0.0.1", port=0),))
+    )
+    await srv.start()
+    base = f"http://127.0.0.1:{srv.addresses[0].port}"
+    caplog.set_level(logging.INFO, logger="wirehawk.access")
     requests = [
         ("GET", "/gfs/highlight_rtc/relay/inst/hl?token=SECRETQUERY", None),
         ("GET", "/join/SECRETJOIN", None),
@@ -790,17 +821,14 @@ async def test_gfs_run_app_access_log_never_records_secrets(
         ("DELETE", "/gfs/spaces/sp-1/invite/SECRETINVITE", None),
     ]
     try:
-        async with aiohttp.ClientSession() as session:
+        async with AsyncClient(trust_env=False) as session:
             for method, path, referer in requests:
                 headers = {"Referer": referer} if referer else {}
-                async with session.request(
-                    method, f"{base}{path}", headers=headers
-                ) as resp:
-                    await resp.read()
+                await session.request(method, f"{base}{path}", headers=headers)
     finally:
-        await runner.cleanup()
+        await srv.stop()
 
-    records = [r for r in caplog.records if r.name == "aiohttp.access"]
+    records = [r for r in caplog.records if r.name == "wirehawk.access"]
     assert len(records) == len(requests)
     for record in records:
         blob = record.getMessage() + repr(vars(record))
@@ -813,11 +841,9 @@ async def test_gfs_run_app_access_log_never_records_secrets(
             "SECRETINVITE",
         ):
             assert secret not in blob
-    lines = [r.first_request_line for r in records]
-    assert "GET /gfs/highlight_rtc/relay/inst/hl?token=*** HTTP/1.1" in lines
-    assert "GET /join/*** HTTP/1.1" in lines
-    assert "GET /highlight/inst/hl/*** HTTP/1.1" in lines
-    assert "POST /gfs/highlight_tokens/***/revoke HTTP/1.1" in lines
-    assert "DELETE /gfs/spaces/sp-1/invite/*** HTTP/1.1" in lines
-    referers = [r.request_header["Referer"] for r in records]
-    assert f"{base}/highlight/inst/hl/***" in referers
+    lines = [r.getMessage() for r in records]
+    assert any('"GET /gfs/highlight_rtc/relay/inst/hl HTTP/1.1"' in x for x in lines)
+    assert any('"GET /join/*** HTTP/1.1"' in x for x in lines)
+    assert any('"GET /highlight/inst/hl/*** HTTP/1.1"' in x for x in lines)
+    assert any('"POST /gfs/highlight_tokens/***/revoke HTTP/1.1"' in x for x in lines)
+    assert any('"DELETE /gfs/spaces/sp-1/invite/*** HTTP/1.1"' in x for x in lines)

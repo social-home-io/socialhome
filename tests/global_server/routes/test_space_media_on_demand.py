@@ -71,7 +71,7 @@ class _HolderWS:
         self.frames: asyncio.Queue[dict] = asyncio.Queue()
         self.count = 0
 
-    async def send_str(self, data: str) -> None:
+    async def send_text(self, data: str) -> None:
         self.count += 1
         self.frames.put_nowait(nbjson.loads(data))
 

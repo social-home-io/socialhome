@@ -1,7 +1,7 @@
 """Invite-link mint / revoke routes (``/gfs/spaces/{id}/invite``).
 
 The rationale, the constants and the mint/revoke logic live in
-:mod:`socialhome.global_server.invites`; this module is the thin aiohttp
+:mod:`socialhome.global_server.invites`; this module is the thin HTTP
 surface over them. The public ``GET /join/{gfs_token}`` half is a server-
 rendered page and lives with the other public pages in
 :mod:`socialhome.global_server.public`.
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..invites import InvalidInvite, InviteRateLimited, invite_link_url

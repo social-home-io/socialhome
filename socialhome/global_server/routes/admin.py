@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 import aiofiles.os
-from aiohttp import BodyPartReader, web
+from wirehawk import web
 
 from ...domain.errors import PayloadTooLargeError
 from ...domain.space import ModerationAlreadyDecidedError
@@ -38,6 +38,10 @@ _ADMIN_UI_DIR = Path(__file__).resolve().parent.parent / "admin_ui"
 #: segment, no dot-file — so nothing but a top-level file of ``media/`` is
 #: ever served from there.
 _BRANDING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+#: Headroom over the header image's own cap for the rest of its multipart
+#: body (boundaries, part headers, a small field or two).
+_MULTIPART_FRAMING_BYTES: int = 64 * 1024
 
 
 class BrandingMediaView(GfsBaseView):
@@ -236,6 +240,9 @@ class AdminBrandingHeaderImageView(GfsBaseView):
         admin_repo = self.svc(K.gfs_admin_repo_key)
         svc = self.svc(K.gfs_admin_service_key)
         max_bytes = 2 * 1024 * 1024
+        # The whole form may exceed the server's 1 MiB body cap by the
+        # picture's allowance plus the multipart framing around it.
+        self.request.set_max_body_size(max_bytes + _MULTIPART_FRAMING_BYTES)
         try:
             reader = await self.request.multipart()
         except Exception:
@@ -253,13 +260,10 @@ class AdminBrandingHeaderImageView(GfsBaseView):
             part = await reader.next()
             if part is None:
                 break
-            if not isinstance(part, BodyPartReader):
-                continue
             if part.name == "file":
                 filename = part.filename or "upload"
-                # Streamed under this view's own cap: ``part.read()`` would
-                # 413 at aiohttp's 1 MiB ``client_max_size`` first. The GFS
-                # base view maps no ``CodedError``, so keep the wire shape.
+                # Streamed under this view's own cap. The GFS base view maps
+                # no ``CodedError``, so keep the wire shape.
                 try:
                     file_bytes = await read_part_capped(part, max_bytes)
                 except PayloadTooLargeError:

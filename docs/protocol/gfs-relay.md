@@ -866,7 +866,7 @@ with the mailbox key. Unknown mailbox and wrong key close alike (`4401
 auth-failed`, after the same dummy-key verify). Then the GFS delivers the
 mailbox's queued frames in order and its live ones: JSON envelopes as text,
 binary `\x00SHR` media frames unchanged when the claim's `accepts` lists
-`envelope_media`. aiohttp pings every 30 s (inside Cloudflare's 100 s idle
+`envelope_media`. The GFS pings every 30 s (inside Cloudflare's 100 s idle
 timeout); a claim updates `last_claim_at`.
 
 **Routing.** `POST /gfs/envelope` (JSON and binary) to a mailbox id is

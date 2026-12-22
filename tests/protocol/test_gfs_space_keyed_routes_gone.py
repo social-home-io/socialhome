@@ -106,10 +106,7 @@ def test_no_retired_path_is_registered(gfs):
     retired = {
         route.replace("/sp-1/", "/{space_id}/") for route, _ in RETIRED_ROUTES
     } | {"/gfs/spaces/{space_id}/subscribers"}
-    paths = set()
-    for resource in gfs.app_.router.resources():
-        info = resource.get_info()
-        paths.add(info.get("path") or info.get("formatter") or "")
+    paths = {route.path for route in gfs.app_.router}
     assert "/gfs/spaces/{space_id}" in paths  # the listing stays
     assert not paths & retired
 

@@ -1,4 +1,4 @@
-"""Base view class for GFS aiohttp routes.
+"""Base view class for GFS routes.
 
 Mirrors the pattern of :class:`socialhome.routes.base.BaseView` but
 without the core-auth plumbing — GFS routes authenticate via the
@@ -14,7 +14,7 @@ import logging
 from typing import Any
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from ...domain.errors import PayloadTooLargeError
 from ...hardening import read_body_capped
@@ -23,11 +23,11 @@ from .. import app_keys as K
 log = logging.getLogger(__name__)
 
 
-class GfsBaseView(web.View):
+class GfsBaseView(web.AsyncView):
     """Shared base for every GFS route view.
 
     Subclasses define ``async def get/post/patch/delete/put(self)``
-    methods. aiohttp dispatches by HTTP method automatically.
+    methods. wirehawk dispatches by HTTP method automatically.
     """
 
     def svc(self, key: web.AppKey) -> Any:
@@ -47,7 +47,9 @@ class GfsBaseView(web.View):
         """
         try:
             return await self.request.json()
-        except ValueError:
+        except ValueError, web.HTTPBadRequest:
+            # wirehawk answers an unparsable (or empty) body with its own
+            # 400; a too-large one (413) still propagates.
             return {}
 
     async def body_or_400(self) -> dict:
@@ -65,13 +67,15 @@ class GfsBaseView(web.View):
         Bounded BEFORE it is buffered: a declared ``Content-Length`` over the
         cap is refused outright, and the read itself is capped so a chunked
         body (which declares no length at all) cannot exceed it either.
-        Delegates to :func:`socialhome.hardening.read_body_capped`, which
-        reads the stream directly and is therefore independent of the
-        app-wide ``client_max_size`` — a route can take a larger (or
-        smaller) body than the default without widening every other route.
-        GFS views map no ``CodedError``, so the refusal is re-raised as
-        aiohttp's own 413.
+        The request's body cap becomes *max_bytes* first (the server-wide
+        1 MiB, ``gfs_server_config``, bounds streamed reads too), so a route
+        can take a larger (or smaller) body than the default without
+        widening every other route; the server enforces it natively as well.
+        Delegates to :func:`socialhome.hardening.read_body_capped`. GFS
+        views map no ``CodedError``, so the refusal is re-raised as the
+        framework's own 413.
         """
+        self.request.set_max_body_size(max_bytes)
         try:
             return await read_body_capped(self.request, max_bytes)
         except PayloadTooLargeError as exc:

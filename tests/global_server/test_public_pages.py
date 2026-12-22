@@ -819,12 +819,10 @@ async def test_landing_pair_code_carries_token_in_data_attr(client):
 
 
 def _fake_request(peer: str, xff: str | None = None):
-    """Minimal stand-in for ``web.Request`` — headers + transport peername."""
+    """Minimal stand-in for ``web.Request`` — headers + peer address."""
     headers: dict[str, str] = {} if xff is None else {"X-Forwarded-For": xff}
     return SimpleNamespace(
-        headers=headers,
-        transport=SimpleNamespace(get_extra_info=lambda _k: (peer, 40000)),
-        remote=peer,
+        headers=headers, remote_address=SimpleNamespace(host=peer, port=40000)
     )
 
 
@@ -882,8 +880,8 @@ def test_client_ip_falls_back_to_peer_on_garbage_forwarded_for():
     assert resolve(_fake_request("127.0.0.1", "")) == "127.0.0.1"
 
 
-def test_client_ip_without_transport_is_unknown():
-    req = SimpleNamespace(headers={}, transport=None, remote=None)
+def test_client_ip_without_a_peer_address_is_unknown():
+    req = SimpleNamespace(headers={}, remote_address=SimpleNamespace(host="", port=0))
     assert ClientIpResolver(DEFAULT_TRUSTED_PROXIES)(req) == "unknown"
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.global_server.client_spread import (
     SPREAD_MIN_REQUESTS,
@@ -112,10 +112,10 @@ async def test_middleware_skips_health_and_cluster(app_client, path):
         middlewares=[build_client_spread_watch(ClientIpResolver(()), _Watch())]
     )
 
-    async def ok(_request: web.Request) -> web.Response:
+    async def ok(_request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
-    app.router.add_route("*", "/{tail:.*}", ok)
+    app.add_route("*", "/{tail:.*}", ok)
     client = await app_client(app)
     assert (await client.get(path)).status_code == 200
     assert seen == []
@@ -135,10 +135,10 @@ async def test_middleware_counts_the_resolved_bucket(app_client):
     resolver = ClientIpResolver(("127.0.0.0/8",))
     app = web.Application(middlewares=[build_client_spread_watch(resolver, _Watch())])
 
-    async def ok(_request: web.Request) -> web.Response:
+    async def ok(_request: web.AsyncRequest) -> web.Response:
         return web.Response(text="ok")
 
-    app.router.add_get("/", ok)
+    app.add_route("GET", "/", ok)
     client = await app_client(app)
     await client.get("/", headers={"X-Forwarded-For": "162.158.1.1"})
     assert seen == ["162.158.1.1"]

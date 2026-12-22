@@ -16,8 +16,10 @@ and ``/api/highlights/{id}/publish/{token}`` — are redacted too
 (:func:`redact_secrets`).
 
 Wired in via ``web.run_app(..., access_log_class=RedactingAccessLogger)``
-in :mod:`socialhome.__main__`, :mod:`socialhome.app` and the GFS's
-:func:`socialhome.global_server.server.main`.
+in :mod:`socialhome.__main__` and :mod:`socialhome.app` (aiohttp). The GFS
+serves with wirehawk: its ``ServerConfig`` names
+:func:`redacting_access_log_formatter` as the access-log formatter
+(:func:`socialhome.global_server.server.gfs_server_config`).
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from aiohttp.web_log import AccessLogger
+from wirehawk.web import Request, StreamResponse, format_access_log
 
 #: Query-param names whose values must be replaced with ``***`` before
 #: they are written to the access log. Compared case-insensitively
@@ -169,3 +172,17 @@ class RedactingAccessLogger(AccessLogger):
             (key, redact_secrets(value) if isinstance(value, str) else value)
             for key, value in super()._format_line(request, response, time)
         ]
+
+
+def redacting_access_log_formatter(
+    request: Request, response: StreamResponse | None, duration: float
+) -> str | None:
+    """wirehawk's access-log line with every secret redacted.
+
+    The built-in line (``remote "METHOD path HTTP/x" status ms``,
+    :func:`wirehawk.web.format_access_log`) logs no query string, no
+    ``Referer`` and escapes the path; this only replaces the bearer tokens a
+    path carries (:func:`redact_secrets`). Hand it to
+    ``AccessLogConfig(formatter=...)``.
+    """
+    return redact_secrets(format_access_log(request, response, duration))

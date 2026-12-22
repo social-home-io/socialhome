@@ -11,9 +11,10 @@ delivery to the host is handed over by hand).
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
-from aiohttp.test_utils import TestServer
+from wirehawk.testing import AsyncTestServer
 
 from socialhome.domain.federation import GfsConnection
 from socialhome.federation.member_card import verify_card
@@ -46,7 +47,7 @@ from tests.services.test_space_member_directory import (
 SEALED = {"kem_suite": "x25519", "eph_pk": "ZXBo", "ciphertext": "Y2lwaGVy"}
 
 
-async def _gfs_server(tmp_path, gfs_id: str) -> TestServer:
+async def _gfs_server(tmp_path, gfs_id: str) -> AsyncTestServer:
     data = tmp_path / gfs_id
     data.mkdir()
     cfg = GfsConfig(
@@ -59,8 +60,16 @@ async def _gfs_server(tmp_path, gfs_id: str) -> TestServer:
         cluster_node_id=gfs_id,
         cluster_peers=(),
     )
-    server = TestServer(create_gfs_app(cfg))
-    await server.start_server()
+    app = create_gfs_app(cfg)
+    # A short shutdown grace: "the GFS goes down" below must not wait out
+    # the open claim socket.
+    server = AsyncTestServer(
+        app,
+        config=replace(
+            app.config, timeouts=replace(app.config.timeouts, shutdown_grace=0.1)
+        ),
+    )
+    await server.start()
     await server.app[gfs_fed_repo_key].upsert_instance(
         ClientInstance(
             instance_id=HOME_ID,
@@ -72,8 +81,8 @@ async def _gfs_server(tmp_path, gfs_id: str) -> TestServer:
     return server
 
 
-async def _connection(session, server: TestServer, gfs_id: str) -> GfsConnection:
-    url = str(server.make_url("")).rstrip("/")
+async def _connection(session, server: AsyncTestServer, gfs_id: str) -> GfsConnection:
+    url = server.base_url
     resp = await session.get(url + "/gfs/info")
     pk = (resp.json())["public_key"]
     return GfsConnection(
@@ -210,17 +219,13 @@ async def test_a_member_on_two_gfss_still_receives_after_its_cards_gfs_goes_down
 
     # ── The card's GFS goes down ──
     # It stops taking connections and drops every open one — our claim
-    # socket and any pooled keep-alive a reconnect could ride (a full app
-    # shutdown would wait out its open sockets for a minute).
-    assert down.runner is not None and down.runner.server is not None
-    for site in list(down.runner.sites):
-        await site.stop()
-    await down.runner.server.shutdown(0.1)
+    # socket and any pooled keep-alive a reconnect could ride.
+    await down.close()
     await _until(lambda: bool(member.fed.cards), timeout=15)
     await hand_over_cards()
     moved = await host_world.dir.target_for(member.me["id"], SPACE)
     assert moved is not None
-    assert moved.gfs_url == normalize_gfs_base(str(other.make_url("")))
+    assert moved.gfs_url == normalize_gfs_base(other.base_url)
     assert moved.mailbox_id != first.mailbox_id
 
     # ── A space post addressed the way the host addresses it now ──

@@ -464,14 +464,14 @@ async def test_header_image_upload_rejects_oversize(client):
     assert resp.status_code == 413
 
 
-async def test_header_image_between_1mib_and_2mib_passes_aiohttp_client_max_size(
+async def test_header_image_between_1mib_and_2mib_passes_the_server_body_cap(
     client,
 ):
-    """Regression: aiohttp >= 3.13.3 (aio-libs/aiohttp#11889) makes
-    ``BodyPartReader.read()`` 413 past the app's 1 MiB ``client_max_size``,
-    so the view's own 2 MiB check never ran for a 1–2 MiB header image.
-    The part is streamed under the 2 MiB cap now, so it reaches the image
-    pipeline and succeeds."""
+    """Regression: the server caps every body at 1 MiB (once aiohttp's
+    ``client_max_size``, now ``ServerLimits.max_body_size``), so the view's
+    own 2 MiB check never ran for a 1–2 MiB header image. The view raises
+    its request's cap to the picture's allowance and streams the part under
+    the 2 MiB cap, so it reaches the image pipeline and succeeds."""
     # Random noise does not compress — 1700x1300 at q80 lands at ~1.5 MiB.
     img = Image.frombytes("RGB", (1700, 1300), os.urandom(1700 * 1300 * 3))
     buf = io.BytesIO()
@@ -596,7 +596,7 @@ def test_main_runtime_path_calls_run_app(tmp_path, monkeypatch):
     # Stub out run_app so we don't actually bind a port.
     called = {}
 
-    def _fake_run_app(app, *, host, port, access_log_class):
+    def _fake_run_app(app, *, host, port):
         called["host"] = host
         called["port"] = port
 

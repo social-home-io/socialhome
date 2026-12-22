@@ -1,11 +1,13 @@
 """The test client for socialhome's own servers, shaped as wirehawk's.
 
-The household app, the GFS and the wall dashboard still run on aiohttp's
-server; they move to ``wirehawk.web`` later. Tests talk to them through
-:class:`AsyncTestClient` / :class:`AsyncTestServer` here, whose surface is
-a subset of ``wirehawk.testing.AsyncTestClient`` / ``AsyncTestServer``
-(same names, same signatures), so that move swaps this module's
-implementation and leaves the test bodies alone.
+The GFS serves with ``wirehawk.web``; the household app and the wall
+dashboard still run on aiohttp's server until they move too. Tests talk to
+all of them through :class:`AsyncTestClient` / :class:`AsyncTestServer`
+here, whose surface is a subset of ``wirehawk.testing.AsyncTestClient`` /
+``AsyncTestServer`` (same names, same signatures). Given a
+``wirehawk.web.Application`` (or a ``wirehawk.testing.AsyncTestServer``),
+both hand back wirehawk's own test server and client; the aiohttp branch
+below goes when the last aiohttp app moves (it is only that branch).
 
 The client is wirehawk's real :class:`~wirehawk.client.AsyncClient` — the
 responses (``status_code``, ``json()``, ``text``, ``content``,
@@ -28,6 +30,8 @@ from typing import Any, Self
 
 from aiohttp import web
 from aiohttp.test_utils import BaseTestServer
+from wirehawk import testing as wh_testing
+from wirehawk import web as wh_web
 from wirehawk.client import AsyncClient, AsyncResponse
 from wirehawk.http import URL
 
@@ -67,6 +71,13 @@ class AsyncTestServer:
     """
 
     __test__ = False  # not a pytest test class
+
+    def __new__(cls, app: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(app, wh_web.Application):
+            # A wirehawk app: wirehawk's own test server.
+            return wh_testing.AsyncTestServer(app, *args, **kwargs)
+        # aiohttp branch — removed once no server is aiohttp any more.
+        return super().__new__(cls)
 
     def __init__(
         self,
@@ -146,6 +157,15 @@ class AsyncTestClient(AsyncClient):
     """
 
     __test__ = False  # not a pytest test class
+
+    def __new__(cls, server: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(server, wh_web.Application | wh_testing.AsyncTestServer):
+            # A wirehawk app or server: wirehawk's own test client, never
+            # through HTTP(S)_PROXY (as below).
+            kwargs.setdefault("trust_env", False)
+            return wh_testing.AsyncTestClient(server, *args, **kwargs)
+        # aiohttp branch — removed once no server is aiohttp any more.
+        return super().__new__(cls)
 
     def __init__(
         self,

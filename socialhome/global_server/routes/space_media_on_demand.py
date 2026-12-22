@@ -31,7 +31,7 @@ import asyncio
 import logging
 import time
 
-from aiohttp import web
+from wirehawk import web
 
 from ...domain.gfs_space_media import (
     ADDR_SUITE_SM1P,
@@ -143,8 +143,9 @@ class GfsMediaWantedView(GfsBaseView):
     async def _send_cached(self, svc, data: bytes) -> web.StreamResponse:
         """A cached blob, written under a deadline (a reader that stops
         reading can't hold it)."""
-        resp = web.StreamResponse(status=200, headers=_BLOB_HEADERS)
-        resp.content_length = len(data)
+        resp = web.AsyncStreamResponse(
+            status=200, headers={**_BLOB_HEADERS, "Content-Length": str(len(data))}
+        )
         await resp.prepare(self.request)
         view = memoryview(data)
         try:
@@ -154,8 +155,7 @@ class GfsMediaWantedView(GfsBaseView):
                     # Let other requests run between pieces of up to 8 MiB.
                     await asyncio.sleep(0)
         except TimeoutError:
-            if self.request.transport is not None:
-                self.request.transport.close()
+            self.request.abort()
             return resp
         await resp.write_eof()
         return resp
@@ -179,8 +179,10 @@ class GfsMediaWantedView(GfsBaseView):
                 return _status(404)
             if session.failed and not session.buf:
                 return _status(404)
-            resp = web.StreamResponse(status=200, headers=_BLOB_HEADERS)
-            resp.content_length = session.size
+            resp = web.AsyncStreamResponse(
+                status=200,
+                headers={**_BLOB_HEADERS, "Content-Length": str(session.size)},
+            )
             await resp.prepare(self.request)
             try:
                 # A reader that stops reading can't hold the blob's memory.
@@ -190,8 +192,7 @@ class GfsMediaWantedView(GfsBaseView):
             except StreamFailed, TimeoutError:
                 # Never a whole blob that is not at its address (nor a stalled
                 # reader kept): cut the connection short of Content-Length.
-                if self.request.transport is not None:
-                    self.request.transport.close()
+                self.request.abort()
                 return resp
             await resp.write_eof()
             return resp
@@ -369,10 +370,13 @@ class GfsMediaDeclineView(GfsBaseView):
         return web.json_response({"declined": True})
 
 
-async def _feed_with_progress(request: web.Request, session: MediaSession) -> None:
+async def _feed_with_progress(request: web.AsyncRequest, session: MediaSession) -> None:
     """Feed the holder's body into *session*, up to its size, requiring
     :data:`MIN_PROGRESS_BYTES` (or the rest) every :data:`PROGRESS_WINDOW_S`
     (:class:`TimeoutError` otherwise; 413 past the size)."""
+    # The declared size is this body's cap (a blob is past the server's
+    # 1 MiB default), enforced by the server too.
+    request.set_max_body_size(session.size)
     loop = asyncio.get_running_loop()
     window_end = loop.time() + PROGRESS_WINDOW_S
     window_start_len = 0

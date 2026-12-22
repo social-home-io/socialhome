@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from aiohttp import web
+from wirehawk import web
 
 from ...domain.gfs_channel import (
     CHANNEL_PUBLISH_MAX_BODY_BYTES,

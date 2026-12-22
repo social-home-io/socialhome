@@ -1,11 +1,11 @@
-"""Typed aiohttp app keys for the GFS process."""
+"""Typed app keys for the GFS process."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from aiohttp.web import AppKey
 from wirehawk.client import AsyncClient
+from wirehawk.web import AppKey
 
 from ..db import AsyncDatabase
 from .admin_service import GfsAdminService

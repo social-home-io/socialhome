@@ -24,6 +24,7 @@ from dataclasses import replace
 
 import pytest
 from aiohttp import web
+from wirehawk import testing as wh_testing
 
 from socialhome.capabilities_sig import sign_capabilities
 from socialhome.crypto import derive_instance_id, generate_identity_keypair
@@ -91,9 +92,10 @@ async def session():
 
 
 def _url(server) -> str:
-    """The real GFS (a test client) or a stub (an aiohttp test server)."""
-    if isinstance(server, AsyncTestClient):
-        return server.server.base_url
+    """The real GFS (a wirehawk test client) or a stub (an aiohttp test
+    server)."""
+    if isinstance(server, wh_testing.AsyncTestClient):
+        return str(server.server.base_url).rstrip("/")
     return str(server.make_url("")).rstrip("/")
 
 

@@ -67,7 +67,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from aiohttp import web
+from wirehawk import web
 
 from ..domain.gfs_space_media import (
     SCOPE_CHANNEL,
@@ -85,7 +85,12 @@ from ..domain.gfs_space_media_on_demand import (
 from ..moment_public_media import is_blob_id
 from ..space_media_hint import SpaceMediaHint
 from .node_route import scoped_id
-from .public import ClientIpResolver, SlidingWindowCounter, node_share
+from .public import (
+    ClientIpResolver,
+    SlidingWindowCounter,
+    node_share,
+    routed_path,
+)
 from .space_media import BodyReadGate
 
 if TYPE_CHECKING:
@@ -822,12 +827,11 @@ def build_space_media_wanted_rate_limit(
     *nodes* (each node allows its share)."""
     counter = SlidingWindowCounter(WANTED_MAX_PER_MINUTE_PER_IP)
 
-    @web.middleware
-    async def _rate_limit(request: web.Request, handler):
-        route = request.match_info.route
-        resource = route.resource if route is not None else None
-        canonical = resource.canonical if resource is not None else None
-        if request.method != "POST" or canonical != SPACE_MEDIA_WANTED_ROUTE_CANONICAL:
+    async def _rate_limit(request: web.AsyncRequest, handler):
+        if (
+            request.method != "POST"
+            or routed_path(request) != SPACE_MEDIA_WANTED_ROUTE_CANONICAL
+        ):
             return await handler(request)
         limit = WANTED_MAX_PER_MINUTE_PER_IP
         share = limit if nodes is None else node_share(limit, nodes())
@@ -841,5 +845,5 @@ def build_space_media_wanted_rate_limit(
     return _rate_limit
 
 
-#: The reader route as aiohttp names it (for the limiter).
+#: The reader route as :func:`~.public.routed_path` names it (the limiter).
 SPACE_MEDIA_WANTED_ROUTE_CANONICAL: str = "/gfs/media/{blob_id}/wanted"

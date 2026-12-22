@@ -7,11 +7,15 @@ import logging
 import aiohttp
 import pytest
 from aiohttp import web
+from wirehawk import web as wh_web
+from wirehawk.client import AsyncClient
+from wirehawk.testing import make_mocked_async_request
 
 from socialhome.access_log import (
     RedactingAccessLogger,
     redact_query_string,
     redact_secrets,
+    redacting_access_log_formatter,
 )
 
 
@@ -303,3 +307,71 @@ async def test_running_server_never_logs_household_path_tokens(caplog):
         blob = record.getMessage() + repr(vars(record))
         for secret in ("SECRETPATH1", "SECRETSIG", "SECRETREF2"):
             assert secret not in blob
+
+
+# ─── wirehawk: the access-log formatter (the GFS) ─────────────────────────
+
+
+def test_wirehawk_formatter_redacts_path_tokens():
+    """The wirehawk line (``remote "METHOD path HTTP/x" status ms``) with
+    every bearer token in the path replaced."""
+    request = make_mocked_async_request(
+        "GET", "/join/SECRETJOIN?token=SECRETQUERY", remote=("10.0.0.7", 5555)
+    )
+    line = redacting_access_log_formatter(request, wh_web.Response(status=200), 0.0015)
+    assert line is not None
+    assert "SECRETJOIN" not in line
+    assert "SECRETQUERY" not in line
+    assert line.startswith('10.0.0.7 "GET /join/*** HTTP/1.1" 200 ')
+
+
+def test_wirehawk_formatter_logs_a_websocket_session():
+    """``response`` is ``None`` for a WebSocket session — still one line."""
+    request = make_mocked_async_request("GET", "/highlight/i/h/SECRETSHARE")
+    line = redacting_access_log_formatter(request, None, 0.0)
+    assert line is not None
+    assert "SECRETSHARE" not in line
+    assert '"GET /highlight/i/h/*** HTTP/1.1" 101 ' in line
+
+
+async def test_wirehawk_server_never_logs_secrets(caplog):
+    """A real wirehawk server with the formatter: no secret reaches the
+    ``wirehawk.access`` record."""
+    app = wh_web.Application(
+        config=wh_web.ServerConfig(
+            access_log=wh_web.AccessLogConfig(
+                enabled=True, formatter=redacting_access_log_formatter
+            )
+        )
+    )
+    server = app.make_async_server(
+        wh_web.ServerConfig(
+            listen=[wh_web.ListenConfig(host="127.0.0.1", port=0)],
+            access_log=app.config.access_log,
+        )
+    )
+    await server.start()
+    port = server.addresses[0].port
+    caplog.set_level(logging.INFO, logger="wirehawk.access")
+    try:
+        async with AsyncClient(trust_env=False) as client:
+            for path in (
+                "/join/SECRETJOIN",
+                "/api/ws?token=SECRET123",
+                "/gfs/spaces/sp-1/invite/SECRETINVITE",
+            ):
+                resp = await client.get(
+                    f"http://127.0.0.1:{port}{path}",
+                    headers={"Referer": "http://x/join/SECRETREF"},
+                )
+                assert resp.status_code == 404
+    finally:
+        await server.stop()
+
+    records = [r for r in caplog.records if r.name == "wirehawk.access"]
+    assert len(records) == 3
+    for record in records:
+        blob = record.getMessage() + repr(vars(record))
+        for secret in ("SECRETJOIN", "SECRET123", "SECRETINVITE", "SECRETREF"):
+            assert secret not in blob
+    assert any('"GET /join/*** HTTP/1.1" 404' in r.getMessage() for r in records)

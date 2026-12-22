@@ -2,7 +2,7 @@
 
 The design rationale, the constants and the deliver-or-queue logic live in
 :mod:`socialhome.global_server.envelope_relay`; this module is the thin
-aiohttp surface over it.
+HTTP surface over it.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from ...domain.relay_media_frame import (
     RELAY_MEDIA_MAX_BODY_BYTES,

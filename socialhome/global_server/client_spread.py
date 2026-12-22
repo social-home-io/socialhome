@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable
 from typing import Protocol
 
-from aiohttp import web
+from wirehawk import web
 
 from .public import ClientIpResolver
 
@@ -141,9 +141,8 @@ def build_client_spread_watch(
     (a fresh :class:`ClientSpreadWatch` by default). Never refuses."""
     observer: _Observer = watch if watch is not None else ClientSpreadWatch()
 
-    @web.middleware
-    async def _spread_watch(request: web.Request, handler):
-        if _counted(request.rel_url.path):
+    async def _spread_watch(request: web.AsyncRequest, handler):
+        if _counted(request.path):
             observer.observe(resolver.bucket(request))
         return await handler(request)
 

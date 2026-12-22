@@ -1,6 +1,6 @@
 """Global Federation Server (GFS) entry point (§24).
 
-aiohttp application factory for the GFS relay process. Wires together:
+wirehawk application factory for the GFS relay process. Wires together:
 
 * Config loader (:mod:`.config`) — TOML + env fallback.
 * Data layer — :class:`SqliteGfsFederationRepo` + :class:`SqliteGfsAdminRepo` +
@@ -31,13 +31,19 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from aiohttp import web
+import nbjson
 from cryptography.hazmat.primitives import serialization as _ser
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from wirehawk import web
+from wirehawk.json import JSONCodec
 
-from ..access_log import RedactingAccessLogger
+from ..access_log import redacting_access_log_formatter
 from ..db import AsyncDatabase
-from ..hardening import install_security_headers
+from ..hardening import (
+    DEFAULT_JSON_MAX_BYTES,
+    SECURITY_HEADERS,
+    install_security_headers,
+)
 from ..http_client import new_client
 from ..pinned_viewer import load_pinned_viewer
 from . import app_keys as K
@@ -241,19 +247,64 @@ def load_or_create_signing_seed(
     return seed
 
 
+# ─── Server configuration ──────────────────────────────────────────────
+
+
+def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
+    """The wirehawk server settings the GFS runs with (production and the
+    test servers alike — they start from ``app.config``).
+
+    * ``max_body_size`` — 1 MiB (:data:`DEFAULT_JSON_MAX_BYTES`, what
+      aiohttp's ``client_max_size`` was) for every whole-body read. Unlike
+      aiohttp's, the cap also bounds a streamed body, so each route that
+      streams more sets its own cap on the request before it reads
+      (``GfsBaseView.bounded_raw``, the space media upload, the highlight
+      relay upload, the branding image).
+    * ``inline_body_limit`` — 0: every request reaches its handler on its
+      headers, as with aiohttp. wirehawk would otherwise read a body of up
+      to 256 KiB before the handler runs, so an unauthenticated client could
+      make it buffer that much per connection, and the checks made before a
+      body is read (authorization, the body-read gates, the progress window)
+      would not see a stalled body at all.
+    * ``json`` — nbjson with non-``str`` keys allowed (an ``int`` size
+      bucket in the admin stats), as the stdlib encoder did.
+    * the redacting access log (:mod:`socialhome.access_log`): invite,
+      share and revoke tokens never reach an operator's log verbatim.
+    * ``error_headers`` — the security headers on the errors the server
+      answers itself (400 / 413 / 431 …), which skip
+      ``on_response_prepare``.
+
+    The body-read and write timeouts stay wirehawk's 60 s: both are idle
+    timeouts (no byte for 60 s), so a long highlight relay stream that keeps
+    moving is never cut, and a handler that is slow to read is not the
+    client's idle time.
+    """
+    return web.ServerConfig(
+        listen=(web.ListenConfig(host=config.host, port=config.port),),
+        limits=web.ServerLimits(
+            max_body_size=DEFAULT_JSON_MAX_BYTES, inline_body_limit=0
+        ),
+        json=JSONCodec(option=nbjson.OPT_NON_STR_KEYS),
+        access_log=web.AccessLogConfig(
+            enabled=True, formatter=redacting_access_log_formatter
+        ),
+        error_headers=SECURITY_HEADERS,
+    )
+
+
 # ─── Application factory ───────────────────────────────────────────────
 
 
 class GfsApp:
     """Owns the GFS runtime — repos, services, middleware, and the
-    :class:`aiohttp.web.Application`.
+    :class:`wirehawk.web.Application`.
 
     Mirrors the structure of :func:`socialhome.app.create_app` but in
     class form: each ``_build_*`` method lives as a method on the class
     so tests can subclass + override one piece without reimplementing
     the whole factory. The public entry point stays
     :func:`create_gfs_app` — a thin wrapper that instantiates
-    :class:`GfsApp` and returns its aiohttp application.
+    :class:`GfsApp` and returns its wirehawk application.
     """
 
     __slots__ = (
@@ -648,7 +699,9 @@ class GfsApp:
             build_space_media_rate_limit(self.client_ip, nodes=live_nodes),
             build_space_media_wanted_rate_limit(self.client_ip, nodes=live_nodes),
         ]
-        app = web.Application(middlewares=middlewares)
+        app = web.Application(
+            config=gfs_server_config(self.config), middlewares=middlewares
+        )
         # ``nosniff``, ``X-Frame-Options: SAMEORIGIN``, ``Referrer-Policy``
         # and ``Permissions-Policy`` on every response — the same hook as
         # the household app. It sets no Content-Security-Policy itself:
@@ -773,7 +826,7 @@ class GfsApp:
         await self.services.space_media_on_demand.close()
         await self.services.ws_registry.close_all()
         await self.services.mailbox_ws_registry.close_all()
-        session = app.get(K.gfs_http_session_key)
+        session = app.state.get(K.gfs_http_session_key)
         if session is not None:
             await session.close()
         await self.db.shutdown()
@@ -784,10 +837,10 @@ def create_gfs_app(
     *,
     db_path: str | Path | None = None,
 ) -> web.Application:
-    """Build and return the configured GFS :class:`aiohttp.web.Application`.
+    """Build and return the configured GFS :class:`wirehawk.web.Application`.
 
     Thin wrapper over :class:`GfsApp` for compatibility with every
-    existing caller + ``aiohttp.web.run_app``. ``db_path`` is a legacy
+    existing caller + ``wirehawk.web.run_app``. ``db_path`` is a legacy
     test knob; new code should pass a fully-populated :class:`GfsConfig`.
     """
     if config is None:
@@ -858,12 +911,7 @@ def main() -> None:
         config.port,
         config.base_url,
     )
-    # Redacting access log: the highlight relay's ``?token=`` and the
-    # ``/join/{token}`` / ``/highlight/…/{token}`` share links are bearer
-    # credentials and must never land in an operator's log verbatim.
-    web.run_app(
-        create_gfs_app(config),
-        host=config.host,
-        port=config.port,
-        access_log_class=RedactingAccessLogger,
-    )
+    # The app's ``ServerConfig`` (:func:`gfs_server_config`) carries the
+    # redacting access log, the body cap and the error headers; run_app only
+    # sets the listen address.
+    web.run_app(create_gfs_app(config), host=config.host, port=config.port)

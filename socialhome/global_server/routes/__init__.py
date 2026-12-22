@@ -1,4 +1,4 @@
-"""Route views for the GFS aiohttp application.
+"""Route views for the GFS wirehawk application.
 
 Each module groups views by URL concern:
 
@@ -12,14 +12,14 @@ Each module groups views by URL concern:
   index + ``/admin/login`` / ``/admin/logout``.
 
 :func:`register_routes` is the single entry point the GFS app uses to
-wire every view onto an :class:`aiohttp.web.Application`.
+wire every view onto an :class:`wirehawk.web.Application`.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from aiohttp import web
+from wirehawk import web
 
 from ...domain.gfs_channel import (
     CHANNEL_EPOCH_ROUTE,
@@ -249,9 +249,9 @@ def register_routes(
 
     # Public SSR pages (spec §24.7 / §24.8) — staying procedural since
     # they only implement GET and need no auth / body parsing.
-    app.router.add_get("/", handle_landing)
-    app.router.add_get("/spaces/{slug}", handle_space_page)
-    app.router.add_get("/join/{gfs_token}", handle_invite_page)
+    app.add_route("GET", "/", handle_landing)
+    app.add_route("GET", "/spaces/{slug}", handle_space_page)
+    app.add_route("GET", "/join/{gfs_token}", handle_invite_page)
     # Their content as JSON for the pinned viewer (``..public_viewer``), which
     # the pages above redirect to when one is configured. Anonymous,
     # cross-origin (``..viewer_cors``), rate limited with the pages.
@@ -355,20 +355,21 @@ def register_routes(
 
     # Admin portal — login/logout stay as module-level functions in
     # ``global_server.admin`` since they wire cookie lifecycle.
-    app.router.add_post("/admin/login", admin_mod.handle_login)
-    app.router.add_post("/admin/logout", admin_mod.handle_logout)
+    app.add_route("POST", "/admin/login", admin_mod.handle_login)
+    app.add_route("POST", "/admin/logout", admin_mod.handle_logout)
 
     # Admin static UI.
     app.router.add_view("/admin", AdminUiIndexView)
     if admin_ui_dir.is_dir():
-        app.router.add_static("/admin/static/", admin_ui_dir)
+        # No directory index (aiohttp's default; wirehawk's is index.html).
+        app.add_static("/admin/static/", admin_ui_dir, index=None)
     # Branding images only — top-level files of ``media/``, one segment, no
     # dot-file. Never a static mount of the dir: blobs live beside it.
     app.router.add_view("/media/{name}", BrandingMediaView)
     if public_static_dir is not None and public_static_dir.is_dir():
         # Hosts the vanilla-JS public-viewer bundle for §highlights_public.
         # The landing page references ``/static/highlight_public_viewer.js``.
-        app.router.add_static("/static/", str(public_static_dir))
+        app.add_static("/static/", public_static_dir, index=None)
 
     # Admin JSON API (all behind admin_auth_middleware).
     app.router.add_view("/admin/api/overview", AdminOverviewView)

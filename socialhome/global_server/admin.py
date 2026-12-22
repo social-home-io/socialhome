@@ -20,7 +20,7 @@ import time
 from typing import TYPE_CHECKING
 
 import bcrypt
-from aiohttp import web
+from wirehawk import web
 
 from . import app_keys as K
 
@@ -131,20 +131,19 @@ class AdminAuth:
             await self._admin_repo.delete_session(token)
 
 
-# ─── aiohttp middleware ─────────────────────────────────────────────────
+# ─── Middleware ─────────────────────────────────────────────────
 
 
 def build_admin_middleware(auth: AdminAuth):
-    """Return an aiohttp middleware that guards ``/admin/api/*``.
+    """Return a middleware that guards ``/admin/api/*``.
 
     The static ``/admin`` HTML page is NOT gated — a logged-out user
     still gets the page so the login form renders. Every JSON API call
     under ``/admin/api/`` demands a valid session cookie.
     """
 
-    @web.middleware
-    async def _admin_middleware(request: web.Request, handler):
-        path = request.rel_url.path
+    async def _admin_middleware(request: web.AsyncRequest, handler):
+        path = request.path
         if not path.startswith("/admin/api/"):
             return await handler(request)
 
@@ -163,13 +162,13 @@ def build_admin_middleware(auth: AdminAuth):
 # ─── Route handlers ─────────────────────────────────────────────────────
 
 
-async def handle_login(request: web.Request) -> web.Response:
+async def handle_login(request: web.AsyncRequest) -> web.Response:
     """``POST /admin/login`` — body ``{"password": "..."}``. Sets the cookie."""
     auth: AdminAuth = request.app[K.gfs_admin_auth_key]
     try:
         body = await request.json()
         password = str(body.get("password") or "")
-    except ValueError, AttributeError:
+    except ValueError, AttributeError, web.HTTPBadRequest:
         raise web.HTTPBadRequest(reason="Invalid JSON body")
 
     # The login throttle keys on the client address, so it must come from the
@@ -210,7 +209,7 @@ async def handle_login(request: web.Request) -> web.Response:
     return resp
 
 
-async def handle_logout(request: web.Request) -> web.Response:
+async def handle_logout(request: web.AsyncRequest) -> web.Response:
     auth: AdminAuth = request.app[K.gfs_admin_auth_key]
     token = request.cookies.get(SESSION_COOKIE)
     await auth.logout(token)

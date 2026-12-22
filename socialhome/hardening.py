@@ -30,10 +30,10 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, MutableMapping, Sequence
+from typing import Any, Protocol
 from urllib.parse import urlparse
 
-import aiohttp
 from aiohttp import web
 
 from .domain.errors import PayloadTooLargeError
@@ -123,10 +123,37 @@ def _large_upload_cap(
 
 
 # ─── Capped streaming readers ────────────────────────────────────────────
+#
+# Framework-neutral: they take anything shaped like an aiohttp or a wirehawk
+# request / multipart part (the household still serves with aiohttp, the GFS
+# with wirehawk), so one implementation serves both.
+
+
+class _ChunkedStream(Protocol):
+    def iter_chunked(self, n: int) -> AsyncIterator[bytes]: ...
+
+
+class StreamingRequest(Protocol):
+    """What the capped readers need of a request: the declared length and
+    the body stream (an aiohttp ``web.BaseRequest`` or a wirehawk
+    ``web.AsyncRequest``)."""
+
+    @property
+    def content_length(self) -> int | None: ...
+
+    @property
+    def content(self) -> _ChunkedStream: ...
+
+
+class ChunkedPart(Protocol):
+    """One multipart part read chunk by chunk (aiohttp's ``BodyPartReader``
+    or wirehawk's ``AsyncBodyPartReader``)."""
+
+    async def read_chunk(self, size: int = ...) -> bytes: ...
 
 
 async def read_body_capped(
-    request: web.BaseRequest, max_bytes: int, *, prefix: bytes = b""
+    request: StreamingRequest, max_bytes: int, *, prefix: bytes = b""
 ) -> bytes:
     """Read the raw request body, refusing anything over *max_bytes*.
 
@@ -166,7 +193,7 @@ async def read_body_capped(
     return bytes(raw)
 
 
-async def read_part_capped(part: aiohttp.BodyPartReader, max_bytes: int) -> bytes:
+async def read_part_capped(part: ChunkedPart, max_bytes: int) -> bytes:
     """Read one multipart part, refusing anything over *max_bytes*.
 
     Since aiohttp 3.13.3 (aio-libs/aiohttp#11889, "Enforce client_max_size
@@ -188,7 +215,7 @@ async def read_part_capped(part: aiohttp.BodyPartReader, max_bytes: int) -> byte
     return bytes(raw)
 
 
-async def iter_part_chunks(part: aiohttp.BodyPartReader) -> AsyncIterator[bytes]:
+async def iter_part_chunks(part: ChunkedPart) -> AsyncIterator[bytes]:
     """One multipart part, chunk by chunk — for a caller that writes it
     to disk under its own cap (``GalleryService.stash_upload``) instead of
     holding it. ``read_chunk`` is not ceilinged by ``client_max_size``."""
@@ -288,8 +315,11 @@ def build_cors_deny_middleware(
 # ─── Security-headers middleware ────────────────────────────────────────
 
 #: Headers injected on every response. Browsers ignore the ones they
-#: don't understand (e.g. API-only clients), so there's no downside.
-_SECURITY_HEADERS: dict[str, str] = {
+#: don't understand (e.g. API-only clients), so there's no downside. A
+#: wirehawk server also hands them to ``ServerConfig(error_headers=...)``:
+#: the errors it answers itself (400 / 413 / 431 ...) skip
+#: ``on_response_prepare``.
+SECURITY_HEADERS: Mapping[str, str] = {
     # ``SAMEORIGIN``, not ``DENY``: under ``haos`` the SPA is rendered by
     # HA's add-on ingress panel (home-assistant/frontend
     # ``src/panels/app/ha-panel-app.ts``) as ``<iframe src=
@@ -318,15 +348,22 @@ _SECURITY_HEADERS: dict[str, str] = {
 }
 
 
-async def _apply_security_headers(
-    _request: web.BaseRequest,
-    response: web.StreamResponse,
-) -> None:
-    for name, value in _SECURITY_HEADERS.items():
+class _Response(Protocol):
+    @property
+    def headers(self) -> MutableMapping[str, str]: ...
+
+
+class _HookedApp(Protocol):
+    @property
+    def on_response_prepare(self) -> Any: ...
+
+
+async def _apply_security_headers(_request: object, response: _Response) -> None:
+    for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
 
 
-def install_security_headers(app: web.Application) -> None:
+def install_security_headers(app: _HookedApp) -> None:
     """Add the standard security headers to every HTTP response of ``app``.
 
     These defend against click-jacking (``X-Frame-Options``),
@@ -341,5 +378,9 @@ def install_security_headers(app: web.Application) -> None:
     bundles) has already sent its headers when a middleware gets the
     response back. ``setdefault`` keeps a header the handler set
     explicitly.
+
+    Works on an aiohttp and a wirehawk ``Application`` alike (the hook
+    signature is the same). A wirehawk server also needs
+    :data:`SECURITY_HEADERS` as its ``error_headers``.
     """
     app.on_response_prepare.append(_apply_security_headers)

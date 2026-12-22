@@ -46,8 +46,7 @@ def _view(peer: str, xff: str | None, resolver: ClientIpResolver) -> GfsBaseView
     headers: dict[str, str] = {} if xff is None else {"X-Forwarded-For": xff}
     request = SimpleNamespace(
         headers=headers,
-        transport=SimpleNamespace(get_extra_info=lambda _k: (peer, 40000)),
-        remote=peer,
+        remote_address=SimpleNamespace(host=peer, port=40000),
         app={K.gfs_client_ip_key: resolver},
     )
     return GfsBaseView(request)  # type: ignore[arg-type]

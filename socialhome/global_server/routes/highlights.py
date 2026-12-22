@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from .. import app_keys as K
 from ..html_page import html_response

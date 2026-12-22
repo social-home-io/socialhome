@@ -42,7 +42,7 @@ import time
 from datetime import UTC, datetime
 
 import nbjson
-from aiohttp import web
+from wirehawk import web
 
 from ...csp import media_response_headers
 from ...domain.moment_public import (

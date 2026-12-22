@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from aiohttp import web
+from wirehawk import web
 
 from . import app_keys as K
 from .domain import GfsUserRegistration

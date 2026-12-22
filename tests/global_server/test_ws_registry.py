@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import nbjson
@@ -20,24 +19,28 @@ from socialhome.global_server.ws_registry import GfsWebSocketRegistry
 
 
 class _FakeWS:
-    """Stand-in for :class:`aiohttp.web.WebSocketResponse`.
+    """Stand-in for :class:`wirehawk.web.AsyncWebSocket`.
 
-    The registry only calls ``send_str`` and ``close``; we record both so
-    tests can assert on them, and a ``broken`` flag triggers the same
-    eviction path the real socket would on a dropped TCP connection.
+    The registry only calls ``send_text`` / ``send_bytes``, ``close`` and
+    ``abort``; we record them so tests can assert on them, and a ``broken``
+    flag triggers the same eviction path the real socket would on a dropped
+    TCP connection. Closing (or aborting) fails the sends still in flight,
+    as the real socket does.
     """
 
     def __init__(self, *, broken: bool = False) -> None:
         self.sent: list[str] = []
         self.sent_bytes = []
-        self.closed_with: tuple[int, bytes] | None = None
+        self.closed_with: tuple[int, str] | None = None
+        self.aborted = False
         self._broken = broken
+        self.gone = asyncio.Event()
 
     @property
     def closed(self) -> bool:
         return self.closed_with is not None
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         if self._broken:
             raise ConnectionResetError("simulated drop")
         self.sent.append(msg)
@@ -47,8 +50,18 @@ class _FakeWS:
             raise ConnectionResetError("simulated drop")
         self.sent_bytes.append(data)
 
-    async def close(self, *, code: int = 1000, message: bytes = b"") -> None:
-        self.closed_with = (code, message)
+    async def close(self, *, code: int = 1000, reason: str = "") -> None:
+        self.closed_with = (code, reason)
+        self.gone.set()
+
+    def abort(self) -> None:
+        self.aborted = True
+        self.gone.set()
+
+    async def stall(self) -> None:
+        """A send the peer never reads: pending until the socket goes."""
+        await self.gone.wait()
+        raise ConnectionResetError("socket closed")
 
 
 @pytest.fixture
@@ -78,7 +91,7 @@ async def test_register_evicts_previous_socket(registry):
     await registry.register("inst-1", first)
     await registry.register("inst-1", second)
 
-    assert first.closed_with == (4409, b"replaced")
+    assert first.closed_with == (4409, "replaced")
     assert registry.is_connected("inst-1") is True
     assert registry.connection_count() == 1
 
@@ -219,8 +232,8 @@ async def test_close_all_closes_every_socket(registry):
 
     await registry.close_all()
 
-    assert a.closed_with == (1001, b"server-shutdown")
-    assert b.closed_with == (1001, b"server-shutdown")
+    assert a.closed_with == (1001, "server-shutdown")
+    assert b.closed_with == (1001, "server-shutdown")
     assert registry.connection_count() == 0
 
 
@@ -228,16 +241,16 @@ async def test_close_all_closes_every_socket(registry):
 
 
 class _StalledWS(_FakeWS):
-    """A peer that stopped reading: ``send_str`` blocks on a paused
-    transport until something cancels it."""
+    """A peer that stopped reading: ``send_text`` blocks on a paused
+    transport until the socket goes."""
 
     def __init__(self) -> None:
         super().__init__()
         self.send_started = asyncio.Event()
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         self.send_started.set()
-        await asyncio.Event().wait()
+        await self.stall()
 
 
 async def test_a_stalled_send_times_out_returns_false_and_evicts(registry, monkeypatch):
@@ -406,8 +419,12 @@ async def test_a_dead_media_socket_is_evicted(registry):
 
 
 class _SlowBytesWS(_FakeWS):
+    def __init__(self) -> None:
+        super().__init__()
+        self.flush = asyncio.Event()
+
     async def send_bytes(self, data: bytes) -> None:
-        await asyncio.sleep(1.0)
+        await self.flush.wait()
         self.sent_bytes.append(data)
 
 
@@ -422,31 +439,62 @@ async def test_a_slow_media_push_is_dropped_but_never_evicts_the_socket(
     assert ws.closed_with is None
     # Control frames still go out on the same socket.
     assert await registry.send("x", {"type": "envelope", "sealed": {}})
+    ws.flush.set()  # the dropped push still goes out
+    await asyncio.sleep(0)
+    assert ws.sent_bytes == [b"\x00SHR-slow"]
 
 
-class _BufferedWS(_FakeWS):
-    """A socket whose transport still holds *buffered* unsent bytes."""
+class _HeldBytesWS(_FakeWS):
+    """A socket that has not written its media pushes yet: each
+    ``send_bytes`` is pending until :attr:`flush` is set."""
 
-    def __init__(self, buffered: int) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._writer = SimpleNamespace(
-            transport=SimpleNamespace(get_write_buffer_size=lambda: buffered)
-        )
+        self.flush = asyncio.Event()
+        self.attempts = 0
+
+    async def send_bytes(self, data: bytes) -> None:
+        self.attempts += 1
+        await self.flush.wait()
+        self.sent_bytes.append(data)
 
 
-async def test_media_is_not_pushed_onto_a_backed_up_socket(registry):
+async def _back_up(registry, monkeypatch, instance_id: str) -> _HeldBytesWS:
+    """A media socket with one timed-out push it still has to write — more
+    than ``WS_MEDIA_MAX_BUFFERED_BYTES`` unsent."""
+    monkeypatch.setattr(ws_registry_mod, "WS_MEDIA_SEND_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(ws_registry_mod, "WS_MEDIA_MAX_BUFFERED_BYTES", 4)
+    ws = _HeldBytesWS()
+    await registry.register(instance_id, ws, envelope_media=True)
+    assert not await registry.send_media(instance_id, b"\x00SHR-held")
+    assert ws.attempts == 1
+    return ws
+
+
+async def test_media_is_not_pushed_onto_a_backed_up_socket(registry, monkeypatch):
     """Control frames must never queue behind media bytes: with more than
-    ``WS_MEDIA_MAX_BUFFERED_BYTES`` still unsent, the media push is skipped
-    (the row stays queued) and the socket is kept."""
-    busy = _BufferedWS(ws_registry_mod.WS_MEDIA_MAX_BUFFERED_BYTES + 1)
-    await registry.register("x", busy, envelope_media=True)
+    ``WS_MEDIA_MAX_BUFFERED_BYTES`` still unsent — a timed-out push counts
+    until the socket wrote it — the media push is skipped (the row stays
+    queued) and the socket is kept."""
+    busy = await _back_up(registry, monkeypatch, "x")
     assert not await registry.send_media("x", b"\x00SHR-1")
-    assert busy.sent_bytes == []
+    assert busy.attempts == 1  # skipped, never handed to the socket
     assert registry.is_connected("x")
-    idle = _BufferedWS(0)
-    await registry.register("y", idle, envelope_media=True)
-    assert await registry.send_media("y", b"\x00SHR-2")
-    assert idle.sent_bytes == [b"\x00SHR-2"]
+    # Once the socket wrote the held push, media flows again.
+    busy.flush.set()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert await registry.send_media("x", b"\x00SHR-2")
+    assert busy.sent_bytes == [b"\x00SHR-held", b"\x00SHR-2"]
+
+
+async def test_the_unsent_count_is_dropped_with_a_failed_send(registry):
+    """A send that fails leaves nothing counted against its socket."""
+    ws = _FakeWS(broken=True)
+    await registry.register("x", ws, envelope_media=True)
+    assert not await registry.send_media("x", b"\x00SHR")
+    await asyncio.sleep(0)
+    assert registry._unsent == {}
 
 
 # ── A failed push closes the socket; a cancelled one leaves it alone ──────────
@@ -454,13 +502,13 @@ async def test_media_is_not_pushed_onto_a_backed_up_socket(registry):
 
 class _RaisingWS(_FakeWS):
     """A socket whose sends raise *exc* — a reset peer, a closing transport,
-    an aiohttp bug: whatever it is, this push did not go out."""
+    a server bug: whatever it is, this push did not go out."""
 
     def __init__(self, exc: BaseException) -> None:
         super().__init__()
         self._exc = exc
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         raise self._exc
 
     async def send_bytes(self, data: bytes) -> None:
@@ -530,20 +578,20 @@ class _BlockingWS(_FakeWS):
         super().__init__()
         self.started = asyncio.Event()
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         self.started.set()
-        await asyncio.Event().wait()
+        await self.stall()
 
     async def send_bytes(self, data: bytes) -> None:
         self.started.set()
-        await asyncio.Event().wait()
+        await self.stall()
 
 
 @pytest.mark.parametrize("media", [False, True], ids=["frame", "media"])
 async def test_a_cancelled_push_propagates_and_keeps_the_socket(registry, media):
     """The cancellation is the caller's, not the peer's: it must propagate
     (swallowing it broke the caller's own cancellation) and the socket —
-    healthy, as aiohttp writes a frame whole or not at all — stays fully
+    healthy, as the server writes a handed-over frame whole — stays fully
     registered, labels and all."""
     ws = _BlockingWS()
     await registry.register("inst-1", ws, envelope_media=True, media_serve=True)
@@ -562,16 +610,19 @@ async def test_a_cancelled_push_propagates_and_keeps_the_socket(registry, media)
     assert registry.takes_media("inst-1")
     assert registry.takes("inst-1", "space_media_request")
     assert ws.closed_with is None
+    ws.abort()  # end the frame still in flight
+    await asyncio.sleep(0)
 
 
-async def test_a_backed_up_media_skip_keeps_the_socket_open(registry):
+async def test_a_backed_up_media_skip_keeps_the_socket_open(registry, monkeypatch):
     """The deliberate skip (#1325) is not a failure: no eviction, no close."""
-    busy = _BufferedWS(ws_registry_mod.WS_MEDIA_MAX_BUFFERED_BYTES + 1)
-    await registry.register("x", busy, envelope_media=True)
+    busy = await _back_up(registry, monkeypatch, "x")
     assert not await registry.send_media("x", b"\x00SHR-1")
     await _settle_closes(registry)
     assert registry.is_connected("x")
     assert busy.closed_with is None
+    busy.flush.set()
+    await asyncio.sleep(0)
 
 
 # ── v_97: ring sockets take a channel item only while watching ──────────

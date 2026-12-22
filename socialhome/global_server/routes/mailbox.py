@@ -37,8 +37,8 @@
   key close alike with ``4401 auth-failed`` after the same work; an unknown
   ``sig_suite`` with ``4401 unsupported-suite``; no claim within
   :data:`CLAIM_TIMEOUT_SECONDS` with ``4408``. A newer claim of the same
-  mailbox replaces the older socket (``4409``). aiohttp pings every 30 s,
-  inside Cloudflare's 100 s idle timeout.
+  mailbox replaces the older socket (``4409``). The server pings every
+  30 s, inside Cloudflare's 100 s idle timeout.
 
 No route logs the mailbox id: an application log line next to the
 access log's address would tie the two together.
@@ -51,7 +51,8 @@ import logging
 import secrets
 
 import nbjson
-from aiohttp import WSMsgType, web
+from wirehawk import web
+from wirehawk.web import WebSocketConfig, WSMsgType
 
 from ... import crypto
 from ...domain.gfs_hello_accepts import (
@@ -91,14 +92,19 @@ WS_CLOSE_MAILBOX_UNREGISTERED: int = 4410
 TICKETS_MAX_BODY_BYTES: int = 32 * 1024
 #: Protocol-level ping interval — inside Cloudflare's 100 s WS idle timeout.
 MAILBOX_WS_HEARTBEAT_S: float = 30.0
+#: The claim socket: that ping (a dead peer dropped when its pong is half an
+#: interval late, as aiohttp's ``heartbeat`` did) and the inbound frame cap.
+MAILBOX_WS_CONFIG = WebSocketConfig(
+    ping_interval=MAILBOX_WS_HEARTBEAT_S,
+    ping_timeout=MAILBOX_WS_HEARTBEAT_S / 2,
+    max_message_size=CLAIM_MAX_MSG_BYTES,
+)
 #: How often a held claim socket checks whether the UTC day changed (the
 #: stamp itself is written at most once a day).
 MAILBOX_CLAIM_REFRESH_S: float = 3600.0
 
 
-async def _keep_claimed(
-    svc, mailbox_id: str, ws: web.WebSocketResponse, day: int
-) -> None:
+async def _keep_claimed(svc, mailbox_id: str, ws: web.AsyncWebSocket, day: int) -> None:
     """Re-stamp ``last_claim_at`` once a day while *ws* stays open; a failed
     write is logged (without the id) and retried at the next tick."""
     while not ws.closed:
@@ -164,14 +170,14 @@ async def _close_claim_socket(registry, mailbox_id: str) -> None:
     """Close the claim socket this node holds for an unregistered mailbox
     (its serve loop then unregisters it); never raises, never logs the id."""
     await registry.close_one(
-        mailbox_id, code=WS_CLOSE_MAILBOX_UNREGISTERED, message=b"unregistered"
+        mailbox_id, code=WS_CLOSE_MAILBOX_UNREGISTERED, reason="unregistered"
     )
 
 
-class MailboxWebSocketView(web.View):
+class MailboxWebSocketView(web.AsyncView):
     """``GET /gfs/mailbox/ws`` — the anonymous claim socket."""
 
-    async def get(self) -> web.StreamResponse:
+    async def get(self) -> web.StreamResponse | None:
         app = self.request.app
         svc = app[K.gfs_mailbox_service_key]
         if not svc.enabled:
@@ -184,18 +190,16 @@ class MailboxWebSocketView(web.View):
             resp.headers["Retry-After"] = "60"
             return resp
         try:
-            return await self._serve(app, svc)
+            await self._serve(app, svc)
         finally:
             svc.release_socket(slot)
+        return None
 
-    async def _serve(self, app: web.Application, svc) -> web.StreamResponse:
-        ws = web.WebSocketResponse(
-            heartbeat=MAILBOX_WS_HEARTBEAT_S, max_msg_size=CLAIM_MAX_MSG_BYTES
-        )
-        await ws.prepare(self.request)
+    async def _serve(self, app: web.Application, svc) -> None:
+        ws = await self.request.websocket(config=MAILBOX_WS_CONFIG)
         claimed = await self._claim(ws, svc)
         if claimed is None:
-            return ws
+            return
         mailbox_id, accepts = claimed
         registry = app[K.gfs_mailbox_ws_registry_key]
         # Stamped before the client hears "claimed", so the idle sweep can
@@ -218,12 +222,11 @@ class MailboxWebSocketView(web.View):
             # Queued envelopes first (awaited, in order), then media in its
             # own background task — the relay's drain does both.
             await app[K.gfs_envelope_relay_key].drain(mailbox_id)
-            async for msg in ws:
+            async for _msg in ws:
                 # Nothing is expected from the client after its claim: a
                 # second claim is ignored (one mailbox per socket), pings
-                # are handled by aiohttp.
-                if msg.type == WSMsgType.ERROR:
-                    break
+                # are handled by the server. The loop ends on CLOSE / ERROR.
+                pass
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -232,10 +235,10 @@ class MailboxWebSocketView(web.View):
             if keeper is not None:
                 keeper.cancel()
             await registry.unregister(mailbox_id, ws)
-        return ws
+        return
 
     async def _claim(
-        self, ws: web.WebSocketResponse, svc
+        self, ws: web.AsyncWebSocket, svc
     ) -> tuple[str, tuple[str, ...]] | None:
         challenge = crypto.b64url_encode(secrets.token_bytes(32))
         await ws.send_json(
@@ -249,27 +252,27 @@ class MailboxWebSocketView(web.View):
         try:
             msg = await ws.receive(timeout=CLAIM_TIMEOUT_SECONDS)
         except TimeoutError:
-            await ws.close(code=WS_CLOSE_HELLO_TIMEOUT, message=b"claim-timeout")
+            await ws.close(code=WS_CLOSE_HELLO_TIMEOUT, reason="claim-timeout")
             return None
         if msg.type is not WSMsgType.TEXT:
-            await ws.close(code=WS_CLOSE_PROTOCOL_VIOLATION, message=b"claim-required")
+            await ws.close(code=WS_CLOSE_PROTOCOL_VIOLATION, reason="claim-required")
             return None
         try:
-            claim = nbjson.loads(msg.data)
+            claim = nbjson.loads(msg.data or "")
         except nbjson.JSONDecodeError:
-            await ws.close(code=WS_CLOSE_PROTOCOL_VIOLATION, message=b"claim-not-json")
+            await ws.close(code=WS_CLOSE_PROTOCOL_VIOLATION, reason="claim-not-json")
             return None
         if not isinstance(claim, dict) or claim.get("type") != FRAME_MAILBOX_CLAIM:
-            await ws.close(code=WS_CLOSE_PROTOCOL_VIOLATION, message=b"claim-required")
+            await ws.close(code=WS_CLOSE_PROTOCOL_VIOLATION, reason="claim-required")
             return None
         try:
             validate_mailbox_sig_suite(claim.get("sig_suite"))
         except UnsupportedMailboxSigSuite:
-            await ws.close(code=WS_CLOSE_AUTH_FAILED, message=b"unsupported-suite")
+            await ws.close(code=WS_CLOSE_AUTH_FAILED, reason="unsupported-suite")
             return None
         mailbox_id = await svc.verify_claim(claim, challenge)
         if mailbox_id is None:
-            await ws.close(code=WS_CLOSE_AUTH_FAILED, message=WS_AUTH_FAILED_REASON)
+            await ws.close(code=WS_CLOSE_AUTH_FAILED, reason=WS_AUTH_FAILED_REASON)
             return None
         return mailbox_id, parse_accepts(claim.get("accepts"))
 

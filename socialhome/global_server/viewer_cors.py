@@ -28,7 +28,7 @@ portal. The per-IP rate limits run as before; the header rides on their
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 #: Exact viewer paths.
 _EXACT: frozenset[str] = frozenset(
@@ -69,19 +69,18 @@ def is_viewer_cors_path(path: str) -> bool:
     return False
 
 
-@web.middleware
-async def _viewer_preflight(request: web.Request, handler):
+async def _viewer_preflight(request: web.AsyncRequest, handler):
     """Answer the ``OPTIONS`` preflight of a viewer route; pass the rest."""
-    if request.method == "OPTIONS" and is_viewer_cors_path(request.rel_url.path):
+    if request.method == "OPTIONS" and is_viewer_cors_path(request.path):
         return web.Response(status=204, headers=PREFLIGHT_HEADERS)
     return await handler(request)
 
 
 async def _allow_any_origin(
-    request: web.BaseRequest,
+    request: web.Request,
     response: web.StreamResponse,
 ) -> None:
-    if is_viewer_cors_path(request.rel_url.path):
+    if is_viewer_cors_path(request.path):
         response.headers["Access-Control-Allow-Origin"] = "*"
         # Not a safelisted response header: without this the viewer could
         # not read how long a 429 asks it to wait.

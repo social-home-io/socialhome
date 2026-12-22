@@ -21,7 +21,7 @@ whole budget.
 
 from __future__ import annotations
 
-from aiohttp import web
+from wirehawk import web
 
 #: Status of the uniform reply. 503 is what both public viewers already
 #: render as "not available right now".

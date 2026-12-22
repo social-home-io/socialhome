@@ -31,7 +31,7 @@ import logging
 import re
 import secrets
 
-from aiohttp import web
+from wirehawk import web
 
 from ...webrtc_ice import make_turn_credential
 from .. import app_keys as K
@@ -282,7 +282,7 @@ class HighlightRelayStreamView(GfsBaseView):
             bridge.close(relay_id)
             return unavailable_response()
 
-        resp = web.StreamResponse(
+        resp = web.AsyncStreamResponse(
             status=200,
             headers={
                 "Content-Type": "application/octet-stream",
@@ -324,6 +324,10 @@ class HighlightRelayUploadView(GfsBaseView):
             # A second upload (a duplicated relay_offer) would interleave
             # its bytes into the guest's stream.
             return web.json_response({"error": "already_streaming"}, status=409)
+        # A live passthrough with no byte cap of its own (it is paced by the
+        # guest reading it; the channel's lifetime bounds it): exempt from
+        # the server's 1 MiB body cap, as the stream always was.
+        self.request.set_max_body_size(0)
         try:
             async for chunk in self.request.content.iter_chunked(
                 RELAY_READ_CHUNK_BYTES

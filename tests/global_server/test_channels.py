@@ -1107,7 +1107,7 @@ class _FakeSocket:
         self._id = instance_id
         self._pushed = pushed
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         assert json.loads(msg)["type"] == "relay"
         self._pushed.append(self._id)
 

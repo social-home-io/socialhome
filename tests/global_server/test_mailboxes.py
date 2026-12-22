@@ -40,6 +40,7 @@ from socialhome.global_server.config import EnvelopeMailboxConfig, GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.mailboxes import GfsMailboxService
 from socialhome.global_server.server import create_gfs_app
+from socialhome.global_server.ws_registry import GfsWebSocketRegistry
 from tests.http_harness import AsyncTestClient
 
 GFS_ID = "gfs-node-a"
@@ -59,6 +60,22 @@ def _cfg(tmp_dir, **kw) -> GfsConfig:
         cluster_peers=(),
         **kw,
     )
+
+
+def _fail_sends_to(monkeypatch, server_ws) -> None:
+    """Make every frame the registry sends to *server_ws* fail as a reset
+    socket would. The native socket's methods are read-only, so the
+    registry's send hook is patched instead."""
+    real = GfsWebSocketRegistry._send_counted
+
+    def _send_counted(self, ws, frame, size):
+        if ws is not server_ws:
+            return real(self, ws, frame, size)
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_exception(ConnectionResetError("simulated reset"))
+        return failed
+
+    monkeypatch.setattr(GfsWebSocketRegistry, "_send_counted", _send_counted)
 
 
 @pytest.fixture
@@ -366,7 +383,9 @@ async def test_live_json_and_media_reach_a_claimed_socket(gfs):
 
 
 @pytest.mark.parametrize("media", [False, True], ids=["envelope", "media"])
-async def test_a_failed_push_closes_the_socket_and_arrives_after_reclaim(gfs, media):
+async def test_a_failed_push_closes_the_socket_and_arrives_after_reclaim(
+    gfs, media, monkeypatch
+):
     """A live push that fails must close the claim socket (1013): dropping it
     from the registry while it stayed open left the mailbox deaf. The frame
     went to the queue and drains on the reclaim."""
@@ -376,15 +395,11 @@ async def test_a_failed_push_closes_the_socket_and_arrives_after_reclaim(gfs, me
     assert (await ws.receive_json(timeout=2))["type"] == "mailbox_claimed"
     server_ws = gfs._app[gfs_mailbox_ws_registry_key]._by_instance[box.id]
 
-    async def _reset(*_args, **_kwargs):
-        raise ConnectionResetError("simulated reset")
-
+    _fail_sends_to(monkeypatch, server_ws)
     if media:
-        server_ws.send_bytes = _reset
         body = _media(box.id, b"\xee")
         await gfs.post("/gfs/envelope", content=body)
     else:
-        server_ws.send_str = _reset
         await gfs.post("/gfs/envelope", json={"to_instance": box.id, "sealed": SEALED})
     closed = await ws.receive(timeout=5)
     assert closed.type == WSMsgType.CLOSE

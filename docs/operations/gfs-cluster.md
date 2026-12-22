@@ -373,7 +373,7 @@ can be round-robined like `/gfs/ws`.
   `/gfs/mailbox/ws` (GET + `Upgrade: websocket`) to the GFS backend like
   `/gfs/envelope` and `/gfs/ws` — if the frontend lists paths explicitly,
   add all three. The WebSocket route needs the same `timeout tunnel` as `/gfs/ws`
-  (aiohttp pings every 30 s, inside Cloudflare's 100 s idle timeout, so an
+  (the GFS pings every 30 s, inside Cloudflare's 100 s idle timeout, so an
   idle claim socket stays up through both).
 - **Connections and file descriptors.** Every household reached through the
   GFS holds one extra socket **per space** it is reached for (one mailbox per

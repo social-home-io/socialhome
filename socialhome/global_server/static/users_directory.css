@@ -7,7 +7,7 @@
  * below are copied verbatim from ``--sh-*`` in the SPA so a brand
  * tweak in the SPA tokens file is a small ``s/old/new/`` here too.
  * (We don't ``@import`` the SPA file because that would require
- * shipping it from the GFS aiohttp app — keeping the public CSS
+ * shipping it from the GFS app — keeping the public CSS
  * self-contained avoids the round trip on share-link unfurls.) */
 :root {
   color-scheme: light dark;

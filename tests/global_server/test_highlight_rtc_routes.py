@@ -110,7 +110,7 @@ class _StubWs:
         self.sent: list[dict] = []
         self.closed = False
 
-    async def send_str(self, msg: str) -> None:
+    async def send_text(self, msg: str) -> None:
         self.sent.append(json.loads(msg))
 
 

@@ -34,6 +34,7 @@ from socialhome.global_server.app_keys import (
 )
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.public import SPACE_PUBLISH_MAX_BODY_BYTES
+from socialhome.hardening import SECURITY_HEADERS
 from tests.http_harness import AsyncTestClient
 
 
@@ -1277,11 +1278,20 @@ async def test_publish_space_non_object_body_is_400(gfs_client):
 async def test_other_gfs_routes_keep_the_default_body_limit(gfs_client):
     """The larger ceiling is scoped to the publish route: every other GFS
     route (here the unauthenticated ``/gfs/register``) still refuses a body
-    past aiohttp's 1 MiB default rather than buffering it."""
+    past the server's 1 MiB default rather than buffering it."""
     big = {"instance_id": "x", "pad": "A" * (2 * 1024 * 1024)}
     resp = await gfs_client.post("/gfs/register", json=big)
-    assert resp.status_code in (400, 413)
-    assert "Too Large" in resp.text
+    assert resp.status_code == 413
+
+
+async def test_a_refused_body_still_carries_the_security_headers(gfs_client):
+    """The server answers an oversized body itself, before any middleware
+    runs: the security headers must still be on that answer."""
+    big = {"instance_id": "x", "pad": "A" * (2 * 1024 * 1024)}
+    resp = await gfs_client.post("/gfs/register", json=big)
+    assert resp.status_code == 413
+    for name, value in SECURITY_HEADERS.items():
+        assert resp.headers.get(name) == value, name
 
 
 def test_space_publish_cap_fits_two_maximal_images_and_metadata():

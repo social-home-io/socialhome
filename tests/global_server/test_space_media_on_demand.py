@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.domain.gfs_space_media_on_demand import MODE_CACHE, MODE_STREAM
 from socialhome.global_server import space_media_on_demand as mod
@@ -133,8 +133,8 @@ async def test_the_wanted_limiter_sheds_per_client():
     async def ok(_request):
         return web.Response(text="ok")
 
-    app.router.add_post("/gfs/media/{blob_id:[0-9a-f]{64}}/wanted", ok)
-    app.router.add_post("/other", ok)
+    app.add_route("POST", "/gfs/media/{blob_id:[0-9a-f]{64}}/wanted", ok)
+    app.add_route("POST", "/other", ok)
     async with AsyncTestClient(app) as tc:
         url = f"/gfs/media/{'a' * 64}/wanted"
         codes = [

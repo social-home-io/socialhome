@@ -41,7 +41,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from aiohttp import web
+from wirehawk import web
 
 from ...domain.gfs_space_media import (
     ADDR_SUITE_SM1P,
@@ -101,7 +101,7 @@ def _media_refused(exc: MediaRefused) -> web.Response:
     return resp
 
 
-#: The routes (aiohttp patterns, the address constrained).
+#: The routes (route patterns, the address constrained).
 SPACE_MEDIA_ROUTE: str = "/gfs/media/{blob_id:[0-9a-f]{64}}"
 SPACE_MEDIA_DELETE_ROUTE: str = "/gfs/media/{blob_id:[0-9a-f]{64}}/delete"
 
@@ -222,7 +222,7 @@ class GfsMediaView(GfsBaseView):
         return web.json_response({"stored": False, "status": "already_stored"})
 
 
-def piece_proof(request: web.Request, addr_suite: str) -> PieceProof | None:
+def piece_proof(request: web.AsyncRequest, addr_suite: str) -> PieceProof | None:
     """The piece proof an sm1p blob must carry (v_97; ``400`` when it is
     missing or malformed — before any body is read); ``None`` for a content
     addressed (sm1) blob, whose bytes are their own proof."""
@@ -234,7 +234,7 @@ def piece_proof(request: web.Request, addr_suite: str) -> PieceProof | None:
         raise web.HTTPBadRequest(reason=f"Invalid {PIECE_PROOF_HEADER}") from exc
 
 
-async def _read_with_progress(request: web.Request, size: int) -> bytes:
+async def _read_with_progress(request: web.AsyncRequest, size: int) -> bytes:
     """Read a body of at most *size* bytes, requiring progress: at least
     :data:`MIN_PROGRESS_BYTES` (or the rest) in every
     :data:`PROGRESS_WINDOW_S` window — :class:`TimeoutError` otherwise; a
@@ -242,6 +242,10 @@ async def _read_with_progress(request: web.Request, size: int) -> bytes:
     declared = request.content_length
     if declared is not None and declared > size:
         raise web.HTTPRequestEntityTooLarge(max_size=size, actual_size=declared)
+    # The signed size is this body's cap — past the server's 1 MiB default
+    # (a space blob is up to ``space_media_max_bytes``) and enforced by the
+    # server too.
+    request.set_max_body_size(size)
     loop = asyncio.get_running_loop()
     buf = bytearray()
     window_end = loop.time() + PROGRESS_WINDOW_S

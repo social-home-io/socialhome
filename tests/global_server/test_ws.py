@@ -28,6 +28,7 @@ from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.routes import ws as ws_routes
 from socialhome.global_server.server import create_gfs_app
+from socialhome.global_server.ws_registry import GfsWebSocketRegistry
 from tests.http_harness import AsyncTestClient
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -102,6 +103,22 @@ async def ws_client(tmp_dir):
 
 
 # ── Tests ──────────────────────────────────────────────────────────────────────
+
+
+def _fail_sends_to(monkeypatch, server_ws) -> None:
+    """Make every frame the registry sends to *server_ws* fail as a reset
+    socket would. The native socket's methods are read-only, so the
+    registry's send hook is patched instead."""
+    real = GfsWebSocketRegistry._send_counted
+
+    def _send_counted(self, ws, frame, size):
+        if ws is not server_ws:
+            return real(self, ws, frame, size)
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_exception(ConnectionResetError("simulated reset"))
+        return failed
+
+    monkeypatch.setattr(GfsWebSocketRegistry, "_send_counted", _send_counted)
 
 
 async def test_ws_happy_path_registers_and_marks_transport(ws_client):
@@ -231,7 +248,7 @@ async def test_ws_reconnect_evicts_previous(ws_client):
 
 
 async def test_a_failed_push_closes_the_socket_and_the_envelope_drains_on_reconnect(
-    ws_client,
+    ws_client, monkeypatch
 ):
     """A live push that fails must close the household's socket (1013): it
     used to be only dropped from the registry, so the household stayed
@@ -259,10 +276,7 @@ async def test_a_failed_push_closes_the_socket_and_the_envelope_drains_on_reconn
             await asyncio.sleep(0.01)
         server_ws = registry._by_instance[peer]
 
-        async def _reset(*_args, **_kwargs):
-            raise ConnectionResetError("simulated reset")
-
-        server_ws.send_str = _reset
+        _fail_sends_to(monkeypatch, server_ws)
         resp = await ws_client.post(
             "/gfs/envelope", json={"to_instance": peer, "sealed": sealed}
         )
