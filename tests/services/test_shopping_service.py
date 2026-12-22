@@ -428,8 +428,8 @@ async def test_sticky_space_scoped(env):
 async def test_shopping_dot_segment_store_names_are_rejected(env):
     """``.`` / ``..`` can never be addressed by the store routes.
 
-    The store endpoints take the name in the URL path, and yarl
-    normalises a dot segment away before aiohttp routes the request —
+    The store endpoints take the name in the URL path, and a
+    client normalises a dot segment away before it sends the request —
     so such a row could be created but never renamed or deleted, which
     is precisely the unaddressable junk migration 0048 purges.
     """

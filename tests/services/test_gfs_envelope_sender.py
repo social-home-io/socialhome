@@ -12,8 +12,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import web
 from wirehawk.client import AsyncClient
 
 from socialhome.capabilities_sig import sign_capabilities
@@ -31,6 +30,7 @@ from socialhome.services.gfs_envelope_sender import (
     normalize_gfs_base,
 )
 from tests.http_fakes import StreamFromVerbs
+from tests.http_harness import AsyncTestServer
 
 try:
     import pytest_socket  # noqa: F401
@@ -91,8 +91,8 @@ class _FakeGfs:
 
     def app(self) -> web.Application:
         app = web.Application()
-        app.router.add_get("/gfs/info", self._info)
-        app.router.add_post("/gfs/envelope", self._envelope)
+        app.add_route("GET", "/gfs/info", self._info)
+        app.add_route("POST", "/gfs/envelope", self._envelope)
         return app
 
     async def _info(self, _request: web.Request) -> web.Response:
@@ -122,9 +122,9 @@ class _FakeGfs:
 @pytest.fixture
 async def gfs():
     fake = _FakeGfs()
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     yield fake
     await server.close()
 
@@ -406,9 +406,9 @@ class _MediaGfs(_FakeGfs):
 @pytest.fixture
 async def media_gfs():
     fake = _MediaGfs()
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     yield fake
     await server.close()
 
@@ -472,7 +472,7 @@ class _MultiGfs(_FakeGfs):
 
     def app(self) -> web.Application:
         app = super().app()
-        app.router.add_post("/gfs/envelope/multi", self._multi)
+        app.add_route("POST", "/gfs/envelope/multi", self._multi)
         return app
 
     async def _multi(self, request: web.Request) -> web.Response:
@@ -487,9 +487,9 @@ class _MultiGfs(_FakeGfs):
 
 async def _multi_gfs(**kw):
     fake = _MultiGfs(**kw)
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     return fake, server
 
 

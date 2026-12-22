@@ -105,7 +105,7 @@ async def cfg(tmp_dir):
 
 
 async def test_create_app_returns_application(cfg):
-    """create_app() returns an aiohttp.web.Application instance."""
+    """create_app() returns a wirehawk ``web.Application``."""
     app = create_app(cfg)
     assert isinstance(app, web.Application)
 
@@ -573,7 +573,7 @@ async def test_standalone_boot_releases_the_ice_prime_gate(tmp_dir):
 async def test_a_peer_that_never_answers_does_not_delay_listening(tmp_dir, monkeypatch):
     """Regression: startup awaited the capabilities announcement (one
     federation send per confirmed peer, RTC offer + inbox POST at 10 s
-    each) before aiohttp opened the listen port, so a restarted household
+    each) before the listen port was opened, so a restarted household
     stayed unreachable for tens of seconds while a paired home was slow.
     The announcement now runs in the background; the site starts at once.
     """

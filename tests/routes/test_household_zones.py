@@ -1,5 +1,5 @@
-"""Integration tests for ``/api/household/zones`` — real SQLite + aiohttp
-``TestClient`` through the central error map — and the server-side GPS
+"""Integration tests for ``/api/household/zones`` — real SQLite and
+a real HTTP server through the central error map — and the server-side GPS
 match on ``POST /api/presence/location``."""
 
 from __future__ import annotations

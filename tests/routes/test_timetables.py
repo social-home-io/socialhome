@@ -317,8 +317,8 @@ async def test_bad_weekday_in_path_404(client):
     )
     # The ``{weekday:[0-6]}`` pattern refuses 7, so no timetable route
     # matches. What answers depends on whether a built SPA is present:
-    # its GET catch-all turns a path miss into 405, without it aiohttp
-    # returns 404 (CI's test job never builds the SPA). Either way the
+    # its GET catch-all turns a path miss into 405, without it the
+    # server returns 404 (CI's test job never builds the SPA). Either way the
     # handler never ran.
     assert r.status_code in (404, 405)
 

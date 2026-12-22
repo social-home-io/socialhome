@@ -31,6 +31,7 @@ from socialhome.http_server import (
     routed_path,
     segmented_path,
 )
+from tests.http_harness import raw_exchange
 
 _ERROR_HEADERS = {"X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff"}
 
@@ -42,25 +43,6 @@ def _app(*middlewares, max_body_size: int = 4096) -> web.Application:
         ),
         middlewares=middlewares,
     )
-
-
-async def raw_exchange(client, data: bytes, *, wait: float = 5.0) -> bytes:
-    """Send *data* on a fresh connection and return what the server answers
-    until it closes, or until *wait* passes."""
-    url = urlsplit(client.url("/"))
-    reader, writer = await asyncio.open_connection(url.hostname, url.port)
-    got = bytearray()
-    try:
-        writer.write(data)
-        await writer.drain()
-        async with asyncio.timeout(wait):
-            while chunk := await reader.read(65536):
-                got += chunk
-    except TimeoutError, ConnectionError:
-        pass
-    finally:
-        writer.close()
-    return bytes(got)
 
 
 # ─── The config ──────────────────────────────────────────────────────────

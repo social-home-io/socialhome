@@ -50,7 +50,7 @@ async def test_space_full_lifecycle(client):
 
 async def test_space_post_delete_route_exists(client):
     """Regression — the SPA fires ``DELETE /api/spaces/{id}/posts/{post_id}``
-    and aiohttp's routing layer must have a handler. Before this fix
+    and the router must have a handler. Before this fix
     that path returned 404 at routing (no server log, SPA's async-fn
     rejection silently swallowed → confirmation dialog closed and
     the post stayed visible)."""

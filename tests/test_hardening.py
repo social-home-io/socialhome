@@ -94,8 +94,8 @@ async def test_body_size_media_separate_cap(body_client):
 async def test_bad_content_length_classified_as_400():
     """Defensive — exercises the int-parse branch directly.
 
-    aiohttp's client validates Content-Length before sending so we
-    can't trigger this path via TestClient. Call the middleware
+    A client sends a valid Content-Length, so the test client can't
+    trigger this path. Call the middleware
     handler directly with a mocked request.
     """
     from wirehawk.testing import make_mocked_async_request
@@ -111,7 +111,7 @@ async def test_bad_content_length_classified_as_400():
 
 
 async def test_body_size_no_content_length_passes(body_client):
-    """Chunked / no length → middleware lets it through (aiohttp guards it)."""
+    """Chunked / no length → middleware lets it through (the server caps it)."""
     r = await body_client.post("/")
     assert r.status_code == 200
 

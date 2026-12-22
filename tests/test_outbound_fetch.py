@@ -3,7 +3,7 @@ user-supplied URL (link previews) goes through.
 
 Refusal classes run without any network: the guard refuses before a socket
 opens. The behaviour tests (redirect re-vetting, rebinding, size caps,
-slow-loris) run against a local aiohttp server; since the guard refuses
+slow-loris) run against a local server; since the guard refuses
 loopback by design, those tests patch the address policy to treat
 ``127.0.0.1`` as "public" and everything else as private — never an
 env-var switch in production code.
@@ -13,11 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+from typing import Any
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
-from wirehawk import AddressBlockedError, ConnectError
+from wirehawk import AddressBlockedError, ConnectError, web
 from wirehawk.client.addresses import normalize_address
 
 from socialhome import outbound_fetch
@@ -29,6 +28,7 @@ from socialhome.outbound_fetch import (
     is_public_address,
     parse_ip_literal,
 )
+from tests.http_harness import AsyncTestServer
 
 HTML = frozenset({"text/html"})
 
@@ -305,15 +305,16 @@ def loopback_is_public(monkeypatch):
     return monkeypatch
 
 
-async def _serve(routes: list[web.RouteDef]) -> TestServer:
+async def _serve(routes: list[tuple[str, Any]]) -> AsyncTestServer:
     app = web.Application()
-    app.add_routes(routes)
-    server = TestServer(app, host="127.0.0.1")
-    await server.start_server()
+    for path, handler in routes:
+        app.add_route("GET", path, handler)
+    server = AsyncTestServer(app, host="127.0.0.1")
+    await server.start()
     return server
 
 
-def _fetcher_for(server: TestServer, monkeypatch, mapping=None, **kw):
+def _fetcher_for(server: AsyncTestServer, monkeypatch, mapping=None, **kw):
     monkeypatch.setattr(outbound_fetch, "ALLOWED_PORTS", frozenset({server.port}))
     resolve = _resolver(mapping or {"site.test": ["127.0.0.1"]})
     return OutboundFetcher(resolver=resolve, **kw), resolve
@@ -330,7 +331,7 @@ async def test_fetch_ok_is_anonymous(loopback_is_public) -> None:
             charset="utf-8",
         )
 
-    server = await _serve([web.get("/", page)])
+    server = await _serve([("/", page)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         res = await fetcher.fetch(
@@ -355,7 +356,7 @@ async def test_rebinding_second_answer_never_asked(loopback_is_public) -> None:
     async def page(request: web.Request) -> web.Response:
         return web.Response(text="ok", content_type="text/html")
 
-    server = await _serve([web.get("/", page)])
+    server = await _serve([("/", page)])
     answers = iter([["127.0.0.1"], ["10.0.0.1"], ["10.0.0.1"]])
     calls = 0
 
@@ -382,7 +383,7 @@ async def test_redirect_to_private_literal_refused(loopback_is_public) -> None:
     async def hop(request: web.Request) -> web.Response:
         raise web.HTTPFound("http://10.0.0.1/admin")
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         loopback_is_public.setattr(
@@ -401,7 +402,7 @@ async def test_redirect_to_host_resolving_private_refused(loopback_is_public) ->
     async def hop(request: web.Request) -> web.Response:
         raise web.HTTPMovedPermanently(f"http://internal.test:{request.url.port}/")
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, resolve = _fetcher_for(
             server,
@@ -438,7 +439,7 @@ async def test_redirect_hop_shape_refused(
     async def hop(request: web.Request) -> web.Response:
         return web.Response(status=307, headers={"Location": location})
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         with pytest.raises(OutboundFetchRefused) as info:
@@ -466,7 +467,7 @@ async def test_redirects_followed_up_to_limit_then_refused(loopback_is_public) -
         cookies.append(request.headers.get("Cookie"))
         return await hop(request)
 
-    server = await _serve([web.get("/r/{n}", spy)])
+    server = await _serve([("/r/{n}", spy)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         base = f"http://site.test:{server.port}"
@@ -486,7 +487,7 @@ async def test_redirect_without_location_refused(loopback_is_public) -> None:
     async def hop(request: web.Request) -> web.Response:
         return web.Response(status=302)
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         with pytest.raises(OutboundFetchRefused) as info:
@@ -505,7 +506,7 @@ async def test_non_200_and_wrong_type_refused(loopback_is_public) -> None:
     async def js(request: web.Request) -> web.Response:
         return web.Response(text="x", content_type="application/javascript")
 
-    server = await _serve([web.get("/404", missing), web.get("/js", js)])
+    server = await _serve([("/404", missing), ("/js", js)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         base = f"http://site.test:{server.port}"
@@ -526,15 +527,14 @@ async def test_oversized_bodies(loopback_is_public) -> None:
         return web.Response(body=big, content_type="text/html")
 
     async def chunked(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
-        resp.enable_chunked_encoding()
+        resp = web.AsyncStreamResponse(headers={"Content-Type": "text/html"})
         await resp.prepare(request)
         for _ in range(10):
             await resp.write(b"b" * 10240)
         await resp.write_eof()
         return resp
 
-    server = await _serve([web.get("/d", declared), web.get("/c", chunked)])
+    server = await _serve([("/d", declared), ("/c", chunked)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         base = f"http://site.test:{server.port}"
@@ -564,8 +564,7 @@ async def test_stop_after_ends_the_read_at_the_marker(loopback_is_public) -> Non
     tail = b"AD><body>" + b"b" * 60_000
 
     async def page(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
-        resp.enable_chunked_encoding()
+        resp = web.AsyncStreamResponse(headers={"Content-Type": "text/html"})
         await resp.prepare(request)
         await resp.write(head)
         await asyncio.sleep(0.05)
@@ -576,7 +575,7 @@ async def test_stop_after_ends_the_read_at_the_marker(loopback_is_public) -> Non
     async def no_marker(request: web.Request) -> web.Response:
         return web.Response(body=b"<html>" + b"n" * 30_000, content_type="text/html")
 
-    server = await _serve([web.get("/", page), web.get("/n", no_marker)])
+    server = await _serve([("/", page), ("/n", no_marker)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         base = f"http://site.test:{server.port}"
@@ -609,7 +608,7 @@ async def test_stop_after_any_case_marker(loopback_is_public) -> None:
             body=b"<head>x</head><body>" + b"b" * 5000, content_type="text/html"
         )
 
-    server = await _serve([web.get("/", page)])
+    server = await _serve([("/", page)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         res = await fetcher.fetch(
@@ -634,14 +633,14 @@ async def test_stop_after_needs_truncate() -> None:
 
 async def test_slow_loris_body_cut_off(loopback_is_public) -> None:
     async def drip(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
+        resp = web.AsyncStreamResponse(headers={"Content-Type": "text/html"})
         await resp.prepare(request)
         for _ in range(100):
             await resp.write(b"<")
             await asyncio.sleep(0.1)
         return resp
 
-    server = await _serve([web.get("/", drip)])
+    server = await _serve([("/", drip)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public, total_timeout_s=0.6)
         loop = asyncio.get_running_loop()
@@ -659,14 +658,14 @@ async def test_slow_loris_body_cut_off(loopback_is_public) -> None:
 
 async def test_stalled_read_hits_read_timeout(loopback_is_public) -> None:
     async def stall(request: web.Request) -> web.StreamResponse:
-        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
+        resp = web.AsyncStreamResponse(headers={"Content-Type": "text/html"})
         await resp.prepare(request)
         await resp.write(b"<html>")
         await asyncio.sleep(3)
         return resp
 
     loopback_is_public.setattr(outbound_fetch, "READ_TIMEOUT_S", 0.2)
-    server = await _serve([web.get("/", stall)])
+    server = await _serve([("/", stall)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         with pytest.raises(OutboundFetchRefused) as info:
@@ -714,7 +713,7 @@ async def test_idn_host_is_resolved_and_pinned_by_its_punycode_name(
     async def page(request: web.Request) -> web.Response:
         return web.Response(text="ok", content_type="text/html")
 
-    server = await _serve([web.get("/", page)])
+    server = await _serve([("/", page)])
     try:
         fetcher, resolve = _fetcher_for(
             server, loopback_is_public, mapping={"xn--bcher-kva.test": ["127.0.0.1"]}
@@ -741,7 +740,7 @@ async def test_malformed_redirect_location_is_refused(loopback_is_public) -> Non
     async def hop(request: web.Request) -> web.Response:
         return web.Response(status=302, headers={"Location": "http://[::1"})
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         with pytest.raises(OutboundFetchRefused) as info:
@@ -835,7 +834,7 @@ async def test_pinned_session_is_cookieless_any_port_and_pinned(
         resp.set_cookie("lb", "sticky")
         return resp
 
-    server = await _serve([web.get("/gfs/info", info)])
+    server = await _serve([("/gfs/info", info)])
     resolve = _resolver({"gfs.test": ["127.0.0.1"]})
     try:
         client = await outbound_fetch.open_pinned_session(
@@ -866,11 +865,12 @@ async def test_pinned_session_is_cookieless_any_port_and_pinned(
 # ─── the vetted address is the one the socket opens to ───────────────────
 
 
-async def _serve_on(host: str, routes: list[web.RouteDef]) -> TestServer:
+async def _serve_on(host: str, routes: list[tuple[str, Any]]) -> AsyncTestServer:
     app = web.Application()
-    app.add_routes(routes)
-    server = TestServer(app, host=host)
-    await server.start_server()
+    for path, handler in routes:
+        app.add_route("GET", path, handler)
+    server = AsyncTestServer(app, host=host)
+    await server.start()
     return server
 
 
@@ -884,11 +884,11 @@ async def test_the_pinned_address_is_the_one_connected_to(monkeypatch) -> None:
     seen: list[tuple[str, str]] = []
 
     async def page(request: web.Request) -> web.Response:
-        sockname = request.transport.get_extra_info("sockname")  # type: ignore[union-attr]
-        seen.append((sockname[0], request.headers["Host"]))
+        # The one address this server listens on.
+        seen.append((server.host, request.headers["Host"]))
         return web.Response(text="pinned", content_type="text/html")
 
-    server = await _serve_on("127.0.0.2", [web.get("/", page)])
+    server = await _serve_on("127.0.0.2", [("/", page)])
     port = server.port
     try:
         fetcher, resolve = _fetcher_for(
@@ -957,7 +957,7 @@ async def test_a_redirect_to_a_private_address_never_connects(
             status=302, headers={"Location": f"http://127.0.0.2:{port2}/"}
         )
 
-    server = await _serve([web.get("/", hop)])
+    server = await _serve([("/", hop)])
     try:
         fetcher, _ = _fetcher_for(server, loopback_is_public)
         loopback_is_public.setattr(

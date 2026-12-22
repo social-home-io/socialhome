@@ -1,8 +1,8 @@
 """Integration tests for the GFS cluster mode (spec §24.10).
 
 Exercises the NODE_* dispatch, ban-wins LWW, /cluster/health, and the
-admin /admin/api/cluster endpoints. Uses an in-process aiohttp
-:class:`TestClient` so the full HTTP signature + verification path runs.
+admin /admin/api/cluster endpoints. Uses an in-process test
+server so the full HTTP signature + verification path runs.
 """
 
 from __future__ import annotations

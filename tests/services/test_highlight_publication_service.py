@@ -442,9 +442,7 @@ async def test_revoke_token_to_inactive_gfs_raises(repos, seeded_highlight):
         await svc.revoke_token(seeded_highlight.id, "u1", token="tok-A")
 
 
-async def test_unpublish_logs_and_clears_on_aiohttp_client_error(
-    repos, seeded_highlight
-):
+async def test_unpublish_logs_and_clears_on_client_error(repos, seeded_highlight):
     """If the GFS request raises ClientError (network down), the local
     flag is still cleared — author asked to unpublish."""
 
@@ -502,7 +500,7 @@ async def test_publish_with_no_expires_at_raises(repos):
     assert sess.posts == []  # didn't reach GFS
 
 
-async def test_publish_aiohttp_client_error_wraps_as_service_error(
+async def test_publish_client_error_wraps_as_service_error(
     repos,
     seeded_highlight,
 ):
@@ -520,7 +518,7 @@ async def test_publish_aiohttp_client_error_wraps_as_service_error(
         await svc.publish(seeded_highlight.id, "u1", gfs_id="gfs-abc")
 
 
-async def test_revoke_token_aiohttp_client_error_wraps(repos, seeded_highlight):
+async def test_revoke_token_client_error_wraps(repos, seeded_highlight):
 
     await repos["highlights"].mark_published(
         seeded_highlight.id,

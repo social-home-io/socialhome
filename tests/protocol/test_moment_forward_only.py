@@ -29,7 +29,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 
-import aiohttp
 import pytest
 
 from socialhome.app import create_app
@@ -59,6 +58,7 @@ from socialhome.federation.moment_reaction_route import (
 )
 from socialhome.moment_counts import sign_counts
 from socialhome.moment_origin import REACH_FIELD, sign_moment_origin
+from tests.http_harness import refuse_client_requests
 
 pytestmark = pytest.mark.security
 
@@ -140,13 +140,7 @@ async def env(app_client, tmp_dir, monkeypatch):
         sent.append((to_instance_id, event_type, payload))
 
     monkeypatch.setattr(FederationService, "send_event", _record_send)
-    fetched: list[str] = []
-
-    async def _no_fetch(_self, method, url, *_a, **_kw):
-        fetched.append(str(url))
-        raise AssertionError(f"unexpected HTTP fetch: {method} {url}")
-
-    monkeypatch.setattr(aiohttp.ClientSession, "_request", _no_fetch)
+    fetched = refuse_client_requests(monkeypatch)
     return app, db, sent, fetched, Path(tmp_dir) / "media"
 
 

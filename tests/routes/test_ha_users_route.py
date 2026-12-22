@@ -55,7 +55,7 @@ async def make_client(tmp_dir):
     """Client factory. ``ha_users`` starts the app with a fake HA adapter
     exposing those users and ``config.mode`` flipped to ``mode`` so the
     route's mode gate opens — swapped in during startup, since a started
-    aiohttp app is frozen."""
+    app is frozen."""
     clients: list[AsyncTestClient] = []
 
     async def _make(ha_users=None, *, mode: str = "ha") -> AsyncTestClient:

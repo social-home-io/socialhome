@@ -22,7 +22,7 @@ from tests.app_overrides import override_app_on_startup
 async def _build_standalone_app(app_client, tmp_dir, *, adapter=None, mode=None):
     """A standalone app; with ``adapter`` the app starts with that platform
     adapter and ``config.mode`` set to ``mode`` instead — swapped in during
-    startup, since a started aiohttp app is frozen."""
+    startup, since a started app is frozen."""
     cfg = Config(
         data_dir=str(tmp_dir),
         db_path=str(tmp_dir / "t.db"),

@@ -41,7 +41,7 @@ pytestmark = pytest.mark.security
 
 
 class _CapturingClient(StreamFromVerbs):
-    """aiohttp-style fake that records POST bodies instead of sending."""
+    """Client fake that records POST bodies instead of sending."""
 
     def __init__(self):
         self.bodies: list[dict] = []

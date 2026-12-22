@@ -74,7 +74,7 @@ class _StubResp(FakeResponse):
 
 
 class _StubSession(StreamFromVerbs):
-    """Stub aiohttp session.
+    """Stub client.
 
     Per-method overrides land in ``method_responses`` (keyed by ``"GET"``
     / ``"POST"`` / etc.); fall back to the default ``status`` / ``body``
@@ -472,9 +472,8 @@ async def test_publish_space_raises_on_network_error_and_skips_local_row(env):
 class _TimeoutSession(StreamFromVerbs):
     """Stub session whose request raises a *bare* ``asyncio.TimeoutError``.
 
-    Mirrors what aiohttp's ``ClientTimeout(total=...)`` raises when the
-    request hangs — NOT an ``aiohttp.ClientError`` subclass. The transport
-    guard must still map it to ``GfsConnectionError``.
+    NOT a ``WirehawkError``: what ``asyncio.timeout`` around a request
+    that hangs raises. The transport guard must still map it to ``GfsConnectionError``.
     """
 
     def post(self, *a, **kw):
@@ -1794,7 +1793,7 @@ async def test_unpublish_space_raises_without_signing_key(env):
 
 
 class _RecordingSession(StreamFromVerbs):
-    """aiohttp-session stub that records EVERY POST body + url.
+    """Client stub that records EVERY POST body + url.
 
     The shared :class:`_StubSession` keeps only the last body; the
     fan-out tests need every (url, body) pair to assert the relay hit
@@ -1922,7 +1921,7 @@ def _stripped_info(server_name: str = "GFS g1") -> dict:
 
 
 class _AnonSession(StreamFromVerbs):
-    """aiohttp-session stub with a scriptable ``GET /gfs/info``.
+    """Client stub with a scriptable ``GET /gfs/info``.
 
     ``info`` is the body ``/gfs/info`` returns; ``raise_on_get`` makes the GET
     raise a transport error (the "GFS unreachable at publish time" case).
@@ -2324,7 +2323,7 @@ async def test_heal_space_pins_noops_without_publish_context(env):
 
 # ─── End-to-end against a REAL GFS (both-ways compatibility) ──────────────
 #
-# These boot an actual ``create_gfs_app`` behind an aiohttp ``TestServer``
+# These boot an actual ``create_gfs_app`` behind a test server
 # plus a recording "subscriber inbox" server, and drive the real household
 # service against them, so the household and GFS halves of the signed
 # capability block and the push socket are checked against each other.
@@ -2958,7 +2957,7 @@ async def test_republish_space_targets_only_the_gfs_it_is_published_to(env):
 
 
 class _ScriptedPublishSession(StreamFromVerbs):
-    """aiohttp-session stub whose ``POST /gfs/publish`` answers from a
+    """Client stub whose ``POST /gfs/publish`` answers from a
     script: an ``int`` status (with optional ``Retry-After``), or an
     exception to raise. ``GET /gfs/info`` returns ``info`` (or raises while
     ``info_down``). Every POST body is recorded as sent."""

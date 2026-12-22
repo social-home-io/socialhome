@@ -9,9 +9,9 @@ Bundle seeding: we write real files to the app's apps_path so the file-serve
 path exercises real aiofiles I/O.  The signer is read directly from the running
 app via ``client.app[media_signer_key]`` (the TestClient exposes ``.app``).
 
-Cookie persistence: aiohttp's TestClient keeps a ``CookieJar`` on the
-underlying session, so cookies set by one response are automatically sent on
-subsequent requests **to the same URL prefix** — we verify this in the
+Cookie persistence: the test client keeps a cookie jar, so cookies set by one
+response are automatically sent on subsequent requests **to the same URL
+prefix** — we verify this in the
 sub-resource test and also test manual extraction for explicitness.
 """
 
@@ -285,7 +285,7 @@ async def test_bundle_rejects_without_sig_or_cookie(client):
 async def test_bundle_subresource_via_cookie(client):
     """After the entry load sets a cookie, app.js is served via cookie auth.
 
-    aiohttp's TestClient persists cookies in its session CookieJar, so the
+    The test client keeps a cookie jar, so the
     cookie from the entry response is automatically sent on subsequent requests
     to the same path prefix.
     """
@@ -317,7 +317,7 @@ async def test_bundle_path_traversal_blocked(client):
 
     Two traversal surfaces tested:
 
-    1. URL-path ``..`` sequences — aiohttp normalises these at the router level,
+    1. URL-path ``..`` sequences — the client normalises these before sending,
        so ``/api/apps/{id}/bundle/../../secret`` resolves to ``/api/apps/secret``,
        which doesn't match the bundle public-path pattern and the auth middleware
        returns 401 before the handler is reached.  Safe: the outside file is never
@@ -340,7 +340,7 @@ async def test_bundle_path_traversal_blocked(client):
     signed = signer.sign(prefix, ttl=BUNDLE_TTL_SECONDS)
     exp, sig = _parse_sig_from_url(signed)
 
-    # Case 1: bare ``..`` in URL — aiohttp normalises it; we get anything != 200.
+    # Case 1: bare ``..`` in URL — the client normalises it; we get anything != 200.
     r1 = await client.get(
         f"/api/apps/{_APP_ID}/bundle/../../secret?exp={exp}&sig={sig}"
     )
@@ -349,7 +349,7 @@ async def test_bundle_path_traversal_blocked(client):
     )
 
     # Case 2: percent-encoded traversal hits the handler's resolve() guard.
-    # aiohttp passes the decoded path to match_info so the handler sees "../../secret.txt"
+    # The router passes the decoded path to match_info so the handler sees "../../secret.txt"
     # as the tail; pathlib.resolve() + is_relative_to() blocks it.
     r2 = await client.get(
         f"/api/apps/{_APP_ID}/bundle/%2e%2e%2fsecret.txt?exp={exp}&sig={sig}"

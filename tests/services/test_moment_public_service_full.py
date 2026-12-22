@@ -1,7 +1,7 @@
 """Full HTTP-mocked tests for :class:`MomentPublicService`.
 
 Mirrors the shape of ``test_highlight_publication_service.py``:
-stubs the aiohttp session so the sign-then-POST pattern is
+stubs the client so the sign-then-POST pattern is
 exercised end-to-end without a real socket, and asserts the local
 state transitions on every flow (register / deregister / follow /
 unfollow / set_default_share / fetch_directory).
@@ -381,11 +381,11 @@ async def test_service_used_before_attach_raises(repos):
         await svc.register(user_id="u1", gfs_id="g1")
 
 
-# ── ``aiohttp.ClientError`` paths ───────────────────────────────────────
+# ── ``WirehawkError`` paths ───────────────────────────────────────────
 
 
 class _RaisingSession(StreamFromVerbs):
-    """Session whose POSTs raise ``aiohttp.ClientError`` synchronously."""
+    """Session whose POSTs raise a ``WirehawkError`` synchronously."""
 
     def __init__(self) -> None:
         self.posts: list[str] = []

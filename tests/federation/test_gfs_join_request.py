@@ -23,7 +23,6 @@ from unittest.mock import AsyncMock, patch
 
 import nbjson
 import pytest
-from aiohttp.test_utils import TestServer
 
 from socialhome.crypto import derive_user_id, generate_identity_keypair
 from socialhome.domain.events import (
@@ -69,6 +68,7 @@ from tests.federation.test_invite_bootstrap_gfs_e2e import (
     _household,
     _RingCapableGfs,
 )
+from tests.http_harness import AsyncTestServer
 
 try:
     import pytest_socket  # noqa: F401
@@ -119,9 +119,9 @@ async def _wire_join(h, http_session):
 @pytest.fixture
 async def gfs():
     fake = _FakeGfs()
-    server = TestServer(fake.app())
-    await server.start_server()
-    fake.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(fake.app())
+    await server.start()
+    fake.url = server.base_url
     yield fake
     await fake.drain()
     await server.close()

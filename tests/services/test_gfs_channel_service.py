@@ -1,7 +1,7 @@
 """Tests for the household side of opaque private-space channels (v_51).
 
 Two (or three) households each run a real :class:`GfsChannelService`
-against the REAL connection-server app (real SQLite, real aiohttp), so the
+against the REAL connection-server app (real SQLite, real HTTP), so the
 registrations, notices, passes, certs and publishes they sign are checked by
 the code that checks them in production. Repositories are in-memory stubs.
 """

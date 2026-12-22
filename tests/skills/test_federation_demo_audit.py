@@ -71,7 +71,7 @@ def test_exc_summary_recognises_dotted_exception_lines(harness):
     (third-party library exceptions, e.g. ``sqlite3.IntegrityError``).
     """
     assert harness._looks_like_exc_summary("sqlite3.IntegrityError: FK fail")
-    assert harness._looks_like_exc_summary("aiohttp.ClientError: timeout")
+    assert harness._looks_like_exc_summary("wirehawk.TotalTimeout: total timeout")
 
 
 def test_exc_summary_rejects_logging_level_prefixes(harness):
@@ -142,8 +142,7 @@ def test_block_splitter_keeps_traceback_frames_attached(harness):
     [
         # Transient HTTPS-inbox failure during the inner-ring settle
         # window. The trailing empty error (``failed: ``) is what
-        # ``str(aiohttp.ClientConnectorError)`` produces in some cases —
-        # cosmetic stdlib quirk.
+        # an exception without a message renders as.
         "WARNING:socialhome.federation.transport:HTTPS-inbox send to peer-abc failed: ",
         # DTLS handshake aborts on loopback when perfect-negotiation
         # glare resolution kills one side mid-handshake. Federation

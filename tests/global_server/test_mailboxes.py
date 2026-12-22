@@ -1,6 +1,6 @@
 """GFS mailboxes (redesign PR 1): anonymous registration with proof of
 possession, the anonymous claim socket, and envelope / media routing to a
-mailbox id. Real GFS app, real SQLite, real aiohttp client + WebSockets."""
+mailbox id. Real GFS app, real SQLite, real HTTP client + WebSockets."""
 
 from __future__ import annotations
 

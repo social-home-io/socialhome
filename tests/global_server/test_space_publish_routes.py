@@ -1206,8 +1206,8 @@ async def test_publish_space_with_a_large_cover_is_not_rejected_as_too_large(
     """A publish carrying a maximal cover + icon must be READ, not bounced.
 
     The publish embeds the space's cover + icon as base64 ``data:`` URIs; a
-    1200px WebP cover can base64 to over a megabyte. aiohttp's default 1 MiB
-    ``client_max_size`` rejected that with "400 Invalid JSON body: Content
+    1200px WebP cover can base64 to over a megabyte. A default 1 MiB
+    body cap rejected that with "400 Invalid JSON body: Content
     Too Large" before the handler ran, so a space with a cover simply could
     not be published. The route now reads under its own
     ``SPACE_PUBLISH_MAX_BODY_BYTES``; a body with BOTH images at the shared
@@ -1218,7 +1218,7 @@ async def test_publish_space_with_a_large_cover_is_not_rejected_as_too_large(
     body = _sign_publish_body(
         _big_cover_body("sp-big", cover_url=cover, icon_url=icon), seed=seed
     )
-    assert len(json.dumps(body)) > 1024 * 1024  # past aiohttp's default
+    assert len(json.dumps(body)) > 1024 * 1024  # past a 1 MiB default
     resp = await gfs_client.post("/gfs/spaces/sp-big/publish", json=body)
     # The whole point: it is READ and accepted, not 400 "Content Too Large".
     assert resp.status_code == 200, resp.text

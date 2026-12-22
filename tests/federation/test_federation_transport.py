@@ -18,9 +18,7 @@ from unittest.mock import MagicMock
 
 import aiolibdatachannel as rtc
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
-from wirehawk import ConnectError, TotalTimeout
+from wirehawk import ConnectError, TotalTimeout, web
 
 from socialhome.domain.events import PeerTransportChanged
 from socialhome.domain.federation import (
@@ -54,6 +52,7 @@ from socialhome.federation.web_address import (
 from socialhome.http_client import new_client
 from socialhome.infrastructure.event_bus import EventBus
 from tests.http_fakes import FakeResponse, StreamFromVerbs
+from tests.http_harness import AsyncTestServer
 
 # ─── Fakes ────────────────────────────────────────────────────────────────
 
@@ -1288,7 +1287,7 @@ async def test_https_inbox_transport_network_error_is_failure():
 async def test_https_inbox_unreachable_peer_logs_one_line_no_traceback(exc, caplog):
     """An offline peer is ordinary operation: one WARNING naming the peer
     and the cause, and no traceback (it used to be two chained ~25-frame
-    aiohttp stacks per attempt, for as long as the peer stayed away)."""
+    HTTP client stacks per attempt, for as long as the peer stayed away)."""
 
     class _RaisingClient:
         def stream(self, *a, **kw):
@@ -3607,11 +3606,11 @@ async def redirect_server():
         raise web.HTTPPermanentRedirect("/inbox")
 
     app = web.Application()
-    app.router.add_post("/inbox", inbox)
-    app.router.add_post("/elsewhere", elsewhere)
-    app.router.add_post("/slash", slash)
-    srv = TestServer(app, host="127.0.0.1")
-    await srv.start_server()
+    app.add_route("POST", "/inbox", inbox)
+    app.add_route("POST", "/elsewhere", elsewhere)
+    app.add_route("POST", "/slash", slash)
+    srv = AsyncTestServer(app, host="127.0.0.1")
+    await srv.start()
     async with new_client() as session:
 
         async def _factory():

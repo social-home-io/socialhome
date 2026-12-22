@@ -1,6 +1,6 @@
 """Integration tests for ``GET /gfs/ws`` (spec §24.12).
 
-End-to-end: spin up the real GFS aiohttp app, register a peer with a
+End-to-end: spin up the real GFS app, register a peer with a
 known Ed25519 keypair, open a WebSocket from a real client, and assert
 the connection lifecycle, hello-frame validation, and push delivery via
 ``GfsFederationService._fan_out``.

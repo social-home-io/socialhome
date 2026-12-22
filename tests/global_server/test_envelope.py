@@ -1,6 +1,6 @@
 """Integration tests for ``POST /gfs/envelope`` (§D2b opaque relay).
 
-Real GFS app, real SQLite, real aiohttp client + WebSocket. The
+Real GFS app, real SQLite, real HTTP client + WebSocket. The
 security-marked tests pin the two properties the endpoint exists for: the
 response is a byte-identical ``202`` no matter who (or whether) the
 recipient is, and the sealed blob never reaches a log line.

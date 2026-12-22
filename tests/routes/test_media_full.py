@@ -36,7 +36,7 @@ async def test_media_serve_404(client):
 async def test_media_path_traversal(client):
     """Filename with path separator is rejected."""
     h = _auth(client._tok)
-    # aiohttp resolves ../ before handler, so test the dotfile check instead
+    # The client resolves ../ before sending, so test the dotfile check instead
     r = await client.get("/api/media/.env", headers=h)
     assert r.status_code == 400
 

@@ -1,5 +1,5 @@
 """Household mailbox helpers: key derivation, and register + claim end to
-end against the real GFS app (real SQLite, real aiohttp server)."""
+end against the real GFS app (real SQLite, real HTTP server)."""
 
 from __future__ import annotations
 
@@ -147,7 +147,7 @@ def test_register_body_carries_the_suite_tag():
     assert body["sig_suite"] == "ed25519"
 
 
-#: What aiohttp's ``data=bytes`` sent as the body's type.
+#: The type a raw request body is sent with.
 _OCTETS = {"Content-Type": "application/octet-stream"}
 
 
@@ -726,8 +726,7 @@ class _FlakySession:
 async def test_a_ticket_that_never_reached_the_gfs_is_put_back(error):
     """No connection, or a TLS handshake that failed before any byte of
     the request was sent: the GFS never saw the ticket, so it is kept.
-    (aiohttp raised both as ``ClientConnectorError``; wirehawk's
-    ``TLSError`` is not a ``ConnectError``.)"""
+    (``TLSError`` is not a ``ConnectError``.)"""
     issuer, key = _local_issuer()
 
     async def anon_view() -> TicketIssuer:
@@ -1002,8 +1001,7 @@ async def test_unregister_mailbox_is_false_on_a_network_fault(session):
 
 
 async def test_the_claim_socket_waits_half_a_heartbeat_for_the_pong():
-    """aiohttp's ``heartbeat=h`` gave a dead peer h / 2 to answer a ping;
-    the wirehawk socket keeps that deadline."""
+    """A dead peer has half a heartbeat to answer a ping."""
     configs: list = []
 
     class _Recording:

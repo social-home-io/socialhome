@@ -1,5 +1,5 @@
 """Integration tests for ``/api/household/zones/sync`` — real SQLite +
-aiohttp ``TestClient``, with a fake :class:`ZoneSource` injected at the
+a real HTTP server, with a fake :class:`ZoneSource` injected at the
 platform boundary (the standalone adapter has none of its own)."""
 
 from __future__ import annotations

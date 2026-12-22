@@ -10,7 +10,7 @@ GFS without a QR scan. The household:
 3. asks ``POST /gfs/signup-token`` for a single-use token (no body);
 4. registers with exactly what QR pairing sends — nothing new.
 
-Most tests run against the REAL GFS app (real SQLite, real aiohttp), so the
+Most tests run against the REAL GFS app (real SQLite, real HTTP), so the
 token, the signature and the auto-accept policy are checked by the code that
 runs in production.
 """
@@ -65,7 +65,7 @@ QR_REGISTER_FIELDS = {
 
 
 class _Recorder:
-    """Delegating aiohttp session that records every request the household
+    """Delegating client that records every request the household
     makes (method, path, JSON body)."""
 
     def __init__(self, session: AsyncClient) -> None:

@@ -31,7 +31,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import aiohttp
 import pytest
 
 from socialhome.domain.federation import (
@@ -43,6 +42,7 @@ from socialhome.federation.federation_service import FederationService
 from socialhome.federation.sync_manager import PendingSyncRequest
 from socialhome.federation.sync_rtc import SyncSessionRecord
 from socialhome.services.gfs_connection_service import GfsConnectionService
+from tests.http_harness import refuse_client_requests
 
 pytestmark = pytest.mark.security
 
@@ -148,16 +148,9 @@ def svc():
 
 
 @pytest.fixture
-def no_http():
-    """Fail on ANY outbound aiohttp request made while the handlers run."""
-    calls: list[str] = []
-
-    async def _refuse(self, method, url, *args, **kwargs):
-        calls.append(f"{method} {url}")
-        raise AssertionError(f"sync handler made an HTTP request: {method} {url}")
-
-    with patch.object(aiohttp.ClientSession, "_request", _refuse):
-        yield calls
+def no_http(monkeypatch):
+    """Fail on ANY outbound HTTP request made while the handlers run."""
+    return refuse_client_requests(monkeypatch)
 
 
 async def test_provider_offer_carries_no_signaling_node(svc, no_http):

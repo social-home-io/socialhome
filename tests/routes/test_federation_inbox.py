@@ -27,7 +27,7 @@ from tests.http_fakes import FakeResponse
 
 
 async def _buffered(resp: Any) -> FakeResponse:
-    """The aiohttp test-client answer as the wirehawk-shaped response the
+    """The test-client answer as the wirehawk-shaped response the
     production reader takes."""
     return FakeResponse(
         resp.status_code, content=resp.content, headers=dict(resp.headers)
@@ -153,7 +153,7 @@ async def test_inbound_missing_fields_400(client):
 
 
 async def test_inbound_oversized_envelope_rejected(client):
-    """aiohttp may return 400 (its own client-max-size guard) or 413
+    """The server may return 400 (its own body cap) or 413
     (our route's explicit 1 MiB check) — both indicate proper rejection."""
     big = b"x" * (2 * 1024 * 1024)
     r = await client.post("/federation/inbox/wh-test", content=big)

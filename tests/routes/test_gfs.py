@@ -38,7 +38,7 @@ class _StubResp(FakeResponse):
 
 
 class _StubSession(StreamFromVerbs):
-    """Minimal aiohttp-session stub for the publish round-trip.
+    """Minimal client stub for the publish round-trip.
 
     ``get_body`` answers ``GET`` (the ``/gfs/info`` descriptor at pair
     time) with ``get_status``, or ``get`` raises ``get_error`` instead (a

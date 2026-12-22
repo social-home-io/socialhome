@@ -5,9 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import aiohttp
 import pytest
-from yarl import URL
 
 import socialhome.i18n as i18n_pkg
 from socialhome.dashboard.app import (
@@ -20,7 +18,7 @@ from socialhome.dashboard.auth import COOKIE_NAME, RENEW_AFTER_S, DashboardAuth
 from socialhome.dashboard.render import DashboardRenderer
 from socialhome.i18n import Catalog
 from socialhome.services.dashboard_display_service import DashboardDisplayService
-from tests.test_http_server import raw_exchange
+from tests.http_harness import raw_exchange
 
 from .conftest import PASSWORD, default_theme
 from .factories import FakeDashboardService
@@ -191,15 +189,15 @@ async def test_public_paths(client):
     "path", ["/static/%2e%2e/app.py", "/static/..%2fapp.py", "/static/%2e%2e%2fauth.py"]
 )
 async def test_static_traversal_refused(client, path):
-    # Raw aiohttp: wirehawk's URL parser removes a ``%2e%2e`` dot segment
-    # before sending, so the traversal would never reach the server.
-    url = URL(client.server.base_url + path, encoded=True)
-    async with (
-        aiohttp.ClientSession(trust_env=False) as session,
-        session.get(url, allow_redirects=False) as resp,
-    ):
-        assert resp.status in (403, 404)
-        assert "build_dashboard_app" not in await resp.text()
+    # On a raw connection: a client removes a ``%2e%2e`` dot segment before
+    # sending, so the traversal would never reach the server.
+    answer = await raw_exchange(
+        client,
+        f"GET {path} HTTP/1.1\r\nHost: {client.server.host}:{client.server.port}"
+        "\r\nConnection: close\r\n\r\n".encode(),
+    )
+    assert int(answer.split(b" ", 2)[1]) in (403, 404)
+    assert b"build_dashboard_app" not in answer
 
 
 # ─── CSRF ────────────────────────────────────────────────────────────────

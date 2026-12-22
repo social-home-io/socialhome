@@ -1597,8 +1597,8 @@ def _client_on(session, **kw) -> GfsWebSocketClient:
 
 
 async def test_the_socket_keeps_the_old_heartbeat_and_pong_deadline():
-    """aiohttp's ``heartbeat=30`` pinged every 30 s and gave up on a peer
-    whose pong did not come within 15 s; the same on wirehawk."""
+    """A ping every 30 s; a peer whose pong does not come within 15 s is
+    given up."""
     session = _RefusingSession(ConnectError("down"))
     with pytest.raises(ConnectError):
         await _client_on(session)._run_once("ws://gfs.invalid/gfs/ws")

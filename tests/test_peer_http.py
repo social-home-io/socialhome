@@ -12,14 +12,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import web
 
 from socialhome.http_client import new_client
 from socialhome.peer_http import (
     post_to_peer,
     safe_redirect_target,
 )
+from tests.http_harness import AsyncTestServer
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -121,20 +121,20 @@ async def server():
         raise web.HTTPSeeOther("/inbox")
 
     app = web.Application()
-    app.router.add_post("/inbox", inbox)
-    app.router.add_post("/to-other-host", to_other_host)
-    app.router.add_post("/slash", slash)
-    app.router.add_post("/loop-a", loop_a)
-    app.router.add_post("/loop-b", loop_b)
-    app.router.add_post("/see-other", see_other)
-    srv = TestServer(app, host="127.0.0.1")
-    await srv.start_server()
+    app.add_route("POST", "/inbox", inbox)
+    app.add_route("POST", "/to-other-host", to_other_host)
+    app.add_route("POST", "/slash", slash)
+    app.add_route("POST", "/loop-a", loop_a)
+    app.add_route("POST", "/loop-b", loop_b)
+    app.add_route("POST", "/see-other", see_other)
+    srv = AsyncTestServer(app, host="127.0.0.1")
+    await srv.start()
     async with new_client() as session:
         yield srv, session, hits
     await srv.close()
 
 
-def _url(srv: TestServer, path: str) -> str:
+def _url(srv: AsyncTestServer, path: str) -> str:
     return f"http://127.0.0.1:{srv.port}{path}"
 
 

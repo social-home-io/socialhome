@@ -1,6 +1,6 @@
 """Tests for ``/cluster/signaling-session*`` (spec §24.10.7).
 
-End-to-end through ``aiohttp.test_utils.TestClient`` so the full
+End-to-end through the test client so the full
 signature-verify + service path runs. Pairs the SH provider's
 ``POST /cluster/signaling-session`` (pick a node, increment count) with
 ``POST /cluster/signaling-session/release`` (decrement on

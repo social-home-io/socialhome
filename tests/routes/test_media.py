@@ -107,7 +107,7 @@ async def _upload_file(
     """Issue a multipart POST to ``/api/media/upload``.
 
     Tiny stdlib-shaped multipart so the upload tests don't pull in
-    extra deps. Returns the raw aiohttp response.
+    extra deps. Returns the raw response.
     """
     boundary = "----test-boundary"
     parts = [

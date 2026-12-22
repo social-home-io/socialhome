@@ -50,7 +50,7 @@ async def test_healthz_db_failure_returns_503(client, monkeypatch):
         raise RuntimeError("simulated DB outage")
 
     # Break the started app's own database object rather than swapping the
-    # app key: a started aiohttp app is frozen.
+    # app key: a started app is frozen.
     monkeypatch.setattr(client.app[db_key], "fetchone", _outage)
     resp = await client.get("/healthz")
     assert resp.status_code == 503

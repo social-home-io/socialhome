@@ -40,7 +40,7 @@ class _StubResp(FakeResponse):
 
 
 class _RaisingSession(StreamFromVerbs):
-    """Session whose methods raise aiohttp.ClientError."""
+    """Session whose methods raise a WirehawkError."""
 
     def __init__(self) -> None:
         self.exc = WirehawkError("boom")

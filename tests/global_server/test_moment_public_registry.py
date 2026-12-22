@@ -32,7 +32,7 @@ from socialhome.moment_public_seal import RATCHET_STEP_S
 
 
 class _StubWs:
-    """Minimal stand-in for ``aiohttp.web.WebSocketResponse``."""
+    """Minimal stand-in for a server-side WebSocket."""
 
     def __init__(self) -> None:
         self.closed = False

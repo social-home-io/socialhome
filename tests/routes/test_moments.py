@@ -211,7 +211,7 @@ async def test_reach_max_rejects_anything_but_1_to_5(client):
 
 async def test_reach_max_rejects_a_body_that_is_not_an_object(client):
     h = _auth(client._tok)
-    # Raw bodies: aiohttp's ``json=None`` would send no body at all (a 400).
+    # Raw bodies: ``json=None`` would send no body at all (a 400).
     for bad in ("[]", "null", '"x"', '[{"reach_max": 2}]'):
         r = await client.put(
             "/api/admin/moments/reach-max",

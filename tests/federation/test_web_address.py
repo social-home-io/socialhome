@@ -7,9 +7,7 @@ import asyncio
 import ipaddress
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
-from wirehawk import AddressBlockedError, ConnectError
+from wirehawk import AddressBlockedError, ConnectError, web
 
 from socialhome.federation import web_address as mod
 from socialhome.federation.web_address import (
@@ -25,6 +23,7 @@ from socialhome.federation.web_address import (
     web_receipt,
 )
 from socialhome.peer_url import InvalidPeerUrlError
+from tests.http_harness import AsyncTestServer
 
 pytestmark = pytest.mark.security
 
@@ -351,9 +350,9 @@ async def test_a_redirect_to_a_private_address_never_connects(monkeypatch):
         )
 
     app = web.Application()
-    app.router.add_post("/x", hop)
-    origin = TestServer(app, host="127.0.0.1")
-    await origin.start_server()
+    app.add_route("POST", "/x", hop)
+    origin = AsyncTestServer(app, host="127.0.0.1")
+    await origin.start()
     holder = mod.WebAddressSession()
     try:
         client = await holder.get()

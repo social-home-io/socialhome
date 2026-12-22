@@ -1,7 +1,7 @@
 """GFS mailbox registration tickets (Privacy Pass, RFC 9578 type 0x0002):
 issuance to registered households, single-use redemption, key epochs, the
 cluster-wide spent set, and the privacy properties. Real GFS app, real
-SQLite, real aiohttp client."""
+SQLite, real HTTP client."""
 
 from __future__ import annotations
 

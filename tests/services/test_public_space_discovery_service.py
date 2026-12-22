@@ -819,7 +819,7 @@ async def test_fetch_directory_unexpected_error_keeps_its_traceback(env, caplog)
 
 
 async def test_poll_once_refuses_an_oversized_directory_body(env):
-    """``aiohttp`` caps nothing by default: a hostile/compromised GFS could
+    """A streamed read caps nothing by itself: a hostile/compromised GFS could
     return a multi-gigabyte directory and OOM the household. Fail soft —
     the tick imports nothing and the next one retries."""
     _, repo, gfs_repo = env

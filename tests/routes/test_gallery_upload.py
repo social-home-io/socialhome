@@ -47,8 +47,7 @@ _BOUNDARY = "sh-test-boundary-7f3a"
 def _manual_multipart(data: bytes, *, content_type: str) -> tuple[bytes, str]:
     """A single-part ``multipart/form-data`` body + its Content-Type.
 
-    Built by hand so the test can stream it as an async generator —
-    ``aiohttp.MultipartWriter`` is not async-iterable."""
+    Built by hand so the test can stream it as an async generator."""
     head = (
         f"--{_BOUNDARY}\r\n"
         'Content-Disposition: form-data; name="file"; filename="big.jpg"\r\n'

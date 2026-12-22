@@ -17,7 +17,7 @@ _GFS_MIGRATIONS = Path(__file__).resolve().parent.parent.parent / (
 
 # Some dev environments transitively pull in
 # ``pytest-homeassistant-custom-component``, which globally disables
-# sockets via ``pytest-socket``. GFS tests use real ``aiohttp.TestServer``
+# sockets via ``pytest-socket``. GFS tests use real test-server
 # loopback connections, so re-enable sockets when both plugins are
 # present. CI does not install either plugin; the fixture simply does
 # not register and tests run normally.

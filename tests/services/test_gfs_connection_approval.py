@@ -17,7 +17,7 @@ import time
 from dataclasses import replace
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.crypto import b64url_encode, generate_identity_keypair
 from socialhome.db.database import AsyncDatabase
@@ -110,12 +110,12 @@ class _Gfs:
 
 
 @pytest.fixture
-async def gfs(aiohttp_server):
+async def gfs(wirehawk_async_server):
     stub = _Gfs()
     app = web.Application()
-    app.router.add_route("*", "/{tail:.*}", stub.handler)
-    server = await aiohttp_server(app)
-    stub.url = str(server.make_url("")).rstrip("/")
+    app.add_route("*", "/{tail:.*}", stub.handler)
+    server = await wirehawk_async_server(app)
+    stub.url = server.base_url
     return stub
 
 

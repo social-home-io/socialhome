@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.http_client import new_client
 from socialhome.platform.haos.supervisor import (
@@ -14,7 +14,7 @@ from socialhome.platform.haos.supervisor import (
 
 # pytest-homeassistant-custom-component (a transitive dev dep when this
 # repo's venv is shared with the ha-integration repo) installs a
-# socket-blocking guard; the aiohttp TestClient below needs a real
+# socket-blocking guard; the test server below needs a real
 # port. CI doesn't install that plugin so this is a no-op there.
 try:
     import pytest_socket  # noqa: F401
@@ -28,7 +28,7 @@ except ImportError:  # pragma: no cover - CI path
 
 
 @pytest.fixture
-async def sv_server(aiohttp_server):
+async def sv_server(wirehawk_async_server):
     """In-process Supervisor fake. The discovery + addon-info endpoints
     are all this client talks to now — user discovery moved to HA Core's
     WS ``config/auth/list`` (see #297 / #298)."""
@@ -65,10 +65,10 @@ async def sv_server(aiohttp_server):
         )
 
     app = web.Application()
-    app.router.add_post("/discovery", discovery)
-    app.router.add_get("/addons/self/info", self_info)
-    app.router.add_get("/network/info", network_info)
-    server = await aiohttp_server(app)
+    app.add_route("POST", "/discovery", discovery)
+    app.add_route("GET", "/addons/self/info", self_info)
+    app.add_route("GET", "/network/info", network_info)
+    server = await wirehawk_async_server(app)
     return server, captured
 
 
@@ -77,9 +77,7 @@ async def client(sv_server):
 
     server, _ = sv_server
     async with new_client() as session:
-        yield SupervisorClient(
-            session, str(server.make_url("")).rstrip("/"), "sv-token"
-        )
+        yield SupervisorClient(session, server.base_url, "sv-token")
 
 
 async def test_push_discovery_true_on_2xx(client, sv_server):

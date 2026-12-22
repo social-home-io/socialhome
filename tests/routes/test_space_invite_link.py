@@ -12,11 +12,11 @@ is covered with a session double in
 from __future__ import annotations
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import web
 
 from socialhome.app_keys import gfs_connection_repo_key
 from socialhome.domain.federation import GfsConnection
+from tests.http_harness import AsyncTestServer
 
 pytestmark = pytest.mark.integration
 
@@ -46,9 +46,9 @@ async def fake_gfs():
         return web.json_response({"server_name": "G"}, status=404)
 
     app = web.Application()
-    app.router.add_post("/gfs/pages/invite", pages_invite)
-    server = TestServer(app, host="127.0.0.1")
-    await server.start_server()
+    app.add_route("POST", "/gfs/pages/invite", pages_invite)
+    server = AsyncTestServer(app, host="127.0.0.1")
+    await server.start()
     server.seen = seen  # type: ignore[attr-defined]
     try:
         yield server
@@ -70,8 +70,8 @@ async def _connect(client, url: str) -> None:
     )
 
 
-def _base(server: TestServer) -> str:
-    return str(server.make_url("")).rstrip("/")
+def _base(server: AsyncTestServer) -> str:
+    return server.base_url
 
 
 async def _resolve(client, url):

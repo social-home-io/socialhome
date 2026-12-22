@@ -326,7 +326,7 @@ async def test_user_errors_patch_me_invalid_json(client):
         content="not json",
         headers={**_auth(client._admin_tok), "Content-Type": "application/json"},
     )
-    # aiohttp may return 400 or 500 for malformed JSON; just check it's not 200
+    # The server may return 400 or 500 for malformed JSON; just check it's not 200
     assert r.status_code >= 400
 
 

@@ -1,6 +1,6 @@
 """GFS mailboxes (redesign PR 2): the anonymous, proof-of-possession
 unregister a household sends when it leaves a space. Real GFS app, real
-SQLite, real aiohttp client + WebSockets."""
+SQLite, real HTTP client + WebSockets."""
 
 from __future__ import annotations
 

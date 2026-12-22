@@ -13,7 +13,7 @@ from __future__ import annotations
 from types import MappingProxyType
 
 import pytest
-from aiohttp import web
+from wirehawk import web
 
 from socialhome.app import create_app
 from socialhome.app_keys import db_key
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.security
 
 
 @pytest.fixture
-async def spy_gfs(aiohttp_server):
+async def spy_gfs(wirehawk_async_server):
     """A stand-in GFS that records every request it receives."""
     seen: list[str] = []
 
@@ -39,8 +39,8 @@ async def spy_gfs(aiohttp_server):
         return web.json_response({}, status=404)
 
     app = web.Application()
-    app.router.add_route("*", "/{tail:.*}", record)
-    server = await aiohttp_server(app)
+    app.add_route("*", "/{tail:.*}", record)
+    server = await wirehawk_async_server(app)
     server.seen = seen  # type: ignore[attr-defined]
     return server
 
@@ -83,7 +83,7 @@ AUTH = {"Authorization": "Bearer admin-tok"}
 async def test_declining_the_gfs_step_sends_nothing_to_any_gfs(
     app_client, tmp_dir, spy_gfs
 ):
-    default_url = str(spy_gfs.make_url("")).rstrip("/")
+    default_url = spy_gfs.base_url
     home = await _household(app_client, tmp_dir, default_url)
 
     # The onboarding walk as the SPA performs it when the admin declines.
@@ -101,7 +101,7 @@ async def test_declining_the_gfs_step_sends_nothing_to_any_gfs(
 async def test_saying_yes_is_what_contacts_the_gfs(app_client, tmp_dir, spy_gfs):
     """The control: the spy does see the household once the admin opts in —
     so the empty list above is a real negative, not a broken spy."""
-    default_url = str(spy_gfs.make_url("")).rstrip("/")
+    default_url = spy_gfs.base_url
     home = await _household(app_client, tmp_dir, default_url)
     r = await home.post("/api/gfs/connections/default", headers=AUTH)
     # The spy offers no signed capability block, so sign-up is "closed" — and

@@ -12,8 +12,7 @@ from wirehawk import WSMsgType
 from socialhome.app_keys import shopping_service_key, ws_manager_key
 from socialhome.hardening import SECURITY_HEADERS
 from socialhome.routes import spa as spa_module
-from tests.http_harness import mime
-from tests.test_http_server import raw_exchange
+from tests.http_harness import mime, raw_exchange
 
 from .conftest import _auth
 

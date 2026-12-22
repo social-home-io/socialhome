@@ -19,7 +19,6 @@ is the harness's recording fake.
 from __future__ import annotations
 
 import pytest
-from aiohttp.test_utils import TestServer
 
 from socialhome.domain.federation import FederationEventType
 from socialhome.domain.space import JoinMode, SpaceType
@@ -34,6 +33,7 @@ from tests.federation.test_invite_bootstrap_gfs_e2e import (
     _mailbox_of,
     _post_payload,
 )
+from tests.http_harness import AsyncTestServer
 
 pytestmark = pytest.mark.security
 
@@ -72,9 +72,9 @@ def instance_addressed(monkeypatch) -> list[str]:
 @pytest.fixture
 async def seated(tmp_path, instance_addressed):
     gfs = _FakeGfs()
-    server = TestServer(gfs.app())
-    await server.start_server()
-    gfs.url = str(server.make_url("")).rstrip("/")
+    server = AsyncTestServer(gfs.app())
+    await server.start()
+    gfs.url = server.base_url
     gfs.mailboxes_on = True
     async with new_client() as session:
         a = await _household(tmp_path, "pa", gfs, session, mailboxes=True)

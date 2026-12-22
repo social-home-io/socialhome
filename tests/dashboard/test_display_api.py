@@ -1,7 +1,7 @@
 """Tests for the wall-panel JSON API on the dashboard port
 (``/api/display/v1/…``): pairing, bearer auth, whoami.
 
-Real aiohttp test server with the full dashboard middleware chain.
+Real test server with the full dashboard middleware chain.
 """
 
 from __future__ import annotations

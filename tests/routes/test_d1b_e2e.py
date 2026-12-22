@@ -1,6 +1,6 @@
 """End-to-end coverage for the §D1b cross-household-invite loop (#118).
 
-Stands up a single ``aiohttp`` test app representing the *joiner's*
+Stands up a single test app representing the *joiner's*
 instance and drives the inbound federation events that her instance
 would receive from a host on the other household. Verifies that the
 loop ``invite → accept → /api/spaces lists the space → /api/spaces/{id}

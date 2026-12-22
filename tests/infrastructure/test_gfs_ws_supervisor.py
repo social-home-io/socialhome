@@ -7,10 +7,10 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
-import aiohttp
 import pytest
 
 from socialhome.domain.federation import GfsConnection
+from socialhome.http_client import new_client
 from socialhome.infrastructure.gfs_ws_supervisor import (
     GfsWebSocketSupervisor,
 )
@@ -57,7 +57,7 @@ def _make_conn(gfs_id: str, url: str) -> GfsConnection:
 
 @pytest.fixture
 async def http_session():
-    async with aiohttp.ClientSession() as session:
+    async with new_client() as session:
         yield session
 
 

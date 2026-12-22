@@ -13,7 +13,7 @@ from socialhome.federation.transport import HttpsInboxTransport
 
 
 async def _dummy_client_factory():
-    """Minimal aiohttp-like stub. We never call .post — we just need an
+    """Minimal client stub. We never call .post — we just need an
     object so isinstance() against the runtime-checkable protocol works
     at import time."""
     return object()

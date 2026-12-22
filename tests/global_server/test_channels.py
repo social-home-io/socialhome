@@ -1,6 +1,6 @@
 """Integration tests for opaque private-space channels (v_51).
 
-Real GFS app, real SQLite, real aiohttp client + WebSocket. A channel is a
+Real GFS app, real SQLite, real HTTP client + WebSocket. A channel is a
 random id + a channel key the server pins on first registration; nothing the
 server stores or relays names a space, a space key or an owner household.
 """

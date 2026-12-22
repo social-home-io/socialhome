@@ -39,6 +39,6 @@ def test_all_sensitive_stripped():
 
 
 def test_error_response_status_is_preserved():
-    """error_response returns an aiohttp Response with the requested HTTP status."""
+    """error_response returns a Response with the requested HTTP status."""
     resp = error_response(404, "NOT_FOUND", "gone")
     assert resp.status == 404

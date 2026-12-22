@@ -1,7 +1,7 @@
 """Owner-minted invite links: mint / revoke routes, the public ``/join`` page,
 and the privacy rules both halves exist to keep.
 
-Covers :mod:`socialhome.global_server.invites` and its aiohttp surface
+Covers :mod:`socialhome.global_server.invites` and its HTTP surface
 :mod:`socialhome.global_server.routes.invites`.
 
 The security-marked tests pin the three properties the feature is built on:
@@ -17,7 +17,6 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 
-import aiohttp
 import pytest
 
 from socialhome.crypto import (
@@ -162,7 +161,7 @@ async def _mint(client, seed, **kw) -> tuple[int, dict]:
     )
     try:
         body = resp.json()
-    except aiohttp.ClientError, ValueError:
+    except ValueError:
         body = {}
     return resp.status_code, body
 

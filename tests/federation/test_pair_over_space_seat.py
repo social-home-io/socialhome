@@ -27,8 +27,7 @@ from types import SimpleNamespace
 
 import nbjson
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
+from wirehawk import web
 
 from socialhome.domain.events import PairingAborted, PairingConfirmed
 from socialhome.domain.federation import (
@@ -64,6 +63,7 @@ from tests.federation.test_invite_bootstrap_gfs_e2e import (  # noqa: F401 — f
     http_session,
     three_mailbox_households,
 )
+from tests.http_harness import AsyncTestServer
 
 try:
     import pytest_socket  # noqa: F401
@@ -110,9 +110,9 @@ async def _wire(h, session) -> SimpleNamespace:
         return web.json_response(result)
 
     app = web.Application()
-    app.router.add_post("/inbox/{inbox_id}", _inbox)
-    server = TestServer(app)
-    await server.start_server()
+    app.add_route("POST", "/inbox/{inbox_id}", _inbox)
+    server = AsyncTestServer(app)
+    await server.start()
 
     unpair = PeerUnpairService(
         bus=h.bus,
@@ -170,7 +170,7 @@ async def _wire(h, session) -> SimpleNamespace:
     return SimpleNamespace(
         h=h,
         server=server,
-        base=str(server.make_url("")).rstrip("/") + "/inbox",
+        base=server.base_url + "/inbox",
         refused=refused,
         unpair=unpair,
         auto=auto,
