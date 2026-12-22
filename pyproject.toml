@@ -16,16 +16,14 @@ license-files = ["LICENSE"]
 # --frozen`` at build time. After editing a pin here, run
 # ``scripts/lock.sh`` (see docs/testing.md, "Dependency lock").
 dependencies = [
-    "aiohttp==3.14.5",
-    # HTTP client and server (C++ core, HTTP/1.1, HTTP/2, HTTP/3). The
-    # move off aiohttp is in progress; aiohttp goes once it is done.
+    # HTTP client and server (C++ core, HTTP/1.1, HTTP/2, HTTP/3).
     "wirehawk[server]==2026.12.22.1",
     "aiosqlite==0.22.1",
     # orjson-compatible JSON (same API, byte-identical output) with the
     # meteorjson security fixes for orjson 3.13.0, which has no fixed
     # upstream release. Signed/hashed bytes still go through
     # ``socialhome.canonical_json`` (stdlib ``json``).
-    "nbjson==2026.12.12",
+    "nbjson==2026.12.20",
     "cryptography==51.0.1",
     "aiofiles==25.1.0",
     "pillow==13.0.0",
@@ -97,7 +95,6 @@ dependencies = [
 dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
-    "pytest-aiohttp==1.1.1",    # provides ``aiohttp_server`` / ``aiohttp_client`` fixtures
     "pytest-wirehawk==2026.12.22.1",  # ``wirehawk.testing``: test server, client, mocks
     "pytest-cov==7.1.0",
     # ``pytest-xdist`` runs the suite across all available CPU cores
@@ -105,7 +102,6 @@ dev = [
     # opt in, so ``pytest tests/`` is parallel without extra flags —
     # CI and local runs share the same speed.
     "pytest-xdist==3.9.0",
-    "aiohttp[speedups]==3.14.5",
     "freezegun==1.5.5",
     # Validates the wall-panel API payloads against their published JSON
     # Schemas (``docs/display-api/v1/``).
@@ -208,7 +204,7 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 # ``-n auto`` (pytest-xdist) shards the suite across every available
 # CPU core. Tests are written for in-memory ``tmp_path`` fixtures and
-# fresh ``aiohttp`` clients per test, so they don't share mutable
+# fresh HTTP clients per test, so they don't share mutable
 # state — parallel-safe by construction. ``--dist=loadfile`` keeps
 # tests from the same file on the same worker, which avoids the
 # rare case where a module-level fixture isn't reset between runs.
@@ -222,21 +218,14 @@ faulthandler_timeout = 300
 # pytest-asyncio's default (it warns that the default will change).
 asyncio_default_fixture_loop_scope = "function"
 # Any warning fails the run — an unclosed sqlite3 connection, a mock
-# coroutine nobody awaited, an aiohttp deprecation. They were 498 lines of
+# coroutine nobody awaited, a library's deprecation. They were 498 lines of
 # noise nobody read; as errors a new one is fixed in the PR that adds it.
 # Add an exception only for a third-party warning that cannot be fixed
 # here, narrowly (category + message + module) and with a reason.
-filterwarnings = [
-    "error",
-    # aiohttp's client advises against posting a >1 MiB ``bytes`` body (it
-    # is serialised on the event loop). The upload-limit tests post such
-    # bodies on purpose — that is what they test — from a test client
-    # whose loop blocking is irrelevant.
-    "ignore:Sending a large body directly with raw bytes:ResourceWarning:aiohttp.payload",
-]
+filterwarnings = ["error"]
 markers = [
     "security: spec §27 release-blocker protocol/security test",
-    "integration: real DB / real aiohttp client (§27.5)",
+    "integration: real DB / real HTTP server (§27.5)",
 ]
 
 [tool.ruff.lint]
