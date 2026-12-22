@@ -109,7 +109,7 @@ async def test_rejects_an_unusable_point(client):
         assert resp.status_code == 422, body
         assert resp.json()["error"]["code"] == "INVALID_HOME_LOCATION"
     resp = await client.put(URL, headers=_auth(client._tok), json=[47.3, 8.5])
-    assert resp.status_code == 422
+    assert resp.status_code == 400
 
 
 class _Source:

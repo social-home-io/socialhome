@@ -193,7 +193,6 @@ async def test_read_by_link_reads_the_rows_that_open_the_page(client):
         {"links": [1]},
         {"links": ["/x"] * 21},
         {"links": ["/" + "a" * 600]},
-        ["/post/p1"],
     ],
 )
 async def test_read_by_link_rejects_a_malformed_body(client, body):
@@ -392,7 +391,6 @@ async def test_read_by_object_reads_every_row_about_the_thing(client):
         {"object_keys": [1]},
         {"object_keys": ["post:p"] * 21},
         {"object_keys": ["post:" + "a" * 300]},
-        ["post:p1"],
     ],
 )
 async def test_read_by_object_rejects_a_malformed_body(client, body):
@@ -402,6 +400,16 @@ async def test_read_by_object_rejects_a_malformed_body(client, body):
         headers=_auth(client._bob_token),
     )
     assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("route", ["read-by-link", "read-by-object"])
+async def test_read_by_rejects_a_body_that_is_no_object(client, route):
+    resp = await client.post(
+        f"/api/notifications/{route}",
+        json=["post:p1"],
+        headers=_auth(client._bob_token),
+    )
+    assert resp.status_code == 400
 
 
 async def test_read_by_object_requires_auth(client):

@@ -83,10 +83,13 @@ async def test_composer_preview_no_card(client, fetched):
     assert r.json() == {"preview": None}
 
 
-@pytest.mark.parametrize("body", [{}, {"url": ""}, {"url": 5}, ["x"]])
-async def test_composer_preview_validation(client, fetched, body):
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [({}, 422), ({"url": ""}, 422), ({"url": 5}, 422), (["x"], 400)],
+)
+async def test_composer_preview_validation(client, fetched, body, status):
     r = await client.post("/api/link-preview", json=body, headers=_auth(client._tok))
-    assert r.status_code == 422
+    assert r.status_code == status
     assert fetched == []
 
 

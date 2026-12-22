@@ -761,12 +761,9 @@ class ConversationReadView(BaseView):
         ctx = self.user
         svc = self.svc(dm_service_key)
         conv_id = self.match("id")
-        data = await self.body() if self.request.can_read_body else {}
-        if data is None:
-            # A JSON ``null`` body (older clients) reads as no body.
-            data = {}
-        if not isinstance(data, dict):
-            return error_response(422, "UNPROCESSABLE", "Body must be an object.")
+        # A JSON ``null`` body (older clients) reads as no body.
+        raw = (await self.request.read()).strip()
+        data = await self.body() if raw not in (b"", b"null") else {}
         receipt = data.get("receipt", True)
         if not isinstance(receipt, bool):
             return error_response(422, "UNPROCESSABLE", "receipt must be a boolean.")

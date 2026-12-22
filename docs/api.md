@@ -986,9 +986,8 @@ behaviour (the missing one is `0`). The SPA draws notes stored on the
 same spot fanned out, without rewriting their stored positions.
 
 Sticky fields (both boards; `socialhome/domain/sticky.py`), else 422 and
-nothing is written: the body must be a JSON object; `color` must be a
-hex colour `#RGB` / `#RRGGBB` (case-insensitive) and is stored and
-returned as upper-case `#RRGGBB` — named colours, `url(...)` and any
+nothing is written: `color` must be a hex colour `#RGB` / `#RRGGBB`
+(case-insensitive) and is stored and returned as upper-case `#RRGGBB` — named colours, `url(...)` and any
 other CSS are refused, since the SPA renders it as a `background`;
 `position_x` / `position_y` must be finite numbers and are clamped into
 the board's `0–1000 × 0–700` coordinate space; `content` has control
@@ -1198,7 +1197,7 @@ follower (`subscriber` seat) reads a space poll but cannot vote in it.
 | POST | `/api/conversations/{id}/leave` | The caller leaves. A 1:1 is hidden for them; a group is left for good (on another household's group, the authority is told with `DM_GROUP_LEAVE`). |
 | GET / POST | `/api/conversations/{id}/messages` | List / send. |
 | PATCH / DELETE | `/api/conversations/{id}/messages/{mid}` | Edit / delete **your own** message (in a [space chat](#hfs--spaces) the space's owner, admins and moderators may also `DELETE` anyone's message — it federates as `SPACE_CHAT_MESSAGE_DELETED` naming the moderator). `PATCH` body `{content}` → `{id, content, edited_at}`; `DELETE` → `{ok: true}` (soft delete: the row stays as "message deleted"). Sender only (403); a message that isn't in this conversation is 404; empty content, a deleted message, or a voice note / call entry (not the sender's text) is 422. Text, media captions and location pins are editable; a location is re-validated and rounded like on send. Both federate (`DM_MESSAGE` carrying `edited_at` / `DM_MESSAGE_DELETED`), open threads patch the bubble live (`dm.message_updated`), and an edit notifies only the people it newly @-mentions. |
-| POST | `/api/conversations/{id}/{read\|unread}` | Unread state. `read` always advances the caller's own read watermark (their `unread` counts, the "New messages" divider, the thread's bell rows) and, by default, bulk-upserts `conversation_delivery_state` rows to `read` for every non-own message (the others' read ticks); returns `{ok, marked}`. Optional body `{"receipt": false}` — the caller turned read receipts off — moves only the watermark: no `read` rows, `marked: 0`. A non-boolean `receipt` or a non-object body is 422. |
+| POST | `/api/conversations/{id}/{read\|unread}` | Unread state. `read` always advances the caller's own read watermark (their `unread` counts, the "New messages" divider, the thread's bell rows) and, by default, bulk-upserts `conversation_delivery_state` rows to `read` for every non-own message (the others' read ticks); returns `{ok, marked}`. Optional body `{"receipt": false}` — the caller turned read receipts off — moves only the watermark: no `read` rows, `marked: 0`. A non-boolean `receipt` is 422; a JSON `null` body reads as no body. |
 | POST | `/api/conversations/{id}/messages/{mid}/delivered` | Stamp the caller's delivery state for one message — idempotent; `read` supersedes. See [DM reliability](./protocol/dm.md#reliability--read-receipts--delivery-state-125). |
 | PUT / DELETE | `/api/conversations/{id}/messages/{mid}/reactions/{emoji}` | Add / remove the caller's emoji reaction on a DM message. `{emoji}` is URL-encoded so multi-byte glyphs survive routing. Membership-gated; fans out a `dm.message_reaction` WS frame to every conversation member and federates as `DM_MESSAGE_REACTION` to remote peers. |
 | GET | `/api/conversations/{id}/messages/{mid}/reactions` | Reaction roster for one message — `{reactions: [{user_id, emoji}]}`. Membership-gated. Leaves out reactions by anyone a guardian block (§CP.F2) separates from the caller, either way, and is empty for a message from such a person — the same set the message list attaches and the live `dm.message_reaction` frame reaches the caller with. |

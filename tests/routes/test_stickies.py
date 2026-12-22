@@ -295,12 +295,13 @@ async def test_sticky_bad_field_types_are_422_and_untouched(client):
         {"color": ["#000"]},
         {"position_x": "left"},
         {"position_y": True},
-        ["not", "an", "object"],
     ):
         r = await client.patch(f"/api/stickies/{sid}", json=body, headers=h)
         assert r.status_code == 422
+    r = await client.patch(f"/api/stickies/{sid}", json=["not", "it"], headers=h)
+    assert r.status_code == 400
     r = await client.post("/api/stickies", json=["x"], headers=h)
-    assert r.status_code == 422
+    assert r.status_code == 400
     r = await client.post(
         "/api/stickies", json={"content": "ok", "position_x": {}}, headers=h
     )

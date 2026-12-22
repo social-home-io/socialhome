@@ -328,7 +328,7 @@ async def test_an_unknown_via_is_refused(seeded, via):  # noqa: F811
     assert r.status_code == 422, r.text
     assert await _status(client, rid) == "pending"
     r = await _approve(client, hdr, sid, rid, json=["inline"])
-    assert r.status_code == 422, r.text
+    assert r.status_code == 400, r.text
     assert await _status(client, rid) == "pending"
 
 

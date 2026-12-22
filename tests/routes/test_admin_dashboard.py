@@ -670,14 +670,18 @@ async def test_revoke_sessions_bumps_the_epoch(client):
     assert await svc.epoch() == before + 1
 
 
-async def test_password_body_must_be_an_object(client):
-    resp = await client.put(
-        "/api/admin/dashboard/password",
-        headers=_auth(client._tok),
-        json=["nope"],
-    )
-    assert resp.status_code == 422
-    assert resp.json()["error"]["code"] == "DASHBOARD_SETTINGS_INVALID"
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("PUT", "/api/admin/dashboard/password"),
+        ("PUT", "/api/admin/dashboard/pin"),
+        ("POST", "/api/admin/dashboard/displays"),
+    ],
+)
+async def test_the_body_must_be_an_object(client, method, path):
+    resp = await client.request(method, path, headers=_auth(client._tok), json=["nope"])
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "BAD_REQUEST"
 
 
 # ── Privacy-lock PIN ────────────────────────────────────────────────────
@@ -727,7 +731,6 @@ async def test_pin_never_leaves_the_server(client):
         {"pin": 1234},
         {"pin": None},
         {},
-        ["1234"],
     ],
 )
 async def test_invalid_pin_is_422(client, body):
@@ -943,9 +946,7 @@ async def test_add_display_while_disabled(client):
     assert resp.json()["error"]["code"] == "DASHBOARD_DISABLED"
 
 
-@pytest.mark.parametrize(
-    "body", [{"code": "ABCDEF"}, {"code": "ABCDEF", "name": ""}, ["x"]]
-)
+@pytest.mark.parametrize("body", [{"code": "ABCDEF"}, {"code": "ABCDEF", "name": ""}])
 async def test_add_display_invalid_name(client, body):
     await _running(client)
     resp = await client.post(DISPLAYS, headers=_auth(client._tok), json=body)

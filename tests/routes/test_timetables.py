@@ -699,12 +699,11 @@ async def test_patch_entry_icon(client):
 
 
 async def test_request_shape_guards_422(client):
-    """Wrong JSON types are 422s, never 500s."""
+    """Wrong JSON types are 422s (a body that is no object a 400), never 500s."""
     tt = await _create(client)
     tid = tt["id"]
     h = _h(client)
     cases = [
-        ("POST", "/api/timetables", ["not", "an", "object"]),
         ("POST", "/api/timetables", {"name": "x", "color": 5}),
         ("POST", "/api/timetables", {"name": "x", "tz": 5}),
         ("POST", "/api/timetables", {"name": "x", "template": ["school"]}),
@@ -724,6 +723,8 @@ async def test_request_shape_guards_422(client):
     for method, path, body in cases:
         r = await client.request(method, path, json=body, headers=h)
         assert r.status_code == 422, (method, path, body, r.text)
+    r = await client.post("/api/timetables", json=["not", "an", "object"], headers=h)
+    assert r.status_code == 400
 
 
 async def test_patch_week_start_remaps_excluded_weeks(client):

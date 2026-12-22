@@ -826,8 +826,11 @@ async def test_mark_read_takes_a_null_or_empty_body_as_a_receipt(client, body):
     assert resp.json()["marked"] == 1
 
 
-@pytest.mark.parametrize("body", [{"receipt": "no"}, {"receipt": None}, ["receipt"]])
-async def test_mark_read_rejects_a_malformed_receipt_flag(client, body):
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [({"receipt": "no"}, 422), ({"receipt": None}, 422), (["receipt"], 400)],
+)
+async def test_mark_read_rejects_a_malformed_receipt_flag(client, body, status):
     r = await client.post(
         "/api/conversations/dm",
         json={"username": "bob"},
@@ -839,7 +842,7 @@ async def test_mark_read_rejects_a_malformed_receipt_flag(client, body):
         json=body,
         headers=_auth(client._admin_token),
     )
-    assert resp.status_code == 422
+    assert resp.status_code == status
 
 
 async def test_mark_delivered_upserts_state(client):

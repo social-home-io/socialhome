@@ -166,7 +166,7 @@ async def test_patch_validates_enabled(synced):
     r = await _patch(synced, {"enabled": "yes"})
     assert r.status_code == 422
     r = await synced.patch(_URL, json=[1], headers=_auth(synced._tok))
-    assert r.status_code == 422
+    assert r.status_code == 400
 
 
 async def test_member_cannot_read_or_change_sync(synced):

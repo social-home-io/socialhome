@@ -314,9 +314,9 @@ async def test_poor_accuracy_guesses_nothing(zoned):
     assert me["latitude"] is None
 
 
-async def test_non_object_body_is_422(client):
+async def test_non_object_body_is_400(client):
     r = await client.post(_URL, json=[1, 2], headers=_auth(client._tok))
-    assert r.status_code == 422
+    assert r.status_code == 400
 
 
 async def test_null_zone_name_key_means_not_in_a_zone(zoned):
