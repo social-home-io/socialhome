@@ -454,7 +454,7 @@ class AppUpdateView(BaseView):
         if not user.is_admin:
             return error_response(403, "FORBIDDEN", "Admin only.")
         body = await self.body() if self.request.can_read_body else {}
-        accept = body.get("accept_permissions", []) if isinstance(body, dict) else None
+        accept = body.get("accept_permissions", [])
         if not isinstance(accept, list) or not all(isinstance(p, str) for p in accept):
             return error_response(
                 400, "UNPROCESSABLE", "accept_permissions must be a list of strings."

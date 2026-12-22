@@ -2045,8 +2045,7 @@ class RemoteInviteDecisionView(BaseView):
                 user_id=ctx.user_id,
                 # A local community's host needs the household's home rounded
                 # to ~1 km with the accept; only sent once the person agreed.
-                share_location=isinstance(body, dict)
-                and body.get("share_location") is True,
+                share_location=body.get("share_location") is True,
             )
         elif decision == "decline":
             await svc.decline_remote_invite(token=token, user_id=ctx.user_id)
@@ -2192,7 +2191,7 @@ class SpaceInviteLinkView(BaseView):
     async def post(self) -> web.Response:
         _ = self.user
         body = await self.body()
-        url = body.get("url") if isinstance(body, dict) else None
+        url = body.get("url")
         code = await self.svc(invite_link_service_key).resolve(url)
         return self._json({"invite_code": code})
 
@@ -2221,7 +2220,7 @@ class SpaceJoinView(BaseView):
         ctx = self.user
         svc = self.svc(space_service_key)
         body = await self.body()
-        issuer_raw = body.get("issuer_instance_id") if isinstance(body, dict) else None
+        issuer_raw = body.get("issuer_instance_id")
         issuer_instance_id = str(issuer_raw).strip() if issuer_raw else None
         bootstrap = (
             _bootstrap_hint(
@@ -2229,7 +2228,7 @@ class SpaceJoinView(BaseView):
                 issuer_instance_id=issuer_instance_id,
                 token=body["token"],
             )
-            if isinstance(body, dict) and issuer_instance_id
+            if issuer_instance_id
             else None
         )
         try:
@@ -2240,8 +2239,7 @@ class SpaceJoinView(BaseView):
                 bootstrap=bootstrap,
                 # The person agreed to send the household's home, rounded to
                 # ~1 km, to a local community's host (after LOCATION_REQUIRED).
-                share_location=isinstance(body, dict)
-                and body.get("share_location") is True,
+                share_location=body.get("share_location") is True,
             )
         except TimeoutError as exc:
             return error_response(504, "ISSUER_TIMEOUT", str(exc))
@@ -2319,7 +2317,7 @@ class SpaceModerationApproveView(BaseView):
     async def post(self) -> web.Response:
         item_id = self.match("item_id")
         body = await self.body() if self.request.can_read_body else {}
-        force = bool(body.get("force", False)) if isinstance(body, dict) else False
+        force = bool(body.get("force", False))
         result = await self.svc(space_moderation_service_key).approve(
             self.match("id"),
             item_id,
@@ -2348,7 +2346,7 @@ class SpaceModerationRejectView(BaseView):
     async def post(self) -> web.Response:
         item_id = self.match("item_id")
         body = await self.body() if self.request.can_read_body else {}
-        reason = body.get("reason") if isinstance(body, dict) else None
+        reason = body.get("reason")
         if reason is not None and not isinstance(reason, str):
             return error_response(422, "UNPROCESSABLE", "reason must be a string.")
         await self.svc(space_moderation_service_key).reject(
@@ -3172,9 +3170,7 @@ class SpaceJoinRequestDetailView(BaseView):
         request_id = self.match("request_id")
         if action == "approve":
             body = await self.body() if self.request.can_read_body else {}
-            via = (
-                body.get("via", APPROVE_VIA_REVIEW) if isinstance(body, dict) else None
-            )
+            via = body.get("via", APPROVE_VIA_REVIEW)
             if not isinstance(via, str) or via not in APPROVE_VIAS:
                 return web.json_response(
                     {
@@ -3477,7 +3473,7 @@ class SpaceSubscribeView(BaseView):
         ctx = self.user
         space_id = self.match("id")
         body = await self.body() if self.request.can_read_body else {}
-        share_location = isinstance(body, dict) and body.get("share_location") is True
+        share_location = body.get("share_location") is True
         svc = self.svc(space_service_key)
         result = await svc.follow_space(
             ctx.user_id, space_id, share_location=share_location

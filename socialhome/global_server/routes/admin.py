@@ -131,7 +131,7 @@ class AdminClientActionView(GfsBaseView):
             )
         if action == "ban":
             body = await self.body()
-            reason = body.get("reason") if isinstance(body, dict) else None
+            reason = body.get("reason")
             await svc.ban_client(instance_id, reason=reason, admin_ip=ip)
             return web.json_response(
                 {"instance_id": instance_id, "status": "banned"},
@@ -174,7 +174,7 @@ class AdminSpaceActionView(GfsBaseView):
             )
         if action == "ban":
             body = await self.body()
-            reason = body.get("reason") if isinstance(body, dict) else None
+            reason = body.get("reason")
             await svc.ban_space(space_id, reason=reason, admin_ip=ip)
             return web.json_response(
                 {"space_id": space_id, "status": "banned"},

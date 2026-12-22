@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from socialhome.app import create_app
 from socialhome.app_keys import (
     config_key,
@@ -487,6 +489,17 @@ async def test_haos_complete_persists_household_name(app_client, tmp_dir):
     assert r.status_code == 200, r.text
     feats = await tc._app[preferences_service_key].get_household()
     assert feats.household_name == "Hearth"
+
+
+@pytest.mark.parametrize(("body", "status"), [("[]", 200), ("null", 200), ("{", 400)])
+async def test_haos_complete_body_that_is_no_object(app_client, tmp_dir, body, status):
+    """No object reads as no name; broken JSON is refused."""
+    adapter = _FakeHaosAdapter(
+        [ExternalUser("owner", "The Owner", None, is_admin=True)],
+    )
+    tc = await _build_standalone_app(app_client, tmp_dir, adapter=adapter, mode="haos")
+    r = await tc.post("/api/setup/haos/complete", content=body)
+    assert r.status_code == status, r.text
 
 
 async def test_haos_complete_household_name_too_long_422(app_client, tmp_dir):

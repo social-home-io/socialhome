@@ -739,8 +739,6 @@ class GalleryItemDetailView(BaseView):
         ctx = self.user
         await self.svc(K.preferences_service_key).require_enabled(_GALLERY_SECTION)
         body = await self.body()
-        if not isinstance(body, dict):
-            body = {}
         album_id = _patch_field(body, "album_id")
         item = await self.svc(K.gallery_service_key).update_item(
             self.match("item_id"),
@@ -1050,7 +1048,7 @@ class GalleryBulkView(BaseView):
         ctx = self.user
         await self.svc(K.preferences_service_key).require_enabled(_GALLERY_SECTION)
         body = await self.body()
-        ids = body.get("item_ids") if isinstance(body, dict) else None
+        ids = body.get("item_ids")
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
             raise ValueError("item_ids must be a list of ids")
         action = str(body.get("action", ""))
@@ -1108,7 +1106,7 @@ class GalleryDownloadView(BaseView):
         ctx = self.user
         await self.svc(K.preferences_service_key).require_enabled(_GALLERY_SECTION)
         body = await self.body()
-        ids = body.get("item_ids") if isinstance(body, dict) else None
+        ids = body.get("item_ids")
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
             raise ValueError("item_ids must be a list of ids")
         label = body.get("album_label")

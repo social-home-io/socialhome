@@ -64,7 +64,17 @@ own log and needs the same treatment.
 - Content type is `application/json` unless otherwise stated.
   Multipart is used for avatar / cover / media uploads.
 - A JSON request body must be an object; anything else (an array, a
-  string, `null`, invalid JSON) is a `400 BAD_REQUEST`. Request bodies are
+  string, `null`, invalid JSON) is a `400 BAD_REQUEST`. A few household
+  routes are lenient and read it as an empty object, `{}`:
+  `POST /api/pairing/initiate`, `POST /api/admin/reports/{id}/resolve`,
+  `POST /api/admin/ha-users/{username}/provision`,
+  `POST /api/public_spaces/{space_id}/join-request` (then `422`, since
+  `host_instance_id` is missing) and
+  `POST /api/public_spaces/blocked_instances/{id}`.
+  `POST /api/setup/haos/complete` does so for JSON that is no object, but
+  answers `400` to invalid JSON; `POST /api/conversations/{id}/read` does
+  so for `null` only. The GFS admin portal (`/admin/api/*`) reads every
+  such body as `{}`. Request bodies are
   read as sent: one with `Content-Encoding: gzip` is not decompressed, so
   gzipped JSON is a `400` too.
 - Errors use one shape, `{"error": {"code": "...", "detail": "...",

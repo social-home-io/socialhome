@@ -178,7 +178,7 @@ class SpaceReportResolveView(BaseView):
 
     async def post(self) -> web.Response:
         body = await self.body() if self.request.can_read_body else {}
-        dismissed = bool(body.get("dismissed")) if isinstance(body, dict) else False
+        dismissed = bool(body.get("dismissed"))
         report_id = self.match("report_id")
         await self.svc(report_service_key).resolve_in_space(
             self.match("id"),

@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+import pytest
+
 from socialhome.app_keys import config_key, notification_delivery_key
 from socialhome.auth import sha256_token_hash
 from socialhome.repositories.public_space_repo import (
@@ -171,6 +173,17 @@ async def test_block_instance_admin_succeeds(client):
     assert r.status_code == 204
 
 
+@pytest.mark.parametrize("body", ["[]", '"spam"', "null", "{"])
+async def test_block_instance_body_that_is_no_object_reads_as_none(client, body):
+    """Regression: a list or a string was a 500, broken JSON was not."""
+    r = await client.post(
+        "/api/public_spaces/blocked_instances/bad-inst",
+        content=body,
+        headers=_auth(client._tok),
+    )
+    assert r.status_code == 204, r.text
+
+
 async def test_block_instance_non_admin_403(client):
     db = client._db
     await db.enqueue(
@@ -221,6 +234,17 @@ async def test_join_request_requires_host_instance_id(client):
         headers=_auth(client._tok),
     )
     assert r.status_code == 422
+
+
+@pytest.mark.parametrize("body", ["[]", '"remote-1"', "null", "{"])
+async def test_join_request_body_that_is_no_object_names_no_host(client, body):
+    """Regression: a list or a string was a 500, broken JSON was not."""
+    r = await client.post(
+        "/api/public_spaces/sp-1/join-request",
+        content=body,
+        headers=_auth(client._tok),
+    )
+    assert r.status_code == 422, r.text
 
 
 async def test_join_request_paired_host_federates(client, monkeypatch):

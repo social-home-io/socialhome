@@ -157,6 +157,26 @@ async def test_admin_resolve_report(client):
     assert listed == []
 
 
+@pytest.mark.parametrize("body", ["[]", "null", "{"])
+async def test_admin_resolve_body_that_is_no_object_resolves(client, body):
+    r = await client.post(
+        "/api/reports",
+        json={
+            "target_type": "user",
+            "target_id": client._admin_uid,
+            "category": "spam",
+        },
+        headers=_auth(client._bob_token),
+    )
+    resp = await client.post(
+        f"/api/admin/reports/{r.json()['id']}/resolve",
+        content=body,
+        headers=_auth(client._admin_token),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "resolved"
+
+
 async def test_admin_resolve_twice_409(client):
     r = await client.post(
         "/api/reports",

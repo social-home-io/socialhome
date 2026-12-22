@@ -412,7 +412,7 @@ class GfsSpaceServersView(BaseView):
     async def put(self) -> web.Response:
         selection = self.svc(K.gfs_server_selection_service_key)
         body = await self.body()
-        if not isinstance(body, dict) or "gfs_ids" not in body:
+        if "gfs_ids" not in body:
             # Never read a missing list as "none": that would unlist the
             # space everywhere.
             raise GfsSelectionInvalidError("malformed")

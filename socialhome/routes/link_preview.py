@@ -31,7 +31,7 @@ class LinkPreviewView(BaseView):
     async def post(self) -> web.Response:
         ctx = self.user
         body = await self.body()
-        url = body.get("url") if isinstance(body, dict) else None
+        url = body.get("url")
         if not isinstance(url, str) or not url.strip():
             return error_response(422, "VALIDATION_ERROR", "url is required.")
         svc = self.svc(link_preview_service_key)

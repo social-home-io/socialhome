@@ -107,10 +107,7 @@ class _TimetableView(BaseView):
     async def _body(self, *, optional: bool = False) -> dict:
         if optional and not self.request.can_read_body:
             return {}
-        body = await self.body()
-        if not isinstance(body, dict):
-            raise TimetableValidationError("body must be a JSON object")
-        return body
+        return await self.body()
 
     async def _delete_version(self) -> int:
         """``?version=N`` (preferred) or ``{"version": N}`` in the body."""

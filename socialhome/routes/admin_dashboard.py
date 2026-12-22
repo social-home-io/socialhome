@@ -418,7 +418,7 @@ class AdminDashboardPasswordView(_DashboardAdminView):
 
     async def put(self) -> web.Response:
         body = await self.body()
-        password = body.get("password") if isinstance(body, dict) else None
+        password = body.get("password")
         # A non-string is refused by the service (DASHBOARD_SETTINGS_INVALID).
         await self.settings.set_password(
             actor_is_admin=self.is_admin,
@@ -436,7 +436,7 @@ class AdminDashboardPinView(_DashboardAdminView):
 
     async def put(self) -> web.Response:
         body = await self.body()
-        pin = body.get("pin") if isinstance(body, dict) else None
+        pin = body.get("pin")
         # Anything but 4–6 ASCII digits is 422 DASHBOARD_PIN_INVALID.
         await self.settings.set_pin(
             actor_is_admin=self.is_admin,
@@ -486,11 +486,10 @@ class AdminDashboardDisplaysView(_DashboardAdminView):
 
     async def post(self) -> web.Response:
         body = await self.body()
-        fields = body if isinstance(body, dict) else {}
         display = await self.displays.claim(
             actor_is_admin=self.is_admin,
-            code=fields.get("code"),
-            name=fields.get("name"),
+            code=body.get("code"),
+            name=body.get("name"),
         )
         return self._json(_display(display), status=201)
 
@@ -506,7 +505,7 @@ class AdminDashboardDisplayView(_DashboardAdminView):
         display = await self.displays.update(
             actor_is_admin=self.is_admin,
             display_id=self.request.match_info["display_id"],
-            patch=body if isinstance(body, dict) else {},
+            patch=body,
         )
         return self._json(_display(display))
 

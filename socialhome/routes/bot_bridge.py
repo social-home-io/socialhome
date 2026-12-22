@@ -80,6 +80,9 @@ class BotBridgeSpacePostView(StrictMethodView):
         try:
             body = await self.request.json()
         except web.HTTPBadRequest:
+            body = None
+        if not isinstance(body, dict):
+            # As ``BaseView.body()`` answers it.
             return error_response(400, "BAD_REQUEST", "Invalid JSON body.")
         svc = self.request.app[bot_bridge_service_key]
         try:

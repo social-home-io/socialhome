@@ -24,11 +24,6 @@ class HouseholdThemeView(BaseView):
     async def put(self) -> web.Response:
         ctx = self.user
         data = await self.body()
-        if not isinstance(data, dict):
-            return web.json_response(
-                {"error": "body must be an object"},
-                status=422,
-            )
         svc = self.svc(K.theme_service_key)
         theme = await svc.update_household_theme(
             actor_user_id=ctx.user_id,
@@ -61,11 +56,6 @@ class SpaceThemeView(BaseView):
         ctx = self.user
         space_id = self.match("space_id")
         data = await self.body()
-        if not isinstance(data, dict):
-            return web.json_response(
-                {"error": "body must be an object"},
-                status=422,
-            )
         svc = self.svc(K.theme_service_key)
         theme = await svc.update_space_theme(
             space_id=space_id,

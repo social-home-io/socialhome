@@ -48,7 +48,7 @@ class _EngineView(AppPermissionView):
                 actor_user_id=self.user.user_id,
                 method=method,
                 action=action,
-                body=body if isinstance(body, dict) else {},
+                body=body,
             )
         )
         return self._json(result)

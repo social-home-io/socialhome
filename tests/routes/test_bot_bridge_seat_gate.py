@@ -113,3 +113,18 @@ async def test_a_bot_whose_space_is_gone_gets_a_404_that_echoes_nothing(seeded):
         "code": "NOT_FOUND",
         "detail": "Resource not found.",
     }
+
+
+@pytest.mark.parametrize("body", ["[]", '"hi"', "null", "{"])
+async def test_a_body_that_is_no_json_object_is_a_400(seeded, body):
+    """Regression: a list or a string was a 500."""
+    client, hdr = seeded
+    _status, bot = await _make_bot(client, hdr["bob"])
+    r = await client.post(
+        f"/api/bot-bridge/spaces/{_SID}",
+        content=body,
+        headers={"Authorization": f"Bearer {bot['token']}"},
+    )
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "BAD_REQUEST"
+    assert await _bot_posts(client) == []

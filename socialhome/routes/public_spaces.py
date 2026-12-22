@@ -137,6 +137,8 @@ class PublicSpaceJoinRequestView(BaseView):
             body = await self.request.json()
         except web.HTTPBadRequest:
             body = {}
+        if not isinstance(body, dict):
+            body = {}
         host_instance_id = body.get("host_instance_id")
         if not host_instance_id:
             return web.json_response(
@@ -283,6 +285,8 @@ class PublicSpaceBlockInstanceView(BaseView):
         try:
             data = await self.request.json()
         except web.HTTPBadRequest:
+            data = {}
+        if not isinstance(data, dict):
             data = {}
         discovery = self.svc(K.public_space_discovery_key)
         await discovery._repo.block_instance(

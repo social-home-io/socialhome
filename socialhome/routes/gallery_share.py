@@ -51,7 +51,7 @@ class GalleryShareView(BaseView):
         ctx = self.user
         await self.svc(K.preferences_service_key).require_enabled(_GALLERY_SECTION)
         body = await self.body()
-        ids = body.get("item_ids") if isinstance(body, dict) else None
+        ids = body.get("item_ids")
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
             raise ValueError("item_ids must be a list of ids")
         try:

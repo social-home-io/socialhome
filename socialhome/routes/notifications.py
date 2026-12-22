@@ -118,7 +118,7 @@ class NotificationReadByLinkView(BaseView):
     async def post(self) -> web.Response:
         ctx = self.user
         data = await self.body()
-        links = data.get("links") if isinstance(data, dict) else None
+        links = data.get("links")
         if (
             not isinstance(links, list)
             or not 1 <= len(links) <= MAX_READ_LINKS
@@ -151,7 +151,7 @@ class NotificationReadByObjectView(BaseView):
     async def post(self) -> web.Response:
         ctx = self.user
         data = await self.body()
-        keys = data.get("object_keys") if isinstance(data, dict) else None
+        keys = data.get("object_keys")
         if (
             not isinstance(keys, list)
             or not 1 <= len(keys) <= MAX_READ_OBJECTS

@@ -305,3 +305,18 @@ async def test_the_last_usable_admin_cannot_be_deprovisioned_409(make_client):
     assert resp.json()["error"]["code"] == "LAST_ADMIN"
     row = await db.fetchone("SELECT state FROM users WHERE username='pascal'")
     assert row["state"] == "active"
+
+
+@pytest.mark.parametrize("body", ["[]", '"secret"', "null", "{"])
+async def test_a_provision_body_that_is_no_object_reads_as_none(make_client, body):
+    """Regression: a list or a string was a 500, broken JSON was not."""
+    client = await make_client(
+        [ExternalUser("kid", "Little Pascal", None, is_admin=False)]
+    )
+    resp = await client.post(
+        "/api/admin/ha-users/kid/provision",
+        content=body,
+        headers=_auth(client._admin_token),
+    )
+    assert resp.status_code == 422, resp.text  # ha mode asks for a password
+    assert client.server.app[platform_adapter_key].passwords == {}

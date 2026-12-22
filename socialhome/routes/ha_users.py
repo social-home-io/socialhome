@@ -102,6 +102,8 @@ class HaUserProvisionView(BaseView):
                 body = await self.request.json()
             except web.HTTPBadRequest:
                 body = {}
+            if not isinstance(body, dict):
+                body = {}
         password = str(body.get("password") or "")
 
         if config.mode == "ha":
