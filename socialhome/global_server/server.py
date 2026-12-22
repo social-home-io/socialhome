@@ -36,6 +36,7 @@ from cryptography.hazmat.primitives import serialization as _ser
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from wirehawk import web
 from wirehawk.json import JSONCodec
+from wirehawk.tls import TLSConfig, TLSVersion
 
 from ..access_log import redacting_access_log_formatter
 from ..db import AsyncDatabase
@@ -64,6 +65,7 @@ from .cluster_relay import (
 from .config import (
     DEFAULT_CONFIG_FILENAME,
     GfsConfig,
+    TlsConfig,
     set_password_in_toml,
     write_example_config,
 )
@@ -280,14 +282,25 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
       timeouts (no byte for that long), so a long highlight relay stream
       that keeps moving is never cut.
 
+    * ``[tls]`` (:class:`~.config.TlsConfig`) — the listener's certificate,
+      minimum TLS version and HTTP/3 (same port number, UDP). Absent: plain
+      HTTP behind a reverse proxy.
+
     Fixed here, never from the config: one worker process (the in-memory
     registries), the body cap, no compression (BREACH), no debug
     tracebacks, the error headers and the JSON codec.
     """
     http = config.http
+    tls = config.tls
     return web.ServerConfig(
         listen=(
-            web.ListenConfig(host=config.host, port=config.port, backlog=http.backlog),
+            web.ListenConfig(
+                host=config.host,
+                port=config.port,
+                backlog=http.backlog,
+                tls=_listener_tls(tls) if tls is not None else None,
+                http3=tls is not None and tls.http3,
+            ),
         ),
         limits=web.ServerLimits(
             max_body_size=DEFAULT_JSON_MAX_BYTES,
@@ -313,6 +326,21 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
             enabled=http.access_log, formatter=redacting_access_log_formatter
         ),
         error_headers=SECURITY_HEADERS,
+    )
+
+
+_TLS_VERSIONS: dict[str, TLSVersion] = {
+    "1.2": TLSVersion.TLSv1_2,
+    "1.3": TLSVersion.TLSv1_3,
+}
+
+
+def _listener_tls(tls: TlsConfig) -> TLSConfig:
+    """The server certificate of ``[tls]`` (checked at config load)."""
+    return TLSConfig(
+        cert_file=tls.cert_file,
+        key_file=tls.key_file,
+        minimum_version=_TLS_VERSIONS[tls.min_version],
     )
 
 
@@ -354,6 +382,7 @@ class GfsApp:
         config.check_cluster_identity()
         config.check_cluster_routing()
         config.check_turn()
+        config.check_alt_svc()
         self.config = config
         # The data dir is wherever the SQLite DB lives — the identity seed is
         # stored beside it, so a test/override db path keeps both together.

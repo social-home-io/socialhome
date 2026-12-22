@@ -84,6 +84,8 @@ VOLUME /var/lib/sh-gfs
 # set GFS_PORT at `docker run` time to retarget a single instance. The
 # dataclass defaults (0.0.0.0:8765) already apply when neither is set.
 EXPOSE 8765
+# HTTP/3 (QUIC) on the same port number, when [tls] http3 = true.
+EXPOSE 8765/udp
 
 USER gfsuser
 

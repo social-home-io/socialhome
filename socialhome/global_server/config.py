@@ -47,6 +47,11 @@ import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
 
 from socialhome.config import PROJECT_PINNED_VIEWER_URL
 from socialhome.db.database import DEFAULT_WRITE_BATCH_WINDOW_MS
@@ -454,6 +459,7 @@ class HttpServerConfig:
       (:func:`socialhome.access_log.redacting_access_log_formatter`) is
       always the one used.
 
+    TLS and HTTP/3 have their own ``[tls]`` table (:class:`TlsConfig`).
     Deliberately NOT configurable:
 
     * worker processes — the WebSocket registries, rate limiters, relay
@@ -462,7 +468,6 @@ class HttpServerConfig:
     * the request body cap — the protocol and the per-route limits define
       it, not the operator.
     * debug tracebacks, the error / security headers and the JSON codec.
-    * TLS and HTTP/3 — a reverse proxy terminates TLS.
     * response compression — pages that carry secrets (invite and pairing
       tokens) would be open to BREACH-style attacks.
     """
@@ -493,9 +498,7 @@ class HttpServerConfig:
         values: dict[str, Any] = {}
         for key, raw in table.items():
             if key in _HTTP_BOOLS:
-                if not isinstance(raw, bool):
-                    raise ValueError(f"[http] {key} must be true or false, got {raw!r}")
-                values[key] = raw
+                values[key] = _toml_bool("http", key, raw)
             elif key in _HTTP_SECONDS_BOUNDS:
                 lo, hi = _HTTP_SECONDS_BOUNDS[key]
                 values[key] = _toml_seconds("http", key, raw, lo, hi)
@@ -538,6 +541,13 @@ _HTTP_SECONDS_BOUNDS: dict[str, tuple[float, float]] = {
 _HTTP_BOOLS: frozenset[str] = frozenset({"http2", "access_log"})
 
 
+def _toml_bool(section: str, key: str, raw: object) -> bool:
+    """A TOML boolean — never a string or a number."""
+    if raw is True or raw is False:
+        return raw
+    raise ValueError(f"[{section}] {key} must be true or false, got {raw!r}")
+
+
 def _toml_int(section: str, key: str, raw: object) -> int:
     """A TOML integer — never a bool, a float or a string."""
     value = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
@@ -563,6 +573,109 @@ def _toml_seconds(section: str, key: str, raw: object, lo: float, hi: float) -> 
             f"[{section}] {key} must be {lo:g}..{hi:g} seconds, got {raw!r}"
         )
     return value
+
+
+#: ``[tls] min_version`` values (wirehawk supports TLS 1.2 and 1.3 only).
+TLS_MIN_VERSIONS: tuple[str, ...] = ("1.2", "1.3")
+
+_TLS_KEYS: frozenset[str] = frozenset({"cert_file", "key_file", "min_version", "http3"})
+
+
+@dataclass(slots=True, frozen=True)
+class TlsConfig:
+    """``[tls]``: the GFS serves HTTPS itself, for an operator without a
+    reverse proxy. Absent table: plain HTTP, as always.
+
+    * ``cert_file`` / ``key_file`` — PEM files, both required. The
+      certificate file holds the full chain (leaf first). A relative path
+      is relative to the working directory, like ``data_dir``. Read once at
+      startup: a renewed certificate needs a restart.
+    * ``min_version`` — ``"1.2"`` (default) or ``"1.3"``.
+    * ``http3`` — also listen for HTTP/3 (QUIC) on the same port number
+      over UDP.
+
+    Fails closed: a missing, unreadable, invalid, encrypted or mismatched
+    certificate / key stops startup naming the file — never a fallback to
+    plain HTTP, and never key material in a message."""
+
+    cert_file: str
+    key_file: str
+    min_version: str = "1.2"
+    http3: bool = False
+
+    @classmethod
+    def parse(cls, table: dict) -> TlsConfig:
+        """From a ``[tls]`` table, its files checked. :class:`ValueError`
+        names the section and the key (and the file)."""
+        unknown = sorted(set(table) - _TLS_KEYS)
+        if unknown:
+            raise ValueError(f"[tls] unknown key(s): {', '.join(unknown)}")
+        paths: dict[str, str] = {}
+        for key in ("cert_file", "key_file"):
+            raw = table.get(key)
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError(
+                    f"[tls] {key} is required (a PEM file path) when [tls] is set"
+                )
+            paths[key] = raw.strip()
+        min_version = table.get("min_version", "1.2")
+        if min_version not in TLS_MIN_VERSIONS:
+            raise ValueError(
+                f'[tls] min_version must be "1.2" or "1.3", got {min_version!r}'
+            )
+        http3 = _toml_bool("tls", "http3", table.get("http3", False))
+        cfg = cls(
+            cert_file=paths["cert_file"],
+            key_file=paths["key_file"],
+            min_version=min_version,
+            http3=http3,
+        )
+        cfg.check_files()
+        return cfg
+
+    def check_files(self) -> None:
+        """Read both files and check the key belongs to the certificate.
+        :class:`ValueError` names the file; the key's bytes never reach a
+        message (every parse error is replaced, not chained)."""
+        cert_pem = _read_tls_file("cert_file", self.cert_file)
+        key_pem = _read_tls_file("key_file", self.key_file)
+        try:
+            chain = x509.load_pem_x509_certificates(cert_pem)
+        except ValueError:
+            chain = []
+        if not chain:
+            raise ValueError(
+                f"[tls] cert_file {self.cert_file} holds no PEM certificate"
+            )
+        try:
+            key = serialization.load_pem_private_key(key_pem, password=None)
+        except TypeError:
+            raise ValueError(
+                f"[tls] key_file {self.key_file} is encrypted; the GFS needs an"
+                " unencrypted key (keep it readable by the server user only)"
+            ) from None
+        except ValueError, UnsupportedAlgorithm:
+            raise ValueError(
+                f"[tls] key_file {self.key_file} holds no usable PEM private key"
+            ) from None
+        spki = serialization.PublicFormat.SubjectPublicKeyInfo
+        der = serialization.Encoding.DER
+        if chain[0].public_key().public_bytes(
+            der, spki
+        ) != key.public_key().public_bytes(der, spki):
+            raise ValueError(
+                f"[tls] key_file {self.key_file} does not match the certificate"
+                f" in cert_file {self.cert_file} (the first certificate there"
+                " must be this server's)"
+            )
+
+
+def _read_tls_file(key: str, path: str) -> bytes:
+    try:
+        return Path(path).read_bytes()
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise ValueError(f"[tls] {key} {path} cannot be read: {reason}") from None
 
 
 #: The integer ``[envelope_relay]`` media keys and their inclusive bounds. The
@@ -749,6 +862,10 @@ class GfsConfig:
     # [http] — the HTTP server's own settings (file-only, no env).
     http: HttpServerConfig = HttpServerConfig()
 
+    # [tls] — serve HTTPS (and HTTP/3) here, without a reverse proxy
+    # (file-only, no env). ``None``: plain HTTP.
+    tls: TlsConfig | None = None
+
     # Loaded-from path, for audit + --set-password write-back.
     source_path: str = ""
 
@@ -784,6 +901,7 @@ class GfsConfig:
         envelope_relay = data.get("envelope_relay", {})
         channel_ring = data.get("channel_ring", {})
         http = data.get("http", {})
+        tls = TlsConfig.parse(data["tls"]) if "tls" in data else None
         default_stun = ("stun:stun.l.google.com:19302",)
         cfg = cls(
             host=str(server.get("host") or "0.0.0.0"),
@@ -797,10 +915,14 @@ class GfsConfig:
             signing_seed_hex=str(server.get("signing_seed_hex") or ""),
             # An explicitly EMPTY list must stay empty (the internet-facing
             # posture) — only a missing key falls back to the default.
+            # A missing key falls back to the default — none with [tls]: a
+            # visitor reaching a GFS that terminates TLS itself can arrive
+            # from a private address (Docker NAT) and must not be believed.
+            # ``GFS_TRUSTED_PROXIES`` still wins (env > file).
             trusted_proxies=(
                 tuple(str(x) for x in server["trusted_proxies"])
                 if "trusted_proxies" in server
-                else DEFAULT_TRUSTED_PROXIES
+                else (() if tls is not None else DEFAULT_TRUSTED_PROXIES)
             ),
             server_name=str(branding.get("server_name") or "My Global Server"),
             landing_markdown=str(branding.get("landing_markdown") or ""),
@@ -862,6 +984,7 @@ class GfsConfig:
             envelope_mailbox=EnvelopeMailboxConfig.parse(envelope_relay),
             channel_ring=ChannelRingConfig.parse(channel_ring),
             http=HttpServerConfig.parse(http),
+            tls=tls,
             source_path=str(p),
         )
         if not cfg.base_url:
@@ -869,7 +992,41 @@ class GfsConfig:
                 f"GFS config at {p} is missing [server] base_url — "
                 "public URLs and pairing QRs cannot be generated without it",
             )
+        cfg.check_tls_base_url()
         return cfg._with_clean_aliases()
+
+    def check_tls_base_url(self) -> None:
+        """With ``[tls]`` the public URL must be ``https://``: a household
+        pins ``base_url``, and an ``http://`` one would point it at a port
+        that no longer speaks plain HTTP."""
+        if self.tls is not None and not self.base_url.lower().startswith("https://"):
+            raise ValueError(
+                f"[server] base_url must be https:// when [tls] is set, got"
+                f" {self.base_url!r}"
+            )
+
+    def check_alt_svc(self) -> None:
+        """WARN when HTTP/3 is on and ``base_url``'s port is not the listen
+        port. The server advertises HTTP/3 (``Alt-Svc``) on the port it
+        listens on; behind a port mapping (a container publishing 443 to
+        8765) that port is not reachable, so browsers keep HTTP/2.
+        Never raises."""
+        if self.tls is None or not self.tls.http3:
+            return
+        public_port = urlsplit(self.base_url).port or 443
+        if public_port != self.port:
+            log.warning(
+                "[tls] http3 is on, but base_url %s is reached on port %d while"
+                " the server listens on %d: the Alt-Svc header advertises"
+                " HTTP/3 on %d, which clients cannot reach, so they stay on"
+                " HTTP/2. Publish the same port number (TCP and UDP) the"
+                " server listens on; see docs/operations/gfs-cluster.md,"
+                " 'Running without a reverse proxy'.",
+                self.base_url,
+                public_port,
+                self.port,
+                self.port,
+            )
 
     def _with_clean_aliases(self) -> GfsConfig:
         """Trim + de-duplicate ``instance_id_aliases``; drop empty entries and
@@ -999,7 +1156,7 @@ class GfsConfig:
         raw_route_tag = env.get("GFS_CLUSTER_ROUTE_TAG", "")
         if raw_route_tag.strip():
             route_tag = _route_tag(raw_route_tag.strip(), "GFS_CLUSTER_ROUTE_TAG env")
-        return replace(
+        out = replace(
             self,
             cluster_advertise_url=advertise_url,
             cluster_route_tag=route_tag,
@@ -1082,6 +1239,8 @@ class GfsConfig:
             ),
             channel_ring=ChannelRingConfig.parse({}, dict(env), base=self.channel_ring),
         )._with_clean_aliases()
+        out.check_tls_base_url()
+        return out
 
     @classmethod
     def from_env_fallback(cls) -> GfsConfig:
@@ -1454,8 +1613,8 @@ server_max_bytes      = 8589934592    # 8 GiB
 # The HTTP server's own settings; every key is optional and the values
 # shown are the defaults. A bad value stops startup. No env overrides.
 # Not here on purpose: worker processes (scale out with [cluster]), the
-# request body cap, TLS / HTTP/3 (the reverse proxy's job) and response
-# compression (BREACH). Bounds and reasons: docs/operations/gfs-cluster.md,
+# request body cap and response compression (BREACH); TLS / HTTP/3 are
+# [tls] below. Bounds and reasons: docs/operations/gfs-cluster.md,
 # "HTTP server settings".
 # max_connections = 10000          # open connections, 0 = unlimited (64 – 1000000); raise the fd limit too
 # backlog = 1024                   # listen queue (16 – 65535)
@@ -1469,6 +1628,18 @@ server_max_bytes      = 8589934592    # 8 GiB
 # http2 = true                     # HTTP/2 (h2c on a plain listener)
 # http2_max_concurrent_streams = 128  # streams per HTTP/2 connection (1 – 1024)
 # access_log = true                # one redacted line per request
+
+# [tls]
+# Serve HTTPS here, without a reverse proxy (off: plain HTTP behind one).
+# Both files are required; a missing, unreadable or mismatched one stops
+# startup. base_url must then be https://, and trusted_proxies (unless set
+# above or by GFS_TRUSTED_PROXIES) believes no X-Forwarded-For. A renewed
+# certificate needs a restart. See docs/operations/gfs-cluster.md,
+# "Running without a reverse proxy".
+# cert_file = "/var/lib/sh-gfs/tls/fullchain.pem"  # PEM, full chain, leaf first
+# key_file = "/var/lib/sh-gfs/tls/privkey.pem"     # PEM, unencrypted, readable by the server user only
+# min_version = "1.2"              # "1.2" or "1.3"
+# http3 = false                    # also HTTP/3 on the same port number over UDP
 """
 
 

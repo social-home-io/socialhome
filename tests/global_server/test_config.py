@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -9,13 +10,20 @@ import pytest
 from socialhome.config import PROJECT_PINNED_VIEWER_URL
 from socialhome.db.database import DEFAULT_WRITE_BATCH_WINDOW_MS
 from socialhome.global_server.config import (
+    DEFAULT_TRUSTED_PROXIES,
     DEFAULT_TURN_TTL_SECONDS,
     EXAMPLE_TOML,
     GfsConfig,
     HttpServerConfig,
     SpaceMediaOnDemandConfig,
+    TlsConfig,
     set_password_in_toml,
     write_example_config,
+)
+from tests.global_server.tls_material import (
+    write_encrypted_key,
+    write_other_key,
+    write_self_signed,
 )
 
 
@@ -1224,3 +1232,197 @@ def test_the_example_config_carries_the_http_defaults(tmp_dir):
         assert f"# {key} = " in text, key
     p.write_text(text.replace('base_url = ""', 'base_url = "https://g.example"'))
     assert GfsConfig.from_toml(p).http == HttpServerConfig()
+
+
+# ── [tls] — serving HTTPS (and HTTP/3) without a reverse proxy ──────────
+
+
+def _tls_toml(tmp_dir, tls_lines: str, *, server_lines: str = "") -> Path:
+    p = tmp_dir / "global_server.toml"
+    p.write_text(
+        f'[server]\nbase_url = "https://g.example"\n{server_lines}\n[tls]\n{tls_lines}\n'
+    )
+    return p
+
+
+def _files(tmp_dir) -> tuple[Path, Path, str]:
+    cert, key = write_self_signed(tmp_dir)
+    return cert, key, f'cert_file = "{cert}"\nkey_file = "{key}"'
+
+
+def test_no_tls_table_serves_plain_http(tmp_dir):
+    p = tmp_dir / "global_server.toml"
+    p.write_text('[server]\nbase_url = "http://g.example"\n')
+    cfg = GfsConfig.from_toml(p)
+    assert cfg.tls is None
+    assert cfg.trusted_proxies == DEFAULT_TRUSTED_PROXIES
+
+
+def test_tls_loads_from_toml(tmp_dir):
+    cert, key, lines = _files(tmp_dir)
+    cfg = GfsConfig.from_toml(
+        _tls_toml(tmp_dir, lines + '\nmin_version = "1.3"\nhttp3 = true')
+    )
+    assert cfg.tls == TlsConfig(
+        cert_file=str(cert), key_file=str(key), min_version="1.3", http3=True
+    )
+
+
+def test_tls_defaults(tmp_dir):
+    _cert, _key, lines = _files(tmp_dir)
+    tls = GfsConfig.from_toml(_tls_toml(tmp_dir, lines)).tls
+    assert tls is not None
+    assert (tls.min_version, tls.http3) == ("1.2", False)
+
+
+def test_relative_tls_paths_are_taken_as_written(tmp_dir, monkeypatch):
+    """Like ``data_dir``: a relative path is relative to the working
+    directory the server starts in."""
+    write_self_signed(tmp_dir)
+    monkeypatch.chdir(tmp_dir)
+    tls = GfsConfig.from_toml(
+        _tls_toml(tmp_dir, 'cert_file = "gfs.crt"\nkey_file = "gfs.key"')
+    ).tls
+    assert tls is not None
+    assert (tls.cert_file, tls.key_file) == ("gfs.crt", "gfs.key")
+
+
+@pytest.mark.parametrize(
+    ("lines", "match"),
+    [
+        ("", r"\[tls\] cert_file"),
+        ('cert_file = "{cert}"', r"\[tls\] key_file"),
+        ('key_file = "{key}"', r"\[tls\] cert_file"),
+        ("http3 = true", r"\[tls\] cert_file"),
+        ('cert_file = "{cert}"\nkey_file = "{key}"\nciphers = "x"', "unknown key"),
+        (
+            'cert_file = "{cert}"\nkey_file = "{key}"\nmin_version = "1.1"',
+            "min_version",
+        ),
+        ('cert_file = "{cert}"\nkey_file = "{key}"\nmin_version = 1.3', "min_version"),
+        ('cert_file = "{cert}"\nkey_file = "{key}"\nhttp3 = "yes"', "http3"),
+        ('cert_file = ""\nkey_file = "{key}"', r"\[tls\] cert_file"),
+        ('cert_file = 5\nkey_file = "{key}"', r"\[tls\] cert_file"),
+    ],
+)
+def test_a_bad_tls_table_refuses_to_start(tmp_dir, lines, match):
+    cert, key = write_self_signed(tmp_dir)
+    p = _tls_toml(tmp_dir, lines.format(cert=cert, key=key))
+    with pytest.raises(ValueError, match=match):
+        GfsConfig.from_toml(p)
+
+
+def test_a_missing_certificate_file_refuses_to_start(tmp_dir):
+    _cert, key = write_self_signed(tmp_dir)
+    gone = tmp_dir / "missing.crt"
+    p = _tls_toml(tmp_dir, f'cert_file = "{gone}"\nkey_file = "{key}"')
+    with pytest.raises(ValueError, match=r"\[tls\] cert_file .*missing\.crt"):
+        GfsConfig.from_toml(p)
+
+
+def test_an_unreadable_key_file_refuses_to_start(tmp_dir):
+    cert, key = write_self_signed(tmp_dir)
+    key.chmod(0)
+    try:
+        if os.access(key, os.R_OK):
+            pytest.skip("running as a user that reads any file")
+        p = _tls_toml(tmp_dir, f'cert_file = "{cert}"\nkey_file = "{key}"')
+        with pytest.raises(ValueError, match=r"\[tls\] key_file .*gfs\.key"):
+            GfsConfig.from_toml(p)
+    finally:
+        key.chmod(0o600)
+
+
+def test_a_file_that_is_no_certificate_refuses_to_start(tmp_dir):
+    _cert, key = write_self_signed(tmp_dir)
+    junk = tmp_dir / "junk.crt"
+    junk.write_text("not a certificate\n")
+    p = _tls_toml(tmp_dir, f'cert_file = "{junk}"\nkey_file = "{key}"')
+    with pytest.raises(ValueError, match=r"\[tls\] cert_file .*junk\.crt"):
+        GfsConfig.from_toml(p)
+
+
+def test_a_file_that_is_no_key_refuses_to_start(tmp_dir):
+    cert, _key = write_self_signed(tmp_dir)
+    p = _tls_toml(tmp_dir, f'cert_file = "{cert}"\nkey_file = "{cert}"')
+    with pytest.raises(ValueError, match=r"\[tls\] key_file .*gfs\.crt"):
+        GfsConfig.from_toml(p)
+
+
+def test_a_key_that_does_not_match_the_certificate_refuses_to_start(tmp_dir):
+    cert, _key = write_self_signed(tmp_dir)
+    other = write_other_key(tmp_dir)
+    p = _tls_toml(tmp_dir, f'cert_file = "{cert}"\nkey_file = "{other}"')
+    with pytest.raises(ValueError, match=r"does not match") as exc:
+        GfsConfig.from_toml(p)
+    assert "other.key" in str(exc.value)
+    # Never key material in the message.
+    assert "PRIVATE KEY" not in str(exc.value)
+    assert other.read_text().splitlines()[1] not in str(exc.value)
+
+
+def test_an_encrypted_key_refuses_to_start(tmp_dir):
+    cert, _key = write_self_signed(tmp_dir)
+    locked = write_encrypted_key(tmp_dir)
+    p = _tls_toml(tmp_dir, f'cert_file = "{cert}"\nkey_file = "{locked}"')
+    with pytest.raises(ValueError, match=r"\[tls\] key_file .*locked\.key.*encrypted"):
+        GfsConfig.from_toml(p)
+
+
+def test_tls_needs_an_https_base_url(tmp_dir):
+    _cert, _key, lines = _files(tmp_dir)
+    p = tmp_dir / "global_server.toml"
+    p.write_text(f'[server]\nbase_url = "http://g.example"\n[tls]\n{lines}\n')
+    with pytest.raises(ValueError, match="base_url"):
+        GfsConfig.from_toml(p)
+
+
+def test_an_env_base_url_over_http_is_refused_with_tls(tmp_dir, monkeypatch):
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines)
+    monkeypatch.setenv("GFS_BASE_URL", "http://g.example")
+    with pytest.raises(ValueError, match="base_url"):
+        GfsConfig.load(p)
+
+
+def test_tls_without_trusted_proxies_believes_no_forwarded_for(tmp_dir, monkeypatch):
+    """Direct TLS: a visitor can arrive from a private address (Docker NAT),
+    so the private-network default would let it spoof X-Forwarded-For."""
+    monkeypatch.delenv("GFS_TRUSTED_PROXIES", raising=False)
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines)
+    assert GfsConfig.from_toml(p).trusted_proxies == ()
+    assert GfsConfig.load(p).trusted_proxies == ()
+
+
+def test_tls_keeps_trusted_proxies_set_in_the_file(tmp_dir, monkeypatch):
+    """TLS re-encrypted behind a proxy is valid: an explicit value wins."""
+    monkeypatch.delenv("GFS_TRUSTED_PROXIES", raising=False)
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines, server_lines='trusted_proxies = ["10.0.0.0/8"]')
+    assert GfsConfig.load(p).trusted_proxies == ("10.0.0.0/8",)
+
+
+def test_tls_keeps_trusted_proxies_set_by_env(tmp_dir, monkeypatch):
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines)
+    monkeypatch.setenv("GFS_TRUSTED_PROXIES", "192.168.0.0/16")
+    assert GfsConfig.load(p).trusted_proxies == ("192.168.0.0/16",)
+
+
+def test_tls_keeps_an_explicitly_empty_trusted_proxies(tmp_dir, monkeypatch):
+    monkeypatch.delenv("GFS_TRUSTED_PROXIES", raising=False)
+    _cert, _key, lines = _files(tmp_dir)
+    p = _tls_toml(tmp_dir, lines, server_lines="trusted_proxies = []")
+    assert GfsConfig.load(p).trusted_proxies == ()
+
+
+def test_the_example_config_lists_tls_commented_out(tmp_dir):
+    p = tmp_dir / "example.toml"
+    write_example_config(p)
+    text = p.read_text()
+    assert "# [tls]" in text
+    for key in ("cert_file", "key_file", "min_version", "http3"):
+        assert f"# {key} = " in text, key
+    p.write_text(text.replace('base_url = ""', 'base_url = "https://g.example"'))
+    assert GfsConfig.from_toml(p).tls is None

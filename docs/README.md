@@ -37,7 +37,7 @@ Reference material for running and understanding Social Home.
   a GFS as several nodes on one database behind a load balancer: the
   `[cluster] route_tag` and the HAProxy rules that keep a public-highlight
   viewing session on the node that holds it; also the GFS's `[http]`
-  server settings.
+  server settings and running it without a reverse proxy (`[tls]`).
 - **[display-api/](./display-api/README.md)** — The wall-panel JSON API
   (`/api/display/v1/`): versioning, JSON Schemas, fixtures, emoji
   attribution.

@@ -452,9 +452,72 @@ Not configurable, on purpose:
 - **The request body cap.** The protocol and the per-route limits define
   it (1 MiB by default, more on the routes that need it).
 - **Debug tracebacks, the error / security headers and the JSON codec.**
-- **TLS and HTTP/3.** A reverse proxy terminates TLS.
+- **Ciphers and client certificates.** TLS and HTTP/3 have their own
+  `[tls]` table (below): the certificate, the minimum version and HTTP/3
+  only.
 - **Response compression.** Pages that carry secrets (invite and pairing
   tokens) would be open to BREACH-style attacks.
+
+## Running without a reverse proxy (`[tls]`)
+
+Behind a reverse proxy (the usual setup) the proxy terminates TLS and the
+GFS speaks plain HTTP: leave `[tls]` out. Without one, the GFS can serve
+HTTPS itself, and HTTP/3 too:
+
+```toml
+[server]
+base_url = "https://gfs.example.org"   # must be https:// with [tls]
+port = 443
+
+[tls]
+cert_file = "/var/lib/sh-gfs/tls/fullchain.pem"   # PEM, full chain, leaf first
+key_file = "/var/lib/sh-gfs/tls/privkey.pem"      # PEM, unencrypted
+min_version = "1.2"                                # or "1.3"
+http3 = true                                       # also QUIC on 443/udp
+```
+
+- **Both files are required.** A table with one of them, `http3 = true`
+  without them, a missing or unreadable file, a file that holds no PEM
+  certificate or key, an encrypted key, or a key that does not match the
+  first certificate stops startup with an error naming the file. The GFS
+  never falls back to plain HTTP and never logs key material. A relative
+  path is relative to the working directory, like `data_dir`.
+- **File permissions.** The image runs as `gfsuser` (uid and gid 10001).
+  Mount the files read-only and make the key readable by that user only,
+  for example `chown 10001:10001 privkey.pem && chmod 600 privkey.pem`
+  on the host.
+- **Ports.** Publish the port for TCP and, with `http3`, for UDP:
+  `docker run -p 443:443/tcp -p 443:443/udp …` with `[server] port = 443`.
+  The image `EXPOSE`s `8765/tcp` and `8765/udp` for the default port. In
+  a container `gfsuser` may bind ports below 1024: Docker sets
+  `net.ipv4.ip_unprivileged_port_start=0` in a container's network
+  namespace (checked with Docker 29: uid 10001 bound 443/tcp and 443/udp).
+  On a host without Docker, a non-root server needs
+  `CAP_NET_BIND_SERVICE` (systemd `AmbientCapabilities=`) or that sysctl.
+- **HTTP/3 port.** The server advertises HTTP/3 (`Alt-Svc: h3=":<port>"`)
+  on the port it listens on. If the public port in `base_url` (443 when
+  it names none) differs — say `-p 443:8765` — browsers are pointed at a
+  port they cannot reach and stay on HTTP/2; the GFS logs a WARNING at
+  startup. Listen on the public port number instead.
+- **Client addresses.** With `[tls]`, `trusted_proxies` defaults to
+  empty: no `X-Forwarded-For` is believed, because a visitor can reach
+  the GFS from a private address and would otherwise spoof its address
+  past the rate limits. Docker's port publishing can do exactly that: a
+  connection through Docker's userland proxy arrives from the bridge
+  network's gateway (checked: a connection from the host to a published
+  port showed `172.18.0.1`), so every such visitor shares one rate-limit
+  bucket. Host networking (`--network host`) avoids the NAT and the GFS
+  sees the real peer. A `trusted_proxies` set in the file or by
+  `GFS_TRUSTED_PROXIES` always wins (TLS re-encrypted behind a proxy is a
+  valid setup).
+- **Renewal.** The certificate is read once, at startup: a renewed
+  certificate needs a GFS restart (for example from the ACME client's
+  deploy hook, `docker restart <container>`). Every connected household
+  drops its WebSocket and reconnects.
+
+Not included: a second plain-HTTP listener, an HTTP → HTTPS redirect,
+HSTS and ACME (certificate issuance). Use an ACME client (certbot, lego,
+acme.sh) that writes the PEM files, or a reverse proxy.
 
 ## Client addresses behind a CDN
 
