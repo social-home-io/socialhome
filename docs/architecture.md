@@ -808,8 +808,9 @@ is `SHORT_LIVED`: a 2-minute TTL instead of 7 days, since a call rings for
 90 s. `CALL_HANGUP` / `CALL_END` keep the ordinary TTL.
 
 **What a redelivery response means.** 2xx is delivered. 5xx, a timeout or
-a network error is transient (backoff). **429 is transient too** — a rate
-limit is back-pressure ("later"), never a refusal: the receiving inbox
+a network error is transient (backoff), and so is a 408: the envelope did not
+arrive whole, so nobody refused it (a reverse proxy may send one).
+**429 is transient too** — a rate limit is back-pressure ("later"), never a refusal: the receiving inbox
 answers its per-IP throttle with a delta-seconds `Retry-After`, and the
 outbox honours it as a *floor* on the next backoff delay (never sooner than
 the peer asked; capped at the 4 h ceiling so a peer cannot park an entry,
@@ -823,8 +824,8 @@ earlier POST timed out on our side while the peer was still working on
 it), so the row is marked delivered — see
 [Replay cache](#replay-cache). Every other 4xx (any other 410 — timestamp
 skew, a peer that predates the code — 403 bad signature, 400 malformed) is
-permanent and dropped, so the inbox answers a body that stops arriving with
-503, not 408; 404 is
+permanent and dropped. The inbox itself answers a body that stops arriving
+with 503, not 408, because older households drop on a 408 too; 404 is
 retried briefly for the pair-window race (`PAIR_WINDOW_404_ATTEMPTS`).
 Treating 429 as permanent once turned a single echo storm into the silent
 loss of unrelated envelopes (an `UNPAIR`, a replayed highlight).

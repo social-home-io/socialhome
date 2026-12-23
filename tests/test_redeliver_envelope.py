@@ -1441,6 +1441,37 @@ async def test_redeliver_429_honours_the_inbox_retry_after(env):
     assert outcome == RetryAfter(seconds=42.0)
 
 
+async def test_redeliver_408_is_retried_not_dropped(env):
+    """Whatever answered (a reverse proxy, most likely) gave up waiting for the
+    body: the envelope never reached the inbox, so nobody refused it."""
+    svc, fed_repo, kek = env
+    peer = await _peer(fed_repo, kek, tombstone=False)
+    await fed_repo.mark_unreachable(peer.id)
+    svc._http_client = _CountingClient(408)
+
+    outcome = await _redeliver_envelope(svc, fed_repo, _entry_for(svc, peer))
+
+    assert outcome is DeliveryOutcome.TRANSIENT
+    row = await fed_repo.get_instance(peer.id)
+    assert row is not None and row.unreachable_since is not None
+
+
+async def test_redeliver_408_falls_back_to_the_relay(env):
+    svc, fed_repo, kek = env
+    peer = await _seat_paired_peer(fed_repo, kek)
+    relay = _ok_relay()
+    svc.attach_transport(relay)
+    svc._http_client = _StatusClient(408)
+    entry = _OutboxEntry(
+        id="e-p-408",
+        instance_id=peer.id,
+        payload_json=_stored_envelope_json(svc, to_instance=peer.id),
+    )
+
+    assert await _redeliver_envelope(svc, fed_repo, entry) is DeliveryOutcome.SUCCESS
+    assert relay.calls == 1
+
+
 @pytest.mark.parametrize("value", ["soon", "-5", "Wed, 21 Oct 2015 07:28:00 GMT", ""])
 async def test_redeliver_429_with_an_unusable_retry_after_uses_the_backoff(env, value):
     """Only delta-seconds is honoured; anything else falls back to the

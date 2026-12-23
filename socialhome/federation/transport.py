@@ -1902,12 +1902,13 @@ def https_failure_is_relayable(status: int | None) -> bool:
     """Whether an HTTPS-inbox failure may fall back to the relay.
 
     Only when the peer was NOT reached: a network error / timeout
-    (``None``) or a 5xx from whatever answers in front of it. A 4xx is a
+    (``None``), a 5xx from whatever answers in front of it, or a 408 (the
+    request did not arrive whole). Any other 4xx is a
     deliberate answer from the peer's own pipeline (replay, ban, unknown
     inbox, throttle) — the relay would hand the identical envelope to the
     identical pipeline and earn the identical refusal.
     """
-    return status is None or status >= 500
+    return status is None or status == 408 or status >= 500
 
 
 def _relay_failure_reason(status: int | None) -> str:
