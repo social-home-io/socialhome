@@ -7,9 +7,16 @@ import asyncio
 import base64
 import json
 import logging
+import os
+import signal
+import socket
+import ssl
+import sys
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -28,7 +35,11 @@ from socialhome.global_server.app_keys import (
 from socialhome.global_server.config import GfsConfig, TlsConfig
 from socialhome.global_server.domain import ClientInstance
 from socialhome.global_server.server import create_gfs_app, gfs_server_config
-from tests.global_server.tls_material import write_other_key, write_self_signed
+from tests.global_server.tls_material import (
+    write_encrypted_key,
+    write_other_key,
+    write_self_signed,
+)
 
 
 def _config(tmp_path, *, http3: bool = False, **overrides) -> GfsConfig:
@@ -202,13 +213,16 @@ async def test_an_http3_request_and_its_peer_address(tmp_path, caplog):
     )
 
 
-async def test_alt_svc_names_the_listen_port(tmp_path):
-    """wirehawk advertises HTTP/3 on the port it listens on — why a
-    container that maps another public port gets the startup warning."""
+@pytest.mark.parametrize("published", [None, 443])
+async def test_alt_svc_names_the_published_port(tmp_path, published):
+    """HTTP/3 is advertised on ``[tls] alt_svc_port``, without one on the
+    port the server listens on."""
     cfg = _config(tmp_path, http3=True)
+    assert cfg.tls is not None
+    cfg = replace(cfg, tls=replace(cfg.tls, alt_svc_port=published))
     async with _serving(cfg) as (_app, base), _client(cfg) as c:
         r = await c.get(f"{base}/healthz")
-    port = base.rsplit(":", 1)[1]
+    port = published or base.rsplit(":", 1)[1]
     assert r.headers["Alt-Svc"].startswith(f'h3=":{port}"')
 
 
@@ -297,22 +311,184 @@ async def test_the_highlight_relay_streams_over_tls(tmp_path, http3):
 
 
 @pytest.mark.parametrize(
-    ("base_url", "port", "http3", "warned"),
+    ("base_url", "port", "http3", "alt_svc_port", "warned"),
     [
-        ("https://gfs.example", 8765, True, True),  # base_url means 443
-        ("https://gfs.example", 443, True, False),
-        ("https://gfs.example:8443", 8443, True, False),
-        ("https://gfs.example:8443", 8765, True, True),
-        ("https://gfs.example", 8765, False, False),  # no HTTP/3, no Alt-Svc
+        ("https://gfs.example", 8765, True, None, True),  # base_url means 443
+        ("https://gfs.example", 443, True, None, False),
+        ("https://gfs.example:8443", 8443, True, None, False),
+        ("https://gfs.example:8443", 8765, True, None, True),
+        ("https://gfs.example", 8765, False, None, False),  # no HTTP/3, no Alt-Svc
+        ("https://gfs.example", 8765, True, 443, False),
+        ("https://gfs.example", 443, True, 8443, True),
     ],
 )
 def test_check_alt_svc_warns_when_the_public_port_differs(
-    tmp_path, caplog, base_url, port, http3, warned
+    tmp_path, caplog, base_url, port, http3, alt_svc_port, warned
 ):
     cfg = replace(_config(tmp_path, http3=http3), base_url=base_url, port=port)
+    assert cfg.tls is not None
+    cfg = replace(cfg, tls=replace(cfg.tls, alt_svc_port=alt_svc_port))
     caplog.set_level(logging.WARNING)
     cfg.check_alt_svc()
     hits = [r for r in caplog.records if "Alt-Svc" in r.getMessage()]
     assert bool(hits) is warned
     if warned:
         assert hits[0].levelno == logging.WARNING
+
+
+# ── Certificate renewal: SIGHUP to the real process ──────────────────────
+
+
+class _Gfs:
+    """The running ``socialhome-global-server`` process and its log."""
+
+    def __init__(self, proc: asyncio.subprocess.Process, log: Path, port: int):
+        self.proc = proc
+        self.log = log
+        self.port = port
+
+    async def wait_for_log(self, text: str, count: int = 1) -> None:
+        for _ in range(300):
+            if self.log.read_text().count(text) >= count:
+                return
+            assert self.proc.returncode is None, self.log.read_text()
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"{text!r} not logged:\n{self.log.read_text()}")
+
+
+@asynccontextmanager
+async def _gfs_process(tmp_path: Path, tls_lines: str = "") -> AsyncIterator[_Gfs]:
+    """``main()`` in a process of its own, as the image starts it."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    scheme = "https" if tls_lines else "http"
+    toml = tmp_path / "global_server.toml"
+    toml.write_text(
+        f'[server]\nhost = "127.0.0.1"\nport = {port}\n'
+        f'base_url = "{scheme}://127.0.0.1:{port}"\ndata_dir = "{tmp_path}"\n'
+        + (f"[tls]\n{tls_lines}\n" if tls_lines else "")
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GFS_")}
+    log = tmp_path / "gfs.log"
+    with log.open("wb") as out:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "from socialhome.global_server.server import main; main()",
+            "--config",
+            str(toml),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=out,
+            stderr=out,
+            env=env,
+        )
+    try:
+        for _ in range(600):
+            assert proc.returncode is None, log.read_text()
+            try:
+                _rd, wr = await asyncio.open_connection("127.0.0.1", port)
+            except ConnectionRefusedError:
+                await asyncio.sleep(0.05)
+                continue
+            wr.close()
+            break
+        yield _Gfs(proc, log, port)
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 15)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+
+
+async def _open_tls(port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # the certificate is compared by its bytes
+    return await asyncio.open_connection("127.0.0.1", port, ssl=ctx)
+
+
+async def _healthz(rd: asyncio.StreamReader, wr: asyncio.StreamWriter) -> bytes:
+    wr.write(b"GET /healthz HTTP/1.1\r\nHost: gfs.test\r\n\r\n")
+    await wr.drain()
+    head = await asyncio.wait_for(rd.readuntil(b"\r\n\r\n"), 5)
+    length = next(
+        int(line.split(b":")[1])
+        for line in head.splitlines()
+        if line.lower().startswith(b"content-length:")
+    )
+    await rd.readexactly(length)
+    return head.split()[1]
+
+
+async def _served_certificate(port: int) -> bytes:
+    """The certificate a new connection gets, as DER."""
+    _rd, wr = await _open_tls(port)
+    try:
+        return wr.get_extra_info("ssl_object").getpeercert(binary_form=True)
+    finally:
+        wr.close()
+
+
+async def test_sighup_renews_the_certificate_without_a_restart(tmp_path):
+    """New connections get the new certificate, over HTTP/3 too, and an open
+    one carries on. A renewal that is broken keeps the certificate in use."""
+    cert, key = write_self_signed(tmp_path)
+    first = ssl.PEM_cert_to_DER_cert(cert.read_text())
+    lines = f'cert_file = "{cert}"\nkey_file = "{key}"\nhttp3 = true'
+    async with _gfs_process(tmp_path, lines) as gfs:
+        assert await _served_certificate(gfs.port) == first
+        rd, wr = await _open_tls(gfs.port)
+        assert await _healthz(rd, wr) == b"200"
+
+        write_self_signed(tmp_path)  # the same paths, a new certificate and key
+        second = ssl.PEM_cert_to_DER_cert(cert.read_text())
+        assert second != first
+        gfs.proc.send_signal(signal.SIGHUP)
+        await gfs.wait_for_log("reloaded the TLS certificates")
+
+        assert await _healthz(rd, wr) == b"200"
+        assert await _served_certificate(gfs.port) == second
+        trusted = TLSConfig(ca_file=str(cert), use_system_store=False)
+        async with AsyncClient(
+            config=ClientConfig(
+                tls=trusted,
+                trust_env=False,
+                http3=True,
+                http_version=HTTPVersion.HTTP_3,
+            )
+        ) as c:
+            r = await c.get(f"https://127.0.0.1:{gfs.port}/healthz")
+        assert (r.status_code, r.http_version) == (200, "HTTP/3")
+
+        good = key.read_bytes()
+        broken = [
+            write_other_key(tmp_path).read_bytes(),
+            write_encrypted_key(tmp_path).read_bytes(),
+            b"",
+        ]
+        for n, bad in enumerate(broken, 1):
+            key.write_bytes(bad)
+            gfs.proc.send_signal(signal.SIGHUP)
+            await gfs.wait_for_log("TLS reload failed, keeping the current", n)
+            assert await _served_certificate(gfs.port) == second
+        assert "PRIVATE KEY" not in gfs.log.read_text()
+
+        key.write_bytes(good)
+        gfs.proc.send_signal(signal.SIGHUP)
+        await gfs.wait_for_log("reloaded the TLS certificates", 2)
+        assert await _healthz(rd, wr) == b"200"
+        wr.close()
+
+
+async def test_sighup_without_tls_leaves_the_server_running(tmp_path):
+    async with _gfs_process(tmp_path) as gfs:
+        gfs.proc.send_signal(signal.SIGHUP)
+        await gfs.wait_for_log("nothing to reload")
+        rd, wr = await asyncio.open_connection("127.0.0.1", gfs.port)
+        assert await _healthz(rd, wr) == b"200"
+        wr.close()
+        assert gfs.proc.returncode is None

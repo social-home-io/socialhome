@@ -446,6 +446,10 @@ class HttpServerConfig:
       server holds; one more is closed as soon as it is accepted. ``0`` = unlimited (then only
       the file descriptor limit applies). Every connected household holds a
       WebSocket open, so this caps households as well as visitors.
+    * ``max_connections_per_client`` — open connections one client address
+      (one IPv4 address, one IPv6 /64) may hold; one more is closed. ``0``
+      = off. Loopback and ``[server] trusted_proxies`` have no such limit: every
+      visitor arrives from the proxy's address.
     * ``backlog`` — the listen queue of connections not yet accepted.
     * ``io_threads`` — native I/O threads (``0`` = automatic, up to 4);
       ``file_threads`` — threads sending static files.
@@ -473,6 +477,7 @@ class HttpServerConfig:
     """
 
     max_connections: int = 10_000
+    max_connections_per_client: int = 0
     backlog: int = 1024
     io_threads: int = 0
     file_threads: int = 4
@@ -509,11 +514,12 @@ class HttpServerConfig:
             else:
                 lo, hi = _HTTP_INT_BOUNDS[key]
                 value = _toml_int("http", key, raw)
-                if key == "max_connections" and value == 0:
-                    values[key] = 0  # unlimited
+                zero = _HTTP_ZERO.get(key)
+                if zero is not None and value == 0:
+                    values[key] = 0
                     continue
                 if not lo <= value <= hi:
-                    zero = " (or 0, unlimited)" if key == "max_connections" else ""
+                    zero = f" (or 0, {zero})" if zero else ""
                     raise ValueError(
                         f"[http] {key} must be {lo}..{hi}{zero}, got {_short(value)}"
                     )
@@ -523,13 +529,20 @@ class HttpServerConfig:
 
 #: ``[http]`` integer keys and their inclusive bounds (the reasons are in
 #: docs/operations/gfs-cluster.md, "HTTP server settings").
-#: ``max_connections`` also takes ``0`` (unlimited).
 _HTTP_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "max_connections": (64, 1_000_000),
+    "max_connections_per_client": (16, 1_000_000),
     "backlog": (16, 65_535),
     "io_threads": (0, 64),
     "file_threads": (1, 64),
     "http2_max_concurrent_streams": (1, 1_024),
+}
+
+#: ``[http]`` integer keys that also take ``0``, below their bounds, and
+#: what it means there.
+_HTTP_ZERO: dict[str, str] = {
+    "max_connections": "unlimited",
+    "max_connections_per_client": "off",
 }
 
 #: ``[http]`` timeouts in seconds and their inclusive bounds. Only
@@ -604,7 +617,9 @@ def _short(raw: object) -> str:
 #: ``[tls] min_version`` values (wirehawk supports TLS 1.2 and 1.3 only).
 TLS_MIN_VERSIONS: tuple[str, ...] = ("1.2", "1.3")
 
-_TLS_KEYS: frozenset[str] = frozenset({"cert_file", "key_file", "min_version", "http3"})
+_TLS_KEYS: frozenset[str] = frozenset(
+    {"cert_file", "key_file", "min_version", "http3", "alt_svc_port"}
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -614,11 +629,15 @@ class TlsConfig:
 
     * ``cert_file`` / ``key_file`` — PEM files, both required. The
       certificate file holds the full chain (leaf first). A relative path
-      is relative to the working directory, like ``data_dir``. Read once at
-      startup: a renewed certificate needs a restart.
+      is relative to the working directory, like ``data_dir``. Read at
+      startup and again on SIGHUP, which is how a renewed certificate gets
+      in use without a restart.
     * ``min_version`` — ``"1.2"`` (default) or ``"1.3"``.
     * ``http3`` — also listen for HTTP/3 (QUIC) on the same port number
       over UDP.
+    * ``alt_svc_port`` — the port HTTP/3 is advertised on, when a container
+      or firewall publishes another one than the listen port. ``None``: the
+      listen port. Only with ``http3``.
 
     Fails closed: a missing, unreadable, invalid, encrypted or mismatched
     certificate / key stops startup naming the file — never a fallback to
@@ -628,6 +647,7 @@ class TlsConfig:
     key_file: str
     min_version: str = "1.2"
     http3: bool = False
+    alt_svc_port: int | None = None
 
     @classmethod
     def parse(cls, table: dict) -> TlsConfig:
@@ -651,11 +671,24 @@ class TlsConfig:
                 f'[tls] min_version must be "1.2" or "1.3", got {_short(min_version)}'
             )
         http3 = _toml_bool("tls", "http3", table.get("http3", False))
+        alt_svc_port: int | None = None
+        if "alt_svc_port" in table:
+            alt_svc_port = _toml_int("tls", "alt_svc_port", table["alt_svc_port"])
+            if not 1 <= alt_svc_port <= 65_535:
+                raise ValueError(
+                    f"[tls] alt_svc_port must be 1..65535, got {_short(alt_svc_port)}"
+                )
+            if not http3:
+                raise ValueError(
+                    "[tls] alt_svc_port needs http3 = true (it is the port HTTP/3"
+                    " is advertised on)"
+                )
         cfg = cls(
             cert_file=paths["cert_file"],
             key_file=paths["key_file"],
             min_version=min_version,
             http3=http3,
+            alt_svc_port=alt_svc_port,
         )
         cfg.check_files()
         return cfg
@@ -1043,30 +1076,48 @@ class GfsConfig:
             )
 
     def check_alt_svc(self) -> None:
-        """WARN when HTTP/3 is on and ``base_url``'s port is not the listen
-        port. The server advertises HTTP/3 (``Alt-Svc``) on the port it
-        listens on; behind a port mapping (a container publishing 443 to
-        8765) that port is not reachable, so browsers keep HTTP/2.
-        Never raises."""
+        """WARN when HTTP/3 is on and advertised (``Alt-Svc``) on another
+        port than ``base_url``'s. That is the listen port unless ``[tls]
+        alt_svc_port`` names one; behind a port mapping (a container
+        publishing 443 to 8765) the listen port is not reachable, so browsers
+        keep HTTP/2. Never raises."""
         if self.tls is None or not self.tls.http3:
             return
         try:
             public_port = urlsplit(self.base_url).port or 443
         except ValueError:
             return  # refused at load (``check_base_url``)
-        if public_port != self.port:
+        advertised = self.tls.alt_svc_port or self.port
+        if public_port != advertised:
             log.warning(
                 "[tls] http3 is on, but base_url %s is reached on port %d while"
-                " the server listens on %d: the Alt-Svc header advertises"
-                " HTTP/3 on %d, which clients cannot reach, so they stay on"
-                " HTTP/2. Publish the same port number (TCP and UDP) the"
-                " server listens on; see docs/operations/gfs-cluster.md,"
-                " 'Running without a reverse proxy'.",
+                " the Alt-Svc header advertises HTTP/3 on port %d: clients that"
+                " cannot reach that port stay on HTTP/2. Set [tls] alt_svc_port"
+                " to the UDP port that is published; see"
+                " docs/operations/gfs-cluster.md, 'Running without a reverse"
+                " proxy'.",
                 self.base_url,
                 public_port,
-                self.port,
-                self.port,
+                advertised,
             )
+
+    def trusted_proxy_networks(
+        self,
+    ) -> list[tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network]]:
+        """Each ``trusted_proxies`` entry with the network it names, read as
+        :class:`~.public.ClientIpResolver` does: host bits may be set, and
+        an entry that names none is left out (the resolver warns about it).
+        An IPv6 zone is dropped, as the resolver drops a peer's."""
+        found: list[tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network]] = []
+        for entry in self.trusted_proxies:
+            try:
+                net = ipaddress.ip_network(entry.strip(), strict=False)
+            except ValueError:
+                continue
+            if isinstance(net, ipaddress.IPv6Network):
+                net = ipaddress.IPv6Network((int(net.network_address), net.prefixlen))
+            found.append((entry, net))
+        return found
 
     def check_tls_trusted_proxies(self) -> None:
         """WARN when ``[tls]`` is set and ``trusted_proxies`` names a private
@@ -1077,14 +1128,11 @@ class GfsConfig:
         if self.tls is None:
             return
         private = [ipaddress.ip_network(net) for net in DEFAULT_TRUSTED_PROXIES]
-        listed: list[str] = []
-        for entry in self.trusted_proxies:
-            try:
-                net = ipaddress.ip_network(str(entry).strip(), strict=False)
-            except ValueError:
-                continue  # ignored, with its own warning, by ClientIpResolver
-            if any(net.version == p.version and net.overlaps(p) for p in private):
-                listed.append(str(entry))
+        listed = [
+            entry
+            for entry, net in self.trusted_proxy_networks()
+            if any(net.version == p.version and net.overlaps(p) for p in private)
+        ]
         if listed:
             log.warning(
                 "[tls] is set, so no reverse proxy is in front of this server,"
@@ -1692,6 +1740,7 @@ server_max_bytes      = 8589934592    # 8 GiB
 # their own [tls] table below. Bounds and reasons: docs/operations/gfs-cluster.md,
 # "HTTP server settings".
 # max_connections = 10000          # open connections, 0 = unlimited (64 – 1000000); raise the fd limit too
+# max_connections_per_client = 0   # per client address (IPv6: per /64), 0 = off (16 – 1000000); e.g. 200 without a proxy in front; loopback and trusted_proxies are exempt
 # backlog = 1024                   # listen queue (16 – 65535)
 # io_threads = 0                   # native I/O threads, 0 = automatic (0 – 64)
 # file_threads = 4                 # threads sending static files (1 – 64)
@@ -1708,13 +1757,14 @@ server_max_bytes      = 8589934592    # 8 GiB
 # Serve HTTPS here, without a reverse proxy (off: plain HTTP behind one).
 # Both files are required; a missing, unreadable or mismatched one stops
 # startup. base_url must then be https://, and trusted_proxies (unless set
-# above or by GFS_TRUSTED_PROXIES) believes no X-Forwarded-For. A renewed
-# certificate needs a restart. See docs/operations/gfs-cluster.md,
-# "Running without a reverse proxy".
+# above or by GFS_TRUSTED_PROXIES) believes no X-Forwarded-For. After a
+# renewal send the server SIGHUP: it reads both files again, no restart. See
+# docs/operations/gfs-cluster.md, "Running without a reverse proxy".
 # cert_file = "/var/lib/sh-gfs/tls/fullchain.pem"  # PEM, full chain, leaf first
 # key_file = "/var/lib/sh-gfs/tls/privkey.pem"     # PEM, unencrypted, readable by the server user only
 # min_version = "1.2"              # "1.2" or "1.3"
 # http3 = false                    # also HTTP/3 on the same port number over UDP
+#   alt_svc_port = 443             # only with http3 = true: the published port, if it is not [server] port
 """
 
 

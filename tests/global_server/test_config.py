@@ -1128,6 +1128,7 @@ def test_http_defaults():
     h = GfsConfig().http
     assert h == HttpServerConfig()
     assert (h.max_connections, h.backlog) == (10_000, 1024)
+    assert h.max_connections_per_client == 0  # off
     assert (h.io_threads, h.file_threads) == (0, 4)
     assert (h.keepalive_timeout, h.request_header_timeout) == (75.0, 30.0)
     assert (h.body_read_timeout, h.write_timeout, h.shutdown_grace) == (
@@ -1155,7 +1156,8 @@ def test_every_http_key_loads_from_toml(tmp_dir):
         "max_connections = 0\nbacklog = 4096\nio_threads = 2\nfile_threads = 8\n"
         "keepalive_timeout = 30\nrequest_header_timeout = 2.5\n"
         "body_read_timeout = 90\nwrite_timeout = 45.5\nshutdown_grace = 0\n"
-        "http2 = false\nhttp2_max_concurrent_streams = 64\naccess_log = false",
+        "http2 = false\nhttp2_max_concurrent_streams = 64\naccess_log = false\n"
+        "max_connections_per_client = 200",
     )
     h = GfsConfig.from_toml(p).http
     assert h == HttpServerConfig(
@@ -1171,6 +1173,7 @@ def test_every_http_key_loads_from_toml(tmp_dir):
         http2=False,
         http2_max_concurrent_streams=64,
         access_log=False,
+        max_connections_per_client=200,
     )
 
 
@@ -1183,6 +1186,12 @@ def test_every_http_key_loads_from_toml(tmp_dir):
         ("max_connections = 10", r"\[http\] max_connections"),
         ("max_connections = 2000000", r"\[http\] max_connections"),
         ("max_connections = -1", r"\[http\] max_connections"),
+        ("max_connections_per_client = 15", r"max_connections_per_client .*or 0, off"),
+        ("max_connections_per_client = -1", r"\[http\] max_connections_per_client"),
+        ("max_connections_per_client = 1000001", r"max_connections_per_client must"),
+        ("max_connections_per_client = false", r"max_connections_per_client must"),
+        ('max_connections_per_client = "200"', r"max_connections_per_client must"),
+        ("max_connections_per_client = 200.0", r"max_connections_per_client must"),
         ("backlog = 1", r"\[http\] backlog"),
         ("backlog = 100000", r"\[http\] backlog"),
         ("io_threads = 65", r"\[http\] io_threads"),
@@ -1236,6 +1245,12 @@ def test_an_http_or_tls_that_is_no_table_refuses_to_start(tmp_dir, text):
     section = "tls" if "tls" in text else "http"
     with pytest.raises(ValueError, match=rf"\[{section}\] must be a table"):
         GfsConfig.from_toml(p)
+
+
+@pytest.mark.parametrize("value", [0, 16, 1_000_000])
+def test_the_ends_of_the_per_client_limit_load(tmp_dir, value):
+    p = _http_toml(tmp_dir, f"max_connections_per_client = {value}")
+    assert GfsConfig.from_toml(p).http.max_connections_per_client == value
 
 
 def test_http_has_no_env_bindings(tmp_dir, monkeypatch):
@@ -1292,11 +1307,41 @@ def test_tls_loads_from_toml(tmp_dir):
     )
 
 
+@pytest.mark.parametrize("port", [1, 443, 65_535])
+def test_alt_svc_port_loads_from_toml(tmp_dir, port):
+    _cert, _key, lines = _files(tmp_dir)
+    tls = GfsConfig.from_toml(
+        _tls_toml(tmp_dir, f"{lines}\nhttp3 = true\nalt_svc_port = {port}")
+    ).tls
+    assert tls is not None
+    assert tls.alt_svc_port == port
+
+
+@pytest.mark.parametrize(
+    ("lines", "match"),
+    [
+        ("alt_svc_port = 443", r"\[tls\] alt_svc_port needs http3 = true"),
+        ("http3 = false\nalt_svc_port = 443", r"alt_svc_port needs http3 = true"),
+        ("http3 = true\nalt_svc_port = 0", r"\[tls\] alt_svc_port must be 1\.\.65535"),
+        ("http3 = true\nalt_svc_port = 65536", r"alt_svc_port must be 1\.\.65535"),
+        ("http3 = true\nalt_svc_port = -1", r"alt_svc_port must be 1\.\.65535"),
+        ("http3 = true\nalt_svc_port = true", r"alt_svc_port must be an integer"),
+        ('http3 = true\nalt_svc_port = "443"', r"alt_svc_port must be an integer"),
+        ("http3 = true\nalt_svc_port = 443.0", r"alt_svc_port must be an integer"),
+    ],
+)
+def test_a_bad_alt_svc_port_refuses_to_start(tmp_dir, lines, match):
+    _cert, _key, files = _files(tmp_dir)
+    with pytest.raises(ValueError, match=match):
+        GfsConfig.from_toml(_tls_toml(tmp_dir, f"{files}\n{lines}"))
+
+
 def test_tls_defaults(tmp_dir):
     _cert, _key, lines = _files(tmp_dir)
     tls = GfsConfig.from_toml(_tls_toml(tmp_dir, lines)).tls
     assert tls is not None
     assert (tls.min_version, tls.http3) == ("1.2", False)
+    assert tls.alt_svc_port is None  # the listen port
 
 
 def test_relative_tls_paths_are_taken_as_written(tmp_dir, monkeypatch):
@@ -1576,5 +1621,7 @@ def test_the_example_config_lists_tls_commented_out(tmp_dir):
     assert "# [tls]" in text
     for key in ("cert_file", "key_file", "min_version", "http3"):
         assert f"# {key} = " in text, key
+    # Indented: it is not a default, and is refused without http3 = true.
+    assert "#   alt_svc_port = 443 " in text
     p.write_text(text.replace('base_url = ""', 'base_url = "https://g.example"'))
     assert GfsConfig.from_toml(p).tls is None

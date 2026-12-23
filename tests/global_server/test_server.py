@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import socket
 import stat
 from dataclasses import replace
 from datetime import UTC
@@ -767,6 +768,7 @@ def test_http_defaults_give_the_server_wirehawks_own_settings():
     assert got.execution == plain.execution
     assert got.http2 == replace(plain.http2, max_concurrent_streams=32)
     assert got.limits.max_connections == plain.limits.max_connections
+    assert got.limits.max_connections_per_client == 0
     assert got.listen[0].backlog == plain.listen[0].backlog
     assert got.http1 == plain.http1
     assert got.access_log.enabled is True
@@ -788,12 +790,14 @@ def test_every_http_key_reaches_the_server_config():
             http2=False,
             http2_max_concurrent_streams=64,
             access_log=False,
+            max_connections_per_client=200,
         ),
     )
     got = server.gfs_server_config(cfg)
     (listen,) = got.listen
     assert (listen.host, listen.port, listen.backlog) == ("127.0.0.2", 9100, 4096)
     assert got.limits.max_connections == 0
+    assert got.limits.max_connections_per_client == 200
     assert (got.execution.io_threads, got.execution.file_threads) == (2, 8)
     t = got.timeouts
     assert (t.keepalive, t.request_header, t.body_read, t.write) == (
@@ -869,6 +873,98 @@ async def test_max_connections_closes_one_connection_too_many(tmp_path):
                 wr.close()
     assert [line.split()[1:2] for line in lines[:2]] == [[b"200"], [b"200"]]
     assert lines[2] == b""
+
+
+LOOPBACK = ("127.0.0.0/8", "::1/128")
+
+
+@pytest.mark.parametrize(
+    ("entry", "exempt"),
+    [
+        ("203.0.113.7", ("203.0.113.7/32",)),
+        (" 198.51.100.0/24 ", ("198.51.100.0/24",)),
+        ("10.1.2.3/8", ("10.0.0.0/8",)),  # host bits set
+        ("10.0.0.0/255.0.0.0", ("10.0.0.0/8",)),
+        ("2001:db8::1", ("2001:db8::1/128",)),
+        ("2001:db8::1/32", ("2001:db8::/32",)),
+        ("fe80::1%eth0", ("fe80::1/128",)),  # the zone is no part of the address
+        ("::ffff:10.0.0.1", ("10.0.0.1/32",)),
+        ("::ffff:10.0.0.0/104", ("10.0.0.0/8",)),
+        ("0.0.0.0/0", ("0.0.0.0/0",)),
+        ("::/0", ("::/0",)),
+        ("not-a-network", ()),  # ignored, as for X-Forwarded-For
+        ("", ()),
+    ],
+)
+def test_trusted_proxies_and_loopback_have_no_per_client_limit(entry, exempt):
+    """Whatever ``trusted_proxies`` takes, the server config takes too."""
+    cfg = GfsConfig(trusted_proxies=(entry,))
+    limits = server.gfs_server_config(cfg).limits
+    assert tuple(map(str, limits.exempt_clients)) == (*LOOPBACK, *exempt)
+
+
+def test_loopback_is_exempt_without_any_trusted_proxy():
+    limits = server.gfs_server_config(GfsConfig(trusted_proxies=())).limits
+    assert tuple(map(str, limits.exempt_clients)) == LOOPBACK
+
+
+def _own_address() -> str | None:
+    """This machine's own address that is not loopback (no packet is sent)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))
+        except OSError:
+            return None
+        host = s.getsockname()[0]
+    return None if host.startswith("127.") else host
+
+
+async def _answered(host: str, port: int, count: int) -> int:
+    """How many of *count* connections held open together get an answer."""
+    writers = []
+    answered = 0
+    try:
+        for _ in range(count):
+            rd, wr = await asyncio.open_connection(host, port)
+            writers.append(wr)
+            try:
+                wr.write(b"GET /healthz HTTP/1.1\r\nHost: gfs.test\r\n\r\n")
+                await wr.drain()
+                line = await asyncio.wait_for(rd.readline(), 5)
+            except ConnectionError:
+                line = b""
+            answered += line.split()[1:2] == [b"200"]
+    finally:
+        for wr in writers:
+            wr.close()
+    return answered
+
+
+@pytest.mark.parametrize("trusted", [False, True], ids=["client", "proxy"])
+async def test_the_per_client_limit_spares_the_proxy_and_loopback(tmp_path, trusted):
+    """``[http] max_connections_per_client`` on a real server: a client gets
+    that many connections, a trusted proxy and loopback any number. (The
+    parser's floor is 16; the dataclass keeps the test small.)"""
+    host = _own_address()
+    if host is None:
+        pytest.skip("this machine has only a loopback address")
+    cfg = GfsConfig(
+        host="0.0.0.0",
+        port=0,
+        base_url="http://127.0.0.1:8765",
+        data_dir=str(tmp_path),
+        trusted_proxies=(host,) if trusted else (),
+        http=HttpServerConfig(max_connections_per_client=2),
+    )
+    app = create_gfs_app(cfg)
+    srv = app.make_async_server(app.config)
+    await srv.start()
+    try:
+        port = srv.addresses[0].port
+        assert await _answered(host, port, 4) == (4 if trusted else 2)
+        assert await _answered("127.0.0.1", port, 4) == 4
+    finally:
+        await srv.stop()
 
 
 def test_the_server_never_buffers_a_body_before_the_handler():

@@ -274,15 +274,18 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
       answers itself (400 / 413 / 431 …), which skip
       ``on_response_prepare``.
 
-    * ``[http]`` (:class:`~.config.HttpServerConfig`) — the connection cap,
+    * ``[http]`` (:class:`~.config.HttpServerConfig`) — the connection caps,
       listen backlog, threads, timeouts, HTTP/2 and the access-log switch;
       its defaults are wirehawk's. The body-read and write timeouts are idle
       timeouts (no byte for that long), so a long highlight relay stream
-      that keeps moving is never cut.
+      that keeps moving is never cut. The per-client cap spares loopback and
+      ``[server] trusted_proxies``, from whose address every visitor arrives.
 
     * ``[tls]`` (:class:`~.config.TlsConfig`) — the listener's certificate,
-      minimum TLS version and HTTP/3 (same port number, UDP). Absent: plain
-      HTTP behind a reverse proxy.
+      minimum TLS version and HTTP/3 (same port number, UDP) with the port it
+      is advertised on. Absent: plain HTTP behind a reverse proxy. ``main()``
+      serves with ``run_app``, which reads the certificate files again on
+      SIGHUP.
 
     Fixed here, never from the config: one worker process (the in-memory
     registries), the body cap, no compression (BREACH), no debug
@@ -304,6 +307,11 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
             max_body_size=DEFAULT_JSON_MAX_BYTES,
             inline_body_limit=0,
             max_connections=http.max_connections,
+            max_connections_per_client=http.max_connections_per_client,
+            exempt_clients=(
+                *_LOOPBACK,
+                *(net for _entry, net in config.trusted_proxy_networks()),
+            ),
         ),
         timeouts=web.ServerTimeouts(
             keepalive=http.keepalive_timeout,
@@ -316,6 +324,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
             enabled=http.http2,
             max_concurrent_streams=http.http2_max_concurrent_streams,
         ),
+        http3=web.HTTP3Config(alt_svc_port=tls.alt_svc_port if tls else None),
         execution=web.ExecutionConfig(
             io_threads=http.io_threads, file_threads=http.file_threads
         ),
@@ -326,6 +335,10 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
         error_headers=SECURITY_HEADERS,
     )
 
+
+#: Never limited per client, whatever ``trusted_proxies`` says: a proxy or
+#: tunnel on this machine, and the health checks.
+_LOOPBACK: tuple[str, ...] = ("127.0.0.0/8", "::1/128")
 
 _TLS_VERSIONS: dict[str, TLSVersion] = {
     "1.2": TLSVersion.TLSv1_2,
