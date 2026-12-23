@@ -262,6 +262,20 @@ def test_from_toml_parses_trusted_proxies(tmp_dir):
     assert cfg.trusted_proxies == ("203.0.113.7", "198.51.100.0/24")
 
 
+def test_an_unparseable_trusted_proxy_is_named_and_ignored(caplog):
+    """An operator's typo is a WARNING, not a failed start."""
+    cfg = GfsConfig(
+        base_url="https://x.example",
+        instance_id="x",
+        trusted_proxies=("10.0.0.5/8", "bogus-entry"),
+    )
+    with caplog.at_level("WARNING"):
+        cfg.check_trusted_proxies()
+    (record,) = caplog.records
+    assert "bogus-entry" in record.getMessage()
+    assert [str(net) for _entry, net in cfg.trusted_proxy_networks()] == ["10.0.0.0/8"]
+
+
 def test_from_toml_empty_trusted_proxies_disables_forwarded_for(tmp_dir):
     """An explicit empty list must stay empty — not fall back to the default."""
     p = Path(tmp_dir) / "gfs-none.toml"

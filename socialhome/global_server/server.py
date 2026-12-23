@@ -85,9 +85,7 @@ from .moment_media import GfsMomentMediaStore
 from .moment_public_registry import MomentPublicRegistry
 from .node_route import MisrouteWarning
 from .public import (
-    ClientIpResolver,
     PairingTokenService,
-    SlidingWindowCounter,
     build_ice_servers_rate_limit,
     build_listing_rate_limit,
     build_proof_rate_limit,
@@ -95,6 +93,7 @@ from .public import (
     build_register_rate_limit,
     build_signup_rate_limit,
     build_viewer_pages_rate_limit,
+    minute_limiter,
 )
 from .public_viewer import build_public_viewer_links
 from .relay_bridge import RelayBridge
@@ -292,6 +291,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
     """
     http = config.http
     tls = config.tls
+    proxies = [net for _entry, net in config.trusted_proxy_networks()]
     return web.ServerConfig(
         listen=(
             web.ListenConfig(
@@ -307,10 +307,7 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
             inline_body_limit=0,
             max_connections=http.max_connections,
             max_connections_per_client=http.max_connections_per_client,
-            exempt_clients=(
-                *_LOOPBACK,
-                *(net for _entry, net in config.trusted_proxy_networks()),
-            ),
+            exempt_clients=(*_LOOPBACK, *proxies),
         ),
         timeouts=web.ServerTimeouts(
             keepalive=http.keepalive_timeout,
@@ -332,6 +329,11 @@ def gfs_server_config(config: GfsConfig) -> web.ServerConfig:
         # whatever reads the path instead of the route (a proxy rule, a log
         # redaction, a prefix test) sees the segments the router sees.
         strict_paths=True,
+        # Only the LAST ``X-Forwarded-For`` entry, the one the proxy appended.
+        # The default ``trusted_proxies`` is every private network, and a client
+        # can be in one too: with more hops it could name any address it likes.
+        trusted_proxies=proxies,
+        proxy_hops=1,
         json=JSON_CODEC,
         access_log=web.AccessLogConfig(
             enabled=http.access_log, formatter=redacting_access_log_formatter
@@ -398,6 +400,7 @@ class GfsApp:
         config.check_cluster_routing()
         config.check_turn()
         config.check_alt_svc()
+        config.check_trusted_proxies()
         config.check_tls_trusted_proxies()
         self.config = config
         # The data dir is wherever the SQLite DB lives — the identity seed is
@@ -412,10 +415,6 @@ class GfsApp:
         )
         self.repos = self._build_repos(self.db)
         self.services = self._build_services(config, self.repos)
-        # ONE resolver for the whole server: the trusted-proxy CIDRs are parsed
-        # here, never per request, and every limiter plus every handler agrees
-        # on what "the client" is.
-        self.client_ip = ClientIpResolver(config.trusted_proxies)
         self.app = self._build_app()
         self._wire_app_keys()
         self._register_routes()
@@ -485,7 +484,7 @@ class GfsApp:
         invites = GfsInviteService(
             federation=federation,
             invite_repo=repos.invites,
-            mint_limiter=SlidingWindowCounter(INVITE_MINT_MAX_PER_MINUTE),
+            mint_limiter=minute_limiter(INVITE_MINT_MAX_PER_MINUTE),
         )
         # The encrypted, short-lived space media cache: files under the
         # SHARED data dir (``space_media/`` — beside, never under, the public
@@ -750,24 +749,24 @@ class GfsApp:
             # Outermost, so it sees every request ``strict_paths`` lets
             # through, those refused further in included: a WARNING when one
             # client bucket takes most of the traffic (a CDN / proxy the
-            # resolver can't see through).
-            build_client_spread_watch(self.client_ip),
+            # GFS can't see through).
+            build_client_spread_watch(),
             build_admin_middleware(self.services.admin_auth),
             # The anonymous public limits are cluster-wide: each node allows
             # its share of the budget over the live nodes (``node_share``).
-            build_listing_rate_limit(self.client_ip, nodes=live_nodes),
-            build_viewer_pages_rate_limit(self.client_ip, nodes=live_nodes),
-            build_public_rtc_rate_limit(self.client_ip, nodes=live_nodes),
-            build_ice_servers_rate_limit(self.client_ip, nodes=live_nodes),
-            build_signup_rate_limit(self.client_ip),
-            build_register_rate_limit(self.client_ip),
-            build_proof_rate_limit(self.client_ip),
-            build_envelope_rate_limit(self.client_ip),
-            build_envelope_multi_rate_limit(self.client_ip),
-            *build_mailbox_rate_limits(self.client_ip, nodes=live_nodes),
-            build_channel_rate_limit(self.client_ip, nodes=live_nodes),
-            build_space_media_rate_limit(self.client_ip, nodes=live_nodes),
-            build_space_media_wanted_rate_limit(self.client_ip, nodes=live_nodes),
+            build_listing_rate_limit(nodes=live_nodes),
+            build_viewer_pages_rate_limit(nodes=live_nodes),
+            build_public_rtc_rate_limit(nodes=live_nodes),
+            build_ice_servers_rate_limit(nodes=live_nodes),
+            build_signup_rate_limit(),
+            build_register_rate_limit(),
+            build_proof_rate_limit(),
+            build_envelope_rate_limit(),
+            build_envelope_multi_rate_limit(),
+            *build_mailbox_rate_limits(nodes=live_nodes),
+            build_channel_rate_limit(nodes=live_nodes),
+            build_space_media_rate_limit(nodes=live_nodes),
+            build_space_media_wanted_rate_limit(nodes=live_nodes),
         ]
         app = web.Application(
             config=gfs_server_config(self.config), middlewares=middlewares
@@ -793,7 +792,6 @@ class GfsApp:
         a = self.app
         a[K.gfs_db_key] = self.db
         a[K.gfs_config_key] = self.config
-        a[K.gfs_client_ip_key] = self.client_ip
         a[K.gfs_fed_repo_key] = self.repos.federation
         a[K.gfs_admin_repo_key] = self.repos.admin
         a[K.gfs_cluster_repo_key] = self.repos.cluster

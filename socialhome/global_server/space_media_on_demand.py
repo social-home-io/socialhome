@@ -85,10 +85,10 @@ from ..domain.gfs_space_media_on_demand import (
 from ..http_server import routed_path
 from ..moment_public_media import is_blob_id
 from ..space_media_hint import SpaceMediaHint
+from .client_address import client_key
 from .node_route import scoped_id
 from .public import (
-    ClientIpResolver,
-    SlidingWindowCounter,
+    minute_limiter,
     node_share,
 )
 from .space_media import BodyReadGate
@@ -819,13 +819,11 @@ class GfsSpaceMediaOnDemand:
         return MISS
 
 
-def build_space_media_wanted_rate_limit(
-    resolver: ClientIpResolver, *, nodes: Callable[[], int] | None = None
-):
+def build_space_media_wanted_rate_limit(*, nodes: Callable[[], int] | None = None):
     """Per-IP limiter for ``POST /gfs/media/{blob_id}/wanted`` (matched on
     the route it resolved to), shed before any work; cluster-wide with
     *nodes* (each node allows its share)."""
-    counter = SlidingWindowCounter(WANTED_MAX_PER_MINUTE_PER_IP)
+    counter = minute_limiter(WANTED_MAX_PER_MINUTE_PER_IP)
 
     async def _rate_limit(request: web.AsyncRequest, handler):
         if (
@@ -835,7 +833,7 @@ def build_space_media_wanted_rate_limit(
             return await handler(request)
         limit = WANTED_MAX_PER_MINUTE_PER_IP
         share = limit if nodes is None else node_share(limit, nodes())
-        if not counter.allow(resolver.bucket(request), limit=share):
+        if counter.hit(client_key(request), limit=share):
             resp = web.json_response({"error": "rate_limited"}, status=429)
             resp.headers["Retry-After"] = "60"
             resp.headers["Cache-Control"] = "no-store"

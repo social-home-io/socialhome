@@ -107,8 +107,7 @@ class EnvelopeRelayView(GfsBaseView):
             to_instance, _sealed = parse_relay_media_body(raw)
         except InvalidRelayMediaBody as exc:
             raise web.HTTPBadRequest(reason=str(exc)) from exc
-        resolver = self.svc(K.gfs_client_ip_key)
-        if not relay.media_budget_allows(resolver.bucket(self.request), len(raw)):
+        if not relay.media_budget_allows(self.client_bucket(), len(raw)):
             resp = web.json_response({"error": "rate_limited"}, status=429)
             resp.headers["Retry-After"] = "60"
             return resp
@@ -155,8 +154,7 @@ class EnvelopeMultiRelayView(GfsBaseView):
         except InvalidEnvelope as exc:
             raise web.HTTPBadRequest(reason=str(exc)) from exc
         relay = self.svc(K.gfs_envelope_relay_key)
-        resolver = self.svc(K.gfs_client_ip_key)
-        if not relay.multi_recipients_allow(resolver.bucket(self.request), entries):
+        if not relay.multi_recipients_allow(self.client_bucket(), entries):
             resp = web.json_response({"error": "rate_limited"}, status=429)
             resp.headers["Retry-After"] = "60"
             return resp

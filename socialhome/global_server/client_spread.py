@@ -1,8 +1,8 @@
 """A WARNING when one client bucket takes most of a GFS's traffic.
 
 Every per-client limit on the GFS keys on
-:meth:`~socialhome.global_server.public.ClientIpResolver.bucket`. Behind a
-CDN or proxy that the resolver can't see through — Cloudflare in front of a
+:func:`~socialhome.global_server.client_address.client_key`. Behind a
+CDN or proxy that the GFS can't see through — Cloudflare in front of a
 proxy that *appends* to ``X-Forwarded-For`` instead of setting it, or a
 proxy missing from ``[server] trusted_proxies`` — every visitor resolves to
 the same few addresses, and the per-client limits become one shared limit
@@ -29,7 +29,7 @@ from typing import Protocol
 
 from wirehawk import web
 
-from .public import ClientIpResolver
+from .client_address import client_key
 
 log = logging.getLogger(__name__)
 
@@ -134,16 +134,14 @@ def _counted(path: str) -> bool:
     return path != "/healthz" and not path.startswith("/cluster/")
 
 
-def build_client_spread_watch(
-    resolver: ClientIpResolver, watch: _Observer | None = None
-):
+def build_client_spread_watch(watch: _Observer | None = None):
     """Middleware feeding every request's client bucket to ``watch``
     (a fresh :class:`ClientSpreadWatch` by default). Never refuses."""
     observer: _Observer = watch if watch is not None else ClientSpreadWatch()
 
     async def _spread_watch(request: web.AsyncRequest, handler):
         if _counted(request.path):
-            observer.observe(resolver.bucket(request))
+            observer.observe(client_key(request))
         return await handler(request)
 
     return _spread_watch

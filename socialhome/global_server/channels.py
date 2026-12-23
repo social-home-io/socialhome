@@ -62,6 +62,8 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from wirehawk import web
+
 from ..domain.gfs_channel import (
     CHANNEL_ROUTES,
     MEMBER_PUBLISH_MAX_PAYLOAD_CHARS,
@@ -92,9 +94,8 @@ from .domain import GfsChannel
 from .envelope_relay import ENVELOPE_QUEUE_TTL_SECONDS
 from .federation import SeenPayloadCache
 from .public import (
-    ClientIpResolver,
-    SlidingWindowCounter,
     build_window_limiter,
+    minute_limiter,
     node_share,
 )
 
@@ -288,7 +289,7 @@ class GfsChannelService:
         gfs_instance_id: str,
         addressee: GfsAddressee | None = None,
         clock: Callable[[], float] = time.time,
-        register_limiter: SlidingWindowCounter | None = None,
+        register_limiter: web.RateLimiter | None = None,
         max_channels: int = MAX_CHANNELS,
         nodes: Callable[[], int] | None = None,
     ) -> None:
@@ -304,16 +305,14 @@ class GfsChannelService:
         #: each node admits its share of every publish limit, so the limits
         #: hold for the whole cluster behind the round-robin balancer.
         self._nodes = nodes
-        self._register_limiter = register_limiter or SlidingWindowCounter(
+        self._register_limiter = register_limiter or minute_limiter(
             CHANNEL_REGISTER_MAX_PER_MINUTE_PER_IP
         )
-        self._channel_limiter = SlidingWindowCounter(CHANNEL_PUBLISH_MAX_PER_MINUTE)
-        self._writer_key_limiter = SlidingWindowCounter(
+        self._channel_limiter = minute_limiter(CHANNEL_PUBLISH_MAX_PER_MINUTE)
+        self._writer_key_limiter = minute_limiter(
             CHANNEL_PUBLISH_MAX_PER_MINUTE_PER_WRITER_KEY
         )
-        self._anon_ip_limiter = SlidingWindowCounter(
-            CHANNEL_ANON_MAX_PER_MINUTE_PER_ADDRESS
-        )
+        self._anon_ip_limiter = minute_limiter(CHANNEL_ANON_MAX_PER_MINUTE_PER_ADDRESS)
         self._anon_seen = SeenPayloadCache(ttl_s=float(2 * CHANNEL_TS_SKEW_S))
         #: v_97 — the channel rings; ``None`` keeps the v_96 behaviour.
         self._ring: GfsChannelRing | None = None
@@ -327,9 +326,7 @@ class GfsChannelService:
             floor=MEMBER_PUBLISH_MAX_PAYLOAD_CHARS,
         )
         #: v_97 — the v_96 caps of a channel that still has non-ring seats.
-        self._legacy_limiter = SlidingWindowCounter(
-            CHANNEL_PUBLISH_MAX_PER_MINUTE_LEGACY
-        )
+        self._legacy_limiter = minute_limiter(CHANNEL_PUBLISH_MAX_PER_MINUTE_LEGACY)
         self._legacy_bytes = ByteBudget(
             CHANNEL_PUBLISH_MAX_BYTES_PER_MINUTE_LEGACY,
             floor=MEMBER_PUBLISH_MAX_PAYLOAD_CHARS,
@@ -373,9 +370,7 @@ class GfsChannelService:
     def _node_count(self) -> int:
         return self._nodes() if self._nodes is not None else 1
 
-    def _allow(
-        self, counter: SlidingWindowCounter, key: str, *, floor: int = 1
-    ) -> bool:
+    def _allow(self, counter: web.RateLimiter, key: str, *, floor: int = 1) -> bool:
         """One hit on *counter* under this node's share of its limit.
 
         The counters live in this process; behind the round-robin balancer a
@@ -390,7 +385,7 @@ class GfsChannelService:
         # own budget: on a big cluster one address cannot spend it all.
         floor = min(floor, max(1, node_share(self._channel_limiter.limit, nodes) // 2))
         share = max(floor, node_share(counter.limit, nodes))
-        return counter.allow(key, limit=min(share, counter.limit))
+        return not counter.hit(key, limit=min(share, counter.limit))
 
     def _addressed(self, gfs_instance_id: str, gfs_key: str | None = None) -> None:
         if not self._addressee.accepts(gfs_instance_id, gfs_key):
@@ -843,12 +838,10 @@ def _is_channel_path(path: str) -> bool:
     return path in CHANNEL_ROUTES
 
 
-def build_channel_rate_limit(
-    resolver: ClientIpResolver, *, nodes: Callable[[], int] | None = None
-):
+def build_channel_rate_limit(*, nodes: Callable[[], int] | None = None):
     """Per-IP limiter on every ``/gfs/channels/*`` route, shedding a flood
     before any signature work. With *nodes* (the cluster's live node count)
     it is cluster-wide: each node allows its :func:`~.public.node_share`."""
     return build_window_limiter(
-        resolver, CHANNEL_ROUTE_MAX_PER_MINUTE_PER_IP, _is_channel_path, nodes=nodes
+        CHANNEL_ROUTE_MAX_PER_MINUTE_PER_IP, _is_channel_path, nodes=nodes
     )

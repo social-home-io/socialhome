@@ -58,7 +58,7 @@ from ..domain.gfs_channel import (
 )
 from .config import ChannelRingConfig
 from .envelope_relay import RELAY_FRAME_TYPE
-from .public import SlidingWindowCounter
+from .public import minute_limiter
 
 if TYPE_CHECKING:
     from ..domain.gfs_channel import ChannelPublishAnonRequest
@@ -118,8 +118,8 @@ class GfsChannelRing:
         self._channels = channel_repo
         self._ws = ws_registry
         self._clock = clock
-        self._fetch_limiter = SlidingWindowCounter(FETCH_MAX_PER_MINUTE)
-        self._watch_limiter = SlidingWindowCounter(WATCH_MAX_PER_MINUTE)
+        self._fetch_limiter = minute_limiter(FETCH_MAX_PER_MINUTE)
+        self._watch_limiter = minute_limiter(WATCH_MAX_PER_MINUTE)
         #: What each ring socket was last told, per channel: ``(head, ring_id)``.
         self._last_heads: dict[str, dict[str, tuple[int, str]]] = {}
         self._stop = asyncio.Event()
@@ -192,7 +192,7 @@ class GfsChannelRing:
             log.debug("gfs.ring: malformed %s frame dropped: %s", kind, exc)
 
     async def _watch(self, instance_id: str, req: ChannelWatch) -> None:
-        if not self._watch_limiter.allow(instance_id):
+        if self._watch_limiter.hit(instance_id):
             log.debug("gfs.ring: watch rate limit for a socket — dropped")
             return
         allowed: list[str] = []
@@ -206,7 +206,7 @@ class GfsChannelRing:
         self._ws.set_watching(instance_id, add=allowed, remove=req.unwatch)
 
     async def _fetch(self, instance_id: str, req: ChannelFetch) -> None:
-        if not self._fetch_limiter.allow(instance_id):
+        if self._fetch_limiter.hit(instance_id):
             log.debug("gfs.ring: fetch rate limit for a socket — dropped")
             return
         if not await self.seated(req.channel_id, instance_id):

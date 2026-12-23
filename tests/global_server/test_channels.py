@@ -939,8 +939,8 @@ async def test_the_writer_key_bound_is_per_channel_and_epoch(gfs) -> None:
     await _ready(gfs, epoch=3)
     svc = gfs.app_[gfs_channel_service_key]
     # Lift the aggregate / address bounds so only the key bound can answer.
-    svc._channel_limiter._limit = 10 * CHANNEL_PUBLISH_MAX_PER_MINUTE_PER_WRITER_KEY
-    svc._anon_ip_limiter._limit = 10 * CHANNEL_PUBLISH_MAX_PER_MINUTE_PER_WRITER_KEY
+    svc._channel_limiter.limit = 10 * CHANNEL_PUBLISH_MAX_PER_MINUTE_PER_WRITER_KEY
+    svc._anon_ip_limiter.limit = 10 * CHANNEL_PUBLISH_MAX_PER_MINUTE_PER_WRITER_KEY
     for _ in range(CHANNEL_PUBLISH_MAX_PER_MINUTE_PER_WRITER_KEY):
         await svc.publish_anon(_anon_req(gfs.ch), client_ip="203.0.113.7")
     with pytest.raises(ChannelRateLimited):
@@ -969,7 +969,7 @@ async def test_a_refused_writer_signature_costs_no_budget(gfs) -> None:
 async def test_the_route_answers_429_past_the_address_bound(gfs) -> None:
     await _ready(gfs, epoch=3)
     svc = gfs.app_[gfs_channel_service_key]
-    svc._anon_ip_limiter._limit = 1
+    svc._anon_ip_limiter.limit = 1
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))
     assert resp.status_code == 200, resp.text
     resp = await gfs.post("/gfs/channels/publish-anon", json=_anon_body(gfs.ch, 3))

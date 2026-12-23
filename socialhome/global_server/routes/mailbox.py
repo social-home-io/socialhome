@@ -129,11 +129,8 @@ class MailboxRegisterView(GfsBaseView):
             body = nbjson.loads(raw)
         except ValueError:
             return web.json_response({"error": "invalid_json"}, status=400)
-        resolver = self.svc(K.gfs_client_ip_key)
         try:
-            mailbox_id = await svc.register(
-                body, client_bucket=resolver.bucket(self.request)
-            )
+            mailbox_id = await svc.register(body, client_bucket=self.client_bucket())
         except MailboxRefused as exc:
             resp = web.json_response({"error": exc.error}, status=exc.status)
             if exc.status == 429:
@@ -184,7 +181,7 @@ class MailboxWebSocketView(GfsBaseView):
             raise web.HTTPNotFound()
         # Reserve the address's socket slot BEFORE the upgrade (an
         # unclaimed socket holds one for at most the claim timeout).
-        slot = svc.acquire_socket(app[K.gfs_client_ip_key].bucket(self.request))
+        slot = svc.acquire_socket(self.client_bucket())
         if slot is None:
             resp = web.json_response({"error": "too_many_sockets"}, status=429)
             resp.headers["Retry-After"] = "60"

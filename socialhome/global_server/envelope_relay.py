@@ -140,7 +140,7 @@ from ..moment_public_seal import (
 )
 from ..task_drain import wait_tasks_done
 from .config import EnvelopeMailboxConfig, EnvelopeMediaConfig
-from .public import RATE_LIMIT_MAX_TRACKED_IPS, ClientIpResolver, build_window_limiter
+from .public import RATE_LIMIT_MAX_TRACKED_IPS, build_window_limiter
 
 if TYPE_CHECKING:
     from .cluster import ClusterService
@@ -469,7 +469,7 @@ ENVELOPE_CLOSE_TIMEOUT_S: float = 5.0
 class SlidingByteBudget:
     """Per-key bytes over a sliding window, with a bounded key space.
 
-    The byte counterpart of :class:`~.public.SlidingWindowCounter`: one entry
+    The byte counterpart of :func:`~.public.minute_limiter`: one entry
     per accepted charge (a media frame, a multi upload's recipient count),
     pruned to the window on every touch, keys evicted least-recently-seen
     past *max_keys*."""
@@ -1517,32 +1517,26 @@ MAILBOX_CLAIM_MAX_PER_MINUTE: int = 120
 MAILBOX_TICKETS_MAX_PER_MINUTE: int = 30
 
 
-def build_mailbox_rate_limits(
-    resolver: ClientIpResolver, *, nodes: Callable[[], int] | None = None
-) -> list:
+def build_mailbox_rate_limits(*, nodes: Callable[[], int] | None = None) -> list:
     """Per-address limiters for the anonymous mailbox routes. The
     address is held in memory by the limiter only — never stored."""
     return [
         build_window_limiter(
-            resolver,
             MAILBOX_REGISTER_MAX_PER_MINUTE,
             lambda path: path == MAILBOX_REGISTER_ROUTE,
             nodes=nodes,
         ),
         build_window_limiter(
-            resolver,
             MAILBOX_UNREGISTER_MAX_PER_MINUTE,
             lambda path: path == MAILBOX_UNREGISTER_ROUTE,
             nodes=nodes,
         ),
         build_window_limiter(
-            resolver,
             MAILBOX_CLAIM_MAX_PER_MINUTE,
             lambda path: path == MAILBOX_WS_ROUTE,
             nodes=nodes,
         ),
         build_window_limiter(
-            resolver,
             MAILBOX_TICKETS_MAX_PER_MINUTE,
             lambda path: path == MAILBOX_TICKETS_ROUTE,
             nodes=nodes,
@@ -1550,25 +1544,23 @@ def build_mailbox_rate_limits(
     ]
 
 
-def build_envelope_rate_limit(resolver: ClientIpResolver):
+def build_envelope_rate_limit():
     """Per-IP rate limiter middleware for ``POST /gfs/envelope``.
 
     The relay is anonymous by design, so — exactly as for the anonymous
     channel publish — the client address is the only handle available for shedding a flood.
     """
     return build_window_limiter(
-        resolver,
         ENVELOPE_MAX_PER_MINUTE,
         lambda path: path == ENVELOPE_ROUTE_PATH,
     )
 
 
-def build_envelope_multi_rate_limit(resolver: ClientIpResolver):
+def build_envelope_multi_rate_limit():
     """Per-IP, per-node rate limiter middleware for ``POST
     /gfs/envelope/multi`` (v_91), apart from the single route's budget — the same shedding handle
     for the same anonymous reason."""
     return build_window_limiter(
-        resolver,
         ENVELOPE_MULTI_MAX_PER_MINUTE,
         lambda path: path == ENVELOPE_MULTI_PATH,
     )

@@ -47,14 +47,14 @@ from ..domain.gfs_space_media import (
     media_delete_payload,
 )
 from ..http_server import routed_path
+from .client_address import client_key
 from .federation import (
     TIMING_UNIFORM_DUMMY_KEY_HEX,
     TIMING_UNIFORM_DUMMY_SIG,
     SeenPayloadCache,
 )
 from .public import (
-    ClientIpResolver,
-    SlidingWindowCounter,
+    minute_limiter,
     node_share,
 )
 
@@ -253,20 +253,18 @@ def is_space_media_write(method: str, canonical: str | None) -> bool:
     return canonical is not None and SPACE_MEDIA_WRITE_ROUTES.get(canonical) == method
 
 
-def build_space_media_rate_limit(
-    resolver: ClientIpResolver, *, nodes: Callable[[], int] | None = None
-):
+def build_space_media_rate_limit(*, nodes: Callable[[], int] | None = None):
     """Per-IP limiter for the space media uploads and deletes. With *nodes*
     (the cluster's live node count) it is cluster-wide: each node allows
     its :func:`~.public.node_share` of the budget."""
-    counter = SlidingWindowCounter(SPACE_MEDIA_MAX_PER_MINUTE_PER_IP)
+    counter = minute_limiter(SPACE_MEDIA_MAX_PER_MINUTE_PER_IP)
 
     async def _rate_limit(request: web.AsyncRequest, handler):
         if not is_space_media_write(request.method, routed_path(request)):
             return await handler(request)
         limit = SPACE_MEDIA_MAX_PER_MINUTE_PER_IP
         share = limit if nodes is None else node_share(limit, nodes())
-        if not counter.allow(resolver.bucket(request), limit=share):
+        if counter.hit(client_key(request), limit=share):
             resp = web.json_response({"error": "rate_limited"}, status=429)
             resp.headers["Retry-After"] = "60"
             return resp

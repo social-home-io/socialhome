@@ -12,6 +12,7 @@ from socialhome.login_throttle import (
     LOGIN_USER_MAX_SUCCESSES,
     RESET_IP_MAX_FAILURES,
     LoginThrottle,
+    _name_digest,
     normalize_username,
 )
 
@@ -167,27 +168,9 @@ def test_reset_success_is_refunded_and_clears_the_login_lockout(
     assert throttle.begin_reset("10.0.0.1") > 0
 
 
-def test_idle_keys_are_pruned(throttle: LoginThrottle, clock: _Clock):
-    for i in range(30):
-        assert throttle.begin_login(f"10.0.0.{i}", f"u{i}") == 0
-    assert throttle.key_count == 60
-    clock.now += FAILURE_WINDOW_S + 1
-    assert throttle.begin_login("10.1.0.1", "late") == 0
-    assert throttle.key_count == 2
-
-
-def test_key_table_is_bounded(clock: _Clock):
-    throttle = LoginThrottle(clock=clock, max_keys=10)
-    for i in range(20):
-        throttle.begin_login(f"10.0.0.{i}", f"u{i}")
-        clock.now += 1
-    assert throttle.key_count <= 10
-
-
-def test_username_keys_do_not_hold_the_raw_name(throttle: LoginThrottle):
-    long_name = "x" * 100_000
-    assert throttle.begin_login("10.0.0.1", long_name) == 0
-    assert all(len(k) < 200 for k in throttle.bucket_keys())
+def test_username_keys_do_not_hold_the_raw_name():
+    assert len(_name_digest("x" * 100_000)) == 64
+    assert "anna" not in _name_digest("anna")
 
 
 def test_successes_per_username_are_capped(throttle: LoginThrottle):
@@ -220,20 +203,21 @@ def test_a_full_table_never_drops_a_locked_bucket(clock: _Clock):
     for i in range(500):
         throttle.begin_login(f"2001:db8:{i:x}::/64", f"junk{i}")
         clock.now += 0.1
-    assert throttle.key_count <= 40
     assert throttle.begin_login("10.0.9.9", "admin") > 0
 
 
 @pytest.mark.security
 def test_a_table_full_of_locked_buckets_fails_closed(clock: _Clock):
-    throttle = LoginThrottle(clock=clock, max_keys=3)
+    throttle = LoginThrottle(clock=clock, max_keys=2)
     for ip in ("10.0.0.1", "10.0.0.2"):
         for i in range(LOGIN_IP_MAX_FAILURES):
             assert throttle.begin_login(ip, f"{ip}-u{i}") == 0
-    # Two locked address keys plus one evictable name key: a newcomer needs
-    # two keys, so there is no room — it waits rather than unlock anyone.
-    assert throttle.begin_login("10.0.0.3", "new") > 0
-    assert throttle.key_count <= 3
+        clock.now += 100
+    # Both address keys are locked: a newcomer waits until the first of them
+    # is free again rather than unlock anyone.
+    assert throttle.begin_login("10.0.0.3", "new") == FAILURE_WINDOW_S - 200
     assert throttle.begin_login("10.0.0.1", "other") > 0
-    clock.now += FAILURE_WINDOW_S
+    assert throttle.begin_login("10.0.0.2", "other") > 0
+    clock.now += FAILURE_WINDOW_S - 200
     assert throttle.begin_login("10.0.0.3", "new") == 0
+    assert throttle.begin_login("10.0.0.2", "other") > 0

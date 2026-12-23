@@ -30,11 +30,11 @@ bucket apart from the login one. A redeemed link is handed back and clears
 the login failures of the user it reset, so someone who locked themselves
 out signs in with the new password at once.
 
-The table is bounded (:data:`MAX_KEYS`). When full it drops a key whose
-stamps all aged out, else one still under its limit (a guesser gains nothing
-from that a fresh address wouldn't give) — never a locked-out bucket. With
-nothing it may drop, a new key is refused for :data:`FULL_RETRY_S` (fails
-closed), like the dashboard's ``_FailureTable``.
+Each window is a wirehawk ``RateLimiter`` bounded at :data:`MAX_KEYS`. When
+full it drops a key still under its limit (a guesser gains nothing from that
+a fresh address wouldn't give) — never a locked-out one. With nothing it may
+drop, a new key is refused until a locked one frees (``when_full="refuse"``:
+fails closed).
 
 The client address is the socket peer, bucketed by
 :func:`socialhome.rate_limiter.client_bucket` (IPv6 by /64). The household
@@ -46,17 +46,15 @@ failures count. In memory, per process: a restart forgets it.
 from __future__ import annotations
 
 import hashlib
-import logging
 import math
 import time
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
-log = logging.getLogger(__name__)
+from wirehawk import web
 
 __all__ = [
     "FAILURE_WINDOW_S",
-    "FULL_RETRY_S",
     "LOGIN_IP_MAX_FAILURES",
     "LOGIN_USER_MAX_FAILURES",
     "LOGIN_USER_MAX_SUCCESSES",
@@ -75,22 +73,8 @@ LOGIN_USER_MAX_SUCCESSES = 10
 #: Wrong password-reset links one client address may send per window.
 RESET_IP_MAX_FAILURES = 10
 FAILURE_WINDOW_S = 15 * 60
-#: Most keys held at once (a key with a few stamps is ~200 bytes).
-MAX_KEYS = 50_000
-#: How long a newcomer waits when the table is full of locked-out keys.
-FULL_RETRY_S = 10
-
-_LOGIN_IP = "login-ip:"
-_LOGIN_USER = "login-user:"
-_LOGIN_OK = "login-ok:"
-_RESET_IP = "reset-ip:"
-
-_LIMITS = {
-    _LOGIN_IP: LOGIN_IP_MAX_FAILURES,
-    _LOGIN_USER: LOGIN_USER_MAX_FAILURES,
-    _LOGIN_OK: LOGIN_USER_MAX_SUCCESSES,
-    _RESET_IP: RESET_IP_MAX_FAILURES,
-}
+#: Most keys each of the four windows holds.
+MAX_KEYS = 20_000
 
 
 def normalize_username(username: str) -> str:
@@ -108,14 +92,10 @@ def _name_digest(username: str) -> str:
     return hashlib.sha256(normalize_username(username).encode("utf-8")).hexdigest()
 
 
-def _limit(key: str) -> int:
-    return _LIMITS[key[: key.index(":") + 1]]
-
-
 class LoginThrottle:
-    """Stamp counts per key in a rolling :data:`FAILURE_WINDOW_S`."""
+    """The login and password-reset windows, one limiter per kind of key."""
 
-    __slots__ = ("_buckets", "_clock", "_full_until", "_max_keys", "_pruned_at")
+    __slots__ = ("_login_ip", "_login_ok", "_login_user", "_reset_ip")
 
     def __init__(
         self,
@@ -123,12 +103,19 @@ class LoginThrottle:
         clock: Callable[[], float] = time.monotonic,
         max_keys: int = MAX_KEYS,
     ) -> None:
-        self._clock = clock
-        self._max_keys = max_keys
-        # Least recently stamped first: eviction walks from the front.
-        self._buckets: dict[str, list[float]] = {}
-        self._pruned_at = clock()
-        self._full_until = 0.0
+        def window(limit: int) -> web.RateLimiter:
+            return web.RateLimiter(
+                limit,
+                FAILURE_WINDOW_S,
+                max_keys=max_keys,
+                when_full="refuse",
+                clock=clock,
+            )
+
+        self._login_ip = window(LOGIN_IP_MAX_FAILURES)
+        self._login_user = window(LOGIN_USER_MAX_FAILURES)
+        self._login_ok = window(LOGIN_USER_MAX_SUCCESSES)
+        self._reset_ip = window(RESET_IP_MAX_FAILURES)
 
     # ── Login ──────────────────────────────────────────────────────────
 
@@ -137,118 +124,34 @@ class LoginThrottle:
         until :meth:`login_succeeded`, else the seconds to wait (nothing
         counted)."""
         name = _name_digest(username)
-        return self._begin(
-            charge=(_LOGIN_IP + client, _LOGIN_USER + name),
-            check=(_LOGIN_OK + name,),
+        # All three are asked before any counts, and nothing runs in between:
+        # the two hits below can't be refused.
+        wait = max(
+            self._login_ip.retry_after(client),
+            self._login_user.retry_after(name),
+            self._login_ok.retry_after(name),
         )
+        if not wait:
+            self._login_ip.hit(client)
+            self._login_user.hit(name)
+        return math.ceil(wait)
 
     def login_succeeded(self, client: str, username: str) -> None:
         """The password was right: hand back one attempt on the address,
         clear the username's failures and count the success."""
         name = _name_digest(username)
-        self._refund(_LOGIN_IP + client)
-        self._buckets.pop(_LOGIN_USER + name, None)
-        self._stamp(_LOGIN_OK + name, self._clock())
+        self._login_ip.refund(client)
+        self._login_user.reset(name)
+        self._login_ok.hit(name)
 
     # ── Password reset ─────────────────────────────────────────────────
 
     def begin_reset(self, client: str) -> int:
         """Start a reset-link redeem; same contract as :meth:`begin_login`."""
-        return self._begin(charge=(_RESET_IP + client,), check=())
+        return math.ceil(self._reset_ip.hit(client))
 
     def reset_succeeded(self, client: str, username: str) -> None:
         """The link was good: hand back this attempt and lift the login
         lockout of the user whose password it just set."""
-        self._refund(_RESET_IP + client)
-        self._buckets.pop(_LOGIN_USER + _name_digest(username), None)
-
-    # ── Introspection (tests, diagnostics) ─────────────────────────────
-
-    @property
-    def key_count(self) -> int:
-        return len(self._buckets)
-
-    def bucket_keys(self) -> Iterator[str]:
-        return iter(self._buckets)
-
-    # ── Internals ──────────────────────────────────────────────────────
-
-    def _begin(self, *, charge: tuple[str, ...], check: tuple[str, ...]) -> int:
-        now = self._clock()
-        if now - self._pruned_at >= FAILURE_WINDOW_S:
-            self._prune(now)
-        wait = max(self._wait(key, now) for key in charge + check)
-        if wait:
-            return wait
-        new = sum(1 for key in charge if key not in self._buckets)
-        if new and not self._room(new, now, keep=charge):
-            return max(1, math.ceil(self._full_until - now))
-        for key in charge:
-            self._stamp(key, now)
-        return 0
-
-    def _live(self, key: str, now: float) -> list[float] | None:
-        """``key``'s stamps still inside the window (pruned in place)."""
-        stamps = self._buckets.get(key)
-        if stamps is None:
-            return None
-        cut = 0
-        while cut < len(stamps) and now - stamps[cut] >= FAILURE_WINDOW_S:
-            cut += 1
-        if cut:
-            del stamps[:cut]
-        if not stamps:
-            del self._buckets[key]
-            return None
-        return stamps
-
-    def _wait(self, key: str, now: float) -> int:
-        stamps = self._live(key, now)
-        limit = _limit(key)
-        if stamps is None or len(stamps) < limit:
-            return 0
-        # The ``limit``-th newest stamp leaving the window frees a try.
-        return max(1, math.ceil(stamps[-limit] + FAILURE_WINDOW_S - now))
-
-    def _stamp(self, key: str, now: float) -> None:
-        stamps = self._buckets.pop(key, None) or []
-        stamps.append(now)
-        del stamps[: -_limit(key)]  # at most ``limit`` kept
-        self._buckets[key] = stamps  # to the back: most recently stamped
-
-    def _refund(self, key: str) -> None:
-        stamps = self._buckets.get(key)
-        if stamps:
-            stamps.pop()
-            if not stamps:
-                del self._buckets[key]
-
-    def _room(self, needed: int, now: float, *, keep: tuple[str, ...]) -> bool:
-        """Make room for ``needed`` new keys, or fail closed."""
-        if len(self._buckets) + needed <= self._max_keys:
-            return True
-        if now < self._full_until:
-            return False
-        self._prune(now)
-        for key in list(self._buckets):
-            if len(self._buckets) + needed <= self._max_keys:
-                return True
-            if key in keep:
-                continue
-            stamps = self._live(key, now)
-            if stamps is not None and len(stamps) < _limit(key):
-                del self._buckets[key]
-        if len(self._buckets) + needed <= self._max_keys:
-            return True
-        self._full_until = now + FULL_RETRY_S
-        log.warning("login throttle full of locked-out keys — refusing new ones")
-        return False
-
-    def _prune(self, now: float) -> None:
-        self._pruned_at = now
-        for key in [
-            k
-            for k, stamps in self._buckets.items()
-            if not stamps or now - stamps[-1] >= FAILURE_WINDOW_S
-        ]:
-            del self._buckets[key]
+        self._reset_ip.refund(client)
+        self._login_user.reset(_name_digest(username))

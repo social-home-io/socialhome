@@ -784,7 +784,7 @@ def _bool(section: str, key: str, raw: object) -> bool:
 #: list means "never believe the header".
 #:
 #: Two limits this default does NOT cover, both documented in
-#: :class:`~socialhome.global_server.public.ClientIpResolver` and
+#: :mod:`~socialhome.global_server.client_address` and
 #: ``docs/api.md``:
 #:
 #: * The proxy must OVERWRITE ``X-Forwarded-For``. An L4/TCP proxy (or an L7
@@ -1105,10 +1105,10 @@ class GfsConfig:
     def trusted_proxy_networks(
         self,
     ) -> list[tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network]]:
-        """Each ``trusted_proxies`` entry with the network it names, read as
-        :class:`~.public.ClientIpResolver` does: host bits may be set, and
-        an entry that names none is left out (the resolver warns about it).
-        An IPv6 zone is dropped, as the resolver drops a peer's."""
+        """Each ``trusted_proxies`` entry with the network it names: host
+        bits may be set, and an entry that names none is left out
+        (:meth:`check_trusted_proxies` warns about it). An IPv6 zone is
+        dropped, as wirehawk drops a peer's."""
         found: list[tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network]] = []
         for entry in self.trusted_proxies:
             try:
@@ -1119,6 +1119,14 @@ class GfsConfig:
                 net = ipaddress.IPv6Network((int(net.network_address), net.prefixlen))
             found.append((entry, net))
         return found
+
+    def check_trusted_proxies(self) -> None:
+        """WARN about ``trusted_proxies`` entries that name no network: an
+        operator's typo is ignored, not a failed start. Never raises."""
+        read = {entry for entry, _net in self.trusted_proxy_networks()}
+        for entry in self.trusted_proxies:
+            if entry not in read:
+                log.warning("GFS: ignoring unparseable trusted_proxies entry %r", entry)
 
     def check_tls_trusted_proxies(self) -> None:
         """WARN when ``[tls]`` is set and ``trusted_proxies`` names a private

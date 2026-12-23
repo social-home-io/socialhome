@@ -31,6 +31,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import nbjson
+from wirehawk import web
 from wirehawk.client import AsyncClient
 
 from ..authority_cert import MAX_AUTHORITY_KEY_EPOCH
@@ -71,7 +72,7 @@ from .domain import (
 from .envelope_relay import ENVELOPE_INSTANCE_ID_RE
 from .federation import certified_authority_repin
 from .peer_url import normalized_peer_url
-from .public import SlidingWindowCounter
+from .public import minute_limiter
 
 if TYPE_CHECKING:
     from .repositories import (
@@ -672,21 +673,21 @@ class ClusterService:
         )
         #: Per VERIFIED node id (spec §24.10.4). Capped LRU, like every GFS
         #: limiter, though only proven peers ever get a bucket here.
-        self._sync_node_limiter = SlidingWindowCounter(CLUSTER_RATE_LIMIT_PER_MIN)
+        self._sync_node_limiter = self._window(CLUSTER_RATE_LIMIT_PER_MIN)
         #: Per source address, spent only by requests that proved no known
         #: peer (see :data:`CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN`).
-        self._sync_unverified_limiter = SlidingWindowCounter(
+        self._sync_unverified_limiter = self._window(
             CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN
         )
         #: Per (approved node id, source address): failed verifies of frames
         #: from shed addresses (see
         #: :data:`CLUSTER_FAILED_VERIFY_RATE_LIMIT_PER_MIN`).
-        self._sync_failed_verify_limiter = SlidingWindowCounter(
+        self._sync_failed_verify_limiter = self._window(
             CLUSTER_FAILED_VERIFY_RATE_LIMIT_PER_MIN
         )
         #: Per approved node id, across addresses — the CPU ceiling (see
         #: :data:`CLUSTER_FAILED_VERIFY_NODE_CEILING_PER_MIN`).
-        self._sync_failed_verify_node_limiter = SlidingWindowCounter(
+        self._sync_failed_verify_node_limiter = self._window(
             CLUSTER_FAILED_VERIFY_NODE_CEILING_PER_MIN
         )
         #: Recipient ids waiting for the next ``NODE_DRAIN_HINT`` flush.
@@ -724,6 +725,10 @@ class ClusterService:
 
     # ─── /cluster/sync budgets ───────────────────────────────────────
 
+    def _window(self, limit: int) -> web.RateLimiter:
+        """A :func:`~.public.minute_limiter` on this service's clock."""
+        return minute_limiter(limit, clock=lambda: self._clock())
+
     def sync_source_exhausted(self, client_ip: str) -> bool:
         """Whether *client_ip* has spent its unverified budget.
 
@@ -731,7 +736,7 @@ class ClusterService:
         parsed and matched against the roster (no crypto); only a frame
         naming an approved node is then verified.
         """
-        return self._sync_unverified_limiter.exhausted(client_ip, now=self._clock())
+        return self._sync_unverified_limiter.retry_after(client_ip) > 0
 
     def charge_unverified_sync(self, client_ip: str) -> bool:
         """Spend one unit of *client_ip*'s unverified budget.
@@ -740,26 +745,24 @@ class ClusterService:
         whether the request is still within budget (a request already being
         rejected ignores it).
         """
-        return self._sync_unverified_limiter.allow(client_ip, now=self._clock())
+        return not self._sync_unverified_limiter.hit(client_ip)
 
     def failed_verify_exhausted(self, node_id: str, client_ip: str) -> bool:
         """Whether forged frames from shed addresses have spent the
         failed-verify budget of (*node_id*, *client_ip*) or *node_id*'s
         global ceiling (read-only, checked before a verify)."""
-        now = self._clock()
-        return self._sync_failed_verify_limiter.exhausted(
-            _node_address_key(node_id, client_ip), now=now
-        ) or self._sync_failed_verify_node_limiter.exhausted(node_id, now=now)
+        key = _node_address_key(node_id, client_ip)
+        return (
+            self._sync_failed_verify_limiter.retry_after(key) > 0
+            or self._sync_failed_verify_node_limiter.retry_after(node_id) > 0
+        )
 
     def charge_failed_verify(self, node_id: str, client_ip: str) -> None:
         """Spend one unit of the (*node_id*, *client_ip*) failed-verify
         budget and of *node_id*'s ceiling: a frame from a shed address named
         the node but did not verify under its key."""
-        now = self._clock()
-        self._sync_failed_verify_limiter.allow(
-            _node_address_key(node_id, client_ip), now=now
-        )
-        self._sync_failed_verify_node_limiter.allow(node_id, now=now)
+        self._sync_failed_verify_limiter.hit(_node_address_key(node_id, client_ip))
+        self._sync_failed_verify_node_limiter.hit(node_id)
 
     def charge_verified_sync(self, node_id: str) -> bool:
         """Spend one unit of a VERIFIED peer's budget; ``False`` → 429.
@@ -767,7 +770,7 @@ class ClusterService:
         *node_id* must be the id whose trusted key just verified the
         request's signature — never a claimed one.
         """
-        return self._sync_node_limiter.allow(node_id, now=self._clock())
+        return not self._sync_node_limiter.hit(node_id)
 
     def frame_ts_error(self, ts: object) -> str:
         """Check a ``/cluster/sync`` frame's signed ``ts``; ``""`` if fine.

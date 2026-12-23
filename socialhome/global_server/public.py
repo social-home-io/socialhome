@@ -27,12 +27,11 @@ import asyncio
 import base64
 import html as _html
 import io
-import ipaddress
 import logging
 import math
 import secrets
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import qrcode  # type: ignore[import-untyped]
@@ -41,9 +40,8 @@ from wirehawk import web
 from ..domain.media_constraints import SPACE_IMAGE_DATA_URI_MAX_CHARS
 from ..domain.space import SPACE_CATEGORIES, normalize_category
 from ..gfs_proof import PROOF_ROUTE
-from ..rate_limiter import client_bucket
 from . import app_keys as K
-from .config import DEFAULT_TRUSTED_PROXIES
+from .client_address import client_key
 from .html_page import css_color, html_response
 from .link_preview import invite_handoff, space_handoff
 from .markdown_lite import render_markdown
@@ -60,7 +58,7 @@ log = logging.getLogger(__name__)
 #: Pairing-token TTL (spec §24.7.4). The repository enforces it on consume.
 PAIR_TOKEN_TTL_SECONDS: int = REPO_PAIR_TOKEN_TTL_SECONDS
 #: Cap on LIVE pairing tokens (unexpired, unconsumed) per client bucket
-#: (:meth:`ClientIpResolver.bucket` — the address, an IPv6 /64). Every
+#: (:func:`~.client_address.client_key` — the address, an IPv6 /64). Every
 #: landing view mints a fresh single-use code, so a room full of people
 #: behind one NAT / CGNAT address each gets a real one; a used code frees
 #: its place. The landing window (:data:`LISTING_MAX_PER_MINUTE`) already
@@ -138,12 +136,12 @@ PROOF_MAX_PER_MINUTE: int = 20
 #: IPv6 /64 supplies effectively unlimited distinct ones), so an unbounded dict
 #: is a slow memory exhaustion. 10 000 buckets is far more concurrent clients
 #: than a GFS sees in a 60-second window while costing well under a megabyte;
-#: past the cap the least-recently-seen buckets are evicted, which is also the
-#: correct eviction order (their windows are the closest to expiring).
+#: past the cap the bucket hit longest ago goes first (its window is the
+#: closest to expiring), one that is at its limit only when all are.
 #:
 #: The cap is a MEMORY bound, not a defence: an attacker with at least this
-#: many source addresses evicts every bucket each window, so no limiter here
-#: ever fires against a distributed flood. These per-IP windows shed one noisy
+#: many source addresses evicts the buckets before they fill, so no limiter
+#: here ever fires against a distributed flood. These per-IP windows shed one noisy
 #: source; volumetric defence belongs at the network edge. Stated in
 #: ``docs/api.md`` so operators don't read the limits as DDoS protection.
 RATE_LIMIT_MAX_TRACKED_IPS: int = 10_000
@@ -177,235 +175,20 @@ SPACE_PUBLISH_MAX_BODY_BYTES: int = 2 * SPACE_IMAGE_DATA_URI_MAX_CHARS + 1024 * 
 # ─── Client IP resolution ───────────────────────────────────────────────
 
 
-class ClientIpResolver:
-    """Resolve the address a request should be rate-limited under.
-
-    ``X-Forwarded-For`` is client-supplied data. Believing it unconditionally
-    means an attacker rotates the header and mints a fresh rate-limit bucket
-    per request, so no per-IP limiter on this server ever fires. It is honoured
-    only when the TCP peer is itself a trusted proxy, and then only its LAST
-    entry is used — that is the hop the trusted proxy appended; everything to
-    its left was written by whoever was upstream of it (the client included).
-
-    IPv4-mapped IPv6 addresses (``::ffff:1.2.3.4``) are unmapped to their IPv4
-    form before the trusted-peer test AND before the key is returned. A
-    dual-stack listener reports a v4 proxy as ``::ffff:127.0.0.1``, which
-    matches none of the v4 trusted networks — the header would be ignored and
-    every client behind that proxy would then collapse into the proxy's single
-    bucket, 429-ing the whole deployment after one client's quota. Unmapping
-    also stops one host doubling its quota by switching address family.
-
-    The trusted set is parsed into :mod:`ipaddress` networks ONCE, at
-    construction, so the middleware never re-parses CIDRs per request.
-    Unparseable entries are dropped at construction (an operator typo must not
-    turn into a per-request exception on the hot path).
-
-    Two documented limits of this design:
-
-    * **Single hop.** Only the last ``X-Forwarded-For`` entry is read, so a
-      chain of two or more trusted proxies resolves to the address the
-      INNERMOST proxy appended — i.e. the outer proxy, not the real client.
-      Every client behind such a chain then shares one bucket. Operators
-      running multi-hop ingress must collapse the chain (have the outermost
-      proxy rewrite the header) before the GFS sees it.
-    * **The proxy must OVERWRITE the header.** Trust here is "this peer's last
-      entry is authoritative". An L4/TCP proxy (or any L7 proxy configured to
-      APPEND rather than set) forwards the client's own ``X-Forwarded-For``
-      untouched, so the "last entry" is once again attacker-chosen and a single
-      source can mint an unlimited number of buckets. With such a front end the
-      only safe configuration is ``trusted_proxies = []``.
-    """
-
-    __slots__ = ("_networks",)
-
-    def __init__(self, trusted_proxies: Iterable[str] = DEFAULT_TRUSTED_PROXIES):
-        networks = []
-        for entry in trusted_proxies:
-            try:
-                networks.append(ipaddress.ip_network(entry.strip(), strict=False))
-            except ValueError:
-                log.warning(
-                    "GFS: ignoring unparseable trusted_proxies entry %r",
-                    entry,
-                )
-        self._networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
-            tuple(networks)
-        )
-
-    def __call__(self, request: web.Request) -> str:
-        peer = self._peer_ip(request)
-        if peer is None:
-            return "unknown"
-        if not self._is_trusted(peer):
-            return str(peer)
-        # The last entry across every header line: the trusted proxy appends
-        # its own view of the client to the last one, and a client that sends
-        # a second ``X-Forwarded-For`` line must not get to pick the address.
-        forwarded = ",".join(request.headers.get_all("X-Forwarded-For"))
-        last = self._parse_ip(forwarded.rsplit(",", 1)[-1])
-        if last is None:
-            # No header, or a malformed last hop — fall back to the real peer
-            # rather than keying the limiter on an attacker-chosen string.
-            return str(peer)
-        return str(last)
-
-    def bucket(self, request: web.Request) -> str:
-        """The rate-limit key for this request's client.
-
-        :meth:`__call__` (the exact address — what the audit log records)
-        coarsened by :func:`socialhome.rate_limiter.client_bucket`: an IPv6
-        client is keyed by its /64, so rotating through one subscriber's
-        prefix can't mint fresh buckets. IPv4 is unchanged. Every per-client
-        limiter on this server keys on this, never on :meth:`__call__`.
-        """
-        return client_bucket(self(request))
-
-    @staticmethod
-    def _peer_ip(
-        request: web.Request,
-    ) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-        raw = request.remote_address.host
-        if not raw:
-            return None
-        return ClientIpResolver._parse_ip(raw)
-
-    @staticmethod
-    def _parse_ip(
-        raw: str,
-    ) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-        """Parse one address — peer or ``X-Forwarded-For`` entry — or ``None``.
-
-        The SAME parse for both sources, deliberately: whatever normalisation
-        one side does, the other must do too, or the two disagree about what
-        "the client" is. It strips the IPv6 zone (``fe80::1%eth0``) — a local
-        interface label, not part of the address, and ``ipaddress`` keeps it
-        as a scope id, so leaving it on hands one host a fresh rate-limit
-        bucket per zone spelling AND makes the bucket key as long as the
-        attacker-supplied zone — then unmaps IPv4-mapped IPv6 (see
-        :meth:`_unmap`).
-        """
-        try:
-            return ClientIpResolver._unmap(
-                ipaddress.ip_address(raw.strip().split("%", 1)[0])
-            )
-        except ValueError:
-            return None
-
-    @staticmethod
-    def _unmap(
-        addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
-    ) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-        """Collapse an IPv4-mapped IPv6 address to its IPv4 form.
-
-        ``::ffff:1.2.3.4`` and ``1.2.3.4`` are the same host; keeping them
-        distinct both breaks trusted-proxy matching on a dual-stack listener
-        and hands one source two rate-limit buckets.
-        """
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-            return addr.ipv4_mapped
-        return addr
-
-    def _is_trusted(
-        self,
-        peer: ipaddress.IPv4Address | ipaddress.IPv6Address,
-    ) -> bool:
-        return any(peer in net for net in self._networks)
-
-
 # ─── Sliding-window rate-limit counter ──────────────────────────────────
 
 
-class SlidingWindowCounter:
-    """Per-key sliding-window hit counter with a bounded key space.
-
-    Shared by every per-IP limiter in this module (listing, public RTC entry
-    points, the anonymous relays) — they differ only in which paths they gate and
-    how many hits they allow.
-
-    Two bounds keep an anonymous flood from growing the process: the hit list
-    for a key is pruned to the current window on every touch (so an idle key
-    holds nothing), and the key space itself is capped at *max_keys* with
-    least-recently-seen eviction. ``dict`` preserves insertion order and each
-    allowed hit re-inserts its key, so iteration order IS recency order.
-    """
-
-    __slots__ = ("_hits", "_limit", "_max_keys", "_window_s")
-
-    def __init__(
-        self,
-        limit: int,
-        *,
-        max_keys: int = RATE_LIMIT_MAX_TRACKED_IPS,
-        window_s: float = RATE_LIMIT_WINDOW_SECONDS,
-    ) -> None:
-        self._limit = limit
-        self._max_keys = max_keys
-        #: The sliding window (seconds) — a minute unless a budget is
-        #: counted over longer (the GFS's hourly queued-reaction budget).
-        self._window_s = window_s
-        self._hits: dict[str, list[float]] = {}
-
-    def allow(
-        self, key: str, *, now: float | None = None, limit: int | None = None
-    ) -> bool:
-        """Record a hit for *key* and return whether it is within the window
-        (*limit* overrides the constructor's for this call)."""
-        stamp = time.monotonic() if now is None else now
-        previous = self._hits.pop(key, ())
-        hits = [t for t in previous if stamp - t < self._window_s]
-        if len(hits) >= (self._limit if limit is None else limit):
-            self._hits[key] = hits
-            return False
-        hits.append(stamp)
-        self._hits[key] = hits
-        self._evict()
-        return True
-
-    @property
-    def limit(self) -> int:
-        """Hits per window this counter allows unless a call overrides it."""
-        return self._limit
-
-    def exhausted(self, key: str, *, now: float | None = None) -> bool:
-        """Whether the next :meth:`allow` for *key* would be refused.
-
-        A read-only peek: it records no hit and leaves the key's recency
-        alone, so a gate can consult a budget that only FAILURES spend (the
-        caller records those with :meth:`allow`) without spending it.
-        """
-        hits = self._hits.get(key)
-        if not hits:
-            return False
-        stamp = time.monotonic() if now is None else now
-        live = sum(1 for t in hits if stamp - t < self._window_s)
-        return live >= self._limit
-
-    def retry_after(
-        self, key: str, *, now: float | None = None, limit: int | None = None
-    ) -> int:
-        """Whole seconds until :meth:`allow` would admit *key* again under
-        *limit* (the constructor's when ``None``) — when the hit that keeps
-        the window full leaves it. At least 1; a read-only peek."""
-        stamp = time.monotonic() if now is None else now
-        hits = [t for t in self._hits.get(key, ()) if stamp - t < self._window_s]
-        cap = max(1, self._limit if limit is None else limit)
-        if len(hits) < cap:
-            return 1
-        blocking = hits[len(hits) - cap]
-        return max(1, math.ceil(self._window_s - (stamp - blocking)))
-
-    def _evict(self) -> None:
-        overflow = len(self._hits) - self._max_keys
-        if overflow <= 0:
-            return
-        for key in list(self._hits)[:overflow]:
-            del self._hits[key]
-
-    def __contains__(self, key: str) -> bool:
-        return key in self._hits
-
-    def __len__(self) -> int:
-        return len(self._hits)
+def minute_limiter(
+    limit: int, *, clock: Callable[[], float] = time.monotonic
+) -> web.RateLimiter:
+    """At most *limit* hits a minute per key — the window every GFS limiter
+    uses, its key space bounded by :data:`RATE_LIMIT_MAX_TRACKED_IPS`."""
+    return web.RateLimiter(
+        limit,
+        RATE_LIMIT_WINDOW_SECONDS,
+        max_keys=RATE_LIMIT_MAX_TRACKED_IPS,
+        clock=clock,
+    )
 
 
 # ─── Token service ──────────────────────────────────────────────────────
@@ -473,7 +256,6 @@ def node_share(limit: int, nodes: int) -> int:
 
 
 def build_window_limiter(
-    resolver: ClientIpResolver,
     limit: int,
     applies: Callable[[str], bool],
     *,
@@ -484,9 +266,8 @@ def build_window_limiter(
 
     One implementation for every per-IP limiter on this server (the three
     below and ``envelope_relay``): they differ only in
-    which paths they gate (*applies*) and the *limit*. The client address comes from
-    *resolver*, which is the only component allowed to look at
-    ``X-Forwarded-For`` (see :class:`ClientIpResolver`). With *nodes* (the
+    which paths they gate (*applies*) and the *limit*. The key is
+    :func:`~.client_address.client_key`. With *nodes* (the
     cluster's live node count) the limit is cluster-wide: each node allows
     its :func:`node_share`.
 
@@ -495,16 +276,15 @@ def build_window_limiter(
     seconds until this address's window frees a slot (it sets the status
     and ``Retry-After`` itself).
     """
-    counter = SlidingWindowCounter(limit)
+    counter = minute_limiter(limit)
 
     async def _rate_limit(request: web.AsyncRequest, handler):
         if not applies(request.path):
             return await handler(request)
         share = limit if nodes is None else node_share(limit, nodes())
-        key = resolver.bucket(request)
-        if not counter.allow(key, limit=share):
+        if wait := counter.hit(client_key(request), limit=share):
             if refuse is not None:
-                return refuse(counter.retry_after(key, limit=share))
+                return refuse(max(1, math.ceil(wait)))
             resp = web.json_response({"error": "rate_limited"}, status=429)
             resp.headers["Retry-After"] = "60"
             return resp
@@ -538,16 +318,13 @@ def _is_public_rtc_entry(path: str) -> bool:
     )
 
 
-def build_listing_rate_limit(
-    resolver: ClientIpResolver, *, nodes: Callable[[], int] | None = None
-):
+def build_listing_rate_limit(*, nodes: Callable[[], int] | None = None):
     """Per-IP limiter for the public pages: :data:`LISTING_MAX_PER_MINUTE`
     views a minute on ``/``, ``/spaces/{id}`` and ``/join/{token}``,
     cluster-wide with *nodes* (:func:`node_share`). Past it a visitor gets
     the readable busy page (:func:`busy_page_response`), not raw JSON.
     """
     return build_window_limiter(
-        resolver,
         LISTING_MAX_PER_MINUTE,
         _is_public_page,
         nodes=nodes,
@@ -555,9 +332,7 @@ def build_listing_rate_limit(
     )
 
 
-def build_viewer_pages_rate_limit(
-    resolver: ClientIpResolver, *, nodes: Callable[[], int] | None = None
-):
+def build_viewer_pages_rate_limit(*, nodes: Callable[[], int] | None = None):
     """Per-IP limiter for the viewer's page JSON (``/gfs/pages/…``): the
     same :data:`LISTING_MAX_PER_MINUTE`, in a window of its own.
 
@@ -571,7 +346,6 @@ def build_viewer_pages_rate_limit(
     ``Retry-After``, so the viewer shows its own busy state.
     """
     return build_window_limiter(
-        resolver,
         LISTING_MAX_PER_MINUTE,
         _is_viewer_page_json,
         nodes=nodes,
@@ -606,28 +380,22 @@ def busy_page_response(retry_after: int) -> web.Response:
     return resp
 
 
-def build_public_rtc_rate_limit(
-    resolver: ClientIpResolver, *, nodes: Callable[[], int] | None = None
-):
+def build_public_rtc_rate_limit(*, nodes: Callable[[], int] | None = None):
     """Per-IP rate limiter for the anonymous public-content RTC entry
     points. Each offer/relay request pushes a WS frame to the author, so a
     flood is an amplification vector; cap it per IP (cluster-wide with
     *nodes*)."""
     return build_window_limiter(
-        resolver,
         PUBLIC_RTC_MAX_PER_MINUTE,
         _is_public_rtc_entry,
         nodes=nodes,
     )
 
 
-def build_ice_servers_rate_limit(
-    resolver: ClientIpResolver, *, nodes: Callable[[], int] | None = None
-):
+def build_ice_servers_rate_limit(*, nodes: Callable[[], int] | None = None):
     """Per-IP rate limiter for ``GET /gfs/highlights/ice-servers``
     (:data:`ICE_SERVERS_MAX_PER_MINUTE`, cluster-wide with *nodes*)."""
     return build_window_limiter(
-        resolver,
         ICE_SERVERS_MAX_PER_MINUTE,
         lambda path: path == ICE_SERVERS_ROUTE,
         nodes=nodes,
@@ -637,27 +405,25 @@ def build_ice_servers_rate_limit(
 SIGNUP_TOKEN_PATH = "/gfs/signup-token"
 
 
-def build_register_rate_limit(resolver: ClientIpResolver):
+def build_register_rate_limit():
     """Per-IP rate limiter for ``POST /gfs/register``
     (:data:`REGISTER_MAX_PER_MINUTE`)."""
     return build_window_limiter(
-        resolver,
         REGISTER_MAX_PER_MINUTE,
         lambda path: path == "/gfs/register",
     )
 
 
-def build_proof_rate_limit(resolver: ClientIpResolver):
+def build_proof_rate_limit():
     """Per-IP rate limiter for ``POST /gfs/proof``
     (:data:`PROOF_MAX_PER_MINUTE`)."""
     return build_window_limiter(
-        resolver,
         PROOF_MAX_PER_MINUTE,
         lambda path: path == PROOF_ROUTE,
     )
 
 
-def build_signup_rate_limit(resolver: ClientIpResolver):
+def build_signup_rate_limit():
     """Per-IP AND global rate limiter for ``POST /gfs/signup-token``.
 
     Two windows: :data:`SIGNUP_MAX_PER_MINUTE` per client address, and
@@ -666,13 +432,13 @@ def build_signup_rate_limit(resolver: ClientIpResolver):
     every other limiter here returns. Applies whether or not open sign-up is
     on, so the limiter's answer never depends on the setting.
     """
-    per_ip = SlidingWindowCounter(SIGNUP_MAX_PER_MINUTE)
-    overall = SlidingWindowCounter(SIGNUP_MAX_PER_MINUTE_GLOBAL, max_keys=1)
+    per_ip = minute_limiter(SIGNUP_MAX_PER_MINUTE)
+    overall = minute_limiter(SIGNUP_MAX_PER_MINUTE_GLOBAL)
 
     async def _signup_rate_limit(request: web.AsyncRequest, handler):
         if request.path != SIGNUP_TOKEN_PATH:
             return await handler(request)
-        if not per_ip.allow(resolver.bucket(request)) or not overall.allow("*"):
+        if per_ip.hit(client_key(request)) or overall.hit("*"):
             resp = web.json_response({"error": "rate_limited"}, status=429)
             resp.headers["Retry-After"] = "60"
             return resp
@@ -682,17 +448,6 @@ def build_signup_rate_limit(resolver: ClientIpResolver):
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────
-
-
-def _client_bucket(request: web.AsyncRequest) -> str:
-    """The rate-limit key for this request's client
-    (:meth:`ClientIpResolver.bucket`), per the app's trusted-proxy policy.
-
-    Handlers (unlike the middlewares, which close over the resolver) read it
-    off the app so there is exactly ONE parsed trusted-proxy set per server.
-    """
-    resolver: ClientIpResolver = request.app[K.gfs_client_ip_key]
-    return resolver.bucket(request)
 
 
 def _escape(value: object | None) -> str:
@@ -1435,7 +1190,7 @@ async def handle_landing(request: web.AsyncRequest) -> web.Response:
     # links are views too), or ``None`` at a live-token cap — then the page
     # says so instead of showing a code. Never a stand-in token: one would
     # only fail later at ``/gfs/register`` as an unexplained refusal.
-    bucket = _client_bucket(request)
+    bucket = client_key(request)
     token, _wait = await token_svc.generate(bucket)
     busy_cap = await token_svc.cap_hit(bucket) if token is None else ""
     # The pairing code is a single ``socialhome://gfs-pair/{base_url}

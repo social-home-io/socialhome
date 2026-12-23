@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
+from wirehawk import web
 
 from socialhome.crypto import b64url_encode, ed25519_public_key, sign_ed25519
 from socialhome.db.migrations import discover_migrations
@@ -121,6 +122,11 @@ async def client(tmp_dir, clock, monkeypatch):
         yield tc
 
 
+def _counted(limiter: web.RateLimiter, key: str, *, hits: int = 1) -> bool:
+    """Whether *limiter* holds at least *hits* hits for *key*."""
+    return limiter.retry_after(key, limit=hits) > 0
+
+
 def _keypair() -> tuple[bytes, str]:
     seed = secrets.token_bytes(32)
     return seed, ed25519_public_key(seed).hex()
@@ -210,7 +216,7 @@ async def test_node_hello_under_an_unknown_key_is_refused(client, outbound_hello
     assert resp.json()["error"] == "unapproved_node"
     assert await client._app[gfs_cluster_repo_key].list_nodes() == []
     assert outbound_hellos == []
-    assert ATTACKER_IP in client._app[gfs_cluster_key]._sync_unverified_limiter
+    assert _counted(client._app[gfs_cluster_key]._sync_unverified_limiter, ATTACKER_IP)
 
 
 @pytest.mark.security
@@ -239,7 +245,7 @@ async def test_node_hello_with_a_different_key_is_a_mismatch(client, caplog):
         for r in caplog.records
     )
     svc = client._app[gfs_cluster_key]
-    assert PEER not in svc._sync_node_limiter
+    assert not _counted(svc._sync_node_limiter, PEER)
 
 
 async def test_self_hello_is_a_no_op(client, outbound_hellos):
@@ -866,7 +872,7 @@ async def test_forged_frames_naming_a_peer_from_a_shed_address_are_bounded(
     assert statuses == [429] * (CLUSTER_FAILED_VERIFY_RATE_LIMIT_PER_MIN + 20)
     assert len(verify_calls) == CLUSTER_FAILED_VERIFY_RATE_LIMIT_PER_MIN
     svc = client._app[gfs_cluster_key]
-    assert PEER not in svc._sync_node_limiter
+    assert not _counted(svc._sync_node_limiter, PEER)
     # From an address that is NOT shed, the genuine node is unaffected.
     resp = await _sync(client, from_node=PEER, seed=seed, ip=GENUINE_IP)
     assert resp.status_code == 200
@@ -923,7 +929,7 @@ async def test_unapproved_hellos_spend_the_address_budget_not_a_node_budget(
     )
     assert resp.status_code == 429
     svc = client._app[gfs_cluster_key]
-    assert len(svc._sync_node_limiter) == 0
+    assert not _counted(svc._sync_node_limiter, "sybil-x")
     assert await client._app[gfs_cluster_repo_key].list_nodes() == []
     assert outbound_hellos == []
     peer_seed = await _register_peer(client)
@@ -940,35 +946,34 @@ async def test_unapproved_hellos_spend_the_address_budget_not_a_node_budget(
         },
     )
     assert resp.status_code == 200
-    assert PEER in svc._sync_node_limiter
-    assert GENUINE_IP not in svc._sync_unverified_limiter
+    assert _counted(svc._sync_node_limiter, PEER)
+    assert not _counted(svc._sync_unverified_limiter, GENUINE_IP)
 
 
 @pytest.mark.security
 async def test_random_sender_ids_do_not_grow_the_limiter(client):
     """Random ``from`` values used to add one never-pruned key each."""
-    for i in range(500):
-        await _sync(
-            client,
-            from_node=secrets.token_hex(8),
-            seed=None,
-            ip=f"203.0.{i // 256}.{i % 256}",
-        )
+    senders = {f"203.0.{i // 256}.{i % 256}": secrets.token_hex(8) for i in range(500)}
+    for ip, node_id in senders.items():
+        await _sync(client, from_node=node_id, seed=None, ip=ip)
     svc = client._app[gfs_cluster_key]
     # Unverified senders never reach the per-node limiter …
-    assert len(svc._sync_node_limiter) == 0
+    assert not any(_counted(svc._sync_node_limiter, n) for n in senders.values())
     # … and the per-address limiter holds one bucket per source address.
-    assert len(svc._sync_unverified_limiter) == 500
+    assert all(_counted(svc._sync_unverified_limiter, ip) for ip in senders)
 
 
-async def test_cluster_limiters_are_capped_lrus(gfs_db):
+async def test_cluster_limiters_are_capped(gfs_db):
     """Both cluster limiters carry the shared key cap, so no sender — real or
     forged, one address or a botnet — can grow them without bound."""
     svc = ClusterService(SqliteClusterRepo(gfs_db))
-    for limiter in (svc._sync_node_limiter, svc._sync_unverified_limiter):
-        for i in range(RATE_LIMIT_MAX_TRACKED_IPS + 500):
-            limiter.allow(f"k{i}", now=1000.0)
-        assert len(limiter) == RATE_LIMIT_MAX_TRACKED_IPS
+    for limiter in (
+        svc._sync_node_limiter,
+        svc._sync_unverified_limiter,
+        svc._sync_failed_verify_limiter,
+        svc._sync_failed_verify_node_limiter,
+    ):
+        assert limiter.max_keys == RATE_LIMIT_MAX_TRACKED_IPS
 
 
 @pytest.mark.security
@@ -1011,8 +1016,8 @@ async def test_stale_or_future_timestamp_is_refused(client, offset):
     assert resp.status_code == 401
     assert resp.json()["error"] == "stale_timestamp"
     svc = client._app[gfs_cluster_key]
-    assert ATTACKER_IP in svc._sync_unverified_limiter
-    assert PEER not in svc._sync_node_limiter
+    assert _counted(svc._sync_unverified_limiter, ATTACKER_IP)
+    assert not _counted(svc._sync_node_limiter, PEER)
 
 
 @pytest.mark.security
@@ -1035,7 +1040,7 @@ async def test_non_integer_timestamp_is_malformed(client, bad_ts):
     )
     assert resp.status_code == 400
     assert resp.json()["error"] == "invalid_timestamp"
-    assert ATTACKER_IP in client._app[gfs_cluster_key]._sync_unverified_limiter
+    assert _counted(client._app[gfs_cluster_key]._sync_unverified_limiter, ATTACKER_IP)
 
 
 async def test_timestamp_window_follows_the_injected_wall_clock(client):
@@ -1074,14 +1079,14 @@ async def test_replayed_frame_is_refused_and_charged_to_the_address(client):
     resp = await _post_raw(client, canonical, sig, GENUINE_IP)
     assert resp.status_code == 200
     svc = client._app[gfs_cluster_key]
-    assert svc._sync_node_limiter.exhausted(PEER) is False
+    assert _counted(svc._sync_node_limiter, PEER)
     for _ in range(3):
         resp = await _post_raw(client, canonical, sig, ATTACKER_IP)
         assert resp.status_code == 409
         assert resp.json()["error"] == "replay"
-    assert ATTACKER_IP in svc._sync_unverified_limiter
+    assert _counted(svc._sync_unverified_limiter, ATTACKER_IP)
     # The node budget was spent once — by the genuine delivery.
-    assert len(svc._sync_node_limiter._hits[PEER]) == 1
+    assert not _counted(svc._sync_node_limiter, PEER, hits=2)
 
 
 @pytest.mark.security
@@ -1163,7 +1168,7 @@ async def test_unknown_sig_suite_is_refused_without_fallback(client, suite):
     resp = await _post_raw(client, canonical, sig, ATTACKER_IP)
     assert resp.status_code == 400
     assert resp.json()["error"] == "unsupported_sig_suite"
-    assert ATTACKER_IP in client._app[gfs_cluster_key]._sync_unverified_limiter
+    assert _counted(client._app[gfs_cluster_key]._sync_unverified_limiter, ATTACKER_IP)
 
 
 @pytest.mark.security
@@ -1362,7 +1367,7 @@ async def test_frame_for_another_node_is_refused_and_charged_to_the_address(
     resp = await _post_raw(client, canonical, sig, ATTACKER_IP)
     assert (resp.status_code, resp.json()) == (409, {"error": "wrong_recipient"})
     svc = client._app[gfs_cluster_key]
-    assert PEER not in svc._sync_node_limiter
+    assert not _counted(svc._sync_node_limiter, PEER)
     for _ in range(CLUSTER_UNVERIFIED_RATE_LIMIT_PER_MIN - 1):
         canonical, sig = _frame_to(seed, "gfs-node-x")
         resp = await _post_raw(client, canonical, sig, ATTACKER_IP)
@@ -1573,7 +1578,7 @@ async def test_failed_verifies_per_node_have_a_global_ceiling(
     """Forgeries spread over many shed addresses are bounded per node too,
     so verify CPU stays bounded whatever the address count."""
     monkeypatch.setattr(
-        client._app[gfs_cluster_key]._sync_failed_verify_node_limiter, "_limit", 40
+        client._app[gfs_cluster_key]._sync_failed_verify_node_limiter, "limit", 40
     )
     await _register_peer(client)
     ips = [f"10.9.0.{i}" for i in range(1, 4)]

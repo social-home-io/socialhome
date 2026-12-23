@@ -8,11 +8,9 @@ import io
 import re
 import time
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 from PIL import Image
-from wirehawk.http.headers import Headers
 
 from socialhome.crypto import derive_instance_id, ed25519_public_key
 from socialhome.global_server import public
@@ -24,13 +22,12 @@ from socialhome.global_server.channels import (
     CHANNEL_ROUTE_MAX_PER_MINUTE_PER_IP as PUBLISH_MAX_PER_MINUTE,
 )
 from socialhome.global_server.cluster import ClusterService
-from socialhome.global_server.config import DEFAULT_TRUSTED_PROXIES, GfsConfig
+from socialhome.global_server.config import GfsConfig
 from socialhome.global_server.domain import ClientInstance, GlobalSpace
 from socialhome.global_server.public import (
     LISTING_MAX_PER_MINUTE,
     RATE_LIMIT_MAX_TRACKED_IPS,
-    ClientIpResolver,
-    SlidingWindowCounter,
+    minute_limiter,
     node_share,
 )
 from socialhome.global_server.server import create_gfs_app
@@ -473,16 +470,17 @@ async def test_the_viewer_json_is_not_a_second_hit(client):
     assert 1 <= int(resp.headers["Retry-After"]) <= 60
 
 
-def test_retry_after_is_when_the_oldest_hit_leaves_the_window():
-    counter = SlidingWindowCounter(limit=2)
-    assert counter.allow("a", now=1000.0)
-    assert counter.allow("a", now=1010.0)
-    assert not counter.allow("a", now=1020.0)
-    assert counter.retry_after("a", now=1020.0) == 40
-    assert counter.retry_after("a", now=1059.5) == 1
-    # A per-call (cluster share) limit counts from that many hits back.
-    assert counter.retry_after("a", now=1020.0, limit=1) == 50
-    assert counter.retry_after("unknown", now=1020.0) == 1
+def test_minute_limiter_bounds_its_key_space():
+    """The key is attacker-influenced (one bucket per source IP), so an
+    unbounded table is a slow memory exhaustion."""
+    now = [1000.0]
+    limiter = minute_limiter(2, clock=lambda: now[0])
+    assert (limiter.limit, limiter.max_keys) == (2, RATE_LIMIT_MAX_TRACKED_IPS)
+    assert limiter.hit("a") == limiter.hit("a") == 0
+    now[0] += 20
+    assert limiter.hit("a") == 40
+    now[0] += 40
+    assert limiter.hit("a") == 0
 
 
 # ─── Space page ───────────────────────────────────────────────────────
@@ -816,217 +814,7 @@ async def test_landing_pair_code_carries_token_in_data_attr(client):
     assert "data-pair-token=" in text
 
 
-# ─── Client-IP resolution / trusted proxies ──────────────────────────
-
-
-def _fake_request(peer: str, xff: str | None | list[str] = None):
-    """Minimal stand-in for ``web.Request`` — headers + peer address.
-
-    *xff* as a list sends one ``X-Forwarded-For`` line per entry.
-    """
-    lines = [] if xff is None else [xff] if isinstance(xff, str) else xff
-    headers = Headers([("X-Forwarded-For", line) for line in lines])
-    return SimpleNamespace(
-        headers=headers, remote_address=SimpleNamespace(host=peer, port=40000)
-    )
-
-
-def test_client_ip_ignores_forwarded_for_from_untrusted_peer():
-    """A direct internet peer can rotate ``X-Forwarded-For`` freely — believing
-    it would let one attacker mint an unlimited number of rate-limit buckets."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    assert resolve(_fake_request("203.0.113.9", "1.2.3.4")) == "203.0.113.9"
-
-
-def test_client_ip_uses_the_last_entry_across_forwarded_for_lines():
-    """Two ``X-Forwarded-For`` lines: the proxy appends to the last one, so
-    a client-sent second line must not choose the address."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    req = _fake_request("127.0.0.1", ["9.9.9.9", "198.51.100.7"])
-    assert resolve(req) == "198.51.100.7"
-    req = _fake_request("127.0.0.1", ["9.9.9.9, 1.1.1.1", "198.51.100.8, 203.0.113.4"])
-    assert resolve(req) == "203.0.113.4"
-
-
-def test_client_ip_uses_last_forwarded_entry_from_trusted_peer():
-    """Behind a trusted proxy the LAST entry is the one that proxy appended —
-    every entry to its left was supplied by the client and is forgeable."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    req = _fake_request("127.0.0.1", "9.9.9.9, 198.51.100.7")
-    assert resolve(req) == "198.51.100.7"
-
-
-def test_client_ip_ignores_client_supplied_forwarded_prefix():
-    """A client that pre-seeds its own ``X-Forwarded-For`` before hitting a
-    trusted proxy gains nothing: the proxy appends the real peer, and the last
-    entry wins."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    a = resolve(_fake_request("127.0.0.1", "evil, 198.51.100.7"))
-    b = resolve(_fake_request("127.0.0.1", "other, other2, 198.51.100.7"))
-    assert a == b == "198.51.100.7"
-
-
-def test_client_ip_default_trusts_private_and_loopback_peers():
-    """Docker / reverse-proxy deployments (proxy on the same host or private
-    network) keep per-client limiting with no configuration."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    for peer in ("127.0.0.1", "10.1.2.3", "172.16.4.5", "192.168.1.1", "::1"):
-        assert resolve(_fake_request(peer, "1.2.3.4")) == "1.2.3.4", peer
-    assert resolve(_fake_request("fd00::1", "1.2.3.4")) == "1.2.3.4"
-
-
-def test_client_ip_empty_trusted_list_never_honours_forwarded_for():
-    """``trusted_proxies = []`` is the internet-facing posture."""
-    resolve = ClientIpResolver(())
-    assert resolve(_fake_request("127.0.0.1", "1.2.3.4")) == "127.0.0.1"
-
-
-def test_client_ip_honours_an_explicitly_configured_proxy():
-    resolve = ClientIpResolver(("198.51.100.0/24",))
-    assert resolve(_fake_request("198.51.100.1", "1.2.3.4")) == "1.2.3.4"
-    assert resolve(_fake_request("203.0.113.1", "1.2.3.4")) == "203.0.113.1"
-
-
-def test_client_ip_falls_back_to_peer_on_garbage_forwarded_for():
-    """A malformed last entry is not an IP — fall back to the real peer rather
-    than tracking an attacker-chosen string."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    assert resolve(_fake_request("127.0.0.1", "not-an-ip")) == "127.0.0.1"
-    assert resolve(_fake_request("127.0.0.1", "")) == "127.0.0.1"
-
-
-def test_client_ip_without_a_peer_address_is_unknown():
-    req = SimpleNamespace(headers={}, remote_address=SimpleNamespace(host="", port=0))
-    assert ClientIpResolver(DEFAULT_TRUSTED_PROXIES)(req) == "unknown"
-
-
-def test_client_ip_unmaps_ipv4_mapped_loopback_peer():
-    """A dual-stack listener reports a local proxy as ``::ffff:127.0.0.1``.
-    Without unmapping that is an unrecognised IPv6 address, the proxy is not
-    trusted, ``X-Forwarded-For`` is ignored — and EVERY client behind that
-    proxy shares one bucket, so the whole deployment 429s after one client's
-    quota."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    assert resolve(_fake_request("::ffff:127.0.0.1", "1.2.3.4")) == "1.2.3.4"
-    assert resolve(_fake_request("::ffff:10.0.0.5", "1.2.3.4")) == "1.2.3.4"
-
-
-def test_client_ip_unmaps_ipv4_mapped_untrusted_peer_to_one_bucket():
-    """``::ffff:203.0.113.9`` and ``203.0.113.9`` are the SAME host — they must
-    share a rate-limit bucket, or an attacker doubles its quota by switching
-    address family."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    assert resolve(_fake_request("::ffff:203.0.113.9")) == "203.0.113.9"
-    assert resolve(_fake_request("203.0.113.9")) == "203.0.113.9"
-
-
-def test_client_ip_unmaps_ipv4_mapped_forwarded_entry():
-    """A proxy that appends ``::ffff:198.51.100.7`` keys the same bucket as one
-    that appends the dotted-quad form."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    mapped = resolve(_fake_request("127.0.0.1", "::ffff:198.51.100.7"))
-    plain = resolve(_fake_request("127.0.0.1", "198.51.100.7"))
-    assert mapped == plain == "198.51.100.7"
-
-
-def test_client_ip_strips_an_ipv6_zone_from_a_forwarded_entry():
-    """``2001:db8::1%eth0`` is the same host as ``2001:db8::1`` — the zone is a
-    local interface label, not part of the address. ``_peer_ip`` already
-    stripped it; the forwarded branch did not, so every zone spelling minted a
-    fresh rate-limit bucket for one source."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    plain = resolve(_fake_request("127.0.0.1", "2001:db8::1"))
-    assert plain == "2001:db8::1"
-    for zone in ("eth0", "1", "A" * 4096):
-        assert resolve(_fake_request("127.0.0.1", f"2001:db8::1%{zone}")) == plain
-
-
-def test_client_ip_key_length_is_bounded_by_the_address_not_the_zone():
-    """An unbounded zone string must not grow the bucket KEY — otherwise one
-    source both multiplies buckets and inflates each one's memory cost."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    key = resolve(_fake_request("127.0.0.1", "2001:db8::1%" + "z" * 10_000))
-    assert len(key) < 64
-
-
-def test_client_ip_resolver_parses_cidrs_once():
-    """The middleware must not re-parse CIDRs per request."""
-    resolve = ClientIpResolver(("10.0.0.0/8", "bogus-entry"))
-    # The bogus entry is dropped at construction, not re-evaluated per call.
-    assert resolve(_fake_request("10.0.0.5", "1.2.3.4")) == "1.2.3.4"
-    assert resolve(_fake_request("203.0.113.5", "1.2.3.4")) == "203.0.113.5"
-
-
-# ─── Rate-limit counter bounds ───────────────────────────────────────
-
-
-def test_rate_limit_counter_is_bounded():
-    """The counter key is attacker-influenced (one bucket per source IP), so
-    an unbounded dict is a slow memory exhaustion."""
-    counter = SlidingWindowCounter(limit=5)
-    for i in range(20_000):
-        counter.allow(f"198.51.{i // 256 % 256}.{i % 256}:{i}")
-    assert len(counter) <= RATE_LIMIT_MAX_TRACKED_IPS
-
-
-def test_rate_limit_counter_reports_its_limit():
-    """``limit`` is the constructor's, whatever a call overrides it with."""
-    counter = SlidingWindowCounter(limit=7)
-    assert counter.limit == 7
-    assert counter.allow("a", limit=1)
-    assert not counter.allow("a", limit=1)
-    assert counter.limit == 7
-
-
-def test_rate_limit_counter_drops_expired_hits():
-    """A key whose window has rolled over starts fresh rather than growing."""
-    counter = SlidingWindowCounter(limit=2)
-    assert counter.allow("a", now=1000.0)
-    assert counter.allow("a", now=1000.1)
-    assert not counter.allow("a", now=1000.2)
-    # 61 s later the window has rolled over.
-    assert counter.allow("a", now=1061.0)
-
-
-def test_rate_limit_counter_takes_a_longer_window():
-    """A budget counted over an hour (the GFS's queued-reaction budget,
-    v_68) keeps its hits for that long."""
-    counter = SlidingWindowCounter(limit=1, window_s=3600.0)
-    assert counter.allow("a", now=1000.0)
-    assert not counter.allow("a", now=1061.0)
-    assert counter.exhausted("a", now=4599.0)
-    assert counter.allow("a", now=4601.0)
-
-
-def test_rate_limit_counter_exhausted_is_a_read_only_peek():
-    """``exhausted`` answers "would the next hit be refused?" without
-    recording a hit or refreshing the key's recency."""
-    counter = SlidingWindowCounter(limit=2, max_keys=2)
-    assert not counter.exhausted("a", now=1000.0)
-    assert "a" not in counter
-    counter.allow("a", now=1000.0)
-    assert not counter.exhausted("a", now=1000.1)
-    counter.allow("a", now=1000.2)
-    assert counter.exhausted("a", now=1000.3)
-    # Peeking repeatedly never adds hits — the window still rolls over.
-    for _ in range(10):
-        counter.exhausted("a", now=1030.0)
-    assert not counter.exhausted("a", now=1061.0)
-    # And never refreshes recency: "a" is still the oldest, evicted first.
-    counter.allow("b", now=1001.0)
-    counter.exhausted("a", now=1002.0)
-    counter.allow("c", now=1003.0)
-    assert "a" not in counter
-
-
-def test_rate_limit_counter_evicts_least_recent_first():
-    counter = SlidingWindowCounter(limit=5, max_keys=3)
-    for key in ("a", "b", "c"):
-        counter.allow(key, now=1000.0)
-    counter.allow("a", now=1000.5)  # refresh recency of "a"
-    counter.allow("d", now=1001.0)
-    assert len(counter) == 3
-    assert "b" not in counter
+# ─── Per-client limits behind a proxy ────────────────────────────────
 
 
 async def test_publish_limiter_cannot_be_bypassed_by_spoofed_forwarded_for(
@@ -1093,33 +881,6 @@ async def test_publish_limiter_buckets_per_client_behind_a_trusted_proxy(
             headers={"X-Forwarded-For": "1.1.1.1, 198.51.100.1"},
         )
         assert resp.status_code == 429
-
-
-def test_resolver_bucket_collapses_ipv6_to_its_64():
-    """The rate-limit key for an IPv6 client is its /64 — one subscriber
-    holds the whole prefix and could otherwise rotate past every limit."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    a = resolve.bucket(_fake_request("127.0.0.1", "2001:db8:5:6::1"))
-    b = resolve.bucket(_fake_request("127.0.0.1", "2001:db8:5:6:dead:beef::9"))
-    c = resolve.bucket(_fake_request("127.0.0.1", "2001:db8:5:7::1"))
-    assert a == b == "2001:db8:5:6::/64"
-    assert c != a
-
-
-def test_resolver_bucket_leaves_ipv4_and_unmaps_mapped():
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    assert resolve.bucket(_fake_request("203.0.113.9", None)) == "203.0.113.9"
-    assert (
-        resolve.bucket(_fake_request("127.0.0.1", "::ffff:198.51.100.7"))
-        == "198.51.100.7"
-    )
-
-
-def test_resolver_call_still_returns_the_full_address():
-    """The audit trail (``admin_ip``) keeps the exact client address — only
-    the rate-limit key is coarsened."""
-    resolve = ClientIpResolver(DEFAULT_TRUSTED_PROXIES)
-    assert resolve(_fake_request("127.0.0.1", "2001:db8:5:6::1")) == "2001:db8:5:6::1"
 
 
 @pytest.mark.security
@@ -1287,14 +1048,6 @@ async def test_landing_header_image_is_same_origin(client):
 
 
 # ─── Cluster share of the public limits (#1107 residual) ─────────────
-
-
-def test_rate_limit_counter_takes_a_per_call_limit():
-    counter = SlidingWindowCounter(limit=10)
-    assert counter.allow("a", now=1000.0, limit=2)
-    assert counter.allow("a", now=1000.1, limit=2)
-    assert not counter.allow("a", now=1000.2, limit=2)
-    assert counter.allow("a", now=1000.3)  # the constructor's 10
 
 
 @pytest.mark.parametrize(

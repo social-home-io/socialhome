@@ -49,17 +49,13 @@ from .space_media_on_demand import GfsSpaceMediaOnDemand
 from .ws_registry import GfsWebSocketRegistry
 
 if TYPE_CHECKING:
-    # ``public`` imports this module, so the resolver type is annotation-only.
-    # ``admin`` reads ``gfs_client_ip_key`` off the app, so it imports this
-    # module — the auth type stays annotation-only to keep that one-way.
+    # ``public`` and ``admin`` import this module, so their types stay
+    # annotation-only.
     from .admin import AdminAuth
-    from .public import ClientIpResolver, PairingTokenService
+    from .public import PairingTokenService
 
 gfs_db_key: AppKey[AsyncDatabase] = AppKey("gfs_db")
 gfs_config_key: AppKey[GfsConfig] = AppKey("gfs_config")
-#: Resolves a request's client IP under the configured trusted-proxy policy.
-#: One parsed instance per server — never build one per request.
-gfs_client_ip_key: AppKey[ClientIpResolver] = AppKey("gfs_client_ip")
 gfs_federation_key: AppKey[GfsFederationService] = AppKey("gfs_federation")
 gfs_fed_repo_key: AppKey[AbstractGfsFederationRepo] = AppKey("gfs_fed_repo")
 gfs_admin_repo_key: AppKey[AbstractGfsAdminRepo] = AppKey("gfs_admin_repo")
