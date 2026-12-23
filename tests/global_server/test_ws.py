@@ -403,6 +403,20 @@ def _masked_text(payload: bytes) -> bytes:
     return header + mask + body
 
 
+async def _ws_log_with(caplog, text: str) -> logging.LogRecord:
+    """The socket route's log line that holds *text*, once it is written.
+
+    The socket counts as gone from the registry before its handler gets to
+    log why, so the registry can't tell when the line is there.
+    """
+    async with asyncio.timeout(5):
+        while True:
+            for record in caplog.records:
+                if record.name == ws_routes.log.name and text in record.getMessage():
+                    return record
+            await asyncio.sleep(0.01)
+
+
 async def test_a_dropped_household_socket_logs_no_warning(ws_client, caplog):
     """A connection lost without a close frame (1006) is routine: DEBUG."""
     caplog.set_level(logging.DEBUG, logger="socialhome.global_server.routes.ws")
@@ -417,14 +431,11 @@ async def test_a_dropped_household_socket_logs_no_warning(ws_client, caplog):
         await asyncio.sleep(0.01)
     assert registry.is_connected("peer.home")
     writer.transport.abort()  # no close frame, no FIN handshake
-    for _ in range(200):
-        if not registry.is_connected("peer.home"):
-            break
-        await asyncio.sleep(0.01)
+    record = await _ws_log_with(caplog, "1006")
+    assert record.levelno == logging.DEBUG
     assert not registry.is_connected("peer.home")
     ws_logs = [r for r in caplog.records if r.name == ws_routes.log.name]
     assert not [r for r in ws_logs if r.levelno >= logging.WARNING]
-    assert [r for r in ws_logs if "1006" in r.getMessage()]
 
 
 async def test_a_protocol_error_on_a_household_socket_is_a_warning(ws_client, caplog):
@@ -441,14 +452,6 @@ async def test_a_protocol_error_on_a_household_socket_is_a_warning(ws_client, ca
         await asyncio.sleep(0.01)
     writer.write(b"\x81\x02hi")  # unmasked
     await writer.drain()
-    for _ in range(200):
-        if not registry.is_connected("peer.home"):
-            break
-        await asyncio.sleep(0.01)
+    record = await _ws_log_with(caplog, "1002")
     writer.close()
-    warnings = [
-        r
-        for r in caplog.records
-        if r.name == ws_routes.log.name and r.levelno == logging.WARNING
-    ]
-    assert any("1002" in r.getMessage() for r in warnings)
+    assert record.levelno == logging.WARNING
