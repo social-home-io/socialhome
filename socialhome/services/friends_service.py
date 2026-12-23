@@ -152,9 +152,7 @@ class FriendsService:
         # Totals span every household — including ours — so the hero
         # reads "X people across Y households" without the SPA having to
         # add the local count separately.
-        people = local_block["member_count"] + sum(
-            h["member_count"] for h in households
-        )
+        people = len(local_users) + sum(h["member_count"] for h in households)
         return {
             "instance": local_block,
             "households": households,

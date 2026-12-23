@@ -675,7 +675,8 @@ def _make_noise_video(seconds: int = 4, width: int = 640, height: int = 360) -> 
     buf = io.BytesIO()
     container = av.open(buf, "w", format="matroska")
     stream = container.add_stream("ffv1", rate=15)
-    stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+    ctx = stream.codec_context
+    ctx.width, ctx.height, ctx.pix_fmt = width, height, "yuv420p"
     for _ in range(seconds * 15):
         frame = av.VideoFrame(width, height, "rgb24")
         frame.planes[0].update(os.urandom(frame.planes[0].buffer_size))

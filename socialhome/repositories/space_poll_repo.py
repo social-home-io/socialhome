@@ -21,7 +21,7 @@ local :class:`PollService`, whose routes authorise the caller first.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import nbjson
 
@@ -1074,7 +1074,7 @@ class SqliteSpacePollRepo:
                     if _write_selection(conn, post_id, voter, listed.get(voter, [])):
                         stamps.pop(voter, None)
             elif vote_stamps is not None and (host_closed or not closed_here):
-                theirs = {
+                theirs: dict[str, list[Any]] = {
                     voter: [at, list(dict.fromkeys(picked))]
                     for voter, (at, picked) in vote_stamps.items()
                     if voter

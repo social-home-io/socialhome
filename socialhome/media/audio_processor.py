@@ -130,7 +130,7 @@ class AudioProcessor:
             raise ValueError(f"Invalid or unsupported audio file: {exc}") from exc
 
         try:
-            audio_streams = [s for s in container.streams if s.type == "audio"]
+            audio_streams = container.streams.audio
             if not audio_streams:
                 raise ValueError("No audio stream found in uploaded file")
             if len(audio_streams) > 1:

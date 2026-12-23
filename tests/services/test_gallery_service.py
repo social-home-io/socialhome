@@ -1785,7 +1785,11 @@ async def test_a_household_video_is_stored_as_webm_within_1920(env):
     out = av.open(clip, mode="w", format="webm")
     try:
         stream = out.add_stream("vp9", rate=1)
-        stream.width, stream.height, stream.pix_fmt = 2560, 1440, "yuv420p"
+        (
+            stream.codec_context.width,
+            stream.codec_context.height,
+            stream.codec_context.pix_fmt,
+        ) = 2560, 1440, "yuv420p"
         frame = av.VideoFrame.from_image(Image.new("RGB", (2560, 1440), (9, 9, 99)))
         for packet in stream.encode(frame):
             out.mux(packet)

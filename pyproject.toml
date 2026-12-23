@@ -34,8 +34,8 @@ dependencies = [
     # but the ``Image.open`` call inside :class:`ImageProcessor` raises
     # ``cannot identify image file`` and the upload 422s.
     "pillow-heif==1.9.0",
-    "av==19.0.2",
-    "python-multipart==0.0.34",
+    "av==19.1.0",
+    "python-multipart==0.0.37",
     "jinja2==3.1.6",
     "icalendar==7.3.3",
     # WebRTC DataChannel transport (§4.2.3, §24.12). Primary SH-to-SH
@@ -80,7 +80,7 @@ dependencies = [
     # received messages to the loop in batches (one wake-up per burst,
     # not per message) and vendors libdatachannel v0.25.0
     # (social-home-io/aiolibdatachannel#33, #34, #35, #36).
-    "aiolibdatachannel==2026.12.13",
+    "aiolibdatachannel==2026.12.18",
     # mDNS announcement of the household dashboard to wall panels
     # (``socialhome/dashboard/advertiser.py``). LGPL-2.1-or-later, used as
     # an unmodified, dynamically imported library — compatible with
@@ -106,7 +106,7 @@ dev = [
     # Validates the wall-panel API payloads against their published JSON
     # Schemas (``docs/display-api/v1/``).
     "jsonschema==4.26.0",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "types-aiofiles==25.1.0.20261107",
     # Keep the pin identical to ``.pre-commit-config.yaml``'s
     # ``ruff-pre-commit`` rev and CI's ``pip install ruff==`` — ruff
@@ -123,14 +123,14 @@ dev = [
     # modules without a separate ``pip install .[global-server]`` step.
     # Keep these two pins identical to the ``global-server`` group below.
     "bcrypt==5.1.0",
-    "qrcode[pil]==8.2",
+    "qrcode[pil]==8.3.1",
 ]
 # Global Federation Server (GFS) runtime deps — pulled by the
 # `socialhome-global-server` console script.
 # Install with: pip install 'socialhome[global-server]'
 global-server = [
     "bcrypt==5.1.0",        # admin password hashing (spec §24.9)
-    "qrcode[pil]==8.2",     # public-landing QR code rendering
+    "qrcode[pil]==8.3.1",     # public-landing QR code rendering
 ]
 
 [project.scripts]

@@ -40,8 +40,12 @@ def make_clip(
         for key, value in (metadata or {}).items():
             out.metadata[key] = value
         video = out.add_stream("libx264", rate=fps)
-        video.width, video.height, video.pix_fmt = w, h, "yuv420p"
-        video.options = {"preset": "ultrafast"}
+        (
+            video.codec_context.width,
+            video.codec_context.height,
+            video.codec_context.pix_fmt,
+        ) = w, h, "yuv420p"
+        video.codec_context.options = {"preset": "ultrafast"}
         if rotation:
             video.set_display_rotation(rotation)
         sound = out.add_stream("aac", rate=48000) if audio else None

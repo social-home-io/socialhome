@@ -233,7 +233,7 @@ class VideoProcessor:
                 raise ValueError("No video stream found in uploaded file")
             # Frame-threaded decoding: a 4K HEVC phone clip decodes on all
             # cores instead of one.
-            in_video.thread_type = "AUTO"
+            in_video.codec_context.thread_type = "AUTO"
 
             out_video = self._add_video_stream(output_container, in_video, out_w, out_h)
             rotate = _rotation_graph(in_video, rotation)
@@ -242,7 +242,7 @@ class VideoProcessor:
             out_audio = None
             if in_audio is not None:
                 out_audio = output_container.add_stream("libopus", rate=48000)
-                out_audio.bit_rate = self._audio_bitrate * 1000
+                out_audio.codec_context.bit_rate = self._audio_bitrate * 1000
 
             # Transcode frame by frame. The length cap is checked on
             # *decoded* frames (display order), so frames a threaded
@@ -319,14 +319,15 @@ class VideoProcessor:
     def _add_video_stream(self, output_container, in_video, out_w: int, out_h: int):
         fps = in_video.average_rate or 30
         out_video = output_container.add_stream("libvpx-vp9", rate=fps)
-        out_video.width = out_w
-        out_video.height = out_h
-        out_video.pix_fmt = "yuv420p"
+        ctx = out_video.codec_context
+        ctx.width = out_w
+        ctx.height = out_h
+        ctx.pix_fmt = "yuv420p"
         # VP9 CRF mode: set bit_rate to 0, use crf option.
-        out_video.bit_rate = 0
+        ctx.bit_rate = 0
         threads = encoder_threads()
-        out_video.codec_context.thread_count = threads
-        out_video.options = {
+        ctx.thread_count = threads
+        ctx.options = {
             "crf": str(self._crf),
             "deadline": "good",
             "cpu-used": str(VP9_CPU_USED),

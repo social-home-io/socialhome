@@ -59,9 +59,9 @@ async def test_thumbnail_caps_longest_side_at_thumbnail_px():
     out = av.open(buf, mode="w", format="webm")
     try:
         stream = out.add_stream("vp9", rate=1)
-        stream.width = 1280
-        stream.height = 720
-        stream.pix_fmt = "yuv420p"
+        stream.codec_context.width = 1280
+        stream.codec_context.height = 720
+        stream.codec_context.pix_fmt = "yuv420p"
         frame_img = Image.new("RGB", (1280, 720), color=(128, 64, 200))
         video_frame = av.VideoFrame.from_image(frame_img)
         for packet in stream.encode(video_frame):
