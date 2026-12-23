@@ -36,7 +36,7 @@ def _build_ogg_opus(
     out = av.open(buf, mode="w", format="ogg")
     try:
         stream = out.add_stream("libopus", rate=sample_rate)
-        stream.bit_rate = 24_000
+        stream.codec_context.bit_rate = 24_000
         frame = _silent_audio_frame(n_samples, sample_rate)
         for packet in stream.encode(frame):
             out.mux(packet)
@@ -103,7 +103,7 @@ def _build_webm_opus(duration_seconds: float = 0.2, sample_rate: int = 48000) ->
     out = av.open(buf, mode="w", format="webm")
     try:
         stream = out.add_stream("libopus", rate=sample_rate)
-        stream.bit_rate = 24_000
+        stream.codec_context.bit_rate = 24_000
         for packet in stream.encode(_silent_audio_frame(n_samples, sample_rate)):
             out.mux(packet)
         for packet in stream.encode(None):
@@ -133,7 +133,7 @@ def _build_mp4_aac(duration_seconds: float = 0.2, sample_rate: int = 48000) -> b
     out = av.open(buf, mode="w", format="mp4")
     try:
         stream = out.add_stream("aac", rate=sample_rate)
-        stream.bit_rate = 32_000
+        stream.codec_context.bit_rate = 32_000
         for packet in stream.encode(_silent_audio_frame(n_samples, sample_rate)):
             out.mux(packet)
         for packet in stream.encode(None):
@@ -165,9 +165,9 @@ async def test_process_rejects_non_audio_mp4():
         out = av.open(buf, mode="w", format="mp4")
         try:
             stream = out.add_stream("h264", rate=15)
-            stream.width = 16
-            stream.height = 16
-            stream.pix_fmt = "yuv420p"
+            stream.codec_context.width = 16
+            stream.codec_context.height = 16
+            stream.codec_context.pix_fmt = "yuv420p"
             from PIL import Image as _Img
 
             for _ in range(2):

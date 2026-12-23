@@ -316,9 +316,9 @@ async def test_build_preview_video_extracts_first_frame(stack, tmp_path):
     buf = io.BytesIO()
     out_container = av.open(buf, mode="w", format="webm")
     stream = out_container.add_stream("vp9", rate=25)
-    stream.width = 320
-    stream.height = 240
-    stream.pix_fmt = "yuv420p"
+    stream.codec_context.width = 320
+    stream.codec_context.height = 240
+    stream.codec_context.pix_fmt = "yuv420p"
     from PIL import Image as _Image
 
     for _ in range(3):

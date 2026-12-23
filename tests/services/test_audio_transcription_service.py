@@ -26,7 +26,7 @@ def _build_ogg_opus(duration: float = 0.2, sample_rate: int = 48000) -> bytes:
     out = av.open(buf, mode="w", format="ogg")
     try:
         stream = out.add_stream("libopus", rate=sample_rate)
-        stream.bit_rate = 24_000
+        stream.codec_context.bit_rate = 24_000
         for packet in stream.encode(_silent_audio_frame(n_samples, sample_rate)):
             out.mux(packet)
         for packet in stream.encode(None):
