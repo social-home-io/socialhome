@@ -8,6 +8,7 @@ import re
 
 import pytest
 from wirehawk import web
+from wirehawk.exceptions import ProtocolError, ReadTimeout
 
 from socialhome.domain.errors import PayloadTooLargeError
 from socialhome.hardening import (
@@ -15,11 +16,13 @@ from socialhome.hardening import (
     DEFAULT_MEDIA_MAX_BYTES,
     build_body_size_middleware,
     build_cors_deny_middleware,
+    expect_upload,
     install_security_headers,
     iter_part_chunks,
     open_multipart,
     read_body_capped,
     read_part_capped,
+    reading_body,
 )
 from socialhome.http_server import household_server_config
 
@@ -312,6 +315,41 @@ async def test_read_body_capped_reads_past_the_server_ceiling(
     r = await capped_client.post("/raw", content=body)
     assert r.status_code == 200
     assert r.json() == {"n": len(body), "sha": "0a0b0c0d"}
+
+
+async def test_only_an_upload_may_stall_for_five_minutes(app_client):
+    """What anyone may send (a federation envelope, a GFS body) keeps the
+    server's timeout, though it goes through a capped reader too."""
+
+    async def capped(request: web.AsyncRequest) -> web.Response:
+        await read_body_capped(request, 4096)
+        return web.json_response(request.body_read_timeout)
+
+    async def upload(request: web.AsyncRequest) -> web.Response:
+        expect_upload(request, 4096)
+        return web.json_response(request.body_read_timeout)
+
+    async def form(request: web.AsyncRequest) -> web.Response:
+        await open_multipart(request, 4096)
+        return web.json_response(request.body_read_timeout)
+
+    app = web.Application(config=_ONE_MIB)
+    for path, handler in (("/capped", capped), ("/upload", upload), ("/form", form)):
+        app.router.add_route("POST", path, handler)
+    client = await app_client(app)
+    assert (await client.post("/capped", content=b"x")).json() == 60
+    assert (await client.post("/upload", content=b"x")).json() == 300
+    assert (await client.post("/form", files=_form(b"x"))).json() == 300
+
+
+@pytest.mark.parametrize(
+    ("raised", "answer"),
+    [(ReadTimeout("x"), 408), (ProtocolError("x"), 400)],
+)
+def test_a_broken_body_is_the_clients_error(raised, answer):
+    with pytest.raises(web.HTTPException) as caught, reading_body():
+        raise raised
+    assert caught.value.status == answer
 
 
 # ─── CORS-deny middleware ────────────────────────────────────────────────
