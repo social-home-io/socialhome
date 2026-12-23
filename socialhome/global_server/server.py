@@ -747,9 +747,10 @@ class GfsApp:
             return cluster.live_node_count()
 
         middlewares = [
-            # Outermost, so it sees every request — refused ones included: a
-            # WARNING when one client bucket takes most of the traffic
-            # (a CDN / proxy the resolver can't see through).
+            # Outermost, so it sees every request ``strict_paths`` lets
+            # through, those refused further in included: a WARNING when one
+            # client bucket takes most of the traffic (a CDN / proxy the
+            # resolver can't see through).
             build_client_spread_watch(self.client_ip),
             build_admin_middleware(self.services.admin_auth),
             # The anonymous public limits are cluster-wide: each node allows
